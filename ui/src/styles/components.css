@@ -157,13 +157,15 @@
 /* Segmented Tabs, Presets, Progress, Logs */
 .modal-tabs,
 .ty-tabs {
-  display: flex;
-  gap: 4px;
-  padding: 4px;
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  padding: 3px;
   background: var(--bg);
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: var(--r-btn);
   margin-bottom: 14px;
+  width: fit-content;
   min-width: 0;
   max-width: 100%;
   overflow-x: auto;
@@ -177,13 +179,13 @@
 
 .modal-tab,
 .ty-tab {
-  flex: 1 0 auto;
+  flex: 0 1 auto;
   justify-content: center;
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 6px 12px;
-  border-radius: var(--r-xs);
+  padding: 5px 12px;
+  border-radius: 6px;
   font-size: 12px;
   font-weight: 500;
   color: var(--text2);
@@ -205,7 +207,7 @@
   color: var(--text);
   background: var(--elevated);
   font-weight: 600;
-  box-shadow: var(--shadow-card);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.08);
 }
 
 .progress {
@@ -1092,14 +1094,14 @@ select::-ms-expand {
 
 @keyframes tachyonUiBackdropFadeIn {
   from {
-    opacity: 0;
+    background: transparent;
   }
   to {
-    opacity: 1;
+    background: var(--modal-backdrop);
   }
 }
 
-/* Modal overlay & sizes (compact 600px / default 680px / wide 900px) */
+/* Modal overlay & sizes (compact 600px / default 680px / wide 880px) */
 .ty-modal-overlay {
   position: fixed;
   inset: 0;
@@ -1123,8 +1125,8 @@ select::-ms-expand {
   max-height: calc(100dvh - 32px);
   min-width: 0;
   margin: auto;
-  padding: 18px 20px;
-  border-radius: var(--r-card);
+  padding: 16px 18px;
+  border-radius: 6px;
   border: 1px solid var(--border-strong);
   background: var(--surface);
   color: var(--text);
@@ -1144,8 +1146,8 @@ select::-ms-expand {
 }
 
 .ty-modal--wide {
-  width: min(96vw, 900px);
-  max-width: min(96vw, 900px);
+  width: min(95vw, 880px);
+  max-width: min(95vw, 880px);
 }
 
 .ty-modal__header {
@@ -1162,9 +1164,9 @@ select::-ms-expand {
   margin: 0;
   min-width: 0;
   overflow-wrap: anywhere;
-  font-size: 15px;
-  font-weight: 600;
-  letter-spacing: -0.012em;
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
   color: var(--text);
 }
 

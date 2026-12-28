@@ -1,13 +1,13 @@
 import { useState } from 'preact/hooks';
 import { endpoints } from '../../api/endpoints';
 import type { JsonRecord } from '../../api/types';
+import { FormRow, SwitchRow } from '../../components/FormRow';
 import { ModalActions } from '../../components/Modal';
 import {
   SearchableMultiSelect,
   type MultiSelectChoice,
 } from '../../components/SearchableMultiSelect';
 import { Select } from '../../components/Select';
-import { Switch } from '../../components/Switch';
 import { tr } from '../../i18n';
 import { showToast } from '../../store/toastStore';
 import { asBool, asNumber, asString } from '../dashboard/helpers';
@@ -136,113 +136,73 @@ export function ProfileModal({
   };
 
   return (
-    <div class="ty-stack">
+    <div class="ty-schema-form">
       {error && (
         <div class="ty-form-row__error" role="alert">
           {error}
         </div>
       )}
 
-      <div class="ty-form-row ty-form-row--switch">
-        <label class="ty-form-row__label" for="ty-prof-enabled">
-          {tr('Включить профиль', 'Enable profile')}
-        </label>
-        <div class="ty-form-row__control">
-          <Switch id="ty-prof-enabled" checked={enabled} onChange={setEnabled} />
-        </div>
-      </div>
-
-      <div class="ty-form-row">
-        <label class="ty-form-row__label" for="ty-prof-avatar">
-          {tr('Значок профиля', 'Profile icon')}
-        </label>
-        <div class="ty-form-row__control">
-          <Select id="ty-prof-avatar" value={avatar} options={avatarOptions} onChange={setAvatar} />
-        </div>
-      </div>
-
-      <div class="ty-form-row">
-        <label class="ty-form-row__label" for="ty-prof-label">
-          {tr('Название профиля', 'Profile name')}
-        </label>
-        <div class="ty-form-row__control">
-          <input
-            id="ty-prof-label"
-            data-profile-label="true"
-            type="text"
-            class="ty-input"
-            value={label}
-            placeholder={tr('Например: Детский', 'e.g. Kids')}
-            onInput={(ev) => setLabel((ev.currentTarget as HTMLInputElement).value)}
-          />
-        </div>
-      </div>
-
-      <div class="ty-form-row">
-        <label class="ty-form-row__label">
-          {tr('Назначенные устройства (MAC / IP)', 'Assigned devices (MAC / IP)')}
-        </label>
-        <div class="ty-form-row__control">
-          <SearchableMultiSelect
-            values={deviceIps}
-            choices={deviceChoices}
-            allowCustom
-            showChips
-            placeholder="192.168.1.150 or AA:BB:CC:DD:EE:FF"
-            onChange={setDeviceIps}
-          />
-        </div>
-        <div class="ty-form-row__desc">
-          {tr(
-            'MAC-адреса сохраняют привязку даже при смене IP по DHCP.',
-            'MAC addresses keep matching even if IP changes via DHCP.',
-          )}
-        </div>
-      </div>
-
-      <div class="ty-form-row">
-        <label class="ty-form-row__label" for="ty-prof-quota">
-          {tr('Дневная квота (минут)', 'Daily screen time quota (minutes)')}
-        </label>
-        <div class="ty-form-row__control">
-          <input
-            id="ty-prof-quota"
-            data-profile-quota="true"
-            type="number"
-            min={0}
-            max={1440}
-            class="ty-input ty-tabnum"
-            value={dailyQuota}
-            onInput={(ev) => setDailyQuota((ev.currentTarget as HTMLInputElement).value)}
-          />
-        </div>
-        <div class="ty-form-row__desc">
-          {tr('0 — без ограничений.', '0 for unlimited.')}
-        </div>
-      </div>
-
-      <div class="ty-form-row ty-form-row--switch">
-        <label class="ty-form-row__label" for="ty-prof-safesearch">
-          {tr('SafeSearch и безопасный режим YouTube', 'Enforce SafeSearch & YouTube Restricted')}
-        </label>
-        <div class="ty-form-row__control">
-          <Switch id="ty-prof-safesearch" checked={safeSearch} onChange={setSafeSearch} />
-        </div>
-      </div>
-
-      <div class="ty-form-row ty-form-row--switch">
-        <label class="ty-form-row__label" for="ty-prof-doh">
-          {tr('Фильтр шифрованного DNS (DoH / DoT)', 'Filter encrypted DNS (DoH / DoT)')}
-        </label>
-        <div class="ty-form-row__control">
-          <Switch id="ty-prof-doh" checked={blockDoh} onChange={setBlockDoh} />
-        </div>
-      </div>
-
-      <div class="ty-form-row">
-        <label class="ty-form-row__label" for="ty-prof-domains">
-          {tr('Ограниченные домены (24/7)', 'Restricted domains (24/7)')}
-        </label>
+      <SwitchRow id="ty-prof-enabled" label={tr('Включить профиль', 'Enable profile')} checked={enabled} onChange={setEnabled} />
+      <FormRow htmlFor="ty-prof-avatar" label={tr('Значок профиля', 'Profile icon')}>
+        <Select id="ty-prof-avatar" value={avatar} options={avatarOptions} onChange={setAvatar} />
+      </FormRow>
+      <FormRow htmlFor="ty-prof-label" label={tr('Название профиля', 'Profile name')}>
+        <input
+          id="ty-prof-label"
+          data-profile-label="true"
+          type="text"
+          class="ty-input"
+          value={label}
+          placeholder={tr('Например: Детский', 'e.g. Kids')}
+          onInput={(ev) => setLabel((ev.currentTarget as HTMLInputElement).value)}
+        />
+      </FormRow>
+      <FormRow
+        label={tr('Назначенные устройства (MAC / IP)', 'Assigned devices (MAC / IP)')}
+        desc={tr(
+          'MAC-адреса сохраняют привязку даже при смене IP по DHCP.',
+          'MAC addresses keep matching even if IP changes via DHCP.',
+        )}
+      >
+        <SearchableMultiSelect
+          values={deviceIps}
+          choices={deviceChoices}
+          allowCustom
+          showChips
+          placeholder="192.168.1.150 or AA:BB:CC:DD:EE:FF"
+          onChange={setDeviceIps}
+        />
+      </FormRow>
+      <FormRow
+        htmlFor="ty-prof-quota"
+        label={tr('Дневная квота (минут)', 'Daily screen time quota (minutes)')}
+        desc={tr('0 — без ограничений.', '0 for unlimited.')}
+      >
+        <input
+          id="ty-prof-quota"
+          data-profile-quota="true"
+          type="number"
+          min={0}
+          max={1440}
+          class="ty-input ty-tabnum"
+          value={dailyQuota}
+          onInput={(ev) => setDailyQuota((ev.currentTarget as HTMLInputElement).value)}
+        />
+      </FormRow>
+      <SwitchRow
+        id="ty-prof-safesearch"
+        label={tr('SafeSearch и безопасный режим YouTube', 'Enforce SafeSearch & YouTube Restricted')}
+        checked={safeSearch}
+        onChange={setSafeSearch}
+      />
+      <SwitchRow
+        id="ty-prof-doh"
+        label={tr('Ограничение Private DNS / DoH / DoT', 'Restrict Private DNS / DoH / DoT')}
+        checked={blockDoh}
+        onChange={setBlockDoh}
+      />
+      <FormRow htmlFor="ty-prof-domains" label={tr('Ограниченные домены (24/7)', 'Restricted domains (24/7)')}>
         <div class="ty-row" style={{ flexWrap: 'wrap', gap: '4px', marginBottom: '6px' }}>
           {DOMAIN_PRESETS.map((preset) => (
             <button
@@ -256,28 +216,16 @@ export function ProfileModal({
             </button>
           ))}
         </div>
-        <div class="ty-form-row__control">
-          <textarea
-            id="ty-prof-domains"
-            class="ty-textarea mono"
-            rows={4}
-            value={blockedDomainsText}
-            placeholder={'tiktok.com\nroblox.com'}
-            onInput={(ev) =>
-              setBlockedDomainsText((ev.currentTarget as HTMLTextAreaElement).value)
-            }
-          />
-        </div>
-      </div>
-
-      <div class="ty-form-row ty-form-row--switch">
-        <label class="ty-form-row__label" for="ty-prof-notify">
-          {tr('Уведомления в Telegram', 'Telegram alerts')}
-        </label>
-        <div class="ty-form-row__control">
-          <Switch id="ty-prof-notify" checked={notify} onChange={setNotify} />
-        </div>
-      </div>
+        <textarea
+          id="ty-prof-domains"
+          class="ty-textarea mono"
+          rows={4}
+          value={blockedDomainsText}
+          placeholder={'tiktok.com\nroblox.com'}
+          onInput={(ev) => setBlockedDomainsText((ev.currentTarget as HTMLTextAreaElement).value)}
+        />
+      </FormRow>
+      <SwitchRow id="ty-prof-notify" label={tr('Уведомления в Telegram', 'Telegram alerts')} checked={notify} onChange={setNotify} />
 
       <ModalActions>
         <button type="button" class="btn" onClick={onClose}>

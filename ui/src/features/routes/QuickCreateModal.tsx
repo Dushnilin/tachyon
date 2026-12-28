@@ -93,7 +93,7 @@ export const SECTION_QUICK_TEMPLATES: readonly QuickCreateTemplate[] = toQuickTe
   ['discord_desync', 'Discord Desync (TCP + UDP)', '', 'TCP multi_disorder и UDP gt3 для голоса', 'TCP multi_disorder + UDP gt3 voice', 'game', { enabled: true, connection_type: 'desync', action: 'desync', desync_preset: 'multi_disorder', desync_auto_tune: true, community_lists: ['discord', 'discord_voice'] }],
   ['bypass', 'Прямой маршрут (Bypass)', 'Direct Route (Bypass)', 'Локальные сайты и подсети мимо туннелей', 'Local sites and LAN bypassing tunnels', 'arrow', { enabled: true, connection_type: 'direct', action: 'direct' }],
   ['block', 'Блокировка (Block)', 'Blocker (Block)', 'Блокировка доменов рекламы и трекеров', 'Block ad and tracker domains', 'ban', { enabled: true, connection_type: 'block', action: 'block' }],
-  ['dns', 'DNS-маршрут', 'Custom DNS Route', 'Выделенный DoH/DoT/UDP или ISP WAN DNS', 'Dedicated DoH/DoT/UDP or ISP WAN DNS', 'compass', { enabled: true, connection_type: 'dns', action: 'dns', disable_fakeip: true, routed_dns_enabled: true }],
+  ['dns', 'Специальный DNS-маршрут', 'Custom DNS Route', 'Выделенный DoH/DoT/UDP или ISP WAN DNS', 'Dedicated DoH/DoT/UDP or ISP WAN DNS', 'compass', { enabled: true, connection_type: 'dns', action: 'dns', disable_fakeip: true, routed_dns_enabled: true }],
 ]);
 
 export const CONDITION_QUICK_TEMPLATES: readonly QuickCreateTemplate[] = toQuickTemplates([
@@ -232,19 +232,50 @@ export const openQuickCreateSectionModal = (onPick: (draft: JsonRecord) => void)
   openQuickCreateModal({ id: 'quick-create-section', title: tr('Быстрое создание секции', 'Quick Create Section'), entity: 'section', placeholder: 'YouTube, Games, Work VPN', templates: SECTION_QUICK_TEMPLATES, onConfirm: (d) => onPick(d) });
 
 export const openQuickCreateOutboundModal = (onPick: (draft: JsonRecord) => void) => {
-  const list = [...getSourceTypeChoices(), { value: 'cs2_udp_desync', label: 'CS2 UDP Desync' }];
-  const templates: QuickCreateTemplate[] = list.map((c) => ({
-    id: c.value,
-    ru: c.label,
-    en: c.label,
-    ruDesc: c.value,
-    enDesc: c.value,
-    icon: c.value === 'desync' || c.value === 'cs2_udp_desync' ? 'shield' : c.value === 'subscription' ? 'radio' : 'zap',
-    draft:
-      c.value === 'cs2_udp_desync'
-        ? { enabled: true, source_type: 'desync', desync_preset: 'gt1' }
-        : { source_type: c.value },
-  }));
+  const descs: Record<string, string> = {
+    subscription: tr('HTTP/HTTPS подписка', 'HTTP/HTTPS subscription'),
+    proxy_links: tr('Ссылки vless/hy2/tuic/ss', 'Share links'),
+    desync: tr('Фрагментация пакетов', 'Packet fragmentation'),
+    cs2_udp_desync: tr('UDP STUN-профиль для игр', 'UDP STUN profile'),
+    amnezia_config: tr('Туннель AWG/WG (.conf)', 'AWG/WG (.conf)'),
+    amnezia_premium: tr('Подписка Amnezia Premium', 'Amnezia Premium'),
+    warp: tr('Туннель Cloudflare WARP', 'Cloudflare WARP'),
+    warp_auto: tr('Автоподбор WARP', 'WARP Auto'),
+    fptn: tr('Токен fptn://', 'fptn:// token'),
+    tailscale: tr('Узел Tailscale / Headscale', 'Tailscale node'),
+    openvpn: tr('Клиент OpenVPN (.ovpn)', 'OpenVPN (.ovpn)'),
+    interface: tr('Интерфейс роутера', 'Router interface'),
+    csqtt: tr('Транспорт CSQTT / WDTT', 'CSQTT / WDTT'),
+    wdtt: tr('Транспорт WDTT', 'WDTT'),
+    anytls: tr('Протокол AnyTLS', 'AnyTLS'),
+    naive: tr('HTTPS / HTTP/3 прокси', 'HTTPS / HTTP/3'),
+    mieru: tr('TCP / UDP мультиплекс', 'TCP / UDP mux'),
+    snell: tr('Протокол Snell', 'Snell'),
+    masque: tr('HTTP/3 туннель MASQUE', 'HTTP/3 MASQUE'),
+    shadowtls: tr('TLS 1.3 обёртка', 'TLS 1.3 wrapper'),
+    trusttunnel: tr('HTTP/2 и HTTP/3', 'HTTP/2 & HTTP/3'),
+    tewfai: tr('Транспорт TewFai', 'TewFai'),
+    tor: tr('SOCKS5 сети Tor', 'Tor SOCKS5'),
+    outbound_json: tr('Свой JSON-аутбаунд', 'Custom JSON'),
+    wireguard: tr('Туннель WireGuard', 'WireGuard'),
+    openconnect: tr('SSL VPN клиент', 'SSL VPN'),
+  };
+  const list = [...getSourceTypeChoices(), { value: 'cs2_udp_desync', label: 'CS2 / Faceit UDP Desync' }];
+  const templates: QuickCreateTemplate[] = list.map((c) => {
+    const d = descs[c.value] ?? c.label;
+    return {
+      id: c.value,
+      ru: c.label,
+      en: c.label,
+      ruDesc: d,
+      enDesc: d,
+      icon: c.value === 'desync' || c.value === 'cs2_udp_desync' ? 'shield' : c.value === 'subscription' ? 'radio' : 'zap',
+      draft:
+        c.value === 'cs2_udp_desync'
+          ? { enabled: true, source_type: 'desync', desync_preset: 'gt1' }
+          : { source_type: c.value },
+    };
+  });
   openQuickCreateModal({ id: 'quick-create-outbound', title: tr('Выбор типа подключения', 'Select Outbound Type'), entity: 'outbound_source', placeholder: 'Main Sub, EU VLESS', templates, onConfirm: (d) => onPick(d) });
 };
 

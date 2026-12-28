@@ -3,10 +3,10 @@ import { endpoints } from '../../api/endpoints';
 import type { JsonRecord } from '../../api/types';
 import { CommunityListPicker } from '../../components/CommunityListPicker';
 import { DynamicList } from '../../components/DynamicList';
+import { FormRow, SwitchRow } from '../../components/FormRow';
 import { ModalActions } from '../../components/Modal';
 import { SearchableMultiSelect } from '../../components/SearchableMultiSelect';
 import { Select } from '../../components/Select';
-import { Switch } from '../../components/Switch';
 import { tr } from '../../i18n';
 import { showToast } from '../../store/toastStore';
 import { asBool, asNumber, asString } from '../dashboard/helpers';
@@ -54,6 +54,18 @@ function detectCycle(
   return null;
 }
 
+const LEGACY_KEYS = [
+  'operator',
+  'ip_cidr',
+  'excluded_ips',
+  'geoip_country',
+  'source_ip_cidr',
+  'label',
+  'members',
+  'excluded_domains',
+  'ip_cidrs',
+] as const;
+
 export function ConditionModal({
   initial,
   allConditions,
@@ -64,9 +76,6 @@ export function ConditionModal({
   const [tab, setTab] = useState<CondTab>('general');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
-  const [previewItems, setPreviewItems] = useState<string[] | null>(null);
-  const [previewTitle, setPreviewTitle] = useState('');
-  const [previewLoading, setPreviewLoading] = useState(false);
   const [draftTraceTarget, setDraftTraceTarget] = useState('youtube.com');
   const [draftTraceResult, setDraftTraceResult] = useState<string | null>(null);
 
@@ -121,34 +130,6 @@ export function ConditionModal({
     };
   });
 
-  // Remove legacy alias keys so serde never rejects duplicate fields on save.
-  const sanitizeConditionPayload = (raw: JsonRecord): JsonRecord => {
-    const out: JsonRecord = { ...raw };
-    delete out.operator;
-    delete out.ip_cidr;
-    delete out.excluded_ips;
-    delete out.geoip_country;
-    delete out.source_ip_cidr;
-    delete out.label;
-    delete out.members;
-    delete out.excluded_domains;
-    delete out.ip_cidrs;
-    out.override_port = Math.max(0, Math.min(65535, Math.floor(Number(out.override_port) || 0)));
-    return out;
-  };
-
-  const deduplicateLines = (arr: string[]): string[] => {
-    const seen = new Set<string>();
-    const out: string[] = [];
-    for (const line of arr) {
-      const k = line.trim();
-      if (!k || seen.has(k)) continue;
-      seen.add(k);
-      out.push(k);
-    }
-    return out;
-  };
-
   const patch = (partial: JsonRecord) => setDraft((prev) => ({ ...prev, ...partial }));
   const ctype = asString(draft.condition_type, 'atomic').toLowerCase();
   const isComposite = ['all', 'any', 'not', 'composite', 'and', 'or'].includes(ctype);
@@ -164,31 +145,6 @@ export function ConditionModal({
         })),
     [allConditions, draft],
   );
-
-  const handlePreviewTrs = async (name: string) => {
-    setPreviewLoading(true);
-    setPreviewTitle(`${name}.trs`);
-    setError('');
-    try {
-      const resp = await endpoints.rulesets.preview({
-        name,
-        format: 'trs',
-        limit: 200,
-      });
-      if (resp.ok === false) {
-        setError(asString(resp.error, tr('Предпросмотр .trs недоступен', '.trs preview failed')));
-        setPreviewItems(null);
-        return;
-      }
-      const items = Array.isArray(resp.items) ? resp.items.map((x) => String(x)) : [];
-      setPreviewItems(items);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-      setPreviewItems(null);
-    } finally {
-      setPreviewLoading(false);
-    }
-  };
 
   const handleDraftTrace = async () => {
     setError('');
@@ -225,7 +181,10 @@ export function ConditionModal({
     setSaving(true);
     setError('');
     try {
-      const resp = await endpoints.conditions.save({ ...sanitizeConditionPayload(draft), name });
+      const out: JsonRecord = { ...draft, name };
+      for (const key of LEGACY_KEYS) delete out[key];
+      out.override_port = Math.max(0, Math.min(65535, Math.floor(Number(out.override_port) || 0)));
+      const resp = await endpoints.conditions.save(out);
       if (resp.ok === false) {
         setError(asString(resp.error, tr('Не удалось сохранить условие', 'Failed to save condition')));
         return;
@@ -243,189 +202,173 @@ export function ConditionModal({
     }
   };
 
-  const tabs: Array<{ id: CondTab; label: string }> = [
-    { id: 'general', label: tr('Основное и логика', 'General & Logic') },
-    { id: 'domains', label: tr('Домены и списки', 'Domains & Lists') },
-    { id: 'network', label: tr('Устройства, IP и порты', 'Devices, IPs & Ports') },
+  const tabs: Array<[CondTab, string]> = [
+    ['general', tr('Основное и логика', 'General & Logic')],
+    ['domains', tr('Домены и списки', 'Domains & Lists')],
+    ['network', tr('Устройства, IP и порты', 'Devices, IPs & Ports')],
   ];
 
-  const selectedLists = parseStringList(draft.community_lists);
+  const listFields: Array<[string, string, string]> = [
+    ['rule_set', tr('Наборы правил (.trs / .srs / .json / URL)', 'Rule sets (.trs / .srs / .json / URL)'), 'https://.../list.trs'],
+    ['rule_set_with_subnets', tr('Наборы правил с подсетями', 'Rule sets with subnets'), 'https://.../list.trs'],
+    ['domain_ip_lists', tr('Текстовые списки доменов и IP (.lst / .txt)', 'Text domain and IP lists (.lst / .txt)'), 'https://.../list.txt'],
+    ['remote_domain_lists', tr('Удалённые списки доменов (.trs / URL)', 'Remote domain lists (.trs / URL)'), 'https://.../list.trs'],
+    ['remote_subnet_lists', tr('Удалённые списки подсетей', 'Remote subnet lists'), 'https://.../subnets.txt'],
+    ['user_subnets', tr('IP-адреса и подсети назначения (CIDR)', 'Destination IPs and subnets (CIDR)'), '1.1.1.0/24'],
+  ];
+
+  const csvNetFields: Array<[string, string, string]> = [
+    ['ports', tr('Порты назначения', 'Destination ports'), '443, 8443'],
+    ['source_ports', tr('Порты источника', 'Source ports'), '1024-65535'],
+    ['exclude_ports', tr('Исключённые порты', 'Excluded ports'), '80'],
+    ['fully_routed_ips', tr('Полностью маршрутизируемые IP / хосты (напрямую в NFT)', 'Fully routed IPs / hosts (direct in NFT)'), '192.168.1.50'],
+    ['exclude_subnets', tr('Исключённые целевые подсети (CIDR)', 'Excluded destination subnets (CIDR)'), '10.0.0.0/8'],
+    ['exclude_client_ips', tr('Исключённые устройства-источники (IP / MAC клиента)', 'Excluded source devices (client IP / MAC)'), '192.168.1.10'],
+    ['source_hostnames', tr('Имена устройств-источников', 'Source device hostnames'), 'apple-tv'],
+    ['source_inbounds', tr('Входящие серверы (захват трафика)', 'Inbound servers (traffic capture)'), 'vless-in'],
+    ['dscp', tr('DSCP-метки (QoS)', 'DSCP tags (QoS)'), 'ef, af41'],
+    ['source_policies', tr('Политики Keenetic источника', 'Source Keenetic policies'), 'Policy0'],
+    ['clash_modes', tr('Режимы Clash', 'Clash modes'), 'rule, global'],
+    ['protocol', tr('Фильтр типа трафика', 'Traffic type filter'), 'tls, quic, http'],
+    ['excluded_protocol', tr('Исключить типы трафика', 'Exclude traffic types'), 'dns'],
+  ];
+
+  const textNetFields: Array<[string, string, string]> = [
+    ['time_window', tr('Окно времени', 'Time window'), '22:00-08:00'],
+    ['override_address', tr('Переопределить целевой адрес', 'Override destination address'), '127.0.0.1'],
+    ['udp_timeout', tr('UDP-таймаут для правила', 'UDP timeout for rule'), '5m'],
+  ];
+
+  const geoCsvFields: Array<[string, string, string]> = [
+    ['geoip_codes', tr('Страны GeoIP (ISO)', 'GeoIP countries (ISO)'), 'ru, de'],
+    ['geosite_codes', tr('Категории GeoSite', 'GeoSite categories'), 'youtube, openai'],
+    ['asn_list', tr('Номера ASN', 'ASN list'), 'AS13335'],
+  ];
+
+  const dedupeDomains = () => {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const line of parseStringList(draft.domains)) {
+      const k = line.trim();
+      if (!k || seen.has(k)) continue;
+      seen.add(k);
+      out.push(k);
+    }
+    patch({ domains: out });
+  };
 
   return (
     <div class="ty-stack">
       <div class="ty-tabs" role="tablist">
-        {tabs.map((item) => (
+        {tabs.map(([id, label]) => (
           <button
-            key={item.id}
+            key={id}
             type="button"
             role="tab"
-            aria-selected={tab === item.id}
-            class={`ty-tab${tab === item.id ? ' is-active' : ''}`}
-            onClick={() => setTab(item.id)}
+            aria-selected={tab === id}
+            class={`ty-tab${tab === id ? ' is-active' : ''}`}
+            onClick={() => setTab(id)}
           >
-            {item.label}
+            {label}
           </button>
         ))}
       </div>
 
       {error && (
-        <div
-          role="alert"
-          style={{
-            padding: '8px 10px',
-            borderRadius: 'var(--r-btn)',
-            background: 'var(--danger-soft)',
-            border: '1px solid var(--danger-border)',
-            color: 'var(--danger)',
-            fontSize: '12px',
-          }}
-        >
+        <div role="alert" class="badge badge-danger" style={{ whiteSpace: 'normal' }}>
           {error}
         </div>
       )}
 
       {tab === 'general' && (
-        <div class="ty-stack">
-          <div style={{ display: 'flex', gap: '16px', flexWrap: 'wrap' }}>
-            <Switch
-              checked={asBool(draft.enabled, true)}
-              label={tr('Включено', 'Enabled')}
-              onChange={(next) => patch({ enabled: next })}
+        <div class="ty-schema-form">
+          <SwitchRow
+            label={tr('Включить', 'Enable')}
+            checked={asBool(draft.enabled, true)}
+            onChange={(next) => patch({ enabled: next })}
+          />
+          <SwitchRow
+            label={tr('Инвертировать условие (НЕ / NOT)', 'Invert condition (NOT)')}
+            checked={asBool(draft.invert, false)}
+            onChange={(next) => patch({ invert: next })}
+          />
+          <FormRow label={tr('Название условия', 'Condition name')}>
+            <input
+              type="text"
+              class="ty-input"
+              data-field="name"
+              value={asString(draft.name)}
+              placeholder={tr('Например: Видео-домены', 'e.g. Video domains')}
+              onInput={(e) => patch({ name: (e.currentTarget as HTMLInputElement).value })}
             />
-            <Switch
-              checked={asBool(draft.invert, false)}
-              label={tr('Инвертировать (NOT)', 'Invert (NOT)')}
-              onChange={(next) => patch({ invert: next })}
+          </FormRow>
+          <FormRow label={tr('Тип условия', 'Condition type')}>
+            <Select
+              value={ctype}
+              onChange={(val) => patch({ condition_type: val })}
+              options={[
+                { value: 'atomic', label: tr('Атомарные условия', 'Atomic conditions') },
+                { value: 'all', label: tr('Составное булево правило (И / AND)', 'Composite boolean rule (AND)') },
+                { value: 'any', label: tr('Составное булево правило (ИЛИ / OR)', 'Composite boolean rule (OR)') },
+                { value: 'not', label: tr('Составное булево правило (НЕ / NOT)', 'Composite boolean rule (NOT)') },
+                { value: 'composite', label: tr('Составное булево правило (И / ИЛИ / НЕ)', 'Composite boolean rule (AND / OR / NOT)') },
+              ]}
             />
-          </div>
-
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '10px' }}>
-            <label class="ty-stack" style={{ gap: '4px' }}>
-              <span style={{ fontSize: '12px', fontWeight: 500 }}>{tr('Название условия', 'Condition name')}</span>
-              <input
-                type="text"
-                class="ty-input"
-                data-field="name"
-                value={asString(draft.name)}
-                placeholder={tr('Например: Видео-домены', 'e.g. Video domains')}
-                onInput={(e) => patch({ name: (e.currentTarget as HTMLInputElement).value })}
-              />
-            </label>
-
-            <label class="ty-stack" style={{ gap: '4px' }}>
-              <span style={{ fontSize: '12px', fontWeight: 500 }}>{tr('Тип условия', 'Condition type')}</span>
-              <Select
-                value={ctype}
-                onChange={(val) => patch({ condition_type: val })}
-                options={[
-                  { value: 'atomic', label: tr('Атомарное (прямые правила)', 'Atomic matchers') },
-                  { value: 'all', label: 'AND (all)' },
-                  { value: 'any', label: 'OR (any)' },
-                  { value: 'not', label: 'NOT' },
-                  { value: 'composite', label: tr('Составное выражение', 'Composite expression') },
-                ]}
-              />
-            </label>
-          </div>
-
+          </FormRow>
           {isComposite && (
-            <div class="ty-stack">
-              <div class="ty-stack" style={{ gap: '4px' }}>
-                <span style={{ fontSize: '12px', fontWeight: 500 }}>
-                  {tr('Вложенные условия (children)', 'Member conditions (children)')}
-                </span>
+            <>
+              <FormRow label={tr('Входящие условия', 'Member conditions')}>
                 <SearchableMultiSelect
                   values={parseStringList(draft.children)}
                   choices={memberChoices}
                   showChips
                   onChange={(next) => patch({ children: next })}
                 />
-              </div>
-
-              <label class="ty-stack" style={{ gap: '4px' }}>
-                <span style={{ fontSize: '12px', fontWeight: 500 }}>
-                  {tr('Булево выражение', 'Boolean expression')}
-                </span>
+              </FormRow>
+              <FormRow label={tr('Расширенное булево выражение', 'Extended boolean expression')}>
                 <input
                   type="text"
-                  class="ty-input"
+                  class="ty-input mono"
                   value={asString(draft.expression)}
                   placeholder="(cond_a AND cond_b) AND NOT cond_c"
                   onInput={(e) => patch({ expression: (e.currentTarget as HTMLInputElement).value })}
                 />
-              </label>
-            </div>
+              </FormRow>
+            </>
           )}
         </div>
       )}
 
       {tab === 'domains' && (
-        <div class="ty-stack">
-          <div class="ty-stack" style={{ gap: '6px' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
-              <span style={{ fontSize: '12px', fontWeight: 500 }}>
-                {tr('Встроенные списки (.trs по умолчанию)', 'Community lists (.trs default)')}
-              </span>
-              <Switch
-                checked={asBool(draft.community_subnets, true)}
-                label={tr('Подключать подсети', 'Include subnets')}
-                onChange={(next) => patch({ community_subnets: next })}
-              />
-            </div>
+        <div class="ty-schema-form">
+          <FormRow label={tr('Списки сервисов сообщества', 'Community service lists')}>
             <CommunityListPicker
-              values={selectedLists}
+              values={parseStringList(draft.community_lists)}
               onChange={(next) => patch({ community_lists: next })}
             />
-            {selectedLists.length > 0 && (
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
-                {selectedLists.map((listKey) => (
-                  <button
-                    key={listKey}
-                    type="button"
-                    class="btn btn-sm"
-                    disabled={previewLoading}
-                    onClick={() => void handlePreviewTrs(listKey)}
-                  >
-                    {tr('Предпросмотр', 'Preview')} {listKey}.trs
-                  </button>
-                ))}
+          </FormRow>
+          <SwitchRow
+            label={tr('Маршрутизировать подсети из списков сообщества', 'Route subnets from community lists')}
+            checked={asBool(draft.community_subnets, true)}
+            onChange={(next) => patch({ community_subnets: next })}
+          />
+          <FormRow label={tr('Домены и суффиксы', 'Domains and suffixes')}>
+            <div class="ty-stack" style={{ gap: '4px' }}>
+              <div class="ty-row" style={{ justifyContent: 'flex-end' }}>
+                <button type="button" class="btn btn-sm" data-cond-dedupe-domains onClick={dedupeDomains}>
+                  {tr('Убрать дубликаты', 'Deduplicate')}
+                </button>
               </div>
-            )}
-            {previewItems && (
-              <div class="ty-stack" style={{ padding: '8px 10px', borderRadius: 'var(--r-btn)', border: '1px solid var(--border)', background: 'var(--bg)', gap: '4px' }}>
-                <strong style={{ fontSize: '12px' }}>
-                  {previewTitle} ({previewItems.length})
-                </strong>
-                <div style={{ maxHeight: '120px', overflowY: 'auto', fontFamily: 'var(--mono)', fontSize: '11.5px' }}>
-                  {previewItems.join(', ')}
-                </div>
-              </div>
-            )}
-          </div>
-
-          <div class="ty-stack" style={{ gap: '4px' }}>
-            <div class="ty-row" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
-              <span style={{ fontSize: '12px', fontWeight: 500 }}>{tr('Свои домены / суффиксы (по строке)', 'Custom domains / suffixes')}</span>
-              <button
-                type="button"
-                class="btn btn-sm"
-                data-cond-dedupe-domains
-                onClick={() => patch({ domains: deduplicateLines(parseStringList(draft.domains)) })}
-              >
-                {tr('Убрать дубликаты', 'Deduplicate')}
-              </button>
+              <textarea
+                class="ty-input"
+                rows={3}
+                value={parseStringList(draft.domains).join('\n')}
+                placeholder="example.com"
+                onInput={(e) => patch({ domains: parseLineList((e.currentTarget as HTMLTextAreaElement).value) })}
+              />
             </div>
-            <textarea
-              class="ty-input"
-              rows={3}
-              value={parseStringList(draft.domains).join('\n')}
-              placeholder="example.com"
-              onInput={(e) => patch({ domains: parseLineList((e.currentTarget as HTMLTextAreaElement).value) })}
-            />
-          </div>
-
-          <label class="ty-stack" style={{ gap: '4px' }}>
-            <span style={{ fontSize: '12px', fontWeight: 500 }}>{tr('Пользовательские домены (user_domains)', 'User domains (user_domains)')}</span>
+          </FormRow>
+          <FormRow label={tr('Автоопределённые домены', 'Auto-detected domains')}>
             <textarea
               class="ty-input mono"
               rows={2}
@@ -433,267 +376,131 @@ export function ConditionModal({
               value={parseStringList(draft.user_domains).join('\n')}
               onInput={(e) => patch({ user_domains: parseLineList((e.currentTarget as HTMLTextAreaElement).value) })}
             />
-          </label>
-
-          <label class="ty-stack" style={{ gap: '4px' }}>
-            <span style={{ fontSize: '12px', fontWeight: 500 }}>{tr('Исключённые домены', 'Excluded domains')}</span>
+          </FormRow>
+          <FormRow label={tr('Исключённые домены', 'Excluded domains')}>
             <textarea
               class="ty-input"
               rows={2}
               value={parseStringList(draft.exclude_domains).join('\n')}
               onInput={(e) => patch({ exclude_domains: parseLineList((e.currentTarget as HTMLTextAreaElement).value) })}
             />
-          </label>
-
-          <div class="ty-stack" style={{ gap: '4px' }}>
-            <span style={{ fontSize: '12px', fontWeight: 500 }}>{tr('Rule-sets (rule_set)', 'Rule-sets (rule_set)')}</span>
-            <DynamicList
-              values={parseStringList(draft.rule_set)}
-              placeholder="https://.../list.trs"
-              onChange={(next) => patch({ rule_set: next })}
-            />
-          </div>
-
-          <div class="ty-stack" style={{ gap: '4px' }}>
-            <span style={{ fontSize: '12px', fontWeight: 500 }}>{tr('Удалённые списки подсетей', 'Remote subnet lists')}</span>
-            <DynamicList
-              values={parseStringList(draft.remote_subnet_lists)}
-              placeholder="https://.../subnets.txt"
-              onChange={(next) => patch({ remote_subnet_lists: next })}
-            />
-          </div>
-
-          <div class="ty-stack" style={{ gap: '4px' }}>
-            <span style={{ fontSize: '12px', fontWeight: 500 }}>{tr('Списки domain_ip_lists', 'domain_ip_lists')}</span>
-            <DynamicList
-              values={parseStringList(draft.domain_ip_lists)}
-              placeholder="https://.../list.txt"
-              onChange={(next) => patch({ domain_ip_lists: next })}
-            />
-          </div>
-
-          <div class="ty-stack" style={{ gap: '4px' }}>
-            <span style={{ fontSize: '12px', fontWeight: 500 }}>{tr('Rule-set с подсетями (rule_set_with_subnets)', 'Rule-set with subnets')}</span>
-            <DynamicList
-              values={parseStringList(draft.rule_set_with_subnets)}
-              placeholder="https://.../list.trs"
-              onChange={(next) => patch({ rule_set_with_subnets: next })}
-            />
-          </div>
-
-          <Switch
+          </FormRow>
+          {listFields.map(([key, label, ph]) => (
+            <FormRow key={key} label={label}>
+              <DynamicList
+                values={parseStringList(draft[key])}
+                placeholder={ph}
+                onChange={(next) => patch({ [key]: next })}
+              />
+            </FormRow>
+          ))}
+          <SwitchRow
+            label={tr('Встроенный Rule-Set (type: inline)', 'Inline Rule-Set (type: inline)')}
             checked={asBool(draft.use_inline_ruleset, false)}
-            label={tr('Встроенный rule-set (use_inline_ruleset)', 'Use inline ruleset')}
             onChange={(next) => patch({ use_inline_ruleset: next })}
           />
-
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '8px' }}>
-            <label class="ty-stack" style={{ gap: '4px' }}>
-              <span style={{ fontSize: '12px' }}>GeoIP Mode</span>
-              <Select
-                value={asString(draft.geoip_mode, 'include')}
-                onChange={(val) => patch({ geoip_mode: val })}
-                options={[
-                  { value: 'include', label: 'include' },
-                  { value: 'exclude', label: 'exclude' },
-                ]}
-              />
-            </label>
-          </div>
-
-          <div class="ty-stack" style={{ gap: '4px' }}>
-            <span style={{ fontSize: '12px', fontWeight: 500 }}>{tr('Удалённые списки доменов (.trs / URL)', 'Remote domain lists (.trs / URL)')}</span>
-            <DynamicList
-              values={parseStringList(draft.remote_domain_lists)}
-              placeholder="https://raw.githubusercontent.com/.../list.trs"
-              onChange={(next) => patch({ remote_domain_lists: next })}
+          <FormRow label={tr('Режим GeoIP', 'GeoIP mode')}>
+            <Select
+              value={asString(draft.geoip_mode, 'include')}
+              onChange={(val) => patch({ geoip_mode: val })}
+              options={[
+                { value: 'include', label: tr('Включить выбранные страны', 'Include selected countries') },
+                { value: 'exclude', label: tr('Исключить выбранные страны', 'Exclude selected countries') },
+                { value: 'exclude_direct', label: tr('Исключить выбранные страны (напрямую)', 'Exclude selected countries (direct)') },
+                { value: 'include_all', label: tr('Включить выбранные страны и весь остальной трафик', 'Include selected countries and all other traffic') },
+              ]}
             />
-          </div>
-
-          <div class="ty-stack" style={{ gap: '4px' }}>
-            <span style={{ fontSize: '12px', fontWeight: 500 }}>{tr('Подсети (CIDR)', 'Subnets (CIDR)')}</span>
-            <DynamicList
-              values={parseStringList(draft.user_subnets)}
-              placeholder="1.1.1.0/24"
-              onChange={(next) => patch({ user_subnets: next })}
-            />
-          </div>
-
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '8px' }}>
-            <label class="ty-stack" style={{ gap: '4px' }}>
-              <span style={{ fontSize: '12px' }}>GeoIP</span>
+          </FormRow>
+          {geoCsvFields.map(([key, label, ph]) => (
+            <FormRow key={key} label={label}>
               <input
                 type="text"
                 class="ty-input"
-                value={parseStringList(draft.geoip_codes).join(', ')}
-                placeholder="ru, de"
-                onInput={(e) => patch({ geoip_codes: parseStringList((e.currentTarget as HTMLInputElement).value) })}
+                value={parseStringList(draft[key]).join(', ')}
+                placeholder={ph}
+                onInput={(e) => patch({ [key]: parseStringList((e.currentTarget as HTMLInputElement).value) })}
               />
-            </label>
-            <label class="ty-stack" style={{ gap: '4px' }}>
-              <span style={{ fontSize: '12px' }}>GeoSite</span>
-              <input
-                type="text"
-                class="ty-input"
-                value={parseStringList(draft.geosite_codes).join(', ')}
-                placeholder="youtube, openai"
-                onInput={(e) => patch({ geosite_codes: parseStringList((e.currentTarget as HTMLInputElement).value) })}
-              />
-            </label>
-            <label class="ty-stack" style={{ gap: '4px' }}>
-              <span style={{ fontSize: '12px' }}>ASN</span>
-              <input
-                type="text"
-                class="ty-input"
-                value={parseStringList(draft.asn_list).join(', ')}
-                placeholder="AS13335"
-                onInput={(e) => patch({ asn_list: parseStringList((e.currentTarget as HTMLInputElement).value) })}
-              />
-            </label>
-          </div>
+            </FormRow>
+          ))}
         </div>
       )}
 
       {tab === 'network' && (
-        <div class="ty-stack">
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '10px' }}>
-            <div class="ty-stack" style={{ gap: '4px' }}>
-              <span style={{ fontSize: '12px', fontWeight: 500 }}>{tr('IP клиентов', 'Client IPs')}</span>
-              <DynamicList
-                values={parseStringList(draft.client_ips)}
-                placeholder="192.168.1.50"
-                onChange={(next) => patch({ client_ips: next })}
-              />
-            </div>
-
-            <div class="ty-stack" style={{ gap: '4px' }}>
-              <span style={{ fontSize: '12px', fontWeight: 500 }}>{tr('MAC-адреса', 'Source MACs')}</span>
-              <DynamicList
-                values={parseStringList(draft.source_macs)}
-                placeholder="AA:BB:CC:11:22:33"
-                onChange={(next) => patch({ source_macs: next })}
-              />
-            </div>
-          </div>
-
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '8px' }}>
-            <label class="ty-stack" style={{ gap: '4px' }}>
-              <span style={{ fontSize: '12px' }}>{tr('Порты назначения', 'Destination ports')}</span>
+        <div class="ty-schema-form">
+          <FormRow label={tr('IP-адреса и подсети устройств-источников', 'Source device IPs and subnets')}>
+            <DynamicList
+              values={parseStringList(draft.client_ips)}
+              placeholder="192.168.1.50"
+              onChange={(next) => patch({ client_ips: next })}
+            />
+          </FormRow>
+          <FormRow label={tr('MAC-адреса устройств-источников', 'Source device MAC addresses')}>
+            <DynamicList
+              values={parseStringList(draft.source_macs)}
+              placeholder="AA:BB:CC:11:22:33"
+              onChange={(next) => patch({ source_macs: next })}
+            />
+          </FormRow>
+          <FormRow label={tr('Транспортный протокол', 'Transport protocol')}>
+            <Select
+              value={asString(draft.l4_proto)}
+              onChange={(val) => patch({ l4_proto: val })}
+              options={[
+                { value: '', label: tr('Любой', 'Any') },
+                { value: 'tcp', label: 'TCP' },
+                { value: 'udp', label: 'UDP' },
+              ]}
+            />
+          </FormRow>
+          {csvNetFields.map(([key, label, ph]) => (
+            <FormRow key={key} label={label}>
               <input
                 type="text"
-                class="ty-input"
-                value={parseStringList(draft.ports).join(', ')}
-                placeholder="443, 8443"
-                onInput={(e) => patch({ ports: parseStringList((e.currentTarget as HTMLInputElement).value) })}
+                class="ty-input mono"
+                data-field={key}
+                value={parseStringList(draft[key]).join(', ')}
+                placeholder={ph}
+                onInput={(e) => patch({ [key]: parseStringList((e.currentTarget as HTMLInputElement).value) })}
               />
-            </label>
-            <label class="ty-stack" style={{ gap: '4px' }}>
-              <span style={{ fontSize: '12px' }}>{tr('Порты источника', 'Source ports')}</span>
+            </FormRow>
+          ))}
+          {textNetFields.map(([key, label, ph]) => (
+            <FormRow key={key} label={label}>
               <input
                 type="text"
-                class="ty-input"
-                value={parseStringList(draft.source_ports).join(', ')}
-                onInput={(e) => patch({ source_ports: parseStringList((e.currentTarget as HTMLInputElement).value) })}
+                class="ty-input mono"
+                data-field={key}
+                value={asString(draft[key])}
+                placeholder={ph}
+                onInput={(e) => patch({ [key]: (e.currentTarget as HTMLInputElement).value })}
               />
-            </label>
-            <label class="ty-stack" style={{ gap: '4px' }}>
-              <span style={{ fontSize: '12px' }}>L4</span>
-              <Select
-                value={asString(draft.l4_proto)}
-                onChange={(val) => patch({ l4_proto: val })}
-                options={[
-                  { value: '', label: tr('Любой', 'Any') },
-                  { value: 'tcp', label: 'TCP' },
-                  { value: 'udp', label: 'UDP' },
-                ]}
-              />
-            </label>
-            <label class="ty-stack" style={{ gap: '4px' }}>
-              <span style={{ fontSize: '12px' }}>{tr('Окно времени', 'Time window')}</span>
-              <input
-                type="text"
-                class="ty-input"
-                value={asString(draft.time_window)}
-                placeholder="22:00-08:00"
-                onInput={(e) => patch({ time_window: (e.currentTarget as HTMLInputElement).value })}
-              />
-            </label>
-          </div>
-
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '8px' }}>
-            <label class="ty-stack" style={{ gap: '4px' }}>
-              <span style={{ fontSize: '12px' }}>fully_routed_ips</span>
-              <input type="text" class="ty-input mono" data-field="fully_routed_ips" value={parseStringList(draft.fully_routed_ips).join(', ')} onInput={(e) => patch({ fully_routed_ips: parseStringList((e.currentTarget as HTMLInputElement).value) })} />
-            </label>
-            <label class="ty-stack" style={{ gap: '4px' }}>
-              <span style={{ fontSize: '12px' }}>exclude_subnets</span>
-              <input type="text" class="ty-input mono" data-field="exclude_subnets" value={parseStringList(draft.exclude_subnets).join(', ')} onInput={(e) => patch({ exclude_subnets: parseStringList((e.currentTarget as HTMLInputElement).value) })} />
-            </label>
-            <label class="ty-stack" style={{ gap: '4px' }}>
-              <span style={{ fontSize: '12px' }}>exclude_client_ips</span>
-              <input type="text" class="ty-input mono" value={parseStringList(draft.exclude_client_ips).join(', ')} onInput={(e) => patch({ exclude_client_ips: parseStringList((e.currentTarget as HTMLInputElement).value) })} />
-            </label>
-            <label class="ty-stack" style={{ gap: '4px' }}>
-              <span style={{ fontSize: '12px' }}>source_hostnames</span>
-              <input type="text" class="ty-input mono" data-field="source_hostnames" value={parseStringList(draft.source_hostnames).join(', ')} onInput={(e) => patch({ source_hostnames: parseStringList((e.currentTarget as HTMLInputElement).value) })} />
-            </label>
-            <label class="ty-stack" style={{ gap: '4px' }}>
-              <span style={{ fontSize: '12px' }}>source_inbounds</span>
-              <input type="text" class="ty-input mono" data-field="source_inbounds" value={parseStringList(draft.source_inbounds).join(', ')} onInput={(e) => patch({ source_inbounds: parseStringList((e.currentTarget as HTMLInputElement).value) })} />
-            </label>
-            <label class="ty-stack" style={{ gap: '4px' }}>
-              <span style={{ fontSize: '12px' }}>exclude_ports</span>
-              <input type="text" class="ty-input mono" value={parseStringList(draft.exclude_ports).join(', ')} onInput={(e) => patch({ exclude_ports: parseStringList((e.currentTarget as HTMLInputElement).value) })} />
-            </label>
-            <label class="ty-stack" style={{ gap: '4px' }}>
-              <span style={{ fontSize: '12px' }}>dscp</span>
-              <input type="text" class="ty-input mono" data-field="dscp" value={parseStringList(draft.dscp).join(', ')} placeholder="ef, af41" onInput={(e) => patch({ dscp: parseStringList((e.currentTarget as HTMLInputElement).value) })} />
-            </label>
-            <label class="ty-stack" style={{ gap: '4px' }}>
-              <span style={{ fontSize: '12px' }}>source_policies</span>
-              <input type="text" class="ty-input mono" data-field="source_policies" value={parseStringList(draft.source_policies).join(', ')} onInput={(e) => patch({ source_policies: parseStringList((e.currentTarget as HTMLInputElement).value) })} />
-            </label>
-            <label class="ty-stack" style={{ gap: '4px' }}>
-              <span style={{ fontSize: '12px' }}>clash_modes</span>
-              <input type="text" class="ty-input mono" data-field="clash_modes" value={parseStringList(draft.clash_modes).join(', ')} onInput={(e) => patch({ clash_modes: parseStringList((e.currentTarget as HTMLInputElement).value) })} />
-            </label>
-            <label class="ty-stack" style={{ gap: '4px' }}>
-              <span style={{ fontSize: '12px' }}>protocol</span>
-              <input type="text" class="ty-input mono" value={parseStringList(draft.protocol).join(', ')} placeholder="tls, quic, http" onInput={(e) => patch({ protocol: parseStringList((e.currentTarget as HTMLInputElement).value) })} />
-            </label>
-            <label class="ty-stack" style={{ gap: '4px' }}>
-              <span style={{ fontSize: '12px' }}>excluded_protocol</span>
-              <input type="text" class="ty-input mono" value={parseStringList(draft.excluded_protocol).join(', ')} onInput={(e) => patch({ excluded_protocol: parseStringList((e.currentTarget as HTMLInputElement).value) })} />
-            </label>
-            <label class="ty-stack" style={{ gap: '4px' }}>
-              <span style={{ fontSize: '12px' }}>override_address</span>
-              <input type="text" class="ty-input mono" value={asString(draft.override_address)} onInput={(e) => patch({ override_address: (e.currentTarget as HTMLInputElement).value })} />
-            </label>
-            <label class="ty-stack" style={{ gap: '4px' }}>
-              <span style={{ fontSize: '12px' }}>override_port</span>
-              <input
-                type="number"
-                min={0}
-                max={65535}
-                class="ty-input mono ty-tabnum"
-                data-field="override_port"
-                value={asNumber(draft.override_port, 0) || ''}
-                placeholder="0"
-                onInput={(e) => patch({ override_port: Math.max(0, Math.min(65535, Math.floor(Number((e.currentTarget as HTMLInputElement).value) || 0))) })}
-              />
-            </label>
-            <label class="ty-stack" style={{ gap: '4px' }}>
-              <span style={{ fontSize: '12px' }}>udp_timeout</span>
-              <input type="text" class="ty-input mono" value={asString(draft.udp_timeout)} placeholder="5m" onInput={(e) => patch({ udp_timeout: (e.currentTarget as HTMLInputElement).value })} />
-            </label>
-          </div>
+            </FormRow>
+          ))}
+          <FormRow label={tr('Переопределить целевой порт', 'Override destination port')}>
+            <input
+              type="number"
+              min={0}
+              max={65535}
+              class="ty-input mono ty-tabnum"
+              data-field="override_port"
+              value={asNumber(draft.override_port, 0) || ''}
+              placeholder="0"
+              onInput={(e) =>
+                patch({
+                  override_port: Math.max(
+                    0,
+                    Math.min(65535, Math.floor(Number((e.currentTarget as HTMLInputElement).value) || 0)),
+                  ),
+                })
+              }
+            />
+          </FormRow>
         </div>
       )}
 
       <div
+        class="ty-row"
         style={{
-          display: 'flex',
-          alignItems: 'center',
           flexWrap: 'wrap',
           gap: '8px',
           padding: '8px 10px',
@@ -710,31 +517,17 @@ export function ConditionModal({
           placeholder="youtube.com"
           onInput={(e) => setDraftTraceTarget((e.currentTarget as HTMLInputElement).value)}
         />
-        <button
-          type="button"
-          class="btn btn-sm"
-          data-draft-trace
-          onClick={() => void handleDraftTrace()}
-        >
+        <button type="button" class="btn btn-sm" data-draft-trace onClick={() => void handleDraftTrace()}>
           {tr('Проверить черновик', 'Test draft')}
         </button>
-        {draftTraceResult && (
-          <span class="tachyon-studio-chip" style={{ fontFamily: 'var(--mono)' }}>
-            {draftTraceResult}
-          </span>
-        )}
+        {draftTraceResult && <span class="tachyon-studio-chip mono">{draftTraceResult}</span>}
       </div>
 
       <ModalActions>
         <button type="button" class="btn" onClick={onClose}>
           {tr('Отмена', 'Cancel')}
         </button>
-        <button
-          type="button"
-          class="btn btn-primary"
-          disabled={saving}
-          onClick={() => void handleSave()}
-        >
+        <button type="button" class="btn btn-primary" disabled={saving} onClick={() => void handleSave()}>
           {saving ? tr('Сохранение…', 'Saving…') : tr('Сохранить', 'Save')}
         </button>
       </ModalActions>

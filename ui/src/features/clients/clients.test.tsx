@@ -503,6 +503,9 @@ describe('SchedulesView & ScheduleModal', () => {
     await flushPromises();
     const dialog = root.querySelector('[role="dialog"]') as HTMLElement;
     expect(dialog).not.toBeNull();
+    for (const dayLbl of ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс']) {
+      expect(dialog.textContent).toContain(dayLbl);
+    }
 
     const labelInput = dialog.querySelector('[data-schedule-label="true"]') as HTMLInputElement;
     const startInput = dialog.querySelector('[data-schedule-start="true"]') as HTMLInputElement;
@@ -1132,6 +1135,8 @@ describe('GuestModeView allowed_ports validation', () => {
     );
     expect(srvMt.querySelector('[data-server-mtproto-block]')).not.toBeNull();
     expect(srvMt.querySelector('[data-server-isolation-block]')).not.toBeNull();
+    const srvLabels = Array.from(srvMt.querySelectorAll('.ty-form-row__label')).map((el) => el.textContent ?? '');
+    expect(srvLabels.some((lbl) => /[a-z]+_[a-z]+/.test(lbl))).toBe(false);
 
     const saveSrvSpy = vi.spyOn(endpoints.servers, 'save').mockResolvedValue({ ok: true });
     const srvTs = mount(

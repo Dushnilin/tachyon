@@ -1407,18 +1407,18 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
                     />
                   </div>
                 ) : draft.customProto === 'outbound_json' ? (
-                  <label class="ty-wizard__field">
-                    <span class="ty-wizard__label">JSON Outbound</span>
-                    <textarea
-                      class="ty-textarea"
-                      rows={6}
-                      value={draft.customJson}
-                      placeholder='{"type": "vless", "server": "..."}'
-                      onInput={(e) =>
-                        patchDraft({ customJson: (e.currentTarget as HTMLTextAreaElement).value })
-                      }
-                    />
-                  </label>
+                    <label class="ty-wizard__field">
+                      <span class="ty-wizard__label">{tr('JSON исходящего узла', 'Outbound JSON')}</span>
+                      <textarea
+                        class="ty-textarea"
+                        rows={6}
+                        value={draft.customJson}
+                        placeholder='{"type": "vless", "server": "..."}'
+                        onInput={(e) =>
+                          patchDraft({ customJson: (e.currentTarget as HTMLTextAreaElement).value })
+                        }
+                      />
+                    </label>
                 ) : (
                   <div class="ty-wizard__row-2">
                     <label class="ty-wizard__field">
@@ -1502,7 +1502,7 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
                           <input type="text" class="ty-input mono" placeholder="h2,http/1.1" value={String(draft.customExtra?.anytls_alpn ?? '')} onInput={(e) => patchDraft({ customExtra: { ...(draft.customExtra ?? {}), anytls_alpn: (e.currentTarget as HTMLInputElement).value } })} />
                         </label>
                         <label class="ty-wizard__field">
-                          <span class="ty-wizard__label">Padding scheme</span>
+                          <span class="ty-wizard__label">{tr('Схема заполнения (Padding)', 'Padding scheme')}</span>
                           <input type="text" class="ty-input mono" value={String(draft.customExtra?.anytls_padding_scheme ?? '')} onInput={(e) => patchDraft({ customExtra: { ...(draft.customExtra ?? {}), anytls_padding_scheme: (e.currentTarget as HTMLInputElement).value } })} />
                         </label>
                       </>
@@ -1514,7 +1514,7 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
                           <Select value={String(Boolean(draft.customExtra?.naive_quic))} options={[{ value: 'false', label: 'HTTP/2' }, { value: 'true', label: 'QUIC / HTTP/3' }]} onChange={(val) => patchDraft({ customExtra: { ...(draft.customExtra ?? {}), naive_quic: val === 'true' } })} />
                         </label>
                         <label class="ty-wizard__field">
-                          <span class="ty-wizard__label">Congestion control</span>
+                          <span class="ty-wizard__label">{tr('Управление перегрузкой', 'Congestion control')}</span>
                           <input type="text" class="ty-input mono" placeholder="bbr" value={String(draft.customExtra?.naive_quic_congestion_control ?? '')} onInput={(e) => patchDraft({ customExtra: { ...(draft.customExtra ?? {}), naive_quic_congestion_control: (e.currentTarget as HTMLInputElement).value } })} />
                         </label>
                       </>
@@ -1522,11 +1522,11 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
                     {draft.customProto === 'mieru' && (
                       <>
                         <label class="ty-wizard__field">
-                          <span class="ty-wizard__label">Transport</span>
+                          <span class="ty-wizard__label">{tr('Транспорт', 'Transport')}</span>
                           <Select value={String(draft.customExtra?.mieru_transport ?? 'TCP')} options={[{ value: 'TCP', label: 'TCP' }, { value: 'UDP', label: 'UDP' }]} onChange={(val) => patchDraft({ customExtra: { ...(draft.customExtra ?? {}), mieru_transport: val } })} />
                         </label>
                         <label class="ty-wizard__field">
-                          <span class="ty-wizard__label">Multiplexing</span>
+                          <span class="ty-wizard__label">{tr('Мультиплексирование', 'Multiplexing')}</span>
                           <input type="text" class="ty-input mono" placeholder="MULTIPLEXING_LOW" value={String(draft.customExtra?.mieru_multiplexing ?? '')} onInput={(e) => patchDraft({ customExtra: { ...(draft.customExtra ?? {}), mieru_multiplexing: (e.currentTarget as HTMLInputElement).value } })} />
                         </label>
                       </>
@@ -1534,29 +1534,29 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
                     {draft.customProto === 'snell' && (
                       <>
                         <label class="ty-wizard__field">
-                          <span class="ty-wizard__label">Snell Version</span>
+                          <span class="ty-wizard__label">{tr('Версия Snell', 'Snell version')}</span>
                           <Select value={String(draft.customExtra?.snell_version ?? '4')} options={[{ value: '4', label: 'v4' }, { value: '5', label: 'v5' }, { value: '6', label: 'v6' }]} onChange={(val) => patchDraft({ customExtra: { ...(draft.customExtra ?? {}), snell_version: val } })} />
                         </label>
                         <label class="ty-wizard__field">
-                          <span class="ty-wizard__label">Obfs</span>
+                          <span class="ty-wizard__label">{tr('Обфускация', 'Obfuscation')}</span>
                           <input type="text" class="ty-input mono" placeholder="http / tls" value={String(draft.customExtra?.snell_obfs ?? '')} onInput={(e) => patchDraft({ customExtra: { ...(draft.customExtra ?? {}), snell_obfs: (e.currentTarget as HTMLInputElement).value } })} />
                         </label>
                       </>
                     )}
                     {draft.customProto === 'trusttunnel' && (
                       <label class="ty-wizard__field">
-                        <span class="ty-wizard__label">QUIC / HTTP3</span>
+                        <span class="ty-wizard__label">QUIC / HTTP/3</span>
                         <Select value={String(Boolean(draft.customExtra?.trusttunnel_quic))} options={[{ value: 'false', label: 'HTTP/2' }, { value: 'true', label: 'HTTP/3 QUIC' }]} onChange={(val) => patchDraft({ customExtra: { ...(draft.customExtra ?? {}), trusttunnel_quic: val === 'true' } })} />
                       </label>
                     )}
                     {draft.customProto === 'tewfai' && (
                       <>
                         <label class="ty-wizard__field">
-                          <span class="ty-wizard__label">Transport</span>
+                          <span class="ty-wizard__label">{tr('Транспорт', 'Transport')}</span>
                           <input type="text" class="ty-input mono" placeholder="auto / quic / h2" value={String(draft.customExtra?.tewfai_transport ?? '')} onInput={(e) => patchDraft({ customExtra: { ...(draft.customExtra ?? {}), tewfai_transport: (e.currentTarget as HTMLInputElement).value } })} />
                         </label>
                         <label class="ty-wizard__field">
-                          <span class="ty-wizard__label">Morph Profile</span>
+                          <span class="ty-wizard__label">{tr('Профиль маскирования', 'Morph profile')}</span>
                           <input type="text" class="ty-input mono" value={String(draft.customExtra?.tewfai_morph_profile ?? '')} onInput={(e) => patchDraft({ customExtra: { ...(draft.customExtra ?? {}), tewfai_morph_profile: (e.currentTarget as HTMLInputElement).value } })} />
                         </label>
                       </>
@@ -1564,35 +1564,35 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
                     {draft.customProto === 'csqtt' && (
                       <>
                         <label class="ty-wizard__field">
-                          <span class="ty-wizard__label">CSQTT Hashes</span>
+                          <span class="ty-wizard__label">{tr('Хеши CSQTT', 'CSQTT hashes')}</span>
                           <input type="text" class="ty-input mono" value={String(draft.customExtra?.csqtt_hashes ?? '')} onInput={(e) => patchDraft({ customExtra: { ...(draft.customExtra ?? {}), csqtt_hashes: (e.currentTarget as HTMLInputElement).value } })} />
                         </label>
                         <label class="ty-wizard__field">
-                          <span class="ty-wizard__label">TURN Server</span>
+                          <span class="ty-wizard__label">{tr('Сервер TURN', 'TURN server')}</span>
                           <input type="text" class="ty-input mono" value={String(draft.customExtra?.csqtt_turn_server ?? '')} onInput={(e) => patchDraft({ customExtra: { ...(draft.customExtra ?? {}), csqtt_turn_server: (e.currentTarget as HTMLInputElement).value } })} />
                         </label>
                       </>
                     )}
                     {draft.customProto === 'shadowtls' && (
                       <label class="ty-wizard__field">
-                        <span class="ty-wizard__label">ShadowTLS Version</span>
+                        <span class="ty-wizard__label">{tr('Версия ShadowTLS', 'ShadowTLS version')}</span>
                         <Select value={String(draft.customExtra?.shadowtls_version ?? '3')} options={[{ value: '1', label: 'v1' }, { value: '2', label: 'v2' }, { value: '3', label: 'v3' }]} onChange={(val) => patchDraft({ customExtra: { ...(draft.customExtra ?? {}), shadowtls_version: Number(val) } })} />
                       </label>
                     )}
                     {draft.customProto === 'tailscale' && (
                       <>
                         <label class="ty-wizard__field">
-                          <span class="ty-wizard__label">Exit Node</span>
+                          <span class="ty-wizard__label">{tr('Выходной узел', 'Exit node')}</span>
                           <input type="text" class="ty-input mono" value={String(draft.customExtra?.tailscale_exit_node ?? '')} onInput={(e) => patchDraft({ customExtra: { ...(draft.customExtra ?? {}), tailscale_exit_node: (e.currentTarget as HTMLInputElement).value } })} />
                         </label>
                         <div class="ty-wizard__field">
-                          <Switch checked={Boolean(draft.customExtra?.tailscale_accept_routes)} onChange={(next) => patchDraft({ customExtra: { ...(draft.customExtra ?? {}), tailscale_accept_routes: next } })} label="Accept routes" />
+                          <Switch checked={Boolean(draft.customExtra?.tailscale_accept_routes)} onChange={(next) => patchDraft({ customExtra: { ...(draft.customExtra ?? {}), tailscale_accept_routes: next } })} label={tr('Принимать маршруты', 'Accept routes')} />
                         </div>
                       </>
                     )}
                     {draft.customProto === 'tor' && (
                       <label class="ty-wizard__field">
-                        <span class="ty-wizard__label">Tor Bridges</span>
+                        <span class="ty-wizard__label">{tr('Мосты Tor', 'Tor bridges')}</span>
                         <input type="text" class="ty-input mono" placeholder="obfs4 ..." value={String(draft.customExtra?.tor_bridges ?? '')} onInput={(e) => patchDraft({ customExtra: { ...(draft.customExtra ?? {}), tor_bridges: (e.currentTarget as HTMLInputElement).value } })} />
                       </label>
                     )}
@@ -2062,10 +2062,10 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
                 <Select
                   value={draft.wizardDnsStrategy ?? 'prefer_ipv4'}
                   options={[
-                    { value: 'prefer_ipv4', label: 'prefer_ipv4' },
-                    { value: 'prefer_ipv6', label: 'prefer_ipv6' },
-                    { value: 'ipv4_only', label: 'ipv4_only' },
-                    { value: 'ipv6_only', label: 'ipv6_only' },
+                    { value: 'prefer_ipv4', label: tr('Предпочитать IPv4', 'Prefer IPv4') },
+                    { value: 'prefer_ipv6', label: tr('Предпочитать IPv6', 'Prefer IPv6') },
+                    { value: 'ipv4_only', label: tr('Только IPv4', 'IPv4 only') },
+                    { value: 'ipv6_only', label: tr('Только IPv6', 'IPv6 only') },
                   ]}
                   onChange={(val) =>
                     patchDraft({
@@ -2095,7 +2095,7 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
             {draft.enableDirectBypass && (
               <div class="ty-stack" style={{ gap: '6px', marginTop: '8px' }}>
                 <label class="ty-wizard__field">
-                  <span class="ty-wizard__label">{tr('DNS для прямого обхода (Direct Bypass)', 'Direct Bypass DNS Preset')}</span>
+                  <span class="ty-wizard__label">{tr('DNS для прямого маршрута (Direct)', 'Direct Route DNS Preset')}</span>
                   <Select
                     value={draft.directBypassDnsPreset ?? 'yandex_udp'}
                     options={[
@@ -2227,7 +2227,7 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
                 data-wizard-save-only="true"
                 onClick={() => void handleApply(true)}
               >
-                {tr('Сохранить без применения', 'Save without applying')}
+                {tr('Создать (в черновик)', 'Create (draft)')}
               </button>
               <button
                 type="button"
@@ -2237,7 +2237,7 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
               >
                 {applyBusy
                   ? tr('Применение...', 'Applying...')
-                  : tr('Применить и запустить', 'Apply & Launch')}
+                  : tr('Создать и применить', 'Create & apply')}
               </button>
             </>
           )}
@@ -2251,7 +2251,7 @@ export function openConnectionWizardModal(opts?: { onApplied?: () => void }): vo
   const modalId = 'connection-wizard';
   openModal({
     id: modalId,
-    title: tr('Мастер подключения', 'Connection Wizard'),
+    title: tr('Мастер подключения Tachyon', 'Tachyon Connection Wizard'),
     size: 'xl',
     content: <ConnectionWizardContent modalId={modalId} onApplied={opts?.onApplied} />,
   });

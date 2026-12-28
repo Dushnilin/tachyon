@@ -110,7 +110,6 @@ button.tachyon-studio-chip{cursor:pointer}
 .tachyon-studio-empty{align-items:center;justify-content:center;gap:4px;padding:24px 16px;border-radius:12px;border:1px dashed var(--border-strong);text-align:center}
 .tachyon-studio-empty--compact{padding:14px}
 .tachyon-studio-empty__title{font-size:13.5px;font-weight:600}
-.ty-form-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:8px}
 .ty-split-preview{display:flex;flex-wrap:wrap;gap:3px;padding:10px;border-radius:var(--r-btn);border:1px solid var(--border);background:var(--bg);font-family:var(--mono);font-size:12px}
 .ty-split-preview__chunk{padding:2px 6px;border-radius:4px;border:1px solid var(--accent-ring);background:var(--accent-soft);color:var(--accent-text)}
 .ty-tracer-step{display:flex;align-items:flex-start;gap:10px;padding:8px 10px;border-radius:var(--r-btn);border:1px solid var(--border);background:var(--bg)}

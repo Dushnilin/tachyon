@@ -50,10 +50,6 @@
 .tachyon-wizard__dns-rec-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px}
 .tachyon-wizard__dns-top-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,195px),1fr));gap:7px}
 .tachyon-wizard__dns-srv-chip{background:var(--surface);cursor:default}
-.tachyon-wizard__toggle-box{padding:10px 12px;border-radius:10px;border:1px solid var(--border);background:var(--hover)}
-.tachyon-wizard__checkbox-label{display:flex;align-items:flex-start;gap:10px;cursor:pointer}
-.tachyon-wizard__checkbox-title{font-size:13px;font-weight:600}
-.tachyon-wizard__checkbox-desc{font-size:11px;opacity:.72}
 .tachyon-wizard__footer{display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:8px;padding-top:12px;margin-top:4px;border-top:1px solid var(--border)}
 .tachyon-wizard__footer>button:first-child:not(:last-child),.tachyon-wizard__footer>.ty-wizard__footer-left{margin-right:auto}
 .tachyon-wizard__footer-right{display:flex;align-items:center;gap:8px}

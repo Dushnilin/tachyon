@@ -266,7 +266,7 @@ describe('ConnectionWizard (native 4-step)', () => {
     expect(dialog.textContent).toContain('.trs');
 
     // Apply -> GET /api/store -> POST /api/wizard/apply -> GET /api/bootstrap -> close modal
-    clickButtonByText(dialog, 'Применить и запустить');
+    clickButtonByText(dialog, 'Создать и применить');
     await flushPromises();
 
     expect(storeGetSpy).toHaveBeenCalledTimes(1);
@@ -642,7 +642,7 @@ describe('ConnectionWizard (native 4-step)', () => {
       ipv6Select.dispatchEvent(new Event('change', { bubbles: true }));
     });
 
-    clickButtonByText(root, 'Применить и запустить');
+    clickButtonByText(root, 'Создать и применить');
     await flushPromises();
 
     const applied = applySpy.mock.calls[0][0] as JsonRecord;
@@ -869,8 +869,8 @@ describe('ConnectionWizard (native 4-step)', () => {
         protoSel.value = 'csqtt';
         protoSel.dispatchEvent(new Event('change', { bubbles: true }));
       });
-      expect(host.textContent).toContain('CSQTT Hashes');
-      expect(host.textContent).toContain('TURN Server');
+      expect(host.textContent).toContain('Хеши CSQTT');
+      expect(host.textContent).toContain('Сервер TURN');
       expect(host.textContent).not.toContain('VK Endpoint');
     } finally {
       const { render } = await import('preact');

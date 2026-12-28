@@ -984,7 +984,7 @@ describe('Task 7: Маршруты (StudioDeck, SectionModal, AmneziaPremium, Ru
     act(() => (root.querySelector('[data-quick-create-confirm]') as HTMLButtonElement).click());
     await flushPromises();
     const modal = root.querySelector('[role="dialog"]') as HTMLElement;
-    expect(modal.textContent).toContain('DNS провайдера (WAN)');
+    expect(modal.textContent).toContain('Использовать DNS провайдера с порта WAN');
 
     // Conditions tab exposes domains and ports lists
     const condTab = Array.from(modal.querySelectorAll('[role="tab"]')).find((b) =>
@@ -1307,12 +1307,13 @@ describe('Task 7: Маршруты (StudioDeck, SectionModal, AmneziaPremium, Ru
     act(() => settingsTabBtn.click());
     expect(secRoot.textContent).toContain('Таймаут (мс)');
     expect(secRoot.textContent).toContain('Порог восстановления');
-    expect(secRoot.textContent).toContain('Кодирование UDP-пакетов');
-    expect(secRoot.textContent).toContain('Сортировать серверы по задержке');
-    expect(secRoot.textContent).toContain('Определять реальный IP для маршрутизации');
+    expect(secRoot.textContent).toContain('UDP over TCP (инкапсуляция UDP)');
+    expect(secRoot.textContent).toContain('Сортировать по задержке');
+    expect(secRoot.textContent).toContain('Разрешать реальный IP для маршрутизации');
     expect(secRoot.textContent).toContain('Проверять прямое соединение WAN');
-    const tuningGrid = secRoot.querySelector('[data-section-fail-policy-tuning] > div') as HTMLElement;
-    expect(tuningGrid.style.gridTemplateColumns).toContain('minmax(175px, 1fr)');
+    const tuningBlock = secRoot.querySelector('[data-section-fail-policy-tuning]') as HTMLElement;
+    expect(tuningBlock.querySelectorAll('.ty-form-row').length).toBeGreaterThan(0);
+    expect(tuningBlock.querySelector('div[style*="grid-template-columns"]')).toBeNull();
     // Switch to servers tab and verify dead override_priority_levels control is removed
     const serversTabBtn = Array.from(secRoot.querySelectorAll('[role="tab"]')).find((el) =>
       el.textContent?.includes('Серверы'),
@@ -1379,9 +1380,9 @@ describe('Task 7: Маршруты (StudioDeck, SectionModal, AmneziaPremium, Ru
         onSaved={() => undefined}
       />,
     );
-    expect(balRoot.querySelector('[data-field="sticky_hash"]')).not.toBeNull();
     expect(balRoot.querySelector('[data-field="early_abort_quarantine"]')).not.toBeNull();
     expect(balRoot.querySelector('[data-field="expected_status_by_url"]')).not.toBeNull();
+    expect(balRoot.querySelector('[data-field="outbound_group_levels"]')).not.toBeNull();
     const targetSec = balRoot.querySelector('[data-field="_target_sections"]');
     expect(targetSec?.textContent).toContain('Секция A');
     expect(targetSec?.textContent).not.toContain('Секция B');
@@ -1403,6 +1404,61 @@ describe('Task 7: Маршруты (StudioDeck, SectionModal, AmneziaPremium, Ru
     expect(unlinkedBalRoot.querySelector('[data-field="_target_sections"]')?.textContent).toContain(
       'Пока не привязан к секциям',
     );
+    expect(unlinkedBalRoot.querySelector('[data-field="priority_levels"]')).toBeNull();
+    expect(unlinkedBalRoot.querySelector('[data-field="outbound_group_levels"]')).toBeNull();
+    expect(unlinkedBalRoot.textContent).not.toContain('testing_urls');
+    expect(unlinkedBalRoot.textContent).not.toContain('balancer_pool');
+    const musVals = Array.from(
+      unlinkedBalRoot.querySelectorAll('[data-field="multi_url_strategy"] option'),
+    ).map((o) => (o as HTMLOptionElement).value);
+    expect(musVals).toEqual(['', 'worst_case', 'best_case', 'average']);
+
+    // Wave 6 parity checks: no duplicate .trs preview buttons, no snake_case labels, multiline domains textarea, worst_case/best_case/average
+    const condParity = mount(
+      <ConditionModal
+        initial={{ id: 'c_w6', name: 'Parity', condition_type: 'atomic', community_lists: ['youtube', 'discord'] }}
+        allConditions={[]}
+        onClose={() => undefined}
+        onSaved={() => undefined}
+      />,
+    );
+    const cTabs = Array.from(condParity.querySelectorAll('[role="tab"]')) as HTMLButtonElement[];
+    act(() => cTabs[1].click());
+    expect(condParity.textContent).not.toContain('Предпросмотр youtube.trs');
+    expect(condParity.textContent).not.toContain('user_domains');
+    expect(condParity.textContent).not.toContain('rule_set');
+    act(() => cTabs[2].click());
+    const condLabels = Array.from(condParity.querySelectorAll('.ty-form-row__label')).map((el) => el.textContent ?? '');
+    expect(condLabels.some((lbl) => /[a-z]+_[a-z]+/.test(lbl))).toBe(false);
+
+    const secParity = mount(
+      <SectionModal
+        initial={{ id: 's_w6', label: 'SecW6', action: 'proxy', domains: ['a.com', 'b.com'] }}
+        allSections={[]}
+        conditions={[]}
+        sources={[]}
+        balancers={[]}
+        groups={[]}
+        onClose={() => undefined}
+        onSaved={() => undefined}
+      />,
+    );
+    const sTabs = Array.from(secParity.querySelectorAll('[role="tab"]')) as HTMLButtonElement[];
+    act(() => sTabs[1].click());
+    const domArea = secParity.querySelector('textarea[data-field="domains"]') as HTMLTextAreaElement | null;
+    expect(domArea).not.toBeNull();
+    expect(domArea?.value).toBe('a.com\nb.com');
+
+    const obParity = mount(
+      <OutboundModal
+        initial={{ id: 'src_w6', name: 'Sub', source_type: 'subscription' }}
+        onClose={() => undefined}
+        onSaved={() => undefined}
+      />,
+    );
+    act(() => (obParity.querySelector('[data-outbound-tab="advanced"]') as HTMLButtonElement).click());
+    const obLabels = Array.from(obParity.querySelectorAll('.ty-form-row__label')).map((el) => el.textContent ?? '');
+    expect(obLabels.some((lbl) => /[a-z]+_[a-z]+/.test(lbl))).toBe(false);
 
     // 5. Quick templates wired into ConditionsView & BalancersView
     const cView = mount(<ConditionsView navKey="section:conditions" />);
@@ -1430,7 +1486,7 @@ describe('Task 7: Маршруты (StudioDeck, SectionModal, AmneziaPremium, Ru
       expect(desyncText).not.toContain(raw);
     }
     expect(desyncText).toContain('Удерживать UDP-сокет');
-    expect(desyncText).toContain('Скрыть на Дашборде');
+    expect(desyncText).toContain('Скрыть на дашборде');
 
     const grpRoot = mount(
       <>
@@ -1448,7 +1504,7 @@ describe('Task 7: Маршруты (StudioDeck, SectionModal, AmneziaPremium, Ru
       expect(grpText).not.toContain(raw);
     }
     expect(grpText).toContain('Основные источники');
-    expect(grpText).toContain('Включить узлы');
+    expect(grpText).toContain('Включить серверы');
 
     const urltestBal = mount(
       <BalancerModal

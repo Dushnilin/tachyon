@@ -1,6 +1,7 @@
 import { useState } from 'preact/hooks';
 import { endpoints } from '../../api/endpoints';
 import type { JsonRecord } from '../../api/types';
+import { SwitchRow } from '../../components/FormRow';
 import { IconCheck, IconCopy } from '../../components/Icons';
 import { qrSvgDataUri } from '../../helpers/qr';
 import { tr } from '../../i18n';
@@ -297,7 +298,7 @@ export function InboundWizardSteps({
     if (opt.awgVersion) setAwgVersion(opt.awgVersion);
   };
 
-  const handleCreateServer = async () => {
+  const handleCreateServer = async (draftOnly = false) => {
     const portNum = Number(listenPort);
     const needsPort = resolvedApiProto !== 'tailscale' && resolvedApiProto !== 'json_inbound';
     if (needsPort && (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535)) {
@@ -319,7 +320,7 @@ export function InboundWizardSteps({
       const payload: JsonRecord = {
         ...autoDefaults,
         id: srvId,
-        enabled: true,
+        enabled: !draftOnly,
         label: finalLabel,
         protocol: resolvedApiProto,
         listen: asString(autoDefaults.listen, '0.0.0.0'),
@@ -652,7 +653,7 @@ export function InboundWizardSteps({
             )}
             {resolvedApiProto === 'mtproto' && (
               <label class="ty-wizard__field">
-                <span class="ty-wizard__label">FakeTLS domain</span>
+                <span class="ty-wizard__label">{tr('Домен маскировки FakeTLS', 'FakeTLS domain')}</span>
                 <input
                   type="text"
                   class="ty-input mono"
@@ -664,7 +665,7 @@ export function InboundWizardSteps({
             )}
             {resolvedApiProto === 'tailscale' && (
               <label class="ty-wizard__field">
-                <span class="ty-wizard__label">Hostname</span>
+                <span class="ty-wizard__label">{tr('Имя узла', 'Hostname')}</span>
                 <input
                   type="text"
                   class="ty-input mono"
@@ -677,7 +678,7 @@ export function InboundWizardSteps({
           </div>
           {resolvedApiProto === 'json_inbound' && (
             <label class="ty-wizard__field">
-              <span class="ty-wizard__label">Inbound JSON</span>
+              <span class="ty-wizard__label">{tr('JSON входящего сервера', 'Inbound JSON')}</span>
               <textarea
                 class="ty-textarea mono"
                 rows={6}
@@ -687,26 +688,15 @@ export function InboundWizardSteps({
               />
             </label>
           )}
-          <div class="tachyon-wizard__toggle-box">
-            <label class="tachyon-wizard__checkbox-label">
-              <input
-                type="checkbox"
-                checked={openFirewall}
-                onChange={(e) => setOpenFirewall((e.currentTarget as HTMLInputElement).checked)}
-              />
-              <div>
-                <div class="tachyon-wizard__checkbox-title">
-                  {tr('Открыть порт в межсетевом экране (firewall)', 'Open port in firewall')}
-                </div>
-                <div class="tachyon-wizard__checkbox-desc">
-                  {tr(
-                    'Автоматически разрешить входящие подключения на выбранном порту.',
-                    'Automatically allow inbound traffic on the configured port.',
-                  )}
-                </div>
-              </div>
-            </label>
-          </div>
+          <SwitchRow
+            label={tr('Открыть порт в межсетевом экране (firewall)', 'Open port in firewall')}
+            desc={tr(
+              'Автоматически разрешить входящие подключения на выбранном порту.',
+              'Automatically allow inbound traffic on the configured port.',
+            )}
+            checked={openFirewall}
+            onChange={setOpenFirewall}
+          />
         </div>
       )}
 
@@ -728,15 +718,26 @@ export function InboundWizardSteps({
               {tr('Далее →', 'Next →')}
             </button>
           ) : (
-            <button
-              type="button"
-              class="btn btn-primary"
-              disabled={saving}
-              data-inbound-create
-              onClick={() => void handleCreateServer()}
-            >
-              {saving ? tr('Создание...', 'Creating...') : tr('Создать сервер', 'Create server')}
-            </button>
+            <>
+              <button
+                type="button"
+                class="btn"
+                disabled={saving}
+                data-inbound-draft
+                onClick={() => void handleCreateServer(true)}
+              >
+                {tr('Создать сервер (в черновик)', 'Create server (draft)')}
+              </button>
+              <button
+                type="button"
+                class="btn btn-primary"
+                disabled={saving}
+                data-inbound-create
+                onClick={() => void handleCreateServer(false)}
+              >
+                {saving ? tr('Создание...', 'Creating...') : tr('Создать и запустить', 'Create & launch')}
+              </button>
+            </>
           )}
         </div>
       </div>

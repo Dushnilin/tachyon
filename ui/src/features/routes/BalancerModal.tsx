@@ -2,6 +2,7 @@ import { useMemo, useState } from 'preact/hooks';
 import { endpoints } from '../../api/endpoints';
 import type { JsonRecord } from '../../api/types';
 import { DynamicList } from '../../components/DynamicList';
+import { FormRow, SwitchRow } from '../../components/FormRow';
 import { ModalActions } from '../../components/Modal';
 import { SearchableMultiSelect } from '../../components/SearchableMultiSelect';
 import { Select } from '../../components/Select';
@@ -58,11 +59,20 @@ function normalizePriorityTiers(raw: unknown): PriorityTierDraft[] {
     }));
 }
 
+function swapItems<T>(arr: T[], idx: number, dir: -1 | 1): T[] {
+  const nextIdx = idx + dir;
+  if (nextIdx < 0 || nextIdx >= arr.length) return arr;
+  const copy = [...arr];
+  [copy[idx], copy[nextIdx]] = [copy[nextIdx], copy[idx]];
+  return copy;
+}
+
 export function BalancerModal({ initial, allSections, onClose, onSaved }: BalancerModalProps) {
   const isNew = !initial || !entityId(initial);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [countryInputs, setCountryInputs] = useState<Record<number, string>>({});
+  const [newGroupLevel, setNewGroupLevel] = useState('');
 
   const [draft, setDraft] = useState<JsonRecord>(() => {
     const base: JsonRecord = initial ? { ...initial } : {};
@@ -127,11 +137,16 @@ export function BalancerModal({ initial, allSections, onClose, onSaved }: Balanc
 
   const patch = (partial: JsonRecord) => setDraft((prev) => ({ ...prev, ...partial }));
   const btype = asString(draft.balancer_type, 'urltest');
+  const mode = asString(draft.mode, 'least_test');
+  const isPriority = btype === 'priority';
   const currentId = entityId(draft);
   const linkedSections = useMemo(() => {
     if (isNew || !currentId || !Array.isArray(allSections)) return [];
     return allSections.filter((sec) => parseStringList(sec.balancer_refs).includes(currentId));
   }, [allSections, currentId, isNew]);
+
+  const groupLevels = parseStringList(draft.outbound_group_levels);
+  const tiers = normalizePriorityTiers(draft.priority_levels);
 
   const handleSave = async () => {
     const name = asString(draft.name).trim();
@@ -178,45 +193,34 @@ export function BalancerModal({ initial, allSections, onClose, onSaved }: Balanc
     }
   };
 
+  const filterPickers: Array<[string, string, Array<{ value: string; label: string }>, boolean]> = [
+    ['include_country_flags', tr('Включить страны', 'Include countries'), COMMON_COUNTRY_CHOICES, true],
+    ['exclude_country_flags', tr('Исключить страны', 'Exclude countries'), COMMON_COUNTRY_CHOICES, true],
+    ['include_protocols', tr('Протоколы', 'Protocols'), PROTOCOL_FILTER_CHOICES, false],
+    ['include_transports', tr('Транспорты', 'Transports'), TRANSPORT_FILTER_CHOICES, false],
+    ['include_security_types', tr('Типы защиты', 'Security types'), SECURITY_FILTER_CHOICES, false],
+    ['include_ports', tr('Порты', 'Ports'), PORT_FILTER_CHOICES, true],
+  ];
+
+  const moveTier = (idx: number, dir: -1 | 1) => {
+    patch({ priority_levels: swapItems(tiers, idx, dir) });
+  };
+
   return (
     <div class="ty-stack">
       {error && (
-        <div
-          role="alert"
-          style={{
-            padding: '8px 10px',
-            borderRadius: 'var(--r-btn)',
-            background: 'var(--danger-soft)',
-            border: '1px solid var(--danger-border)',
-            color: 'var(--danger)',
-            fontSize: '12px',
-          }}
-        >
+        <div role="alert" class="badge badge-danger" style={{ whiteSpace: 'normal' }}>
           {error}
         </div>
       )}
 
-      <div style={{ display: 'flex', gap: '16px', flexWrap: 'wrap' }}>
-        <Switch
+      <div class="ty-schema-form">
+        <SwitchRow
+          label={tr('Включить', 'Enable')}
           checked={asBool(draft.enabled, true)}
-          label={tr('Включён', 'Enabled')}
           onChange={(next) => patch({ enabled: next })}
         />
-        <Switch
-          checked={asBool(draft.passive_check, true)}
-          label={tr('Пассивная проверка', 'Passive check')}
-          onChange={(next) => patch({ passive_check: next })}
-        />
-        <Switch
-          checked={asBool(draft.interrupt_exist_connections, false)}
-          label={tr('Прерывать старые соединения', 'Interrupt existing connections')}
-          onChange={(next) => patch({ interrupt_exist_connections: next })}
-        />
-      </div>
-
-      <div class="ty-form-grid">
-        <label class="ty-stack" style={{ gap: '4px' }}>
-          <span style={{ fontSize: '12px', fontWeight: 500 }}>{tr('Название', 'Name')}</span>
+        <FormRow label={tr('Название балансировщика', 'Balancer name')}>
           <input
             type="text"
             class="ty-input"
@@ -224,10 +228,8 @@ export function BalancerModal({ initial, allSections, onClose, onSaved }: Balanc
             value={asString(draft.name)}
             onInput={(e) => patch({ name: (e.currentTarget as HTMLInputElement).value })}
           />
-        </label>
-
-        <label class="ty-stack" style={{ gap: '4px' }}>
-          <span style={{ fontSize: '12px', fontWeight: 500 }}>{tr('Тип', 'Type')}</span>
+        </FormRow>
+        <FormRow label={tr('Тип балансировщика', 'Balancer type')}>
           <Select
             value={btype}
             onChange={(val) =>
@@ -237,229 +239,64 @@ export function BalancerModal({ initial, allSections, onClose, onSaved }: Balanc
               })
             }
             options={[
-              { value: 'urltest', label: 'URLTest (минимальная задержка)' },
-              { value: 'priority', label: 'Priority (уровни приоритета)' },
+              { value: 'urltest', label: tr('URLTest (минимальная задержка)', 'URLTest (lowest latency)') },
+              {
+                value: 'priority',
+                label: tr(
+                  'Приоритет (упорядоченные ступени отказоустойчивости)',
+                  'Priority (ordered failover tiers)',
+                ),
+              },
             ]}
           />
-        </label>
+        </FormRow>
 
-        <label class="ty-stack" style={{ gap: '4px' }}>
-          <span style={{ fontSize: '12px', fontWeight: 500 }}>{tr('Стратегия выбора', 'Selection strategy')}</span>
-          <Select
-            value={asString(draft.mode, btype === 'priority' ? 'priority' : 'least_test')}
-            onChange={(val) => patch({ mode: val })}
-            options={getBalancerModes()}
-          />
-        </label>
-      </div>
+        {!isPriority && (
+          <FormRow label={tr('Режим выбора URLTest', 'URLTest selection mode')}>
+            <Select value={mode} onChange={(val) => patch({ mode: val })} options={getBalancerModes()} />
+          </FormRow>
+        )}
 
-      <div class="ty-form-grid">
-        <label class="ty-stack" style={{ gap: '4px' }}>
-          <span style={{ fontSize: '12px' }}>Testing URL</span>
+        {!isPriority && mode === 'sticky' && (
+          <FormRow label={tr('Ключ привязки (Sticky Hash)', 'Sticky Hash key')}>
+            <Select
+              value={asString(draft.sticky_hash)}
+              onChange={(val) => patch({ sticky_hash: val })}
+              options={[
+                { value: '', label: tr('По умолчанию', 'Default') },
+                { value: 'source_ip', label: tr('IP клиента (LAN)', 'Client IP (LAN)') },
+                { value: 'domain', label: tr('Домен', 'Domain') },
+                { value: 'dest_ip', label: tr('IP назначения', 'Destination IP') },
+                { value: 'dest_port', label: tr('Порт назначения', 'Destination port') },
+                { value: 'process', label: tr('Локальный процесс', 'Local process') },
+              ]}
+            />
+          </FormRow>
+        )}
+
+        {!isPriority && mode === 'quota' && (
+          <FormRow label={tr('Квота трафика на узел (МиБ)', 'Traffic quota per node (MiB)')}>
+            <input
+              type="number"
+              min={0}
+              class="ty-input ty-tabnum"
+              data-field="quota_mib"
+              value={asNumber(draft.quota_mib, 0) || ''}
+              placeholder="0"
+              onInput={(e) => patch({ quota_mib: Number((e.currentTarget as HTMLInputElement).value) || 0 })}
+            />
+          </FormRow>
+        )}
+
+        <FormRow label={tr('URL проверки доступности', 'Availability check URL')}>
           <input
             type="text"
             class="ty-input"
             value={asString(draft.testing_url)}
             onInput={(e) => patch({ testing_url: (e.currentTarget as HTMLInputElement).value })}
           />
-        </label>
-        <label class="ty-stack" style={{ gap: '4px' }}>
-          <span style={{ fontSize: '12px' }}>{tr('Интервал проверки (с)', 'Check interval (s)')}</span>
-          <input
-            type="number"
-            min={5}
-            class="ty-input"
-            data-field="check_interval"
-            value={asNumber(draft.check_interval, 180)}
-            onInput={(e) => patch({ check_interval: Number((e.currentTarget as HTMLInputElement).value) || 180 })}
-          />
-        </label>
-        <label class="ty-stack" style={{ gap: '4px' }}>
-          <span style={{ fontSize: '12px' }}>{tr('Допуск задержки (мс)', 'Tolerance (ms)')}</span>
-          <input
-            type="number"
-            min={0}
-            class="ty-input"
-            data-field="tolerance"
-            value={asNumber(draft.tolerance, 50)}
-            onInput={(e) => patch({ tolerance: Number((e.currentTarget as HTMLInputElement).value) || 0 })}
-          />
-        </label>
-        <label class="ty-stack" style={{ gap: '4px' }}>
-          <span style={{ fontSize: '12px' }}>{tr('Таймаут проверки', 'Check timeout')}</span>
-          <input
-            type="text"
-            class="ty-input"
-            value={asString(draft.check_timeout)}
-            placeholder="5s"
-            onInput={(e) => patch({ check_timeout: (e.currentTarget as HTMLInputElement).value })}
-          />
-        </label>
-        <label class="ty-stack" style={{ gap: '4px' }}>
-          <span style={{ fontSize: '12px' }}>{tr('Интервал восстановления', 'Recovery interval')}</span>
-          <input
-            type="text"
-            class="ty-input"
-            data-field="recovery_check_interval"
-            value={asString(draft.recovery_check_interval)}
-            placeholder="30s"
-            onInput={(e) => patch({ recovery_check_interval: (e.currentTarget as HTMLInputElement).value })}
-          />
-        </label>
-        <label class="ty-stack" style={{ gap: '4px' }}>
-          <span style={{ fontSize: '12px' }}>{tr('Порог раннего сброса', 'Early-abort threshold')}</span>
-          <input
-            type="number"
-            min={0}
-            class="ty-input"
-            data-field="early_abort_threshold"
-            value={asNumber(draft.early_abort_threshold, 0) || ''}
-            placeholder="0"
-            onInput={(e) =>
-              patch({ early_abort_threshold: Number((e.currentTarget as HTMLInputElement).value) || 0 })
-            }
-          />
-        </label>
-        <label class="ty-stack" style={{ gap: '4px' }}>
-          <span style={{ fontSize: '12px' }}>{tr('Карантин раннего сброса', 'Early-abort quarantine')}</span>
-          <input
-            type="text"
-            class="ty-input mono"
-            data-field="early_abort_quarantine"
-            value={asString(draft.early_abort_quarantine)}
-            placeholder="5m"
-            onInput={(e) => patch({ early_abort_quarantine: (e.currentTarget as HTMLInputElement).value })}
-          />
-        </label>
-        {btype === 'urltest' ? (
-          <label class="ty-stack" style={{ gap: '4px' }}>
-            <span style={{ fontSize: '12px' }}>{tr('Интервал активной проверки', 'Active Check Interval')}</span>
-            <input
-              type="text"
-              class="ty-input mono"
-              data-field="urltest_active_check_interval"
-              value={asString(draft.urltest_active_check_interval)}
-              placeholder={tr('Отключено (например: 10s)', 'Disabled (e.g. 10s)')}
-              onInput={(e) => patch({ urltest_active_check_interval: (e.currentTarget as HTMLInputElement).value })}
-            />
-          </label>
-        ) : (
-          <label class="ty-stack" style={{ gap: '4px' }}>
-            <span style={{ fontSize: '12px' }}>{tr('Активный интервал', 'Active check interval')}</span>
-            <input
-              type="text"
-              class="ty-input mono"
-              data-field="active_check_interval"
-              value={asString(draft.active_check_interval)}
-              placeholder="60s"
-              onInput={(e) => patch({ active_check_interval: (e.currentTarget as HTMLInputElement).value })}
-            />
-          </label>
-        )}
-        <label class="ty-stack" style={{ gap: '4px' }}>
-          <span style={{ fontSize: '12px' }}>{tr('Быстрый интервал', 'Fastest check interval')}</span>
-          <input
-            type="text"
-            class="ty-input mono"
-            data-field="fastest_check_interval"
-            value={asString(draft.fastest_check_interval)}
-            placeholder="30s"
-            onInput={(e) => patch({ fastest_check_interval: (e.currentTarget as HTMLInputElement).value })}
-          />
-        </label>
-        <label class="ty-stack" style={{ gap: '4px' }}>
-          <span style={{ fontSize: '12px' }}>{tr('Таймаут простоя (idle)', 'Idle timeout')}</span>
-          <input
-            type="text"
-            class="ty-input mono"
-            data-field="idle_timeout"
-            value={asString(draft.idle_timeout)}
-            placeholder="30m"
-            onInput={(e) => patch({ idle_timeout: (e.currentTarget as HTMLInputElement).value })}
-          />
-        </label>
-        <label class="ty-stack" style={{ gap: '4px' }}>
-          <span style={{ fontSize: '12px' }}>{tr('Разброс интервала, сек (jitter)', 'Check interval jitter (s)')}</span>
-          <Select
-            value={String(asNumber(draft.check_interval_jitter, 0))}
-            onChange={(val) => patch({ check_interval_jitter: Math.max(0, Math.floor(Number(val) || 0)) })}
-            options={[
-              { value: '0', label: tr('Без разброса (0 с)', 'None (0s)') },
-              { value: '15', label: '15 s' },
-              { value: '30', label: '30 s' },
-              { value: '60', label: '60 s' },
-            ]}
-          />
-        </label>
-        <label class="ty-stack" style={{ gap: '4px' }}>
-          <span style={{ fontSize: '12px' }}>early_abort</span>
-          <Select
-            value={draft.early_abort === true ? '1' : draft.early_abort === false ? '0' : ''}
-            onChange={(val) => patch({ early_abort: val === '1' ? true : val === '0' ? false : null })}
-            options={[
-              { value: '', label: tr('По умолчанию', 'Default') },
-              { value: '1', label: tr('Включено', 'Enabled') },
-              { value: '0', label: tr('Отключено', 'Disabled') },
-            ]}
-          />
-        </label>
-        <label class="ty-stack" style={{ gap: '4px' }}>
-          <span style={{ fontSize: '12px' }}>Sticky Hash</span>
-          <input
-            type="text"
-            class="ty-input mono"
-            data-field="sticky_hash"
-            value={asString(draft.sticky_hash)}
-            placeholder="source_ip,domain"
-            onInput={(e) => patch({ sticky_hash: (e.currentTarget as HTMLInputElement).value })}
-          />
-        </label>
-        <label class="ty-stack" style={{ gap: '4px' }}>
-          <span style={{ fontSize: '12px' }}>{tr('Квота (MiB)', 'Quota (MiB)')}</span>
-          <input
-            type="number"
-            min={0}
-            class="ty-input ty-tabnum"
-            data-field="quota_mib"
-            value={asNumber(draft.quota_mib, 0) || ''}
-            placeholder="0"
-            onInput={(e) => patch({ quota_mib: Number((e.currentTarget as HTMLInputElement).value) || 0 })}
-          />
-        </label>
-        <label class="ty-stack" style={{ gap: '4px' }}>
-          <span style={{ fontSize: '12px' }}>{tr('Стратегия нескольких URL', 'Multi-URL strategy')}</span>
-          <Select
-            value={asString(draft.multi_url_strategy)}
-            onChange={(val) => patch({ multi_url_strategy: val })}
-            options={[
-              { value: '', label: tr('По умолчанию', 'Default') },
-              { value: 'fastest', label: 'fastest' },
-              { value: 'all', label: 'all' },
-              { value: 'any', label: 'any' },
-              { value: 'majority', label: 'majority' },
-            ]}
-          />
-        </label>
-        <label class="ty-stack" style={{ gap: '4px' }}>
-          <span style={{ fontSize: '12px' }}>{tr('Режим фильтров', 'Filter mode')}</span>
-          <Select
-            value={asString(draft.filter_mode)}
-            onChange={(val) => patch({ filter_mode: val })}
-            options={[
-              { value: '', label: tr('По умолчанию', 'Default') },
-              { value: 'include', label: 'include' },
-              { value: 'exclude', label: 'exclude' },
-              { value: 'mixed', label: 'mixed' },
-            ]}
-          />
-        </label>
-      </div>
-
-      <div class="ty-form-grid">
-        <div class="ty-stack" style={{ gap: '4px' }}>
-          <span style={{ fontSize: '12px', fontWeight: 500 }}>
-            {tr('Дополнительные Testing URL (testing_urls)', 'Additional testing URLs (testing_urls)')}
-          </span>
+        </FormRow>
+        <FormRow label={tr('Дополнительные URL проверки доступности (Multi-URL)', 'Additional check URLs (Multi-URL)')}>
           <div data-field="testing_urls">
             <DynamicList
               values={parseStringList(draft.testing_urls)}
@@ -467,11 +304,22 @@ export function BalancerModal({ initial, allSections, onClose, onSaved }: Balanc
               onChange={(next) => patch({ testing_urls: next })}
             />
           </div>
-        </div>
-        <div class="ty-stack" style={{ gap: '4px' }}>
-          <span style={{ fontSize: '12px', fontWeight: 500 }}>
-            {tr('Health URL (health_urls)', 'Health URLs (health_urls)')}
-          </span>
+        </FormRow>
+        <FormRow label={tr('Стратегия оценки Multi-URL', 'Multi-URL evaluation strategy')}>
+          <div data-field="multi_url_strategy">
+            <Select
+              value={asString(draft.multi_url_strategy)}
+              onChange={(val) => patch({ multi_url_strategy: val })}
+              options={[
+                { value: '', label: tr('По умолчанию', 'Default') },
+                { value: 'worst_case', label: tr('По худшему (все URL)', 'Worst case (all URLs)') },
+                { value: 'best_case', label: tr('По лучшему (любой URL)', 'Best case (any URL)') },
+                { value: 'average', label: tr('Среднее значение', 'Average') },
+              ]}
+            />
+          </div>
+        </FormRow>
+        <FormRow label={tr('Дополнительные URL проверки здоровья', 'Additional health check URLs')}>
           <div data-field="health_urls">
             <DynamicList
               values={parseStringList(draft.health_urls)}
@@ -479,23 +327,8 @@ export function BalancerModal({ initial, allSections, onClose, onSaved }: Balanc
               onChange={(next) => patch({ health_urls: next })}
             />
           </div>
-        </div>
-        <div class="ty-stack" style={{ gap: '4px' }}>
-          <span style={{ fontSize: '12px', fontWeight: 500 }}>
-            {tr('Пул балансировщика (balancer_pool)', 'Balancer pool (balancer_pool)')}
-          </span>
-          <div data-field="balancer_pool">
-            <DynamicList
-              values={parseStringList(draft.balancer_pool)}
-              placeholder="src_main"
-              onChange={(next) => patch({ balancer_pool: next })}
-            />
-          </div>
-        </div>
-        <label class="ty-stack" style={{ gap: '4px' }}>
-          <span style={{ fontSize: '12px', fontWeight: 500 }}>
-            {tr('Коды ответа по URL (expected_status_by_url)', 'Expected status by URL')}
-          </span>
+        </FormRow>
+        <FormRow label={tr('Ожидаемые HTTP-коды ответа по URL', 'Expected HTTP status codes by URL')}>
           <textarea
             class="ty-textarea mono"
             rows={2}
@@ -520,300 +353,446 @@ export function BalancerModal({ initial, allSections, onClose, onSaved }: Balanc
               patch({ expected_status_by_url: map });
             }}
           />
-        </label>
-      </div>
+        </FormRow>
+        <FormRow label={tr('Интервал проверки', 'Check interval')}>
+          <input
+            type="number"
+            min={5}
+            class="ty-input ty-tabnum"
+            data-field="check_interval"
+            value={asNumber(draft.check_interval, 180)}
+            onInput={(e) => patch({ check_interval: Number((e.currentTarget as HTMLInputElement).value) || 180 })}
+          />
+        </FormRow>
+        <FormRow label={tr('Случайный разброс интервала проверки (Jitter)', 'Check interval jitter (seconds)')}>
+          <input
+            type="number"
+            min={0}
+            class="ty-input ty-tabnum"
+            data-field="check_interval_jitter"
+            value={asNumber(draft.check_interval_jitter, 0)}
+            onInput={(e) =>
+              patch({ check_interval_jitter: Math.max(0, Math.floor(Number((e.currentTarget as HTMLInputElement).value) || 0)) })
+            }
+          />
+        </FormRow>
 
-      {btype === 'priority' && (
-        <div class="ty-stack" style={{ gap: '8px' }}>
-          <div style={{ display: 'flex', gap: '16px', flexWrap: 'wrap' }}>
-            <Switch
+        {!isPriority ? (
+          <>
+            <FormRow label={tr('Интервал активной проверки', 'Active check interval')}>
+              <input
+                type="text"
+                class="ty-input mono"
+                data-field="urltest_active_check_interval"
+                value={asString(draft.urltest_active_check_interval)}
+                placeholder={tr('Отключено (например: 10s)', 'Disabled (e.g. 10s)')}
+                onInput={(e) => patch({ urltest_active_check_interval: (e.currentTarget as HTMLInputElement).value })}
+              />
+            </FormRow>
+            <FormRow label={tr('Допуск задержки (мс)', 'Tolerance (ms)')}>
+              <input
+                type="number"
+                min={0}
+                class="ty-input ty-tabnum"
+                data-field="tolerance"
+                value={asNumber(draft.tolerance, 50)}
+                onInput={(e) => patch({ tolerance: Number((e.currentTarget as HTMLInputElement).value) || 0 })}
+              />
+            </FormRow>
+            <FormRow label={tr('Таймаут простоя', 'Idle timeout')}>
+              <input
+                type="text"
+                class="ty-input mono"
+                data-field="idle_timeout"
+                value={asString(draft.idle_timeout)}
+                placeholder="30m"
+                onInput={(e) => patch({ idle_timeout: (e.currentTarget as HTMLInputElement).value })}
+              />
+            </FormRow>
+            <FormRow label={tr('Активный пул узлов', 'Active node pool')}>
+              <div data-field="balancer_pool">
+                <DynamicList
+                  values={parseStringList(draft.balancer_pool)}
+                  placeholder="src_main"
+                  onChange={(next) => patch({ balancer_pool: next })}
+                />
+              </div>
+            </FormRow>
+          </>
+        ) : (
+          <>
+            <FormRow label={tr('Интервал активной проверки', 'Active check interval')}>
+              <input
+                type="text"
+                class="ty-input mono"
+                data-field="active_check_interval"
+                value={asString(draft.active_check_interval)}
+                placeholder="60s"
+                onInput={(e) => patch({ active_check_interval: (e.currentTarget as HTMLInputElement).value })}
+              />
+            </FormRow>
+            <FormRow label={tr('Таймаут проверки', 'Check timeout')}>
+              <input
+                type="text"
+                class="ty-input mono"
+                value={asString(draft.check_timeout)}
+                placeholder="5s"
+                onInput={(e) => patch({ check_timeout: (e.currentTarget as HTMLInputElement).value })}
+              />
+            </FormRow>
+            <FormRow label={tr('Интервал проверки восстановления', 'Recovery check interval')}>
+              <input
+                type="text"
+                class="ty-input mono"
+                data-field="recovery_check_interval"
+                value={asString(draft.recovery_check_interval)}
+                placeholder="30s"
+                onInput={(e) => patch({ recovery_check_interval: (e.currentTarget as HTMLInputElement).value })}
+              />
+            </FormRow>
+            <SwitchRow
+              label={tr('Выбирать самый быстрый узел', 'Pick fastest node')}
               checked={asBool(draft.pick_fastest, false)}
-              label={tr('Выбирать самый быстрый в уровне', 'Pick fastest in tier')}
               onChange={(next) => patch({ pick_fastest: next })}
             />
-            <Switch
+            <SwitchRow
+              label={tr('Выбирать самый быстрый сервер внутри активной ступени', 'Pick fastest server in active tier')}
               checked={asBool(draft.switch_to_faster_same_priority, false)}
-              label={tr('Переключаться на более быстрый того же приоритета', 'Switch to faster same priority')}
               onChange={(next) => patch({ switch_to_faster_same_priority: next })}
             />
-          </div>
-          <span style={{ fontSize: '12px', fontWeight: 500 }}>
-            {tr('Уровни приоритета (outbound_group_levels)', 'Priority tiers (outbound_group_levels)')}
-          </span>
-          <DynamicList
-            values={parseStringList(draft.outbound_group_levels)}
-            placeholder="src_primary"
-            onChange={(next) => patch({ outbound_group_levels: next })}
-          />
-
-          <div class="ty-stack" style={{ gap: '6px' }} data-field="priority_levels">
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
-              <span style={{ fontSize: '12px', fontWeight: 500 }}>
-                {tr('Правила уровней (priority_levels)', 'Priority level rules (priority_levels)')}
-              </span>
-              <button
-                type="button"
-                class="btn btn-sm"
-                data-add-priority-tier
-                onClick={() => {
-                  const tiers = normalizePriorityTiers(draft.priority_levels);
-                  patch({
-                    priority_levels: [
-                      ...tiers,
-                      {
-                        name: `${tr('Уровень', 'Tier')} ${tiers.length + 1}`,
-                        direct: false,
-                        filter_mode: 'include',
-                        include_countries: [],
-                        exclude_countries: [],
-                        include_servers: [],
-                        exclude_servers: [],
-                        include_regex: '',
-                        exclude_regex: '',
-                      },
-                    ],
-                  });
-                }}
-              >
-                + {tr('Добавить уровень', 'Add tier')}
-              </button>
-            </div>
-            {normalizePriorityTiers(draft.priority_levels).map((tier, idx) => {
-              const updateTier = (partial: Partial<PriorityTierDraft>) => {
-                const next = normalizePriorityTiers(draft.priority_levels).map((t, i) =>
-                  i === idx ? { ...t, ...partial } : t,
-                );
-                patch({ priority_levels: next });
-              };
-              return (
-                <div key={idx} class="ty-priority-tier" style={{ flexWrap: 'wrap' }}>
-                  <input
-                    type="text"
-                    class="ty-input"
-                    style={{ flex: '1 1 130px' }}
-                    value={tier.name}
-                    placeholder={tr('Название уровня', 'Tier name')}
-                    onInput={(e) => updateTier({ name: (e.currentTarget as HTMLInputElement).value })}
-                  />
-                  <select
-                    class="ty-select"
-                    style={{ width: 'auto', minWidth: '120px' }}
-                    value={tier.filter_mode}
-                    onChange={(e) =>
-                      updateTier({ filter_mode: (e.currentTarget as HTMLSelectElement).value })
-                    }
-                  >
-                    <option value="include">include</option>
-                    <option value="exclude">exclude</option>
-                    <option value="mixed">mixed</option>
-                    <option value="all_remaining">all_remaining</option>
-                  </select>
-                  <input
-                    type="text"
-                    class="ty-input"
-                    style={{ flex: '1 1 120px' }}
-                    value={countryInputs[idx] ?? tier.include_countries.join(', ')}
-                    placeholder="NL, DE"
-                    onInput={(e) => {
-                      const rawVal = (e.currentTarget as HTMLInputElement).value;
-                      setCountryInputs((prev) => ({ ...prev, [idx]: rawVal }));
-                      updateTier({
-                        include_countries: parseStringList(rawVal),
-                      });
-                    }}
-                    onBlur={() => {
-                      setCountryInputs((prev) => {
-                        const next = { ...prev };
-                        delete next[idx];
-                        return next;
-                      });
-                    }}
-                  />
-                  <input
-                    type="text"
-                    class="ty-input"
-                    style={{ flex: '1 1 110px' }}
-                    value={tier.exclude_countries.join(', ')}
-                    placeholder={tr('Искл: RU', 'Excl: RU')}
-                    onInput={(e) => updateTier({ exclude_countries: parseStringList((e.currentTarget as HTMLInputElement).value) })}
-                  />
+            <FormRow label={tr('Интервал поиска более быстрого сервера', 'Fastest server check interval')}>
+              <input
+                type="text"
+                class="ty-input mono"
+                data-field="fastest_check_interval"
+                value={asString(draft.fastest_check_interval)}
+                placeholder="30s"
+                onInput={(e) => patch({ fastest_check_interval: (e.currentTarget as HTMLInputElement).value })}
+              />
+            </FormRow>
+            <FormRow label={tr('Общие уровни приоритета (группы / источники / серверы)', 'Shared priority tiers (groups / sources / servers)')}>
+              <div class="ty-stack" style={{ gap: '6px' }} data-field="outbound_group_levels">
+                {groupLevels.map((lvl, idx) => (
+                  <div key={`${lvl}-${idx}`} class="ty-priority-tier">
+                    <span class="mono" style={{ fontSize: '12px', flex: 1 }}>{lvl}</span>
+                    <button
+                      type="button"
+                      class="btn btn-sm"
+                      disabled={idx === 0}
+                      aria-label={tr('Выше', 'Move up')}
+                      onClick={() => patch({ outbound_group_levels: swapItems(groupLevels, idx, -1) })}
+                    >
+                      ↑
+                    </button>
+                    <button
+                      type="button"
+                      class="btn btn-sm"
+                      disabled={idx === groupLevels.length - 1}
+                      aria-label={tr('Ниже', 'Move down')}
+                      onClick={() => patch({ outbound_group_levels: swapItems(groupLevels, idx, 1) })}
+                    >
+                      ↓
+                    </button>
+                    <button
+                      type="button"
+                      class="btn btn-sm btn-danger"
+                      onClick={() => patch({ outbound_group_levels: groupLevels.filter((_, i) => i !== idx) })}
+                    >
+                      ×
+                    </button>
+                  </div>
+                ))}
+                <div class="ty-row" style={{ gap: '6px' }}>
                   <input
                     type="text"
                     class="ty-input mono"
-                    style={{ flex: '1 1 120px' }}
-                    value={tier.include_servers.join(', ')}
-                    placeholder={tr('Вкл серверы', 'Incl servers')}
-                    onInput={(e) => updateTier({ include_servers: parseStringList((e.currentTarget as HTMLInputElement).value) })}
-                  />
-                  <input
-                    type="text"
-                    class="ty-input mono"
-                    style={{ flex: '1 1 120px' }}
-                    value={tier.exclude_servers.join(', ')}
-                    placeholder={tr('Искл серверы', 'Excl servers')}
-                    onInput={(e) => updateTier({ exclude_servers: parseStringList((e.currentTarget as HTMLInputElement).value) })}
-                  />
-                  <input
-                    type="text"
-                    class="ty-input mono"
-                    style={{ flex: '1 1 110px' }}
-                    value={tier.include_regex}
-                    placeholder="Incl regex"
-                    onInput={(e) => updateTier({ include_regex: (e.currentTarget as HTMLInputElement).value })}
-                  />
-                  <input
-                    type="text"
-                    class="ty-input mono"
-                    style={{ flex: '1 1 110px' }}
-                    value={tier.exclude_regex}
-                    placeholder="Excl regex"
-                    onInput={(e) => updateTier({ exclude_regex: (e.currentTarget as HTMLInputElement).value })}
-                  />
-                  <Switch
-                    checked={tier.direct}
-                    label="direct"
-                    onChange={(next) => updateTier({ direct: next })}
+                    value={newGroupLevel}
+                    placeholder="src_primary"
+                    onInput={(e) => setNewGroupLevel((e.currentTarget as HTMLInputElement).value)}
                   />
                   <button
                     type="button"
-                    class="btn btn-sm btn-danger"
+                    class="btn btn-sm"
                     onClick={() => {
-                      const next = normalizePriorityTiers(draft.priority_levels).filter(
-                        (_, i) => i !== idx,
-                      );
-                      setCountryInputs((prev) => {
-                        const reindexed: Record<number, string> = {};
-                        for (const [rawKey, val] of Object.entries(prev)) {
-                          const k = Number(rawKey);
-                          if (k < idx) reindexed[k] = val;
-                          else if (k > idx) reindexed[k - 1] = val;
-                        }
-                        return reindexed;
-                      });
-                      patch({ priority_levels: next });
+                      const v = newGroupLevel.trim();
+                      if (!v) return;
+                      patch({ outbound_group_levels: [...groupLevels, v] });
+                      setNewGroupLevel('');
                     }}
                   >
-                    ×
+                    + {tr('Добавить', 'Add')}
                   </button>
                 </div>
-              );
-            })}
-          </div>
-        </div>
-      )}
+              </div>
+            </FormRow>
+            <FormRow label={tr('Правила ступеней приоритета', 'Priority tier rules')}>
+              <div class="ty-stack" style={{ gap: '6px' }} data-field="priority_levels">
+                <div class="ty-row" style={{ justifyContent: 'flex-end' }}>
+                  <button
+                    type="button"
+                    class="btn btn-sm"
+                    data-add-priority-tier
+                    onClick={() =>
+                      patch({
+                        priority_levels: [
+                          ...tiers,
+                          {
+                            name: `${tr('Уровень', 'Tier')} ${tiers.length + 1}`,
+                            direct: false,
+                            filter_mode: 'include',
+                            include_countries: [],
+                            exclude_countries: [],
+                            include_servers: [],
+                            exclude_servers: [],
+                            include_regex: '',
+                            exclude_regex: '',
+                          },
+                        ],
+                      })
+                    }
+                  >
+                    + {tr('Добавить уровень', 'Add tier')}
+                  </button>
+                </div>
+                {tiers.map((tier, idx) => {
+                  const updateTier = (partial: Partial<PriorityTierDraft>) =>
+                    patch({
+                      priority_levels: tiers.map((t, i) => (i === idx ? { ...t, ...partial } : t)),
+                    });
+                  return (
+                    <div key={idx} class="ty-priority-tier" style={{ flexWrap: 'wrap' }}>
+                      <input
+                        type="text"
+                        class="ty-input"
+                        style={{ flex: '1 1 130px' }}
+                        value={tier.name}
+                        placeholder={tr('Название уровня', 'Tier name')}
+                        onInput={(e) => updateTier({ name: (e.currentTarget as HTMLInputElement).value })}
+                      />
+                      <select
+                        class="ty-select"
+                        style={{ width: 'auto', minWidth: '120px' }}
+                        value={tier.filter_mode}
+                        onChange={(e) => updateTier({ filter_mode: (e.currentTarget as HTMLSelectElement).value })}
+                      >
+                        <option value="include">{tr('Включить', 'Include')}</option>
+                        <option value="exclude">{tr('Исключить', 'Exclude')}</option>
+                        <option value="mixed">{tr('Смешанный', 'Mixed')}</option>
+                        <option value="all_remaining">{tr('Все оставшиеся', 'All remaining')}</option>
+                      </select>
+                      <input
+                        type="text"
+                        class="ty-input"
+                        style={{ flex: '1 1 110px' }}
+                        value={countryInputs[idx] ?? tier.include_countries.join(', ')}
+                        placeholder="NL, DE"
+                        onInput={(e) => {
+                          const rawVal = (e.currentTarget as HTMLInputElement).value;
+                          setCountryInputs((prev) => ({ ...prev, [idx]: rawVal }));
+                          updateTier({ include_countries: parseStringList(rawVal) });
+                        }}
+                        onBlur={() =>
+                          setCountryInputs((prev) => {
+                            const next = { ...prev };
+                            delete next[idx];
+                            return next;
+                          })
+                        }
+                      />
+                      <input
+                        type="text"
+                        class="ty-input"
+                        style={{ flex: '1 1 100px' }}
+                        value={tier.exclude_countries.join(', ')}
+                        placeholder={tr('Искл: RU', 'Excl: RU')}
+                        onInput={(e) => updateTier({ exclude_countries: parseStringList((e.currentTarget as HTMLInputElement).value) })}
+                      />
+                      <input
+                        type="text"
+                        class="ty-input mono"
+                        style={{ flex: '1 1 110px' }}
+                        value={tier.include_servers.join(', ')}
+                        placeholder={tr('Вкл серверы', 'Incl servers')}
+                        onInput={(e) => updateTier({ include_servers: parseStringList((e.currentTarget as HTMLInputElement).value) })}
+                      />
+                      <input
+                        type="text"
+                        class="ty-input mono"
+                        style={{ flex: '1 1 110px' }}
+                        value={tier.exclude_servers.join(', ')}
+                        placeholder={tr('Искл серверы', 'Excl servers')}
+                        onInput={(e) => updateTier({ exclude_servers: parseStringList((e.currentTarget as HTMLInputElement).value) })}
+                      />
+                      <input
+                        type="text"
+                        class="ty-input mono"
+                        style={{ flex: '1 1 110px' }}
+                        value={tier.include_regex}
+                        placeholder={tr('Включить по Regex', 'Include by Regex')}
+                        onInput={(e) => updateTier({ include_regex: (e.currentTarget as HTMLInputElement).value })}
+                      />
+                      <input
+                        type="text"
+                        class="ty-input mono"
+                        style={{ flex: '1 1 110px' }}
+                        value={tier.exclude_regex}
+                        placeholder={tr('Исключить по Regex', 'Exclude by Regex')}
+                        onInput={(e) => updateTier({ exclude_regex: (e.currentTarget as HTMLInputElement).value })}
+                      />
+                      <Switch
+                        checked={tier.direct}
+                        label={tr('Напрямую', 'Direct')}
+                        onChange={(next) => updateTier({ direct: next })}
+                      />
+                      <button
+                        type="button"
+                        class="btn btn-sm"
+                        disabled={idx === 0}
+                        aria-label={tr('Выше', 'Move up')}
+                        onClick={() => moveTier(idx, -1)}
+                      >
+                        ↑
+                      </button>
+                      <button
+                        type="button"
+                        class="btn btn-sm"
+                        disabled={idx === tiers.length - 1}
+                        aria-label={tr('Ниже', 'Move down')}
+                        onClick={() => moveTier(idx, 1)}
+                      >
+                        ↓
+                      </button>
+                      <button
+                        type="button"
+                        class="btn btn-sm btn-danger"
+                        onClick={() => {
+                          setCountryInputs((prev) => {
+                            const reindexed: Record<number, string> = {};
+                            for (const [rawKey, val] of Object.entries(prev)) {
+                              const k = Number(rawKey);
+                              if (k < idx) reindexed[k] = val;
+                              else if (k > idx) reindexed[k - 1] = val;
+                            }
+                            return reindexed;
+                          });
+                          patch({ priority_levels: tiers.filter((_, i) => i !== idx) });
+                        }}
+                      >
+                        ×
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </FormRow>
+          </>
+        )}
 
-      <div class="ty-form-grid">
-        <div class="ty-stack" style={{ gap: '4px' }}>
-          <span style={{ fontSize: '12px' }}>{tr('Включить страны', 'Include countries')}</span>
-          <SearchableMultiSelect
-            values={parseStringList(draft.include_country_flags)}
-            choices={COMMON_COUNTRY_CHOICES}
-            showChips
-            allowCustom
-            onChange={(next) => patch({ include_country_flags: next })}
+        <SwitchRow
+          label={tr('Пассивная детекция сбоев', 'Passive failure detection')}
+          checked={asBool(draft.passive_check, true)}
+          onChange={(next) => patch({ passive_check: next })}
+        />
+        <FormRow label={tr('Раннее переключение при серии сбоев', 'Early switch on consecutive failures')}>
+          <Select
+            value={draft.early_abort === true ? '1' : draft.early_abort === false ? '0' : ''}
+            onChange={(val) => patch({ early_abort: val === '1' ? true : val === '0' ? false : null })}
+            options={[
+              { value: '', label: tr('Авто', 'Auto') },
+              { value: '1', label: tr('Включено', 'Enabled') },
+              { value: '0', label: tr('Выключено', 'Disabled') },
+            ]}
           />
-        </div>
-        <div class="ty-stack" style={{ gap: '4px' }}>
-          <span style={{ fontSize: '12px' }}>{tr('Исключить страны', 'Exclude countries')}</span>
-          <SearchableMultiSelect
-            values={parseStringList(draft.exclude_country_flags)}
-            choices={COMMON_COUNTRY_CHOICES}
-            showChips
-            allowCustom
-            onChange={(next) => patch({ exclude_country_flags: next })}
+        </FormRow>
+        <FormRow label={tr('Порог ошибок для раннего переключения', 'Error threshold for early switch')}>
+          <input
+            type="number"
+            min={0}
+            class="ty-input ty-tabnum"
+            data-field="early_abort_threshold"
+            value={asNumber(draft.early_abort_threshold, 0) || ''}
+            placeholder="0"
+            onInput={(e) => patch({ early_abort_threshold: Number((e.currentTarget as HTMLInputElement).value) || 0 })}
           />
-        </div>
-        <div class="ty-stack" style={{ gap: '4px' }}>
-          <span style={{ fontSize: '12px' }}>{tr('Протоколы', 'Protocols')}</span>
-          <SearchableMultiSelect
-            values={parseStringList(draft.include_protocols)}
-            choices={PROTOCOL_FILTER_CHOICES}
-            showChips
-            onChange={(next) => patch({ include_protocols: next })}
-          />
-        </div>
-        <div class="ty-stack" style={{ gap: '4px' }}>
-          <span style={{ fontSize: '12px' }}>{tr('Транспорты', 'Transports')}</span>
-          <SearchableMultiSelect
-            values={parseStringList(draft.include_transports)}
-            choices={TRANSPORT_FILTER_CHOICES}
-            showChips
-            onChange={(next) => patch({ include_transports: next })}
-          />
-        </div>
-        <div class="ty-stack" style={{ gap: '4px' }}>
-          <span style={{ fontSize: '12px' }}>TLS / Security</span>
-          <SearchableMultiSelect
-            values={parseStringList(draft.include_security_types)}
-            choices={SECURITY_FILTER_CHOICES}
-            showChips
-            onChange={(next) => patch({ include_security_types: next })}
-          />
-        </div>
-        <div class="ty-stack" style={{ gap: '4px' }}>
-          <span style={{ fontSize: '12px' }}>{tr('Порты', 'Ports')}</span>
-          <SearchableMultiSelect
-            values={parseStringList(draft.include_ports)}
-            choices={PORT_FILTER_CHOICES}
-            showChips
-            allowCustom
-            onChange={(next) => patch({ include_ports: next })}
-          />
-        </div>
-      </div>
-
-      <div class="ty-form-grid">
-        <label class="ty-stack" style={{ gap: '4px' }}>
-          <span style={{ fontSize: '12px' }}>{tr('Regex включения', 'Include name regex')}</span>
+        </FormRow>
+        <FormRow label={tr('Длительность карантина узла', 'Node quarantine duration')}>
           <input
             type="text"
-            class="ty-input"
-            style={{ fontFamily: 'var(--mono)' }}
+            class="ty-input mono"
+            data-field="early_abort_quarantine"
+            value={asString(draft.early_abort_quarantine)}
+            placeholder="5m"
+            onInput={(e) => patch({ early_abort_quarantine: (e.currentTarget as HTMLInputElement).value })}
+          />
+        </FormRow>
+        <SwitchRow
+          label={tr('Разрывать текущие соединения при переключении', 'Interrupt existing connections on switch')}
+          checked={asBool(draft.interrupt_exist_connections, false)}
+          onChange={(next) => patch({ interrupt_exist_connections: next })}
+        />
+        <FormRow label={tr('Режим фильтров', 'Filter mode')}>
+          <Select
+            value={asString(draft.filter_mode)}
+            onChange={(val) => patch({ filter_mode: val })}
+            options={[
+              { value: '', label: tr('По умолчанию', 'Default') },
+              { value: 'include', label: tr('Включить', 'Include') },
+              { value: 'exclude', label: tr('Исключить', 'Exclude') },
+              { value: 'mixed', label: tr('Смешанный', 'Mixed') },
+            ]}
+          />
+        </FormRow>
+        {filterPickers.map(([key, label, choices, allowCustom]) => (
+          <FormRow key={key} label={label}>
+            <SearchableMultiSelect
+              values={parseStringList(draft[key])}
+              choices={choices}
+              showChips
+              allowCustom={allowCustom}
+              onChange={(next) => patch({ [key]: next })}
+            />
+          </FormRow>
+        ))}
+        <FormRow label={tr('Включить по Regex', 'Include by Regex')}>
+          <input
+            type="text"
+            class="ty-input mono"
             value={asString(draft.include_name_regex)}
             onInput={(e) => patch({ include_name_regex: (e.currentTarget as HTMLInputElement).value })}
           />
-        </label>
-        <label class="ty-stack" style={{ gap: '4px' }}>
-          <span style={{ fontSize: '12px' }}>{tr('Regex исключения', 'Exclude name regex')}</span>
+        </FormRow>
+        <FormRow label={tr('Исключить по Regex', 'Exclude by Regex')}>
           <input
             type="text"
-            class="ty-input"
-            style={{ fontFamily: 'var(--mono)' }}
+            class="ty-input mono"
             value={asString(draft.exclude_name_regex)}
             onInput={(e) => patch({ exclude_name_regex: (e.currentTarget as HTMLInputElement).value })}
           />
-        </label>
-      </div>
-
-      <div class="ty-stack" style={{ gap: '4px' }} data-field="_target_sections">
-        <span style={{ fontSize: '12px', fontWeight: 500 }}>
-          {tr('Используется в секциях', 'Used in sections')}
-        </span>
-        {linkedSections.length > 0 ? (
-          <div class="tachyon-studio-card__chips">
-            {linkedSections.map((sec) => (
-              <span key={entityId(sec)} class="tachyon-studio-chip tachyon-studio-chip--source">
-                {entityLabel(sec)}
+        </FormRow>
+        <FormRow label={tr('Используется в секциях', 'Used in sections')}>
+          <div data-field="_target_sections">
+            {linkedSections.length > 0 ? (
+              <div class="tachyon-studio-card__chips">
+                {linkedSections.map((sec) => (
+                  <span key={entityId(sec)} class="tachyon-studio-chip tachyon-studio-chip--source">
+                    {entityLabel(sec)}
+                  </span>
+                ))}
+              </div>
+            ) : (
+              <span class="ty-muted" style={{ fontSize: '12px' }}>
+                {tr('Пока не привязан к секциям', 'Not linked to any section yet')}
               </span>
-            ))}
+            )}
           </div>
-        ) : (
-          <span class="ty-muted" style={{ fontSize: '12px' }}>
-            {tr('Пока не привязан к секциям', 'Not linked to any section yet')}
-          </span>
-        )}
+        </FormRow>
       </div>
 
       <ModalActions>
         <button type="button" class="btn" onClick={onClose}>
           {tr('Отмена', 'Cancel')}
         </button>
-        <button
-          type="button"
-          class="btn btn-primary"
-          disabled={saving}
-          onClick={() => void handleSave()}
-        >
+        <button type="button" class="btn btn-primary" disabled={saving} onClick={() => void handleSave()}>
           {saving ? tr('Сохранение…', 'Saving…') : tr('Сохранить', 'Save')}
         </button>
       </ModalActions>

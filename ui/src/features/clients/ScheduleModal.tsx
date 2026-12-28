@@ -1,13 +1,13 @@
 import { useState } from 'preact/hooks';
 import { endpoints } from '../../api/endpoints';
 import type { JsonRecord } from '../../api/types';
+import { FormRow, SwitchRow } from '../../components/FormRow';
 import { ModalActions } from '../../components/Modal';
 import {
   SearchableMultiSelect,
   type MultiSelectChoice,
 } from '../../components/SearchableMultiSelect';
 import { Select } from '../../components/Select';
-import { Switch } from '../../components/Switch';
 import { tr } from '../../i18n';
 import { showToast } from '../../store/toastStore';
 import { asBool, asNumber, asString } from '../dashboard/helpers';
@@ -15,6 +15,7 @@ import { entityId, entityLabel, makeId, parseLineList, parseStringList } from '.
 import {
   DOMAIN_PRESETS,
   getDayOptions,
+  getDayShortLabel,
   isValidIpOrMac,
   isValidTimeHHMM,
 } from './types';
@@ -159,142 +160,86 @@ export function ScheduleModal({
   };
 
   return (
-    <div class="ty-stack">
+    <div class="ty-schema-form">
       {error && (
         <div class="ty-form-row__error" role="alert">
           {error}
         </div>
       )}
 
-      <div class="ty-form-row ty-form-row--switch">
-        <label class="ty-form-row__label" for="ty-sched-enabled">
-          {tr('Включить правило', 'Enable rule')}
-        </label>
-        <div class="ty-form-row__control">
-          <Switch id="ty-sched-enabled" checked={enabled} onChange={setEnabled} />
-        </div>
-      </div>
-
-      <div class="ty-form-row">
-        <label class="ty-form-row__label" for="ty-sched-label">
-          {tr('Название правила', 'Rule name')}
-        </label>
-        <div class="ty-form-row__control">
-          <input
-            id="ty-sched-label"
-            data-schedule-label="true"
-            type="text"
-            class="ty-input"
-            value={label}
-            placeholder={tr('Например: Ночной YouTube', 'e.g. Night YouTube')}
-            onInput={(ev) => setLabel((ev.currentTarget as HTMLInputElement).value)}
-          />
-        </div>
-      </div>
-
-      <div class="ty-form-row">
-        <label class="ty-form-row__label">
-          {tr('Семейные профили', 'Family profiles')}
-        </label>
-        <div class="ty-form-row__control">
-          <SearchableMultiSelect
-            values={profileRefs}
-            choices={profileChoices}
-            showChips
-            placeholder={tr('Выберите профили...', 'Select profiles...')}
-            onChange={setProfileRefs}
-          />
-        </div>
-      </div>
-
-      <div class="ty-form-row">
-        <label class="ty-form-row__label">
-          {tr('Дополнительные устройства (IP / MAC)', 'Additional devices (IP / MAC)')}
-        </label>
-        <div class="ty-form-row__control">
-          <SearchableMultiSelect
-            values={deviceIps}
-            choices={deviceChoices}
-            allowCustom
-            showChips
-            placeholder="192.168.1.150 or AA:BB:CC:DD:EE:FF"
-            onChange={setDeviceIps}
-          />
-        </div>
-      </div>
-
-      <div class="ty-form-row">
-        <label class="ty-form-row__label" for="ty-sched-target">
-          {tr('Область действия', 'Target scope')}
-        </label>
-        <div class="ty-form-row__control">
-          <Select
-            id="ty-sched-target"
-            value={target}
-            options={[
-              { value: 'domains', label: tr('Указанные домены', 'Specified domains') },
-              { value: 'all', label: tr('Весь интернет', 'All internet') },
-              { value: 'sections', label: tr('Выбранные секции маршрутов', 'Specific routing sections') },
-            ]}
-            onChange={setTarget}
-          />
-        </div>
-      </div>
-
+      <SwitchRow id="ty-sched-enabled" label={tr('Включить правило', 'Enable rule')} checked={enabled} onChange={setEnabled} />
+      <FormRow htmlFor="ty-sched-label" label={tr('Название правила', 'Rule name')}>
+        <input
+          id="ty-sched-label"
+          data-schedule-label="true"
+          type="text"
+          class="ty-input"
+          value={label}
+          placeholder={tr('Например: Ночной YouTube', 'e.g. Night YouTube')}
+          onInput={(ev) => setLabel((ev.currentTarget as HTMLInputElement).value)}
+        />
+      </FormRow>
+      <FormRow label={tr('Семейные профили', 'Family profiles')}>
+        <SearchableMultiSelect
+          values={profileRefs}
+          choices={profileChoices}
+          showChips
+          placeholder={tr('Выберите профили...', 'Select profiles...')}
+          onChange={setProfileRefs}
+        />
+      </FormRow>
+      <FormRow label={tr('Дополнительные устройства (IP / MAC)', 'Additional devices (IP / MAC)')}>
+        <SearchableMultiSelect
+          values={deviceIps}
+          choices={deviceChoices}
+          allowCustom
+          showChips
+          placeholder="192.168.1.150 or AA:BB:CC:DD:EE:FF"
+          onChange={setDeviceIps}
+        />
+      </FormRow>
+      <FormRow htmlFor="ty-sched-target" label={tr('Область действия', 'Target scope')}>
+        <Select
+          id="ty-sched-target"
+          value={target}
+          options={[
+            { value: 'domains', label: tr('Указанные домены', 'Specified domains') },
+            { value: 'all', label: tr('Весь интернет', 'All internet') },
+            { value: 'sections', label: tr('Выбранные секции маршрутов', 'Specific routing sections') },
+          ]}
+          onChange={setTarget}
+        />
+      </FormRow>
       {target === 'sections' && (
-        <div class="ty-form-row">
-          <label class="ty-form-row__label">{tr('Секции маршрутов', 'Routing sections')}</label>
-          <div class="ty-form-row__control">
-            <SearchableMultiSelect
-              values={selectedSections}
-              choices={sectionChoices}
-              showChips
-              onChange={setSelectedSections}
-            />
-          </div>
-        </div>
+        <FormRow label={tr('Секции маршрутов', 'Routing sections')}>
+          <SearchableMultiSelect values={selectedSections} choices={sectionChoices} showChips onChange={setSelectedSections} />
+        </FormRow>
       )}
-
-      <div class="ty-form-row">
-        <label class="ty-form-row__label" for="ty-sched-action">
-          {tr('Режим действия', 'Action mode')}
-        </label>
-        <div class="ty-form-row__control">
-          <Select
-            id="ty-sched-action"
-            value={action}
-            options={[
-              { value: 'block', label: tr('Ограничивать в интервале', 'Restrict in interval') },
-              { value: 'allow', label: tr('Разрешать ТОЛЬКО в интервале', 'Allow ONLY in interval') },
-            ]}
-            onChange={setAction}
-          />
-        </div>
-      </div>
-
-      <div class="ty-form-row">
-        <label class="ty-form-row__label" for="ty-sched-tmode">
-          {tr('Режим времени', 'Active hours mode')}
-        </label>
-        <div class="ty-form-row__control">
-          <Select
-            id="ty-sched-tmode"
-            value={timeMode}
-            options={[
-              { value: 'always', label: tr('Постоянно (24/7)', 'Always active (24/7)') },
-              { value: 'interval', label: tr('По расписанию (интервал)', 'Scheduled hours (window)') },
-            ]}
-            onChange={setTimeMode}
-          />
-        </div>
-      </div>
-
+      <FormRow htmlFor="ty-sched-action" label={tr('Режим действия', 'Action mode')}>
+        <Select
+          id="ty-sched-action"
+          value={action}
+          options={[
+            { value: 'block', label: tr('Ограничивать в интервале', 'Restrict in interval') },
+            { value: 'allow', label: tr('Разрешать ТОЛЬКО в интервале', 'Allow ONLY in interval') },
+          ]}
+          onChange={setAction}
+        />
+      </FormRow>
+      <FormRow htmlFor="ty-sched-tmode" label={tr('Режим времени', 'Active hours mode')}>
+        <Select
+          id="ty-sched-tmode"
+          value={timeMode}
+          options={[
+            { value: 'always', label: tr('Постоянно (24/7)', 'Always active (24/7)') },
+            { value: 'interval', label: tr('По расписанию (интервал)', 'Scheduled hours (window)') },
+          ]}
+          onChange={setTimeMode}
+        />
+      </FormRow>
       {timeMode === 'interval' && (
-        <div class="ty-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
-          <div class="ty-form-row" style={{ flex: 1, minWidth: '140px' }}>
-            <label class="ty-form-row__label" for="ty-sched-start">
-              {tr('Начало (ЧЧ:ММ)', 'Start (HH:MM)')}
-            </label>
+        <>
+          <FormRow htmlFor="ty-sched-start" label={tr('Начало (ЧЧ:ММ)', 'Start (HH:MM)')}>
             <input
               id="ty-sched-start"
               data-schedule-start="true"
@@ -304,11 +249,8 @@ export function ScheduleModal({
               placeholder="22:00"
               onInput={(ev) => setStartTime((ev.currentTarget as HTMLInputElement).value)}
             />
-          </div>
-          <div class="ty-form-row" style={{ flex: 1, minWidth: '140px' }}>
-            <label class="ty-form-row__label" for="ty-sched-end">
-              {tr('Конец (ЧЧ:ММ)', 'End (HH:MM)')}
-            </label>
+          </FormRow>
+          <FormRow htmlFor="ty-sched-end" label={tr('Конец (ЧЧ:ММ)', 'End (HH:MM)')}>
             <input
               id="ty-sched-end"
               data-schedule-end="true"
@@ -318,12 +260,10 @@ export function ScheduleModal({
               placeholder="08:00"
               onInput={(ev) => setEndTime((ev.currentTarget as HTMLInputElement).value)}
             />
-          </div>
-        </div>
+          </FormRow>
+        </>
       )}
-
-      <div class="ty-form-row">
-        <label class="ty-form-row__label">{tr('Дни недели', 'Days of week')}</label>
+      <FormRow label={tr('Дни недели', 'Days of week')}>
         <div class="ty-row" style={{ flexWrap: 'wrap', gap: '4px' }}>
           {dayOptions.map((d) => {
             const active = days.includes(d.value);
@@ -335,53 +275,37 @@ export function ScheduleModal({
                 aria-pressed={active}
                 onClick={() => toggleDay(d.value)}
               >
-                {d.label.slice(0, 2)}
+                {getDayShortLabel(d.value)}
               </button>
             );
           })}
         </div>
-      </div>
-
-      <div class="ty-form-row">
-        <label class="ty-form-row__label" for="ty-sched-quota">
-          {tr('Дневная квота (минут)', 'Daily quota (minutes)')}
-        </label>
-        <div class="ty-form-row__control">
-          <input
-            id="ty-sched-quota"
-            type="number"
-            min={0}
-            max={1440}
-            class="ty-input ty-tabnum"
-            value={dailyQuota}
-            onInput={(ev) => setDailyQuota((ev.currentTarget as HTMLInputElement).value)}
-          />
-        </div>
-      </div>
-
+      </FormRow>
+      <FormRow htmlFor="ty-sched-quota" label={tr('Дневная квота (минут)', 'Daily quota (minutes)')}>
+        <input
+          id="ty-sched-quota"
+          type="number"
+          min={0}
+          max={1440}
+          class="ty-input ty-tabnum"
+          value={dailyQuota}
+          onInput={(ev) => setDailyQuota((ev.currentTarget as HTMLInputElement).value)}
+        />
+      </FormRow>
       {target === 'domains' && (
         <>
-          <div class="ty-form-row">
-            <label class="ty-form-row__label" for="ty-sched-cmode">
-              {tr('Режим списка доменов', 'Domain list mode')}
-            </label>
-            <div class="ty-form-row__control">
-              <Select
-                id="ty-sched-cmode"
-                value={contentMode}
-                options={[
-                  { value: 'block', label: tr('Ограничить указанные', 'Restrict listed') },
-                  { value: 'allow', label: tr('Разрешить только указанные', 'Allow only listed') },
-                ]}
-                onChange={setContentMode}
-              />
-            </div>
-          </div>
-
-          <div class="ty-form-row">
-            <label class="ty-form-row__label" for="ty-sched-domains">
-              {tr('Домены', 'Domains')}
-            </label>
+          <FormRow htmlFor="ty-sched-cmode" label={tr('Режим списка доменов', 'Domain list mode')}>
+            <Select
+              id="ty-sched-cmode"
+              value={contentMode}
+              options={[
+                { value: 'block', label: tr('Ограничить указанные', 'Restrict listed') },
+                { value: 'allow', label: tr('Разрешить только указанные', 'Allow only listed') },
+              ]}
+              onChange={setContentMode}
+            />
+          </FormRow>
+          <FormRow htmlFor="ty-sched-domains" label={tr('Домены', 'Domains')}>
             <div class="ty-row" style={{ flexWrap: 'wrap', gap: '4px', marginBottom: '6px' }}>
               {DOMAIN_PRESETS.map((preset) => (
                 <button
@@ -389,52 +313,28 @@ export function ScheduleModal({
                   type="button"
                   class="btn btn-sm"
                   onClick={() => {
-                    const merged = Array.from(
-                      new Set([...parseLineList(blockedDomainsText), ...preset.domains]),
-                    );
+                    const merged = Array.from(new Set([...parseLineList(blockedDomainsText), ...preset.domains]));
                     setBlockedDomainsText(merged.join('\n'));
-                    setBlockedCategories((prev) =>
-                      prev.includes(preset.key) ? prev : [...prev, preset.key],
-                    );
+                    setBlockedCategories((prev) => (prev.includes(preset.key) ? prev : [...prev, preset.key]));
                   }}
                 >
                   + {tr(preset.labelRu, preset.labelEn)}
                 </button>
               ))}
             </div>
-            <div class="ty-form-row__control">
-              <textarea
-                id="ty-sched-domains"
-                class="ty-textarea mono"
-                rows={4}
-                value={blockedDomainsText}
-                placeholder={'youtube.com\ngooglevideo.com'}
-                onInput={(ev) =>
-                  setBlockedDomainsText((ev.currentTarget as HTMLTextAreaElement).value)
-                }
-              />
-            </div>
-          </div>
+            <textarea
+              id="ty-sched-domains"
+              class="ty-textarea mono"
+              rows={4}
+              value={blockedDomainsText}
+              placeholder={'youtube.com\ngooglevideo.com'}
+              onInput={(ev) => setBlockedDomainsText((ev.currentTarget as HTMLTextAreaElement).value)}
+            />
+          </FormRow>
         </>
       )}
-
-      <div class="ty-form-row ty-form-row--switch">
-        <label class="ty-form-row__label" for="ty-sched-dns">
-          {tr('Фильтрация на уровне DNS (NXDOMAIN)', 'Filter at DNS level (NXDOMAIN)')}
-        </label>
-        <div class="ty-form-row__control">
-          <Switch id="ty-sched-dns" checked={dnsLevel} onChange={setDnsLevel} />
-        </div>
-      </div>
-
-      <div class="ty-form-row ty-form-row--switch">
-        <label class="ty-form-row__label" for="ty-sched-notify">
-          {tr('Уведомления в Telegram', 'Notify in Telegram')}
-        </label>
-        <div class="ty-form-row__control">
-          <Switch id="ty-sched-notify" checked={notify} onChange={setNotify} />
-        </div>
-      </div>
+      <SwitchRow id="ty-sched-dns" label={tr('Фильтрация на уровне DNS (NXDOMAIN)', 'Filter at DNS level (NXDOMAIN)')} checked={dnsLevel} onChange={setDnsLevel} />
+      <SwitchRow id="ty-sched-notify" label={tr('Уведомления в Telegram', 'Notify in Telegram')} checked={notify} onChange={setNotify} />
 
       <ModalActions>
         <button type="button" class="btn" onClick={onClose}>

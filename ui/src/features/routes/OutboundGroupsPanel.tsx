@@ -1,16 +1,23 @@
 import { useState } from 'preact/hooks';
 import { endpoints } from '../../api/endpoints';
 import type { JsonRecord } from '../../api/types';
+import { FormRow, SwitchRow } from '../../components/FormRow';
 import { IconPlus } from '../../components/Icons';
 import { ModalActions } from '../../components/Modal';
 import { SearchableMultiSelect } from '../../components/SearchableMultiSelect';
 import { Select } from '../../components/Select';
-import { Switch } from '../../components/Switch';
 import { tr } from '../../i18n';
 import { closeModal, openModal } from '../../store/modalStore';
 import { showToast } from '../../store/toastStore';
 import { asString } from '../dashboard/helpers';
-import { StudioCardActions, StudioNodeTable, cloneRouteEntity, deleteRouteEntity, matchGroupNodes, summarizeOutboundGroup } from './studioHelpers';
+import {
+  StudioCardActions,
+  StudioNodeTable,
+  cloneRouteEntity,
+  deleteRouteEntity,
+  matchGroupNodes,
+  summarizeOutboundGroup,
+} from './studioHelpers';
 import { entityId, entityLabel, isEnabled, makeId, parseStringList } from './types';
 
 function GroupEditorModal({
@@ -32,7 +39,11 @@ function GroupEditorModal({
   const [enabled, setEnabled] = useState(initial ? isEnabled(initial) : true);
   const [failPolicy, setFailPolicy] = useState(asString(initial?.fail_policy, 'last_alive'));
   const [filterMode, setFilterMode] = useState(asString(initial?.filter_mode, 'include'));
-  const [detectCountry, setDetectCountry] = useState(asString(initial?.detect_server_country_mode || (initial?.detect_server_country === false ? 'disabled' : 'auto')));
+  const [detectCountry, setDetectCountry] = useState(
+    asString(
+      initial?.detect_server_country_mode || (initial?.detect_server_country === false ? 'disabled' : 'auto'),
+    ),
+  );
   const [sourceRefs, setSourceRefs] = useState<string[]>(() => parseStringList(initial?.source_refs));
   const [primaryRefs, setPrimaryRefs] = useState<string[]>(() => parseStringList(initial?.primary_refs));
   const [backupRefs, setBackupRefs] = useState<string[]>(() => parseStringList(initial?.backup_refs));
@@ -126,23 +137,23 @@ function GroupEditorModal({
   };
 
   const refPickers: Array<[string, string[], (v: string[]) => void]> = [
-    [tr('Источники', 'Sources'), sourceRefs, setSourceRefs],
+    [tr('Ссылки на источники пула', 'Pool source references'), sourceRefs, setSourceRefs],
     [tr('Основные источники', 'Primary sources'), primaryRefs, setPrimaryRefs],
     [tr('Резервные источники', 'Backup sources'), backupRefs, setBackupRefs],
   ];
   const textFields: Array<[string, string, (v: string) => void, string]> = [
-    [tr('Страны (вкл)', 'Include countries'), incFlags, setIncFlags, 'NL,DE'],
-    [tr('Страны (искл)', 'Exclude countries'), excFlags, setExcFlags, 'RU,CN'],
-    [tr('Протоколы (вкл)', 'Include protocols'), incProtos, setIncProtos, 'vless'],
-    [tr('Протоколы (искл)', 'Exclude protocols'), excProtos, setExcProtos, 'ss'],
-    [tr('Транспорт (вкл)', 'Include transports'), incTransports, setIncTransports, 'ws,grpc'],
-    [tr('Транспорт (искл)', 'Exclude transports'), excTransports, setExcTransports, 'tcp'],
-    [tr('Security (вкл)', 'Include security'), incSecurity, setIncSecurity, 'reality,tls'],
-    [tr('Security (искл)', 'Exclude security'), excSecurity, setExcSecurity, 'none'],
-    [tr('Порты (вкл)', 'Include ports'), incPorts, setIncPorts, '443,8443'],
-    [tr('Порты (искл)', 'Exclude ports'), excPorts, setExcPorts, '80'],
-    [tr('Префиксы (вкл)', 'Include prefixes'), incPrefixes, setIncPrefixes, 'VIP'],
-    [tr('Префиксы (искл)', 'Exclude prefixes'), excPrefixes, setExcPrefixes, 'TEST'],
+    [tr('Включить флаги стран (ISO)', 'Include country flags (ISO)'), incFlags, setIncFlags, 'NL,DE'],
+    [tr('Исключить флаги стран (ISO)', 'Exclude country flags (ISO)'), excFlags, setExcFlags, 'RU,CN'],
+    [tr('Включить протоколы', 'Include protocols'), incProtos, setIncProtos, 'vless'],
+    [tr('Исключить протоколы', 'Exclude protocols'), excProtos, setExcProtos, 'ss'],
+    [tr('Включить транспорты', 'Include transports'), incTransports, setIncTransports, 'ws,grpc'],
+    [tr('Исключить транспорты', 'Exclude transports'), excTransports, setExcTransports, 'tcp'],
+    [tr('Включить типы защиты', 'Include security types'), incSecurity, setIncSecurity, 'reality,tls'],
+    [tr('Исключить типы защиты', 'Exclude security types'), excSecurity, setExcSecurity, 'none'],
+    [tr('Включить порты', 'Include ports'), incPorts, setIncPorts, '443,8443'],
+    [tr('Исключить порты', 'Exclude ports'), excPorts, setExcPorts, '80'],
+    [tr('Включить префиксы подписок', 'Include subscription prefixes'), incPrefixes, setIncPrefixes, 'VIP'],
+    [tr('Исключить префиксы подписок', 'Exclude subscription prefixes'), excPrefixes, setExcPrefixes, 'TEST'],
   ];
 
   return (
@@ -156,64 +167,75 @@ function GroupEditorModal({
           ))}
         </div>
       )}
-      <div class="ty-form-grid">
-        <label class="ty-stack" style={{ gap: '4px' }}>
-          <span style={{ fontSize: '12px' }}>{tr('Название', 'Name')}</span>
-          <input type="text" class="ty-input" data-group-name-input value={name} placeholder="EU Pool" onInput={(e) => setName((e.currentTarget as HTMLInputElement).value)} />
-        </label>
-        {([
-          [tr('Политика отказа', 'Fail policy'), failPolicy, setFailPolicy, ['last_alive', 'direct', 'block']],
-          [tr('Фильтр', 'Filter mode'), filterMode, setFilterMode, ['disabled', 'include', 'exclude', 'mixed']],
-          [tr('Определение страны', 'Detect country'), detectCountry, setDetectCountry, ['auto', 'prefix', 'name', 'disabled']],
-        ] as const).map(([lbl, val, set, opts]) => (
-          <label key={lbl} class="ty-stack" style={{ gap: '4px' }}>
-            <span style={{ fontSize: '12px' }}>{lbl}</span>
-            <Select value={val} onChange={set} options={opts.map((o) => ({ value: o, label: o }))} />
-          </label>
-        ))}
-      </div>
-      <Switch checked={enabled} label={tr('Активна', 'Enabled')} onChange={setEnabled} />
-      <div class="ty-form-grid">
+      <div class="ty-schema-form">
+        <SwitchRow label={tr('Включить', 'Enable')} checked={enabled} onChange={setEnabled} />
+        <FormRow label={tr('Отображаемое имя', 'Display name')}>
+          <input
+            type="text"
+            class="ty-input"
+            data-group-name-input
+            value={name}
+            placeholder="EU Pool"
+            onInput={(e) => setName((e.currentTarget as HTMLInputElement).value)}
+          />
+        </FormRow>
+        <FormRow label={tr('Политика отказа', 'Fail policy')}>
+          <Select
+            value={failPolicy}
+            onChange={setFailPolicy}
+            options={[
+              { value: 'last_alive', label: tr('Последний рабочий', 'Last alive') },
+              { value: 'direct', label: tr('Напрямую', 'Direct') },
+              { value: 'block', label: tr('Блокировать', 'Block') },
+            ]}
+          />
+        </FormRow>
+        <FormRow label={tr('Режим фильтрации', 'Filter mode')}>
+          <Select
+            value={filterMode}
+            onChange={setFilterMode}
+            options={[
+              { value: 'disabled', label: tr('Отключено', 'Disabled') },
+              { value: 'include', label: tr('Включить', 'Include') },
+              { value: 'exclude', label: tr('Исключить', 'Exclude') },
+              { value: 'mixed', label: tr('Смешанный', 'Mixed') },
+            ]}
+          />
+        </FormRow>
+        <FormRow label={tr('Определять страну сервера', 'Detect server country')}>
+          <Select
+            value={detectCountry}
+            onChange={setDetectCountry}
+            options={[
+              { value: 'auto', label: tr('Автоматически', 'Auto') },
+              { value: 'prefix', label: tr('По префиксу', 'By prefix') },
+              { value: 'name', label: tr('По имени', 'By name') },
+              { value: 'disabled', label: tr('Отключено', 'Disabled') },
+            ]}
+          />
+        </FormRow>
         {refPickers.map(([lbl, vals, set]) => (
-          <div key={lbl} class="ty-stack" style={{ gap: '4px' }}>
-            <span style={{ fontSize: '12px' }}>{lbl}</span>
+          <FormRow key={lbl} label={lbl}>
             <SearchableMultiSelect values={vals} choices={srcChoices} showChips onChange={set} />
-          </div>
+          </FormRow>
         ))}
-      </div>
-      <div class="ty-form-grid">
-        <div class="ty-stack" style={{ gap: '4px' }}>
-          <span style={{ fontSize: '12px' }}>{tr('Включить узлы', 'Include nodes')}</span>
+        <FormRow label={tr('Включить серверы', 'Include servers')}>
           <SearchableMultiSelect values={incServers} choices={poolNodeChoices} allowCustom showChips onChange={setIncServers} />
-        </div>
-        <div class="ty-stack" style={{ gap: '4px' }}>
-          <span style={{ fontSize: '12px' }}>{tr('Исключить узлы', 'Exclude nodes')}</span>
+        </FormRow>
+        <FormRow label={tr('Исключить серверы', 'Exclude servers')}>
           <SearchableMultiSelect values={excServers} choices={poolNodeChoices} allowCustom showChips onChange={setExcServers} />
-        </div>
-      </div>
-      <div class="ty-form-grid">
+        </FormRow>
         {textFields.map(([lbl, val, set, ph]) => (
-          <label key={lbl} class="ty-stack" style={{ gap: '4px' }}>
-            <span style={{ fontSize: '12px' }}>{lbl}</span>
+          <FormRow key={lbl} label={lbl}>
             <input type="text" class="ty-input" placeholder={ph} value={val} onInput={(e) => set((e.currentTarget as HTMLInputElement).value)} />
-          </label>
+          </FormRow>
         ))}
-      </div>
-      <div class="ty-form-grid">
-        <input
-          type="text"
-          class="ty-input mono"
-          placeholder="Include regex: (DE|NL).*10G"
-          value={incRegex}
-          onInput={(e) => setIncRegex((e.currentTarget as HTMLInputElement).value)}
-        />
-        <input
-          type="text"
-          class="ty-input mono"
-          placeholder="Exclude regex: (slow|test)"
-          value={excRegex}
-          onInput={(e) => setExcRegex((e.currentTarget as HTMLInputElement).value)}
-        />
+        <FormRow label={tr('Включить по регулярному выражению (Regex)', 'Include by regular expression (Regex)')}>
+          <input type="text" class="ty-input mono" placeholder="(DE|NL).*10G" value={incRegex} onInput={(e) => setIncRegex((e.currentTarget as HTMLInputElement).value)} />
+        </FormRow>
+        <FormRow label={tr('Исключить по регулярному выражению (Regex)', 'Exclude by regular expression (Regex)')}>
+          <input type="text" class="ty-input mono" placeholder="(slow|test)" value={excRegex} onInput={(e) => setExcRegex((e.currentTarget as HTMLInputElement).value)} />
+        </FormRow>
       </div>
       <ModalActions>
         <button type="button" class="btn" onClick={() => closeModal(modalId)}>{tr('Отмена', 'Cancel')}</button>
@@ -262,17 +284,10 @@ export function OutboundGroupsPanel({
           <div class="tachyon-studio-toolbar__top">
             <div class="tachyon-studio-toolbar__titles">
               <span class="tachyon-studio-kicker">SERVER FILTERING • LAYER 2</span>
-              <h3 class="tachyon-studio-toolbar__title">
-                {tr('Уровень 2: Группы узлов', 'Layer 2: Outbound Groups')}
-              </h3>
+              <h3 class="tachyon-studio-toolbar__title">{tr('Уровень 2: Группы узлов', 'Layer 2: Outbound Groups')}</h3>
             </div>
             <div class="tachyon-studio-toolbar__actions">
-              <button
-                type="button"
-                class="tachyon-studio-btn tachyon-studio-btn--primary"
-                data-add-group
-                onClick={() => openEditor(null)}
-              >
+              <button type="button" class="tachyon-studio-btn tachyon-studio-btn--primary" data-add-group onClick={() => openEditor(null)}>
                 <IconPlus size={13} />
                 <span>{tr('Добавить группу', 'Add group')}</span>
               </button>
@@ -282,9 +297,7 @@ export function OutboundGroupsPanel({
 
         {groups.length === 0 ? (
           <div class="tachyon-studio-panel">
-            <div class="ty-muted" style={{ fontSize: '12.5px' }}>
-              {tr('Группы не настроены.', 'No outbound groups configured.')}
-            </div>
+            <div class="ty-muted" style={{ fontSize: '12.5px' }}>{tr('Группы не настроены.', 'No outbound groups configured.')}</div>
           </div>
         ) : (
           <div class="tachyon-studio-groups-grid">
@@ -320,11 +333,11 @@ export function OutboundGroupsPanel({
                       </div>
                     </div>
                     <div class="tachyon-studio-card__head-right">
-                      {usedSecs.map((name) => (
-                        <span key={name} class="tachyon-studio-chip tachyon-studio-chip--section">{name}</span>
+                      {usedSecs.map((sName) => (
+                        <span key={sName} class="tachyon-studio-chip tachyon-studio-chip--section">{sName}</span>
                       ))}
-                      {usedBals.map((name) => (
-                        <span key={name} class="tachyon-studio-chip tachyon-studio-chip--balancer">{name}</span>
+                      {usedBals.map((bName) => (
+                        <span key={bName} class="tachyon-studio-chip tachyon-studio-chip--balancer">{bName}</span>
                       ))}
                       <StudioCardActions
                         onClone={() => void handleClone(grp)}
@@ -337,7 +350,9 @@ export function OutboundGroupsPanel({
                   </div>
                   {isOpen && (
                     <div class="tachyon-studio-source-inspector">
-                      {matched.length === 0 ? <span class="ty-muted">{tr('Нет совпадений.', 'No matching nodes.')}</span> : (
+                      {matched.length === 0 ? (
+                        <span class="ty-muted">{tr('Нет совпадений.', 'No matching nodes.')}</span>
+                      ) : (
                         <StudioNodeTable nodes={matched.map((n, i) => ({ ...n, origIdx: i + 1 }))} />
                       )}
                     </div>
