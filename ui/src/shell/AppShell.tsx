@@ -30,7 +30,6 @@ import {
   IconSettings,
   IconShield,
   IconShuffle,
-  IconSidebar,
   IconSliders,
   IconSparkles,
   IconSquare,
@@ -197,20 +196,100 @@ function TachyonMark({ size = 20 }: { size?: number }) {
 function BackgroundLayer() {
   return (
     <div class="tachyon-bg-layer" aria-hidden="true">
-      <svg viewBox="0 0 1440 900" preserveAspectRatio="xMidYMid slice" fill="none">
-        <g stroke="var(--bg-grid-stroke)" stroke-width="1">
-          <path d="M0 180H1440M0 360H1440M0 540H1440M0 720H1440" />
-          <path d="M240 0V900M480 0V900M720 0V900M960 0V900M1200 0V900" />
+      <svg
+        viewBox="0 0 1600 900"
+        preserveAspectRatio="xMidYMid slice"
+        fill="none"
+        xmlns="http://www.w3.org/2000/svg"
+      >
+        <g stroke="var(--bg-grid-stroke, rgba(255,255,255,0.028))" stroke-width="1">
+          <path d="M-100 140 C 420 40, 1080 280, 1700 90" />
+          <path d="M-100 290 C 480 190, 1020 420, 1700 240" />
+          <path d="M-100 450 C 520 370, 1080 550, 1700 420" />
+          <path d="M-100 620 C 460 520, 1120 710, 1700 580" />
+          <path d="M-100 780 C 540 680, 1060 840, 1700 740" />
+          <path d="M 180 -60 C 420 320, 880 580, 1480 960" />
+          <path d="M 640 -60 C 820 300, 1180 560, 1680 880" />
         </g>
-        <g stroke="var(--accent)" stroke-opacity="0.16" stroke-width="1.4">
-          <path class="tachyon-stream" d="M-80 210 C 260 120, 620 290, 1520 140" />
-          <path class="tachyon-stream s2" d="M-80 420 C 340 310, 860 510, 1520 350" />
-          <path class="tachyon-stream s3" d="M-80 650 C 420 560, 920 740, 1520 590" />
-          <path class="tachyon-stream s4" d="M-80 790 C 360 720, 960 850, 1520 730" />
-          <path class="tachyon-stream s5" d="M-80 95 C 460 190, 980 40, 1520 175" />
+        <g stroke-width="1.5" stroke-linecap="round">
+          <path class="tachyon-stream" stroke="var(--accent, #0a84ff)" stroke-opacity="0.55" d="M-100 140 C 420 40, 1080 280, 1700 90" />
+          <path class="tachyon-stream s2" stroke="var(--text, #f5f5f7)" stroke-opacity="0.32" d="M-100 290 C 480 190, 1020 420, 1700 240" />
+          <path class="tachyon-stream s3" stroke="var(--accent, #0a84ff)" stroke-opacity="0.62" d="M-100 450 C 520 370, 1080 550, 1700 420" />
+          <path class="tachyon-stream s4" stroke="var(--accent-hover, #409cff)" stroke-opacity="0.45" d="M-100 620 C 460 520, 1120 710, 1700 580" />
+          <path class="tachyon-stream s5" stroke="var(--text, #f5f5f7)" stroke-opacity="0.28" d="M-100 780 C 540 680, 1060 840, 1700 740" />
+          <path class="tachyon-stream s2" stroke="var(--accent, #0a84ff)" stroke-opacity="0.4" d="M 180 -60 C 420 320, 880 580, 1480 960" />
+          <path class="tachyon-stream s4" stroke="var(--accent, #0a84ff)" stroke-opacity="0.35" d="M 640 -60 C 820 300, 1180 560, 1680 880" />
         </g>
       </svg>
     </div>
+  );
+}
+
+function HistoryClockIcon() {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      width={14}
+      height={14}
+      fill="none"
+      stroke="currentColor"
+      stroke-width="2"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+      <path d="M3 3v5h5" />
+      <path d="M12 7v5l3 2" />
+    </svg>
+  );
+}
+
+function SidebarPosIcon({ isTop, compact }: { isTop: boolean; compact: boolean }) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      width={14}
+      height={14}
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.75"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+      aria-hidden="true"
+      style={{ flexShrink: 0, marginRight: compact ? undefined : '2px' }}
+    >
+      <rect x="3" y="3" width="18" height="18" rx="2" />
+      {isTop ? (
+        <line x1="9" y1="3" x2="9" y2="21" />
+      ) : (
+        <line x1="3" y1="9" x2="21" y2="9" />
+      )}
+    </svg>
+  );
+}
+
+function BgWavesIcon({ enabled, compact }: { enabled: boolean; compact: boolean }) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      width={14}
+      height={14}
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.8"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+      aria-hidden="true"
+      style={{ flexShrink: 0, marginRight: compact ? undefined : '2px' }}
+    >
+      <path d="M2 6c3-2 6-2 9 0s6 2 9 0" opacity={enabled ? undefined : '0.35'} />
+      <path d="M2 12c3-2 6-2 9 0s6 2 9 0" opacity={enabled ? undefined : '0.35'} />
+      <path d="M2 18c3-2 6-2 9 0s6 2 9 0" opacity={enabled ? undefined : '0.35'} />
+      {!enabled && (
+        <line x1="3" y1="21" x2="21" y2="3" stroke="#ff453a" stroke-width="2.2" />
+      )}
+    </svg>
   );
 }
 
@@ -338,6 +417,14 @@ export function AppShell({ onOpenWizard, children }: AppShellProps) {
       document.body.dataset.tachyonUiMode = uiMode;
     }
   }, [uiMode]);
+
+  useEffect(() => {
+    if (typeof document !== 'undefined') {
+      document.documentElement.dataset.tachyonBgAnimation = bgAnimEnabled
+        ? 'true'
+        : 'false';
+    }
+  }, [bgAnimEnabled]);
 
   useEffect(() => {
     if (activeItem?.parentMenu) {
@@ -552,8 +639,8 @@ export function AppShell({ onOpenWizard, children }: AppShellProps) {
 
   const isRunning = Boolean(status?.core_running ?? status?.running);
   const statusLabel = isRunning
-    ? tr('Работает', 'Running')
-    : tr('Остановлена', 'Stopped');
+    ? tr('Система работает', 'System Running')
+    : tr('Остановлен', 'Stopped');
   const statusDotClass = isRunning ? 'is-ok' : 'is-danger';
 
   const authEnabled = Boolean(meta?.auth_enabled);
@@ -597,7 +684,7 @@ export function AppShell({ onOpenWizard, children }: AppShellProps) {
       aria-label={tr('История изменений и быстрый откат', 'Change history and quick rollback')}
       onClick={handleOpenHistory}
     >
-      <IconRefresh size={14} />
+      <HistoryClockIcon />
       {!iconOnly && <span>{tr('Изменения', 'Changes')}</span>}
       <span
         class={`tachyon-history-btn__badge${dirtyCount > 0 ? '' : ' is-hidden'}`}
@@ -738,116 +825,117 @@ export function AppShell({ onOpenWizard, children }: AppShellProps) {
     </div>
   );
 
-  const renderTopbarControls = () => (
-    <>
-      <button
-        type="button"
-        class="tachyon-topbar__icon-btn tachyon-cmdk-trigger"
-        title={tr('Быстрый поиск и команды (Ctrl+K)', 'Quick search and commands (Ctrl+K)')}
-        aria-label={tr('Поиск', 'Search')}
-        onClick={() => {
-          setMobileMenuOpen(false);
-          setCmdkOpen(true);
-        }}
-      >
-        <IconSearch size={14} />
-        <span>{tr('Поиск', 'Search')}</span>
-        <kbd class="tachyon-cmdk-kbd">Ctrl+K</kbd>
-      </button>
+  const renderEcoButton = () => (
+    <button
+      type="button"
+      class={`tachyon-topbar__eco-btn${ecoActive ? ' is-active' : ''}`}
+      aria-pressed={ecoActive}
+      disabled={ecoBusy}
+      title={
+        ecoActive
+          ? tr('Эко-режим Lite включён (снижена нагрузка)', 'Eco Mode (Lite) active')
+          : tr('Включить эко-режим Lite (снизить нагрузку CPU/RAM)', 'Enable Eco Mode (Lite) to reduce CPU/RAM')
+      }
+      onClick={() => void handleToggleEco()}
+    >
+      <IconZap size={14} />
+      <span>
+        {ecoActive
+          ? tr('Эко-режим: Вкл', 'Eco Mode: On')
+          : tr('Эко-режим', 'Eco Mode')}
+      </span>
+    </button>
+  );
 
-      {renderHistoryButton('tachyon-topbar__history-btn', true)}
+  const renderSearchBtn = () => (
+    <button
+      type="button"
+      class="tachyon-topbar__icon-btn tachyon-cmdk-trigger"
+      title={tr('Быстрый поиск и команды (Ctrl+K)', 'Quick search and commands (Ctrl+K)')}
+      aria-label={tr('Поиск', 'Search')}
+      onClick={() => {
+        setMobileMenuOpen(false);
+        setCmdkOpen(true);
+      }}
+    >
+      <IconSearch size={14} />
+      <span>{tr('Поиск', 'Search')}</span>
+      <kbd class="tachyon-cmdk-kbd">Ctrl+K</kbd>
+    </button>
+  );
 
-      <button
-        type="button"
-        class="tachyon-topbar__wizard-btn"
-        title={tr('Добавить подключение (Мастер настройки)', 'Add Connection (Setup Wizard)')}
-        onClick={() => {
-          setMobileMenuOpen(false);
-          handleOpenWizard();
-        }}
-      >
-        <IconPlus size={14} />
-        <span>{tr('Подключение', 'Connection')}</span>
-      </button>
+  const renderWizardBtn = () => (
+    <button
+      type="button"
+      class="tachyon-topbar__wizard-btn"
+      title={tr('Добавить подключение (Мастер настройки)', 'Add Connection (Setup Wizard)')}
+      onClick={() => {
+        setMobileMenuOpen(false);
+        handleOpenWizard();
+      }}
+    >
+      <IconPlus size={14} />
+      <span>{tr('Подключение', 'Connection')}</span>
+    </button>
+  );
 
-      <span class="tachyon-topbar__divider" aria-hidden="true" />
-
-      {renderModeSwitcher()}
-
-      <button
-        type="button"
-        class={`tachyon-topbar__icon-btn tachyon-topbar__eco-btn${ecoActive ? ' is-active' : ''}`}
-        aria-pressed={ecoActive}
-        disabled={ecoBusy}
-        title={
-          ecoActive
-            ? tr('Эко-режим Lite включён (снижена нагрузка)', 'Eco Mode (Lite) active')
-            : tr('Включить эко-режим Lite (снизить нагрузку CPU/RAM)', 'Enable Eco Mode (Lite) to reduce CPU/RAM')
-        }
-        onClick={() => void handleToggleEco()}
-      >
-        <IconZap size={13} />
-        <span>{tr('Эко', 'Eco')}</span>
-      </button>
-
-      {sidebarPos === 'left' && (
-        <button
-          type="button"
-          class="tachyon-topbar__icon-btn tachyon-topbar__collapse-btn"
-          aria-expanded={!topbarCollapsed}
-          aria-label={
-            topbarCollapsed
-              ? tr('Развернуть верхнюю панель', 'Expand top bar')
-              : tr('Свернуть верхнюю панель', 'Collapse top bar')
-          }
-          title={
-            topbarCollapsed
-              ? tr('Развернуть верхнюю панель', 'Expand top bar')
-              : tr('Свернуть верхнюю панель', 'Collapse top bar')
-          }
-          onClick={handleToggleTopbarCollapsed}
-        >
-          {topbarCollapsed ? <IconChevronDown size={14} /> : <IconChevronUp size={14} />}
-        </button>
+  const renderSidebarPosBtn = (compact: boolean) => (
+    <button
+      type="button"
+      class={`tachyon-topbar__icon-btn tachyon-topbar__sidebar-pos-btn${compact ? '' : ' has-label'}`}
+      aria-label={
+        sidebarPos === 'top'
+          ? tr('Переключить на боковую панель', 'Switch to left sidebar menu')
+          : tr('Переключить на верхнее меню', 'Switch to top horizontal menu')
+      }
+      title={
+        sidebarPos === 'top'
+          ? tr('Переключить на боковую панель', 'Switch to left sidebar menu')
+          : tr('Переключить на верхнее меню', 'Switch to top horizontal menu')
+      }
+      onClick={handleToggleSidebarPos}
+    >
+      <SidebarPosIcon isTop={sidebarPos === 'top'} compact={compact} />
+      {!compact && (
+        <span>
+          {sidebarPos === 'top'
+            ? tr('Боковое', 'Sidebar')
+            : tr('Верхнее', 'Top bar')}
+        </span>
       )}
+    </button>
+  );
 
-      <button
-        type="button"
-        class="tachyon-topbar__icon-btn tachyon-topbar__sidebar-pos-btn"
-        aria-label={
-          sidebarPos === 'top'
-            ? tr('Переключить на боковую панель', 'Switch to left sidebar menu')
-            : tr('Переключить на верхнее меню', 'Switch to top horizontal menu')
-        }
-        title={
-          sidebarPos === 'top'
-            ? tr('Переключить на боковую панель', 'Switch to left sidebar menu')
-            : tr('Переключить на верхнее меню', 'Switch to top horizontal menu')
-        }
-        onClick={handleToggleSidebarPos}
-      >
-        <IconSidebar size={14} />
-      </button>
+  const renderBgAnimBtn = (compact: boolean) => (
+    <button
+      type="button"
+      class={`tachyon-topbar__icon-btn tachyon-topbar__bg-anim-btn${compact ? '' : ' has-label'}${bgAnimEnabled ? ' is-active' : ' is-disabled'}`}
+      title={
+        bgAnimEnabled
+          ? tr('Фоновая анимация: включена (нажмите, чтобы отключить)', 'Background animation: Enabled (click to disable)')
+          : tr('Фоновая анимация: отключена (нажмите, чтобы включить)', 'Background animation: Disabled (click to enable)')
+      }
+      aria-label={
+        bgAnimEnabled
+          ? tr('Фоновая анимация: включена', 'Background animation: Enabled')
+          : tr('Фоновая анимация: отключена', 'Background animation: Disabled')
+      }
+      aria-pressed={bgAnimEnabled}
+      onClick={handleToggleBgAnim}
+    >
+      <BgWavesIcon enabled={bgAnimEnabled} compact={compact} />
+      {!compact && (
+        <span>
+          {bgAnimEnabled
+            ? tr('Анимация', 'Animation')
+            : tr('Без анимации', 'No animation')}
+        </span>
+      )}
+    </button>
+  );
 
-      <button
-        type="button"
-        class={`tachyon-topbar__icon-btn tachyon-topbar__bg-anim-btn${bgAnimEnabled ? ' is-active' : ' is-disabled'}`}
-        title={
-          bgAnimEnabled
-            ? tr('Фоновая анимация: включена', 'Background animation: Enabled')
-            : tr('Фоновая анимация: отключена', 'Background animation: Disabled')
-        }
-        aria-label={
-          bgAnimEnabled
-            ? tr('Фоновая анимация: включена', 'Background animation: Enabled')
-            : tr('Фоновая анимация: отключена', 'Background animation: Disabled')
-        }
-        aria-pressed={bgAnimEnabled}
-        onClick={handleToggleBgAnim}
-      >
-        <IconSparkles size={14} />
-      </button>
-
+  const renderThemeAndLang = () => (
+    <>
       <button
         type="button"
         class="tachyon-topbar__icon-btn tachyon-topbar__theme-btn"
@@ -873,6 +961,43 @@ export function AppShell({ onOpenWizard, children }: AppShellProps) {
           onClick={() => void handleLogout()}
         >
           <IconLogOut size={14} />
+        </button>
+      )}
+    </>
+  );
+
+  const renderTopbarControls = (compact: boolean) => (
+    <>
+      {renderSearchBtn()}
+      {renderHistoryButton('tachyon-topbar__history-btn', true)}
+      {renderWizardBtn()}
+      {compact && (
+        <>
+          <span class="tachyon-topbar__divider" aria-hidden="true" />
+          {renderModeSwitcher()}
+        </>
+      )}
+      {renderSidebarPosBtn(compact)}
+      {renderBgAnimBtn(compact)}
+      {renderThemeAndLang()}
+      {!compact && (
+        <button
+          type="button"
+          class="tachyon-topbar__icon-btn tachyon-topbar__collapse-btn"
+          aria-expanded={!topbarCollapsed}
+          aria-label={
+            topbarCollapsed
+              ? tr('Развернуть верхнюю панель', 'Expand top bar')
+              : tr('Свернуть верхнюю панель', 'Collapse top bar')
+          }
+          title={
+            topbarCollapsed
+              ? tr('Развернуть верхнюю панель', 'Expand top bar')
+              : tr('Свернуть верхнюю панель', 'Collapse top bar')
+          }
+          onClick={handleToggleTopbarCollapsed}
+        >
+          {topbarCollapsed ? <IconChevronDown size={14} /> : <IconChevronUp size={14} />}
         </button>
       )}
     </>
@@ -965,24 +1090,6 @@ export function AppShell({ onOpenWizard, children }: AppShellProps) {
       class={`tachyon-sidebar__nav${mobileMenuOpen ? ' is-mobile-open' : ''}`}
       aria-label={tr('Навигация Tachyon', 'Tachyon navigation')}
     >
-      {sidebarPos === 'left' && (
-        <div class="tachyon-sidebar__cta-wrap">
-          <button
-            type="button"
-            class="btn btn-primary tachyon-sidebar__wizard-btn"
-            onClick={() => {
-              setMobileMenuOpen(false);
-              handleOpenWizard();
-            }}
-          >
-            <IconPlus size={14} />
-            <span class="tachyon-sidebar__wizard-btn-text">
-              {tr('Подключение', 'Connection')}
-            </span>
-          </button>
-        </div>
-      )}
-
       {NAV_GROUPS.map((group) => {
         if (group.id === 'dashboard') {
           const dash = visibleItems.find((i) => i.key === 'dashboard');
@@ -1085,7 +1192,6 @@ export function AppShell({ onOpenWizard, children }: AppShellProps) {
                       class={`tachyon-sidebar__subitem${isSubActive ? ' is-active' : ''}`}
                       onClick={() => navigateTo(sub.key)}
                     >
-                      <NavIcon name={sub.icon} size={14} />
                       <span class="tachyon-sidebar__subitem-label">
                         {formatNavLabel(sub, uiMode)}
                       </span>
@@ -1160,21 +1266,11 @@ export function AppShell({ onOpenWizard, children }: AppShellProps) {
             >
               {mobileMenuOpen ? <IconClose size={16} /> : <IconMenu size={16} />}
             </button>
-            <button
-              type="button"
-              class="tachyon-topbar__brand-btn"
-              onClick={() => navigateTo('dashboard')}
-            >
-              <TachyonMark size={18} />
-              <span class="tachyon-topbar__brand-name">Tachyon</span>
-            </button>
-            <span class={`tachyon-status-pill ${statusDotClass}`}>
-              <span class={`tachyon-status-dot ${statusDotClass}`} />
-              <span>{statusLabel}</span>
-            </span>
+            {renderModeSwitcher()}
+            {renderEcoButton()}
             {renderServiceControls()}
           </div>
-          <div class="tachyon-topbar__right">{renderTopbarControls()}</div>
+          <div class="tachyon-topbar__right">{renderTopbarControls(false)}</div>
         </header>
       )}
 
@@ -1192,7 +1288,7 @@ export function AppShell({ onOpenWizard, children }: AppShellProps) {
             {sidebarPos === 'top' ? (
               <div class="tachyon-topbar__right">
                 {renderServiceControls()}
-                {renderTopbarControls()}
+                {renderTopbarControls(true)}
               </div>
             ) : (
               <div class="tachyon-sidebar__status-card">

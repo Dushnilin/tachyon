@@ -738,6 +738,7 @@ select::-ms-expand {
   background: var(--elevated);
   color: var(--text);
   box-shadow: var(--shadow-popover);
+  animation: tachyonUiFadeSlideIn 0.2s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .tachyon-ms__search-row {
@@ -1122,6 +1123,15 @@ select::-ms-expand {
   padding: 8px 4px;
 }
 
+@keyframes tachyonUiBackdropFadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
 /* Modal overlay & sizes (compact 600px / default 680px / wide 900px) */
 .ty-modal-overlay {
   position: fixed;
@@ -1134,6 +1144,7 @@ select::-ms-expand {
   background: var(--modal-backdrop);
   overflow-y: auto;
   overscroll-behavior: contain;
+  animation: tachyonUiBackdropFadeIn 0.16s ease-out;
 }
 
 .ty-modal {
@@ -1152,6 +1163,7 @@ select::-ms-expand {
   color: var(--text);
   box-shadow: var(--shadow-modal);
   overflow-x: hidden;
+  animation: tachyonUiModalScaleIn 0.2s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .ty-modal--compact {

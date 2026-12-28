@@ -3,7 +3,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks'
 import '../../styles/dashboard.css';
 import { endpoints } from '../../api/endpoints';
 import type { JsonRecord, RuntimeSectionStateResponse } from '../../api/types';
-import { IconSliders } from '../../components/Icons';
 import { tr } from '../../i18n';
 import type { ScreenProps } from '../../shell/screenRegistry';
 import { appStore, useAppSelector } from '../../store/appStore';
@@ -67,6 +66,7 @@ export default function DashboardView(_props: ScreenProps) {
   const globalStatus = useAppSelector((s) => s.status);
 
   const [statusData, setStatusData] = useState<JsonRecord | null>(null);
+  const [snapshotLoaded, setSnapshotLoaded] = useState(false);
   const [telemetry, setTelemetry] = useState<JsonRecord | null>(null);
   const [connectionsRaw, setConnectionsRaw] = useState<JsonRecord | null>(null);
   const [runtimeState, setRuntimeState] = useState<RuntimeSectionStateResponse | null>(null);
@@ -102,6 +102,7 @@ export default function DashboardView(_props: ScreenProps) {
 
   const mountedRef = useRef(true);
   const manualModeSelectedRef = useRef(false);
+  const probedTagsRef = useRef<Map<string, number>>(new Map());
   const storeRef = useRef(store);
   storeRef.current = store;
   const latencyOverridesRef = useRef(latencyOverrides);
@@ -217,6 +218,7 @@ export default function DashboardView(_props: ScreenProps) {
 
     // Append sparkline samples on every completed poll tick (no leading zeros before first fetch).
     const liveObj = asRecord(nextTelemetry?.live ?? bootstrapLiveRef.current);
+    const failoverGroups = asRecord(nextTelemetry?.failover).groups;
     const parsedNow = parseConnectionsSnapshot(nextConnsRaw, storeRef.current, liveObj);
     const secsNow = buildDashboardSections(
       storeRef.current,
@@ -225,6 +227,7 @@ export default function DashboardView(_props: ScreenProps) {
       latencyOverridesRef.current,
       selectedOverridesRef.current,
       asRecord(liveObj.node_latencies_ms),
+      failoverGroups,
     );
     const latVals = secsNow.map((s) => s.latencyMs).filter((ms) => ms > 0);
     const avgLat =
@@ -234,6 +237,7 @@ export default function DashboardView(_props: ScreenProps) {
     }
     setSectionsHist((prev) => pushBounded(prev, secsNow.length));
     setLatencyHist((prev) => pushBounded(prev, avgLat));
+    setSnapshotLoaded(true);
   }, []);
 
   useEffect(() => {
@@ -301,8 +305,9 @@ export default function DashboardView(_props: ScreenProps) {
         latencyOverrides,
         selectedOverrides,
         asRecord(liveObj.node_latencies_ms),
+        asRecord(telemetry?.failover).groups,
       ),
-    [store, runtimeState, parsedConns, latencyOverrides, selectedOverrides, liveObj],
+    [store, runtimeState, parsedConns, latencyOverrides, selectedOverrides, liveObj, telemetry?.failover],
   );
 
   const inboundSummary = useMemo(
@@ -415,6 +420,50 @@ export default function DashboardView(_props: ScreenProps) {
     }
   }, []);
 
+  // Warm latencies for active proxy sections in background after initial snapshot resolves.
+  useEffect(() => {
+    if (!snapshotLoaded || !servicesInfo.tachyonRunning) return;
+    const now = Date.now();
+    const pending = sections.filter((sec) => {
+      if (sec.category !== 'proxy' || sec.latencyMs > 0) return false;
+      const target = sec.activeTag || sec.members[0]?.tag;
+      if (!target) return false;
+      const last = probedTagsRef.current.get(target);
+      return last === undefined || now - last >= 30_000;
+    });
+    if (pending.length === 0) return;
+    for (const sec of pending) {
+      const target = sec.activeTag || sec.members[0]?.tag;
+      if (!target) continue;
+      probedTagsRef.current.set(target, now);
+      void probeNodeDelay(target).then((delay) => {
+        if (delay > 0 && mountedRef.current) {
+          setLatencyOverrides((prev) => {
+            const next = new Map(prev);
+            next.set(sec.id, delay);
+            return next;
+          });
+        }
+      });
+    }
+  }, [snapshotLoaded, servicesInfo.tachyonRunning, sections, probeNodeDelay]);
+
+  const handleTestSectionLatency = useCallback(
+    async (sec: DashboardSectionItem) => {
+      const target = sec.activeTag || sec.members[0]?.tag;
+      if (!target) return;
+      const delay = await probeNodeDelay(target);
+      if (delay > 0 && mountedRef.current) {
+        setLatencyOverrides((prev) => {
+          const next = new Map(prev);
+          next.set(sec.id, delay);
+          return next;
+        });
+      }
+    },
+    [probeNodeDelay],
+  );
+
   const handleTestAllSections = useCallback(async () => {
     setTestingAll(true);
     try {
@@ -466,12 +515,6 @@ export default function DashboardView(_props: ScreenProps) {
   const layout = useMemo(() => parseDashboardLayout(uiPrefs), [uiPrefs]);
   const autoFullIds = useMemo(() => computeAutoFullWidgetIds(layout.widgets), [layout.widgets]);
   const placementOf = (id: string) => layout.widgets.find((w) => w.id === id);
-
-  const openCustomize = useCallback(() => {
-    void import('./DashboardCustomizeModal').then((mod) => {
-      mod.openDashboardCustomizeModal(layout);
-    });
-  }, [layout]);
 
   const openIconPicker = useCallback((section: DashboardSectionItem) => {
     void import('./DashboardCustomizeModal').then((mod) => {
@@ -612,6 +655,7 @@ export default function DashboardView(_props: ScreenProps) {
             }}
             onTestAll={() => void handleTestAllSections()}
             onOpenStrategyModal={handleOpenStrategyModal}
+            onTestSectionLatency={(sec) => void handleTestSectionLatency(sec)}
             onOpenRoutes={() => navigateTo('section:sections')}
             onEditSectionIcon={openIconPicker}
           />
@@ -657,20 +701,6 @@ export default function DashboardView(_props: ScreenProps) {
       }`}
       data-dashboard-preset={layout.preset}
     >
-      {servicesInfo.tachyonRunning && (
-        <div class="tachyon-dashboard-toolbar">
-          <button
-            type="button"
-            id="dashboard-customize-button"
-            class="btn btn-sm"
-            onClick={openCustomize}
-          >
-            <IconSliders size={13} />
-            <span>{tr('Настроить виджеты', 'Customize layout')}</span>
-          </button>
-        </div>
-      )}
-
       {!servicesInfo.tachyonRunning && (
         <div
           class="tachyon-service-stopped-banner tachyon_dashboard-page__service-stopped"

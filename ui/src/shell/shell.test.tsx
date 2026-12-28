@@ -139,6 +139,15 @@ describe('native AppShell & chrome', () => {
 
     const layout = root.querySelector('.tachyon-shell-layout') as HTMLElement;
     expect(layout.getAttribute('data-sidebar-pos')).toBe('top');
+    // Top mode omits Eco Mode button and renders verbatim 1600x900 background SVG
+    expect(root.querySelector('.tachyon-topbar__eco-btn')).toBeNull();
+    expect(root.querySelector('.tachyon-bg-layer svg')?.getAttribute('viewBox')).toBe(
+      '0 0 1600 900',
+    );
+    // History icon uses clock + back arrow path
+    expect(
+      root.querySelector('.tachyon-topbar__history-btn svg path')?.getAttribute('d'),
+    ).toBe('M3 12a9 9 0 1 0 3-6.7L3 8');
 
     const mobileHeader = root.querySelector('.tachyon-mobile-header') as HTMLElement;
     expect(mobileHeader).not.toBeNull();
@@ -182,6 +191,20 @@ describe('native AppShell & chrome', () => {
       posBtn.click();
     });
     expect(layout.getAttribute('data-sidebar-pos')).toBe('left');
+    // Left mode shows Eco button, omits sidebar CTA, omits submenu icons, renders status footer
+    expect(root.querySelector('.tachyon-topbar__eco-btn')).not.toBeNull();
+    expect(root.querySelector('.tachyon-sidebar__cta-wrap')).toBeNull();
+    expect(root.querySelector('.tachyon-sidebar__subitem svg')).toBeNull();
+    const statusCard = root.querySelector('.tachyon-sidebar__footer .tachyon-sidebar__status-card');
+    expect(statusCard).not.toBeNull();
+    expect(statusCard?.textContent).toContain('Ядро: Tachyon Core');
+    // Bg animation button renders 3 waves; disabling adds red diagonal line
+    const bgBtn = root.querySelector('.tachyon-topbar__bg-anim-btn') as HTMLButtonElement;
+    expect(bgBtn.querySelectorAll('path').length).toBe(3);
+    act(() => {
+      bgBtn.click();
+    });
+    expect(bgBtn.querySelector('line')?.getAttribute('stroke')).toBe('#ff453a');
 
     const langBtn = root.querySelector(
       '.tachyon-topbar__lang-btn',

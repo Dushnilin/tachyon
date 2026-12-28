@@ -9,6 +9,9 @@ import { initI18n } from '../../i18n';
 import { appStore } from '../../store/appStore';
 import { closeAllModals } from '../../store/modalStore';
 import { dismissToast, getToasts } from '../../store/toastStore';
+import { openDashboardCustomizeModal } from './DashboardCustomizeModal';
+import { openServerShareQrModal } from './DashboardModals';
+import { DEFAULT_SECTION_TYPE_FILTER, formatIpv6Badge, parseDashboardLayout } from './helpers';
 import DashboardView from './DashboardView';
 
 const mountedRoots: HTMLElement[] = [];
@@ -518,17 +521,42 @@ describe('DashboardView (1-to-1 with v2.0.5-beta.8)', () => {
     expect(text).toContain('Службы роутера');
     expect(text).toContain('Tachyon Core');
     expect(text).toContain('38 MB');
-    expect(text).toContain('1ч 0м');
+    expect(text).toContain('1h 0m');
     expect(text).toContain('Dnsmasq (DNS)');
     // Inbound Servers Strip: real country flag, numeric listen_port -> public_port, and listen_port_range
     expect(text).toContain('Входящие серверы');
     expect(text).toContain('Home VLESS');
     expect(text).toContain(':443 → :8443');
     expect(text).toContain('2012-2022');
-    // Active Clients Drawer: real device_registry custom_name
+    // Active Clients Drawer starts collapsed by default (beta.8 parity)
     expect(text).toContain('Активные клиенты');
-    expect(text).toContain('Workstation');
-    // Routing Sections Card: real schema + disabled section excluded
+    const clientsToggle = root.querySelector(
+      '.tachyon-clients-drawer .tachyon-inbounds-header',
+    ) as HTMLElement;
+    expect(clientsToggle.getAttribute('aria-expanded')).toBe('false');
+    expect(root.querySelector('.tachyon-clients-body')).toBeNull();
+    act(() => {
+      clientsToggle.click();
+    });
+    expect(clientsToggle.getAttribute('aria-expanded')).toBe('true');
+    expect(root.textContent || '').toContain('Workstation');
+    // No customize toolbar above KPI (beta.8 parity)
+    expect(root.querySelector('.tachyon-dashboard-toolbar')).toBeNull();
+    // Routing Summary Card has no platform badge and uses colons + localized mode options
+    expect(root.querySelector('.tachyon-dual-card__header')?.textContent).not.toContain('openwrt');
+    expect(text).toContain('Страна выхода:');
+    expect(text).toContain('Режим работы:');
+    expect(text).toContain('По правилам (Rule)');
+    // Default section filter hides dns/direct/block
+    expect(DEFAULT_SECTION_TYPE_FILTER).toEqual({
+      proxy: true,
+      dpi: true,
+      dns: false,
+      direct: false,
+      block: false,
+    });
+    // Routing Sections Card: real schema + disabled section excluded + 6-col row
+    expect(root.querySelectorAll('.tachyon-routing-row').length).toBeGreaterThanOrEqual(2);
     expect(text).toContain('Секции маршрутизации');
     expect(text).toContain('Медиа');
     expect(text).toContain('DE Frankfurt');
@@ -568,6 +596,12 @@ describe('DashboardView (1-to-1 with v2.0.5-beta.8)', () => {
 
     const root = mount(<DashboardView navKey="dashboard" />);
     await flushPromises();
+    const clientsToggle = root.querySelector(
+      '.tachyon-clients-drawer .tachyon-inbounds-header',
+    ) as HTMLElement;
+    act(() => {
+      clientsToggle.click();
+    });
     expect(root.textContent).toContain('tv-box');
     expect(root.textContent).toContain('cloudflare.com');
   });
@@ -691,11 +725,16 @@ describe('DashboardView (1-to-1 with v2.0.5-beta.8)', () => {
       closeAllModals();
     });
 
-    // UrlTestDetailsModal + select node
+    // UrlTestDetailsModal + running snake SVG on active node + select node
     act(() => {
       (root.querySelector('.tachyon-strategy-btn') as HTMLButtonElement).click();
     });
     expect(document.querySelector('[data-modal-id="urltest-details"]')).not.toBeNull();
+    expect(
+      document.querySelector(
+        '[data-modal-id="urltest-details"] .tachyon_dashboard-page__outbound-grid__item__snake rect',
+      ),
+    ).not.toBeNull();
     const selectBtns = Array.from(
       document.querySelectorAll('[data-modal-id="urltest-details"] tbody button'),
     ) as HTMLButtonElement[];
@@ -713,10 +752,37 @@ describe('DashboardView (1-to-1 with v2.0.5-beta.8)', () => {
       closeAllModals();
     });
 
-    // ServerShareQrModal
-    const qrBtn = root.querySelector('.tachyon-inbound-card button') as HTMLButtonElement;
-    await act(async () => {
-      qrBtn.click();
+    // Inbound card bottom row has [ⓘ] and [⚙] per card (no QR/icons in top row)
+    expect(root.querySelector('.tachyon-inbound-card__top button')).toBeNull();
+    expect(
+      root
+        .querySelector('.tachyon-inbound-card')
+        ?.querySelectorAll('.tachyon-inbound-card__actions .tachyon-inbound-mini-btn').length,
+    ).toBe(2);
+
+    // ServerShareQrModal still loads and renders QR SVG directly
+    act(() => {
+      openServerShareQrModal({
+        id: 'vless-home',
+        label: 'Home VLESS',
+        country: 'DE',
+        enabled: true,
+        protocol: 'vless',
+        protocolShort: 'VLESS',
+        security: 'reality',
+        transport: 'TCP',
+        port: '443',
+        publicPort: '8443',
+        behindReverseProxy: false,
+        stats: {
+          activeConns: 0,
+          activeClientsCount: 0,
+          download: 0,
+          upload: 0,
+          downSpeed: 0,
+          upSpeed: 0,
+        },
+      });
     });
     await flushPromises();
     expect(document.querySelector('[data-modal-id="server-share-qr"]')).not.toBeNull();
@@ -826,9 +892,15 @@ describe('DashboardView (1-to-1 with v2.0.5-beta.8)', () => {
     expect(root.querySelector('[data-sections-view="protocol_matrix"]')).not.toBeNull();
     expect(root.querySelector('[data-adblock-view="top_domains"]')).not.toBeNull();
 
-    // Open lazy DashboardCustomizeModal and save a preset
+    // Customize button is removed from above KPI (beta.8 parity); test modal helper directly
+    expect(root.querySelector('#dashboard-customize-button')).toBeNull();
+    const ipv6Info = formatIpv6Badge({}, { ipv6_effective_state: 'tunnel_over_v4', fakeip_inet6_range: '2001:2::/48', ipv6_leak_guard: true });
+    expect(ipv6Info.label).toContain('Через IPv4-туннель');
+    expect(ipv6Info.label).toContain('FakeIPv6 2001:2::/48');
+    expect(ipv6Info.label).toContain('Leak Guard');
+
     act(() => {
-      (root.querySelector('#dashboard-customize-button') as HTMLButtonElement).click();
+      openDashboardCustomizeModal(parseDashboardLayout(appStore.getState().uiPrefs));
     });
     for (let i = 0; i < 20; i++) {
       if (document.querySelector('[data-dashboard-customize-modal]')) break;

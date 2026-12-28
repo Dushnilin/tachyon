@@ -53,9 +53,9 @@ export const PRIVACY_MODE_STORAGE_KEY = 'tachyon_privacy_mode_v1';
 export const DEFAULT_SECTION_TYPE_FILTER: DashboardSectionTypeFilter = {
   proxy: true,
   dpi: true,
-  dns: true,
-  direct: true,
-  block: true,
+  dns: false,
+  direct: false,
+  block: false,
 };
 
 export const DEFAULT_WIDGET_PLACEMENTS: DashboardWidgetPlacement[] = [
@@ -162,7 +162,15 @@ export interface DashboardSectionItem {
   category: keyof DashboardSectionTypeFilter;
   engineLabel: string;
   engineBadges: string[];
+  protocolBadge: string;
+  extraCount: number;
+  transportBadges: string[];
+  desyncPresetLabel?: string;
   protocolSummary: string;
+  subtitle: string;
+  col2Label: string;
+  col2Value: string;
+  col3Label: string;
   strategyType: 'urltest' | 'priority' | 'selector' | 'direct' | 'desync' | 'dns' | 'block';
   strategyLabel: string;
   activeTag: string;
@@ -172,6 +180,7 @@ export interface DashboardSectionItem {
   connections: number;
   latencyMs: number;
   hidden: boolean;
+  hideTrafficAndConns: boolean;
   members: SectionMemberItem[];
 }
 
@@ -389,9 +398,11 @@ export function formatUptime(seconds?: number, pretty?: string): string {
   const days = Math.floor(total / 86400);
   const hours = Math.floor((total % 86400) / 3600);
   const mins = Math.floor((total % 3600) / 60);
-  if (days > 0) return `${days}${tr('д', 'd')} ${hours}${tr('ч', 'h')}`;
-  if (hours > 0) return `${hours}${tr('ч', 'h')} ${mins}${tr('м', 'm')}`;
-  return `${Math.max(1, mins)}${tr('м', 'm')}`;
+  const secs = total % 60;
+  if (days > 0) return `${days}d ${hours}h`;
+  if (hours > 0) return `${hours}h ${mins}m`;
+  if (mins > 0) return `${mins}m`;
+  return `${Math.max(1, secs)}s`;
 }
 
 export function formatTrafficModeLabel(
@@ -427,40 +438,86 @@ export function formatIpv6Badge(settings?: JsonRecord, system?: JsonRecord): {
   tone: 'ok' | 'warn' | 'muted';
   tooltip: string;
 } {
-  const mode = asString(system?.ipv6_mode ?? settings?.ipv6_mode, 'auto')
+  const rawMode = asString(system?.ipv6_mode ?? settings?.ipv6_mode, 'auto')
     .trim()
     .toLowerCase();
-  const wan6 = asString(system?.wan6_prefix ?? system?.wan6_label).trim();
-  const fakeIp6Range = asString(system?.fakeip6_range ?? settings?.fakeip6_range, 'fc00::/18').trim();
+  const ipv6Mode =
+    rawMode === 'off' || rawMode === 'disabled' || rawMode === 'none' || rawMode === 'ipv4_only'
+      ? 'off'
+      : rawMode === 'dual_stack' || rawMode === 'ipv4_ipv6' || rawMode === 'on' || rawMode === 'full'
+        ? 'dual_stack'
+        : rawMode === 'tunnel_over_v4' || rawMode === 'v6_over_v4' || rawMode === 'tunnel'
+          ? 'tunnel_over_v4'
+          : 'auto';
+
+  const pdFirst =
+    Array.isArray(system?.wan6_pd) && system.wan6_pd.length > 0
+      ? asString(system.wan6_pd[0])
+      : '';
+  const wan6 = asString(system?.wan6_prefix ?? system?.wan6_label ?? pdFirst ?? system?.wan_ipv6).trim();
+  const fakeIp6Range = asString(
+    system?.fakeip_inet6_range ?? system?.fakeip6_range ?? settings?.fakeip6_range,
+    '2001:2::/48',
+  ).trim();
   const fakeIpEnabled = asBool(system?.fakeip_enabled ?? settings?.fakeip_enabled, true);
   const leakGuardActive = asBool(
-    system?.leak_guard_active ?? settings?.ipv6_leak_guard ?? mode === 'auto',
-    mode === 'auto',
+    system?.leak_guard_active ?? system?.ipv6_leak_guard ?? settings?.ipv6_leak_guard,
+    true,
   );
 
-  const parts: string[] = [
-    mode === 'disabled' || mode === 'off'
-      ? tr('Выкл', 'Off')
-      : mode === 'tunnel'
-        ? tr('Туннель', 'Tunnel')
-        : tr('Авто', 'Auto'),
-  ];
+  const rawEff = asString(system?.ipv6_effective_state).trim().toLowerCase();
+  let effectiveState: 'disabled' | 'leak_guard' | 'tunnel_over_v4' | 'full';
+  if (
+    rawEff === 'disabled' ||
+    rawEff === 'leak_guard' ||
+    rawEff === 'tunnel_over_v4' ||
+    rawEff === 'full'
+  ) {
+    effectiveState = rawEff;
+  } else if (ipv6Mode === 'off') {
+    effectiveState = leakGuardActive ? 'leak_guard' : 'disabled';
+  } else if (ipv6Mode === 'tunnel_over_v4') {
+    effectiveState = 'tunnel_over_v4';
+  } else if (ipv6Mode === 'dual_stack') {
+    effectiveState = 'full';
+  } else {
+    effectiveState = wan6 ? 'full' : leakGuardActive ? 'leak_guard' : 'disabled';
+  }
+
+  let modeLabel: string;
+  if (effectiveState === 'full') {
+    modeLabel =
+      ipv6Mode === 'auto'
+        ? tr('IPv4 + IPv6: Авто (Dual-Stack)', 'IPv4 + IPv6: Auto (Dual-Stack)')
+        : tr('IPv4 + IPv6: Двойной стек (Dual-Stack)', 'IPv4 + IPv6: Full Dual-Stack');
+  } else if (effectiveState === 'tunnel_over_v4') {
+    modeLabel = tr('IPv4 + IPv6: Через IPv4-туннель', 'IPv4 + IPv6: Over IPv4 Tunnel');
+  } else if (effectiveState === 'leak_guard') {
+    modeLabel =
+      ipv6Mode === 'auto'
+        ? tr('IPv4 + IPv6: Авто (IPv4 + Leak Guard)', 'IPv4 + IPv6: Auto (IPv4 + Leak Guard)')
+        : tr('Только IPv4 (без IPv6 на устройствах)', 'IPv4 Only (no IPv6 on LAN devices)');
+  } else {
+    modeLabel = tr('Только IPv4 (без IPv6 на устройствах)', 'IPv4 Only (no IPv6 on LAN devices)');
+  }
+
+  const parts: string[] = [modeLabel];
   if (wan6) {
     parts.push(`WAN6 ${wan6}`);
-  } else if (fakeIpEnabled && mode !== 'off' && mode !== 'disabled') {
+  } else if (fakeIpEnabled && effectiveState !== 'disabled') {
     parts.push(`FakeIPv6 ${fakeIp6Range}`);
   }
   if (leakGuardActive) {
     parts.push('Leak Guard');
   }
   const tone =
-    leakGuardActive || mode === 'tunnel'
+    leakGuardActive || effectiveState === 'full' || effectiveState === 'tunnel_over_v4'
       ? 'ok'
-      : mode === 'off' || mode === 'disabled'
+      : effectiveState === 'disabled'
         ? 'muted'
         : 'warn';
   const tooltip = [
-    `${tr('Режим', 'Mode')}: ${mode}`,
+    `${tr('Режим', 'Mode')}: ${ipv6Mode} (${effectiveState})`,
     `WAN6: ${wan6 || tr('не обнаружен', 'not detected')}`,
     `FakeIPv6: ${fakeIpEnabled ? fakeIp6Range : tr('выкл', 'off')}`,
     `Leak Guard: ${leakGuardActive ? tr('вкл', 'on') : tr('выкл', 'off')}`,
@@ -485,9 +542,9 @@ export function loadSectionTypeFilter(): DashboardSectionTypeFilter {
         return {
           proxy: parsed.proxy !== false,
           dpi: parsed.dpi !== false,
-          dns: parsed.dns !== false,
-          direct: parsed.direct !== false,
-          block: parsed.block !== false,
+          dns: Boolean(parsed.dns),
+          direct: Boolean(parsed.direct),
+          block: Boolean(parsed.block),
         };
       }
     }
@@ -562,7 +619,7 @@ export function parseServicesInfo(
   const serviceNode = asRecord(live.service);
   const tachyonNode = asRecord(serviceNode.tachyon);
   const coreNode = asRecord(serviceNode.tachyon_core ?? live.core_service ?? live.tachyon_core);
-  const dnsmasqNode = serviceNode.dnsmasq ?? live.dnsmasq;
+  const dnsmasqNode = serviceNode.dnsmasq ?? live.dnsmasq ?? status?.dnsmasq;
   const sys = asRecord(telemetry?.system ?? bootstrapSystem);
   const platform = asRecord(status?.platform_info);
 
@@ -872,7 +929,8 @@ export function buildInboundSummary(
     if (enabled) enabledCount += 1;
     const protocol = asString(raw.protocol, 'vless').trim().toLowerCase();
     const protocolShort = SHORT_PROTO_LABELS[protocol] ?? protocol.toUpperCase();
-    const security = asString(raw.security, protocol === 'vless' ? 'reality' : '').trim();
+    const rawSecurity = asString(raw.security, protocol === 'vless' ? 'reality' : '').trim();
+    const security = rawSecurity.toLowerCase() === 'none' ? '' : rawSecurity;
     const transport = asString(raw.transport, protocol === 'vless' ? 'tcp' : '').trim().toUpperCase();
     const portRange = asString(raw.listen_port_range).trim();
     const listenPortNum = asNumber(raw.listen_port, 0);
@@ -933,10 +991,106 @@ function toStringList(value: unknown): string[] {
   return single ? [single] : [];
 }
 
+const META_PROTOCOL_TYPES = new Set([
+  'URLTEST',
+  'URL-TEST',
+  'PRIORITY',
+  'SELECTOR',
+  'BALANCER',
+  'LOADBALANCE',
+  'FALLBACK',
+  'AUTO',
+  'GROUP',
+]);
+
+function normalizeProtoLabel(raw: string): string {
+  const clean = raw.trim().toLowerCase();
+  if (!clean) return '';
+  if (clean === 'hy2' || clean === 'hysteria2' || clean === 'hysteria') return 'HY2';
+  if (clean === 'ss' || clean === 'shadowsocks') return 'SS';
+  if (clean === 'awg' || clean === 'amneziawg') return 'AmneziaWG';
+  if (clean === 'wg' || clean === 'wireguard') return 'WireGuard';
+  if (clean === 'vless') return 'VLESS';
+  if (clean === 'vmess') return 'VMess';
+  if (clean === 'trojan') return 'Trojan';
+  if (clean === 'tuic') return 'TUIC';
+  if (clean === 'anytls') return 'AnyTLS';
+  if (clean === 'naive' || clean === 'naiveproxy') return 'Naive';
+  if (clean === 'warp') return 'WARP';
+  if (clean === 'socks' || clean === 'socks5') return 'SOCKS5';
+  const upper = raw.trim().toUpperCase();
+  return META_PROTOCOL_TYPES.has(upper) ? '' : upper;
+}
+
+function parseLinkProtoAndTransport(link: string): { protocol: string; transport: string } {
+  const trimmed = link.trim();
+  const schemeMatch = /^([a-z0-9+.-]+):\/\//i.exec(trimmed);
+  if (!schemeMatch) return { protocol: '', transport: '' };
+  const protocol = normalizeProtoLabel(schemeMatch[1]);
+  let transport = '';
+  try {
+    const qIdx = trimmed.indexOf('?');
+    if (qIdx >= 0) {
+      const qs = trimmed.slice(qIdx + 1).split('#')[0];
+      const params = new URLSearchParams(qs);
+      const t = (params.get('type') || params.get('net') || params.get('network') || '').trim().toUpperCase();
+      if (t && t !== 'RAW' && t !== 'TCP' && t !== 'NONE') {
+        transport = t === 'HTTPUPGRADE' ? 'HTTPUpgrade' : t;
+      }
+    }
+  } catch {
+    // ignore malformed link query strings
+  }
+  return { protocol, transport };
+}
+
+function formatDesyncPresetLabel(presetRaw: string): string {
+  const p = (presetRaw || 'auto').trim().toLowerCase();
+  if (p === 'auto' || p === 'disorder') return 'Auto (TCP/UDP)';
+  if (p === 'google_youtube' || p === 'youtube') return 'YouTube / QUIC';
+  if (p === 'discord') return 'Discord (Voice/UDP)';
+  if (p === 'custom') return 'Custom CLI';
+  return presetRaw;
+}
+
+function resolveSectionSubtitle(
+  name: string,
+  label: string,
+  category: keyof DashboardSectionTypeFilter,
+  desyncPresetLabel?: string,
+): string {
+  const key = `${name} ${label}`.toLowerCase();
+  let desc = tr('Маршрутизация по правилам секции', 'Section traffic rule');
+  if (key.includes('main') || key.includes('основн')) {
+    desc = tr('Основной маршрут', 'Primary routing rule');
+  } else if (key.includes('youtube') || key.includes('ютуб')) {
+    desc = tr('Видеостриминг и сервисы Google', 'Video streaming & Google services');
+  } else if (key.includes('discord') || key.includes('дискорд')) {
+    desc = tr('Голосовой и текстовый чат', 'Voice and text chat');
+  } else if (key.includes('telegram') || key.includes('телеграм')) {
+    desc = tr('Мессенджер и медиафайлы', 'Messenger & media');
+  } else if (key.includes('openai') || key.includes('chatgpt') || key.includes('gemini') || key.includes('claude')) {
+    desc = tr('Нейросети и ИИ-платформы', 'AI platforms & APIs');
+  } else if (category === 'block') {
+    desc = tr('Блокировка рекламы и нежелательного трафика', 'Ad & unwanted traffic blocking');
+  } else if (category === 'direct') {
+    desc = tr('Прямой выход мимо прокси (WAN)', 'Direct routing bypassing proxy (WAN)');
+  } else if (category === 'dns') {
+    desc = tr('Маршрутизация DNS-запросов по условиям', 'Conditional DNS query routing');
+  } else if (category === 'dpi') {
+    desc = tr('Модификация пакетов и десинхронизация', 'Packet desync & modification');
+  }
+  if (category === 'dpi' && desyncPresetLabel) {
+    return `Core Desync (${desyncPresetLabel}) • ${desc}`;
+  }
+  return desc;
+}
+
 function extractTransportFromOutboundJson(rawJson: unknown): string {
   const ob = asRecord(rawJson);
   const tr = asRecord(ob.transport);
-  return asString(tr.type).trim().toUpperCase();
+  const raw = asString(tr.type).trim().toUpperCase();
+  return raw && raw !== 'TCP' && raw !== 'RAW' ? raw : '';
 }
 
 function classifySection(raw: JsonRecord): keyof DashboardSectionTypeFilter {
@@ -982,6 +1136,7 @@ export function buildDashboardSections(
   latencyOverrides: Map<string, number>,
   selectedOverrides: Map<string, string>,
   liveLatencies?: JsonRecord | null,
+  failoverGroups?: unknown,
 ): DashboardSectionItem[] {
   const rawSections = Array.isArray(store?.sections) ? store.sections : [];
   const rawSources = Array.isArray(store?.outbound_sources) ? store.outbound_sources : [];
@@ -990,22 +1145,62 @@ export function buildDashboardSections(
 
   const sourcesById = new Map<string, JsonRecord>();
   const nodeByTag = new Map<string, { label: string; protocol: string; transport: string }>();
+  const sourceMetaById = new Map<string, { protocols: string[]; transports: string[] }>();
+
   for (const s of rawSources) {
     const src = asRecord(s);
     const sid = asString(src.id).trim();
     if (sid) sourcesById.set(sid, src);
+    const srcProtos = new Set<string>();
+    const srcTransports = new Set<string>();
     const cachedNodes = Array.isArray(src.cached_nodes) ? src.cached_nodes : [];
     for (const cn of cachedNodes) {
       const node = asRecord(cn);
       const tag = asString(node.tag).trim();
+      const proto = normalizeProtoLabel(asString(node.protocol));
+      const transport =
+        asString(node.transport).trim().toUpperCase() ||
+        extractTransportFromOutboundJson(node.outbound_json);
+      if (proto) srcProtos.add(proto);
+      if (transport && transport !== 'TCP' && transport !== 'RAW') srcTransports.add(transport);
       if (!tag) continue;
       nodeByTag.set(tag, {
         label: asString(node.label || node.name, tag),
-        protocol: asString(node.protocol, 'vless').trim().toUpperCase(),
-        transport:
-          asString(node.transport).trim().toUpperCase() ||
-          extractTransportFromOutboundJson(node.outbound_json),
+        protocol: proto || 'VLESS',
+        transport: transport === 'TCP' || transport === 'RAW' ? '' : transport,
       });
+    }
+    const rawLinks = toStringList(src.links);
+    const singleUrl = asString(src.url).trim();
+    if (singleUrl.includes('://') && !/^https?:\/\//i.test(singleUrl)) {
+      rawLinks.push(singleUrl);
+    }
+    for (const lnk of rawLinks) {
+      const parsedLink = parseLinkProtoAndTransport(lnk);
+      if (parsedLink.protocol) srcProtos.add(parsedLink.protocol);
+      if (parsedLink.transport) srcTransports.add(parsedLink.transport);
+    }
+    const srcTypeProto = normalizeProtoLabel(asString(src.source_type));
+    if (srcTypeProto && srcTypeProto !== 'SUBSCRIPTION' && srcTypeProto !== 'LINKS' && srcTypeProto !== 'MANUAL' && srcTypeProto !== 'DESYNC') {
+      srcProtos.add(srcTypeProto);
+    }
+    if (sid) {
+      sourceMetaById.set(sid, {
+        protocols: Array.from(srcProtos),
+        transports: Array.from(srcTransports),
+      });
+    }
+  }
+
+  const failoverRttByKey = new Map<string, number>();
+  if (Array.isArray(failoverGroups)) {
+    for (const fg of failoverGroups) {
+      const rec = asRecord(fg);
+      const rtt = asNumber(rec.current_rtt_ms ?? rec.rtt_ms ?? rec.latency_ms, 0);
+      if (rtt <= 0) continue;
+      for (const k of [asString(rec.group), asString(rec.tag), asString(rec.section_id), asString(rec.active_tag)]) {
+        if (k.trim()) failoverRttByKey.set(k.trim(), Math.round(rtt));
+      }
     }
   }
 
@@ -1033,6 +1228,8 @@ export function buildDashboardSections(
     if (override !== undefined && override > 0) return override;
     const fromLive = asNumber(liveLat[tag], 0);
     if (fromLive > 0) return fromLive;
+    const fromFg = failoverRttByKey.get(tag);
+    if (fromFg && fromFg > 0) return fromFg;
     return fallback;
   };
 
@@ -1072,6 +1269,11 @@ export function buildDashboardSections(
       const addSourceNodes = (sid: string) => {
         const src = sourcesById.get(sid);
         if (!src) return;
+        const sm = sourceMetaById.get(sid);
+        if (sm) {
+          for (const p of sm.protocols) protocols.add(p);
+          for (const t of sm.transports) transports.add(t);
+        }
         const cachedNodes = Array.isArray(src.cached_nodes) ? src.cached_nodes : [];
         for (const cn of cachedNodes) {
           const tag = asString(asRecord(cn).tag).trim();
@@ -1127,17 +1329,11 @@ export function buildDashboardSections(
       if (memberTags.size > 0) {
         members = Array.from(memberTags).map((tag, idx) => {
           const fromSource = nodeByTag.get(tag);
-          const proto = (
-            asString(metaProtos[tag]) ||
-            fromSource?.protocol ||
-            'VLESS'
-          ).toUpperCase();
-          const trLabel = (
-            asString(metaTransports[tag]) ||
-            fromSource?.transport ||
-            ''
-          ).toUpperCase();
-          if (proto) protocols.add(proto);
+          const rawProto = normalizeProtoLabel(asString(metaProtos[tag])) || fromSource?.protocol || '';
+          const proto = rawProto || 'VLESS';
+          const rawTr = (asString(metaTransports[tag]) || fromSource?.transport || '').trim().toUpperCase();
+          const trLabel = rawTr && rawTr !== 'TCP' && rawTr !== 'RAW' ? rawTr : '';
+          if (rawProto) protocols.add(rawProto);
           if (trLabel) transports.add(trLabel);
           return {
             tag,
@@ -1155,9 +1351,11 @@ export function buildDashboardSections(
         members = rawOutbounds.map((ob, idx) => {
           const rec = asRecord(ob);
           const tag = asString(rec.tag ?? rec.code ?? rec.id, `node-${idx + 1}`).trim();
-          const proto = asString(rec.protocol ?? rec.type, 'vless').trim().toUpperCase();
-          const trLabel = asString(rec.transport).trim().toUpperCase();
-          if (proto) protocols.add(proto);
+          const rawProto = normalizeProtoLabel(asString(rec.protocol ?? rec.type));
+          const proto = rawProto || 'VLESS';
+          const rawTr = asString(rec.transport).trim().toUpperCase();
+          const trLabel = rawTr && rawTr !== 'TCP' && rawTr !== 'RAW' ? rawTr : '';
+          if (rawProto) protocols.add(rawProto);
           if (trLabel) transports.add(trLabel);
           return {
             tag,
@@ -1171,7 +1369,10 @@ export function buildDashboardSections(
         });
       }
 
-      for (const t of toStringList(cache.transports)) transports.add(t.toUpperCase());
+      for (const t of toStringList(cache.transports)) {
+        const up = t.toUpperCase();
+        if (up && up !== 'TCP' && up !== 'RAW') transports.add(up);
+      }
 
       const firstBalancer = balancerRefs.map((bid) => balancersById.get(bid)).find(Boolean);
       const balancerType = asString(firstBalancer?.balancer_type).trim().toLowerCase();
@@ -1223,36 +1424,81 @@ export function buildDashboardSections(
       const engineBadges: string[] = [];
       let engineLabel = '';
       let protocolSummary = '';
+      let protocolBadge = '';
+      let extraCount = 0;
+      let transportBadges: string[] = [];
+      let desyncPresetLabel: string | undefined;
+      let col2Label = tr('Сервер', 'Server');
+      let col2Value = activeMember?.label ?? activeTag ?? '';
+      let col3Label = tr('Селектор', 'Selector');
+      let strategyLabel = tr('Ручной выбор', 'Manual');
+      const hideTrafficAndConns =
+        category === 'direct' || category === 'dns' || category === 'block';
 
       if (category === 'dpi') {
-        const preset = asString(raw.desync_preset, '').trim();
+        const presetRaw = asString(raw.desync_preset, 'auto').trim() || 'auto';
+        desyncPresetLabel = formatDesyncPresetLabel(presetRaw);
+        protocolBadge = 'Core Desync';
         engineBadges.push('Core Desync');
-        if (preset) engineBadges.push(preset);
-        engineLabel = preset ? `Core Desync (${preset})` : 'Core Desync';
+        engineLabel = `Core Desync (${desyncPresetLabel})`;
+        col2Label = tr('Движок', 'Engine');
+        col2Value = 'Tachyon Core (Desync)';
+        col3Label = tr('Стратегия', 'Strategy');
+        strategyLabel = `Desync • ${desyncPresetLabel}`;
       } else if (category === 'direct') {
+        protocolBadge = 'WAN';
         engineBadges.push('WAN');
-        engineLabel = tr('Прямой выход', 'Direct WAN');
+        engineLabel = tr('Прямой выход (WAN)', 'Direct (WAN)');
+        col2Label = tr('Маршрут', 'Route');
+        col2Value = tr('Прямой выход (WAN)', 'Direct (WAN)');
+        col3Label = tr('Режим', 'Mode');
+        strategyLabel = tr('Напрямую (мимо прокси)', 'Direct bypass');
       } else if (category === 'dns') {
+        protocolBadge = 'DNS';
         engineBadges.push('DNS');
-        engineLabel = asString(raw.dns_server, 'DoH/DoT');
+        const dnsSrv = asString(raw.dns_server, 'DoH/DoT');
+        engineLabel = dnsSrv;
+        col2Label = tr('DNS-сервер', 'DNS server');
+        col2Value = dnsSrv;
+        col3Label = tr('Протокол', 'Protocol');
+        strategyLabel = 'DNS';
       } else if (category === 'block') {
+        protocolBadge = 'Reject';
         engineBadges.push('Reject');
         engineLabel = tr('Блокировка', 'Reject');
+        col2Label = tr('Действие', 'Action');
+        col2Value = tr('Блокировка (Reject)', 'Block (Reject)');
+        col3Label = tr('Правило', 'Rule');
+        strategyLabel = 'Reject';
       } else {
-        const mainProto = (
-          asString(cache.protocol) ||
-          activeMember?.protocol ||
+        const mainProto =
+          normalizeProtoLabel(asString(cache.protocol)) ||
+          (activeMember?.protocol ? normalizeProtoLabel(activeMember.protocol) : '') ||
           Array.from(protocols)[0] ||
-          'VLESS'
-        ).toUpperCase();
+          'VLESS';
         const nodeCount = asNumber(cache.node_count, members.length);
-        const extraCount = Math.max(0, nodeCount - 1);
-        const trList = Array.from(transports).slice(0, 3);
-        protocolSummary = [mainProto, extraCount > 0 ? `+${extraCount}` : '', ...trList]
+        extraCount = Math.max(0, nodeCount - 1);
+        transportBadges = Array.from(transports).slice(0, 3);
+        protocolBadge = mainProto;
+        protocolSummary = [mainProto, extraCount > 0 ? `+${extraCount}` : '', ...transportBadges]
           .filter(Boolean)
           .join(' ');
         if (protocolSummary) engineBadges.push(protocolSummary);
         engineLabel = activeMember?.label ?? activeTag ?? mainProto;
+        col2Label = tr('Сервер', 'Server');
+        col2Value = activeMember?.label ?? activeTag ?? mainProto;
+        col3Label = tr('Селектор', 'Selector');
+        const balName = asString(firstBalancer?.name || firstBalancer?.label).trim();
+        strategyLabel =
+          strategyType === 'urltest'
+            ? balName
+              ? `${balName} (URLTest)`
+              : 'Stability (URLTest)'
+            : strategyType === 'priority'
+              ? balName
+                ? `${balName} (Priority)`
+                : 'Priority'
+              : tr('Ручной выбор', 'Manual');
       }
 
       const chainTraffic =
@@ -1262,8 +1508,13 @@ export function buildDashboardSections(
         { download: 0, upload: 0, count: 0 };
 
       const sectionLatency =
-        (latencyOverrides.get(id) ?? (activeTag ? resolveLatency(activeTag, 0) : 0)) ||
+        (latencyOverrides.get(id) ??
+          (activeTag ? resolveLatency(activeTag, 0) : 0)) ||
+        failoverRttByKey.get(groupKey) ||
+        failoverRttByKey.get(id) ||
         asNumber(cache.latency_ms, activeMember?.latencyMs ?? 0);
+
+      const subtitle = resolveSectionSubtitle(name, label, category, desyncPresetLabel);
 
       return {
         id,
@@ -1274,22 +1525,17 @@ export function buildDashboardSections(
         category,
         engineLabel,
         engineBadges,
+        protocolBadge,
+        extraCount,
+        transportBadges,
+        desyncPresetLabel,
         protocolSummary,
+        subtitle,
+        col2Label,
+        col2Value,
+        col3Label,
         strategyType,
-        strategyLabel:
-          strategyType === 'urltest'
-            ? 'UrlTest'
-            : strategyType === 'priority'
-              ? 'Priority'
-              : strategyType === 'desync'
-                ? 'Desync'
-                : strategyType === 'direct'
-                  ? 'Direct'
-                  : strategyType === 'dns'
-                    ? 'DNS'
-                    : strategyType === 'block'
-                      ? 'Reject'
-                      : tr('Выбор', 'Selector'),
+        strategyLabel,
         activeTag,
         activeNodeLabel: activeMember?.label ?? activeTag,
         download: chainTraffic.download,
@@ -1297,6 +1543,7 @@ export function buildDashboardSections(
         connections: chainTraffic.count,
         latencyMs: Math.round(sectionLatency),
         hidden,
+        hideTrafficAndConns,
         members,
       };
     })

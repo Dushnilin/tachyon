@@ -111,17 +111,19 @@ export function InboundServersStrip({
         </div>
 
         <div class="tachyon-inbounds-header__actions" onClick={(ev) => ev.stopPropagation()}>
-          <span class="tachyon-stat-pill tabnum">
+          <span class="tachyon-stat-pill tachyon-stat-pill--conns tabnum">
             {summary.totalActiveClients} {tr('устр.', 'dev')} • {summary.totalActiveConns}{' '}
             {tr('соед.', 'conns')}
           </span>
-          <span class="tachyon-stat-pill tachyon-stat-pill--down tabnum">
-            ↓ {prettyBytes(summary.totalDownload)}
+          <span class="tachyon-traffic-pill tachyon-traffic-pill--down tabnum">
+            ↓ {prettyBytes(summary.totalDownSpeed)}/s ↑ {prettyBytes(summary.totalUpSpeed)}/s ↓{' '}
+            {prettyBytes(summary.totalDownload)} ↑ {prettyBytes(summary.totalUpload)}
           </span>
-          <span class="tachyon-stat-pill tachyon-stat-pill--up tabnum">
-            ↑ {prettyBytes(summary.totalUpload)}
-          </span>
-          <button type="button" class="btn btn-sm" onClick={onOpenSubscription}>
+          <button
+            type="button"
+            class="btn btn-sm tachyon-inbounds-sub-btn"
+            onClick={onOpenSubscription}
+          >
             {tr('Подписка (URL / QR)', 'Configure subscription')}
           </button>
           <button type="button" class="btn btn-sm btn-primary" onClick={onOpenServers}>
@@ -245,7 +247,7 @@ export function InboundServersStrip({
                   onClick={() => onOpenServerClients?.(server)}
                 >
                   <div class="tachyon-inbound-card__top">
-                    <div class="tachyon-inbound-card__title">
+                    <div class="tachyon-inbound-card__title-group">
                       <span
                         class={`tachyon-status-dot ${
                           server.error ? 'is-danger' : online ? 'is-ok' : ''
@@ -256,57 +258,77 @@ export function InboundServersStrip({
                         {server.label}
                       </span>
                     </div>
+                    <div class="tachyon-inbound-card__badges">
+                      <span class="badge badge-proto">{server.protocolShort}</span>
+                      {server.security && server.security.toLowerCase() !== 'none' && (
+                        <span class="badge badge-off">{server.security}</span>
+                      )}
+                      <span
+                        class={`badge tabnum ${
+                          online ? 'tachyon-port-pill--online' : 'tachyon-port-pill--offline'
+                        }`}
+                      >
+                        {portLabel}
+                      </span>
+                    </div>
+                  </div>
+                  <div class="tachyon-inbound-card__bottom">
+                    <div class="tachyon-inbound-card__metrics tabnum">
+                      {!server.enabled || !isRunning ? (
+                        <span class="tachyon-stat-pill tachyon-stat-pill--idle">
+                          {!server.enabled
+                            ? tr('Отключен', 'Disabled')
+                            : tr('Остановлен', 'Stopped')}
+                        </span>
+                      ) : server.stats.activeConns > 0 ? (
+                        <span class="tachyon-stat-pill tachyon-stat-pill--conns">
+                          {server.stats.activeConns} {tr('соед.', 'conns')}
+                        </span>
+                      ) : (
+                        <span class="tachyon-stat-pill tachyon-stat-pill--idle">
+                          {tr('Ожидание', 'Idle')}
+                        </span>
+                      )}
+                      {server.stats.download > 0 && (
+                        <span class="tachyon-traffic-pill">
+                          ↓ {prettyBytes(server.stats.download)}
+                        </span>
+                      )}
+                      {server.stats.upload > 0 && (
+                        <span class="tachyon-traffic-pill">
+                          ↑ {prettyBytes(server.stats.upload)}
+                        </span>
+                      )}
+                    </div>
                     <div
-                      class="ty-row"
-                      style={{ gap: '4px' }}
+                      class="tachyon-inbound-card__actions"
                       onClick={(ev) => ev.stopPropagation()}
                     >
                       <button
                         type="button"
-                        class="btn btn-icon"
-                        title={tr('Поделиться / QR', 'Share / QR')}
-                        aria-label={`${tr('QR-код', 'QR code')} ${server.label}`}
-                        onClick={() => onShowServerQr(server)}
+                        class="tachyon-inbound-mini-btn"
+                        title={tr('Клиенты и параметры', 'Clients & info')}
+                        aria-label={`${tr('Клиенты', 'Clients')} ${server.label}`}
+                        onClick={() =>
+                          onOpenServerClients
+                            ? onOpenServerClients(server)
+                            : onShowServerQr(server)
+                        }
                       >
-                        <IconQrCode size={13} />
+                        <span aria-hidden="true" style={{ fontSize: '12px', fontWeight: 700 }}>
+                          ⓘ
+                        </span>
                       </button>
                       <button
                         type="button"
-                        class="btn btn-icon"
+                        class="tachyon-inbound-mini-btn"
                         title={tr('Открыть настройки инбаунда', 'Open inbound settings')}
                         aria-label={`${tr('Настройки', 'Settings')} ${server.label}`}
                         onClick={() => onOpenServerSettings(server)}
                       >
                         <IconSettings size={13} />
                       </button>
-                      {onOpenServerClients && (
-                        <button
-                          type="button"
-                          class="btn btn-icon"
-                          title={tr('Клиенты и параметры', 'Clients & info')}
-                          aria-label={`${tr('Клиенты', 'Clients')} ${server.label}`}
-                          onClick={() => onOpenServerClients(server)}
-                        >
-                          <span aria-hidden="true" style={{ fontSize: '12px', fontWeight: 700 }}>
-                            ⓘ
-                          </span>
-                        </button>
-                      )}
                     </div>
-                  </div>
-                  <div class="tachyon-inbound-card__meta">
-                    <span class="badge badge-proto">{server.protocolShort}</span>
-                    {server.security && <span class="badge badge-off">{server.security}</span>}
-                    <span class={`badge tabnum ${online ? 'badge-ok' : 'badge-off'}`}>
-                      {portLabel}
-                    </span>
-                  </div>
-                  <div class="tachyon-inbound-card__stats tabnum">
-                    <span>
-                      {server.stats.activeConns} {tr('соед.', 'conns')}
-                    </span>
-                    <span>↓ {prettyBytes(server.stats.download)}</span>
-                    <span>↑ {prettyBytes(server.stats.upload)}</span>
                   </div>
                 </div>
               );

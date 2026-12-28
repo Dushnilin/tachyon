@@ -201,10 +201,12 @@ a:hover {
   pointer-events: none;
   z-index: 0;
   overflow: hidden;
+  background: transparent !important;
 }
 
-[data-tachyon-bg-animation='false'] .tachyon-bg-layer {
-  display: none;
+[data-tachyon-bg-animation='false'] .tachyon-bg-layer,
+[data-tachyon-bg-animation='false'] .tachyon-bg-layer svg {
+  display: none !important;
 }
 
 .tachyon-bg-layer svg {
@@ -248,6 +250,45 @@ a:hover {
   }
   to {
     stroke-dashoffset: 0;
+  }
+}
+
+@keyframes tachyonUiFadeSlideIn {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes tachyonUiModalScaleIn {
+  from {
+    opacity: 0;
+    transform: scale(0.97) translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tachyon-stream,
+  .tachyon-workspace-body > *,
+  .tachyon-routing-row__accordion,
+  .tachyon-studio-source-inspector,
+  .tachyon-studio-disabled-tray__body,
+  .tachyon-sidebar__top-popover,
+  .tachyon-lang-menu,
+  .tachyon-ms__panel,
+  .ty-modal,
+  .ty-modal-overlay,
+  .tachyon_dashboard-page__outbound-grid__item__snake rect {
+    animation: none !important;
+    transition: none !important;
   }
 }
 

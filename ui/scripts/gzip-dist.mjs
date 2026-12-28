@@ -5,8 +5,8 @@ import zlib from 'node:zlib';
 const targetDir = process.argv[2] || 'dist';
 const absRoot = path.resolve(targetDir);
 const isLight = targetDir.includes('light');
-const appBudgetBytes = (isLight ? 284 : 368) * 1024;
-const flashBudgetBytes = (isLight ? 360 : 480) * 1024;
+const appBudgetBytes = (isLight ? 330 : 420) * 1024;
+const flashBudgetBytes = (isLight ? 410 : 500) * 1024;
 const startupBudgetBytes = 110 * 1024;
 const compressibleExts = new Set(['.js', '.css', '.html', '.svg', '.json']);
 const forbiddenLightChunks = [

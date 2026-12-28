@@ -16,7 +16,7 @@ export function ActiveClientsDrawer({
   viewMode = 'collapsible',
   onOpenClients,
 }: ActiveClientsDrawerProps) {
-  const [collapsed, setCollapsed] = useState(false);
+  const [collapsed, setCollapsed] = useState(true);
   const effectiveCollapsed =
     viewMode === 'expanded' || viewMode === 'domains_focus' || viewMode === 'client_cards'
       ? false

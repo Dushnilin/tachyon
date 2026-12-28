@@ -323,13 +323,27 @@ function NodeDetailsModal({
                 const isActive = member.tag === selectedTag;
                 const tone = latencyTone(member.latencyMs);
                 return (
-                  <tr key={member.tag}>
+                  <tr
+                    key={member.tag}
+                    class={isActive ? 'tachyon_dashboard-page__outbound-grid__item--selected' : undefined}
+                    style={{ position: isActive ? 'relative' : undefined }}
+                  >
                     {isPriority && (
                       <td>
                         <span class="badge badge-proto tabnum">L{member.level ?? 1}</span>
                       </td>
                     )}
-                    <td>
+                    <td style={{ position: 'relative' }}>
+                      {isActive && (
+                        <svg
+                          class="tachyon_dashboard-page__outbound-grid__item__snake"
+                          viewBox="0 0 100 100"
+                          preserveAspectRatio="none"
+                          aria-hidden="true"
+                        >
+                          <rect x="1" y="1" width="98" height="98" rx="4" fill="none" pathLength={100} />
+                        </svg>
+                      )}
                       <div class="ty-row">
                         <span class={`tachyon-status-dot ${isActive ? 'is-ok' : ''}`} />
                         <strong>{member.label}</strong>

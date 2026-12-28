@@ -1238,6 +1238,20 @@ pub async fn build_status_json(state: &Arc<AppState>) -> Value {
     let daemon_uptime = sys_info::daemon_uptime_secs();
     let cpu_pct = sys_info::sample_cpu_load_percent();
     let panel_mb = ((sys.panel_rss_bytes + 512 * 1024) / (1024 * 1024)).max(1);
+    let dnsmasq_json = if crate::platform::is_entware() {
+        Value::Null
+    } else {
+        let dnsmasq = sys_info::collect_dnsmasq_status();
+        json!({
+            "running": i32::from(dnsmasq.running),
+            "pid": dnsmasq.pid,
+            "memory_rss_mb": dnsmasq.memory_rss_mb,
+            "uptime_seconds": dnsmasq.uptime_secs,
+            "uptime_pretty": if dnsmasq.running { format_uptime_pretty(dnsmasq.uptime_secs) } else { String::new() },
+            "local_cache_enabled": i32::from(dnsmasq.local_cache_enabled),
+            "cache_size": dnsmasq.cache_size
+        })
+    };
     json!({
         "ok": true,
         "running": i32::from(core_running),
@@ -1251,6 +1265,7 @@ pub async fn build_status_json(state: &Arc<AppState>) -> Value {
         "uptime_pretty": format_uptime_pretty(daemon_uptime),
         "cpu_load_percent": cpu_pct,
         "cpu_temp_c": if sys.cpu_temp_c > 0.0 { json!(sys.cpu_temp_c) } else { Value::Null },
+        "dnsmasq": dnsmasq_json,
         "engine_variant": "tachyon-core",
         "engine_version": core_version,
         "tachyon_edition": crate::store::TACHYON_EDITION,

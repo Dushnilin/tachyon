@@ -8,13 +8,15 @@ export interface KpiStripProps {
 }
 
 function MiniSparkline({ samples, color, id }: { samples: number[]; color: string; id: string }) {
-  const pts = samples.length >= 2 ? samples.slice(-16) : [0, ...samples, 0];
+  const pts = samples.length >= 2 ? samples.slice(-20) : [0, samples[0] || 1, samples[0] || 1];
   const max = Math.max(...pts, 1);
-  const w = 52;
-  const h = 20;
+  const min = Math.min(...pts, 0);
+  const span = Math.max(max - min, 1);
+  const w = 54;
+  const h = 22;
   const coords = pts.map(
     (v, idx) =>
-      `${((idx / Math.max(pts.length - 1, 1)) * w).toFixed(1)},${(h - 2 - (Math.max(0, v) / max) * (h - 4)).toFixed(1)}`,
+      `${((idx / Math.max(pts.length - 1, 1)) * w).toFixed(1)},${(h - 3 - ((v - min) / span) * (h - 6)).toFixed(1)}`,
   );
   const linePath = `M ${coords.join(' L ')}`;
   const gradId = `ty-spark-${id}`;
@@ -23,12 +25,12 @@ function MiniSparkline({ samples, color, id }: { samples: number[]; color: strin
     <svg viewBox={`0 0 ${w} ${h}`} width={w} height={h} aria-hidden="true">
       <defs>
         <linearGradient id={gradId} x1="0%" y1="0%" x2="0%" y2="100%">
-          <stop offset="0%" stop-color={color} stop-opacity="0.28" />
-          <stop offset="100%" stop-color={color} stop-opacity="0.02" />
+          <stop offset="0%" stop-color={color} stop-opacity="0.32" />
+          <stop offset="100%" stop-color={color} stop-opacity="0.0" />
         </linearGradient>
       </defs>
       <path d={`${linePath} L ${w},${h} L 0,${h} Z`} fill={`url(#${gradId})`} />
-      <path d={linePath} fill="none" stroke={color} stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+      <path d={linePath} fill="none" stroke={color} stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
     </svg>
   );
 }
@@ -70,7 +72,7 @@ export function KpiStrip({ metrics, viewMode = 'cards' }: KpiStripProps) {
       sub: metrics.isLiteMode
         ? tr('Эко-режим Lite', 'Lite Eco Mode')
         : tr(`— стабильно (${modeShort})`, `— stable (${modeShort})`),
-      color: '#0a84ff',
+      color: '#30d158',
       history: metrics.sectionsHistory,
       icon: <IconRoute size={14} />,
     },
@@ -183,17 +185,17 @@ export function KpiStrip({ metrics, viewMode = 'cards' }: KpiStripProps) {
           <div key={c.id} class={itemCls} data-kpi={c.id}>
             <div class="tachyon-kpi-card__top">
               {iconRing}
-              <span class="tachyon-kpi-card__label">{c.title}</span>
+              <span class="tachyon-kpi-card__label" title={c.title}>
+                {c.title}
+              </span>
             </div>
             <div class="tachyon-kpi-card__mid">
-              <div class="tachyon-kpi-card__info">
-                {val}
-                {sub}
-              </div>
+              {val}
               <div class="tachyon-kpi-card__spark">
                 <MiniSparkline samples={c.history} color={c.color} id={c.id} />
               </div>
             </div>
+            {sub}
           </div>
         );
       })}

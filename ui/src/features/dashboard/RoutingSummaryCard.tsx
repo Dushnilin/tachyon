@@ -36,6 +36,17 @@ export interface RoutingSummaryCardProps {
   onToggleLiteMode: () => void;
 }
 
+const CORE_MODE_LABELS: Record<string, [string, string]> = {
+  rule: ['По правилам (Rule)', 'Rule-based (Rule)'],
+  global: ['Глобальный (Global)', 'Global'],
+  direct: ['Прямой (Direct)', 'Direct'],
+};
+
+function formatCoreModeOption(m: string): string {
+  const entry = CORE_MODE_LABELS[m.trim().toLowerCase()];
+  return entry ? tr(entry[0], entry[1]) : m;
+}
+
 export function RoutingSummaryCard(props: RoutingSummaryCardProps) {
   const {
     isRunning,
@@ -134,7 +145,7 @@ export function RoutingSummaryCard(props: RoutingSummaryCardProps) {
       {hasProfiles && <option value="auto">{autoOptionLabel}</option>}
       {knownModes.map((m) => (
         <option key={m} value={m}>
-          {m}
+          {formatCoreModeOption(m)}
         </option>
       ))}
       {hasProfiles &&
@@ -149,7 +160,7 @@ export function RoutingSummaryCard(props: RoutingSummaryCardProps) {
   const exitPill = (
     <button
       type="button"
-      class={`tachyon-stat-pill tachyon-exit-country-pill${exitCountryLoading ? ' is-loading' : ''}`}
+      class={`tachyon-mode-pill tachyon-mode-pill--active tachyon-exit-country-pill${exitCountryLoading ? ' is-loading' : ''}`}
       data-exit-country-indicator="1"
       data-country-code={code}
       data-privacy-masked={privacyMode ? 'true' : 'false'}
@@ -191,7 +202,7 @@ export function RoutingSummaryCard(props: RoutingSummaryCardProps) {
     .filter(Boolean)
     .join(' • ');
   const statusBadge = (
-    <span class={`badge ${isRunning ? 'badge-ok' : 'badge-off'}`}>
+    <span class={`tachyon-mode-pill ${isRunning ? 'tachyon-mode-pill--active' : 'badge-off'}`}>
       {isRunning ? tr('Активна', 'Active') : tr('Остановлена', 'Stopped')}
     </span>
   );
@@ -222,8 +233,8 @@ export function RoutingSummaryCard(props: RoutingSummaryCardProps) {
             {exitPill}
           </div>
           <div class="tachyon-summary-tile">
-            <span class="tachyon-summary-row__key">{tr('Режим работы', 'Mode')}</span>
-            <span class="badge badge-on tabnum">{trafficMode}</span>
+            <span class="tachyon-summary-row__key">{tr('Режим работы', 'Mode')}:</span>
+            <span class="tachyon-mode-pill tachyon-mode-pill--active tabnum">{trafficMode}</span>
           </div>
           <div class="tachyon-summary-tile">
             <span class="tachyon-summary-row__key">{tr('Режим ядра', 'Core Mode')}</span>
@@ -253,7 +264,7 @@ export function RoutingSummaryCard(props: RoutingSummaryCardProps) {
       <div class="tachyon-traffic-chart-card tachyon-summary-banner" data-system-view="banner">
         <div class="ty-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
           {statusBadge}
-          <span class="badge badge-on tabnum">{trafficMode}</span>
+          <span class="tachyon-mode-pill tachyon-mode-pill--active tabnum">{trafficMode}</span>
           {exitPill}
           {platformBadge && <span class="badge badge-proto">{platformBadge}</span>}
           {ipv6Badge}
@@ -297,7 +308,7 @@ export function RoutingSummaryCard(props: RoutingSummaryCardProps) {
           </div>
           <div class="tachyon-hud-cell">
             <span class="tachyon-summary-row__key">{tr('Режим', 'Mode')}</span>
-            <span class="badge badge-on tabnum">{trafficMode}</span>
+            <span class="tachyon-mode-pill tachyon-mode-pill--active tabnum">{trafficMode}</span>
           </div>
           <div class="tachyon-hud-cell">
             <span class="tachyon-summary-row__key">CPU</span>
@@ -323,46 +334,43 @@ export function RoutingSummaryCard(props: RoutingSummaryCardProps) {
   return (
     <div class="tachyon-traffic-chart-card tachyon-dual-card" data-system-view={viewMode}>
       <div class="tachyon-dual-card__header">
-        <div class="ty-row" style={{ gap: '6px' }}>
-          <span class="tachyon-dual-card__title-text">
-            {tr('Маршрутизация и правила', 'Routing & Rules')}
-          </span>
-          {platformBadge && <span class="badge badge-proto">{platformBadge}</span>}
-        </div>
+        <span class="tachyon-dual-card__title-text">
+          {tr('Маршрутизация и правила', 'Routing & Rules')}
+        </span>
         {statusBadge}
       </div>
 
       <div class="tachyon-summary-rows">
         <div class="tachyon-summary-row">
-          <span class="tachyon-summary-row__key">{tr('Страна выхода', 'Exit Country')}</span>
+          <span class="tachyon-summary-row__key">{tr('Страна выхода', 'Exit Country')}:</span>
           {exitPill}
         </div>
 
         <div class="tachyon-summary-row">
-          <span class="tachyon-summary-row__key">{tr('Режим работы', 'Mode')}</span>
-          <span class="badge badge-on tabnum">{trafficMode}</span>
+          <span class="tachyon-summary-row__key">{tr('Режим работы', 'Mode')}:</span>
+          <span class="tachyon-mode-pill tachyon-mode-pill--active tabnum">{trafficMode}</span>
         </div>
 
         <div class="tachyon-summary-row">
-          <span class="tachyon-summary-row__key">{tr('Режим ядра', 'Core Mode')}</span>
+          <span class="tachyon-summary-row__key">{tr('Режим ядра', 'Core Mode')}:</span>
           {modeSelect}
         </div>
 
         <div class="tachyon-summary-row">
-          <span class="tachyon-summary-row__key">{tr('Эко-режим (Lite)', 'Lite Mode')}</span>
+          <span class="tachyon-summary-row__key">{tr('Эко-режим (Lite)', 'Lite Mode')}:</span>
           {litePill}
         </div>
 
         <div class="tachyon-summary-row">
           <span class="tachyon-summary-row__key">
-            {tr('Всего соединений', 'Active Connections')}
+            {tr('Всего соединений', 'Active Connections')}:
           </span>
           <span class="tachyon-summary-row__val tabnum">{isRunning ? connectionsCount : 0}</span>
         </div>
 
         <div class="tachyon-summary-row">
           <span class="tachyon-summary-row__key">
-            {tr('Секции правил', 'Routing Sections')}
+            {tr('Секции правил', 'Routing Sections')}:
           </span>
           <span class="tachyon-summary-row__val tabnum">
             {isRunning ? activeSectionsCount : 0}
@@ -371,7 +379,7 @@ export function RoutingSummaryCard(props: RoutingSummaryCardProps) {
 
         <div class="tachyon-summary-row">
           <span class="tachyon-summary-row__key">
-            {tr('Активные клиенты', 'Active Clients')}
+            {tr('Активные клиенты', 'Active Clients')}:
           </span>
           <span class="tachyon-summary-row__val tabnum">
             {isRunning ? activeClientsCount : 0}
@@ -381,10 +389,16 @@ export function RoutingSummaryCard(props: RoutingSummaryCardProps) {
         {cpuText && (
           <div class="tachyon-summary-row">
             <span class="tachyon-summary-row__key">
-              {tr('Процессор (CPU)', 'CPU Load & Temp')}
+              {tr('Процессор (CPU)', 'CPU Load & Temp')}:
             </span>
             <span
-              class={`badge tabnum ${cpuHot ? 'badge-danger' : cpuWarm ? 'badge-warn' : 'badge-proto'}`}
+              class={
+                cpuHot
+                  ? 'badge badge-danger tabnum'
+                  : cpuWarm
+                    ? 'badge badge-warn tabnum'
+                    : 'tachyon-summary-row__val tabnum'
+              }
               data-cpu-telemetry="1"
             >
               {cpuText}
@@ -393,7 +407,7 @@ export function RoutingSummaryCard(props: RoutingSummaryCardProps) {
         )}
 
         <div class="tachyon-summary-row">
-          <span class="tachyon-summary-row__key">IPv6</span>
+          <span class="tachyon-summary-row__key">IPv6:</span>
           <span
             class={`badge tabnum ${
               ipv6.tone === 'ok'
