@@ -168,21 +168,27 @@ export function InboundServersStrip({
             {summary.servers.map((server) => {
               const online = server.enabled && isRunning && !server.error;
               return (
-                <button
-                  key={server.id}
-                  type="button"
-                  class="tachyon-inbound-chip"
-                  title={`${server.label} • ${server.protocolShort} ${renderPortLabel(server)}`}
-                  onClick={() => (onOpenServerClients ?? onOpenServerSettings)(server)}
-                >
-                  <span
-                    class={`tachyon-status-dot ${
-                      server.error ? 'is-danger' : online ? 'is-ok' : ''
-                    }`}
-                  />
-                  <span>{server.label}</span>
-                  <span class="badge badge-proto tabnum">{renderPortLabel(server)}</span>
-                </button>
+                    <button
+                      key={server.id}
+                      type="button"
+                      class="tachyon-inbound-chip"
+                      title={`${server.label} • ${server.protocolShort} ${renderPortLabel(server)}${server.error ? ` — ${server.error}` : ''}`}
+                      onClick={() => (onOpenServerClients ?? onOpenServerSettings)(server)}
+                    >
+                      <span
+                        class={`tachyon-status-dot ${
+                          server.error ? 'is-danger' : online ? 'is-ok' : ''
+                        }`}
+                      />
+                      <span>{server.label}</span>
+                      <span class="badge badge-proto tabnum">{renderPortLabel(server)}</span>
+                      {server.error && (
+                        <span class="tachyon-inbound-chip__error-pill" title={server.error}>
+                          <IconWarning size={10} />
+                          <span>{tr('Ошибка', 'Error')}</span>
+                        </span>
+                      )}
+                    </button>
               );
             })}
           </div>
@@ -286,6 +292,12 @@ export function InboundServersStrip({
                   </div>
                   <div class="tachyon-inbound-card__bottom">
                     <div class="tachyon-inbound-card__metrics tabnum">
+                      {server.error && (
+                        <span class="tachyon-inbound-chip__error-pill" title={server.error}>
+                          <IconWarning size={10} />
+                          <span>{tr('Ошибка', 'Error')}</span>
+                        </span>
+                      )}
                       {!server.enabled || !isRunning ? (
                         <span class="tachyon-stat-pill tachyon-stat-pill--idle">
                           {!server.enabled
@@ -295,6 +307,13 @@ export function InboundServersStrip({
                       ) : server.stats.activeConns > 0 ? (
                         <span class="tachyon-stat-pill tachyon-stat-pill--conns">
                           {server.stats.activeConns} {tr('соед.', 'conns')}
+                        </span>
+                      ) : server.protocol === 'tailscale' ? (
+                        <span
+                          class="tachyon-stat-pill tachyon-stat-pill--idle"
+                          title={tr('Встроенный Tailscale работает', 'Embedded Tailscale is running')}
+                        >
+                          {tr('Работает', 'Running')}
                         </span>
                       ) : (
                         <span class="tachyon-stat-pill tachyon-stat-pill--idle">
@@ -319,13 +338,9 @@ export function InboundServersStrip({
                       <button
                         type="button"
                         class="tachyon-inbound-mini-btn"
-                        title={tr('Клиенты и параметры', 'Clients & info')}
-                        aria-label={`${tr('Клиенты', 'Clients')} ${server.label}`}
-                        onClick={() =>
-                          onOpenServerClients
-                            ? onOpenServerClients(server)
-                            : onShowServerQr(server)
-                        }
+                        title={tr('Параметры подключения и QR', 'Connection info & QR')}
+                        aria-label={`${tr('Подключение', 'Share')} ${server.label}`}
+                        onClick={() => onShowServerQr(server)}
                       >
                         <span aria-hidden="true" style={{ fontSize: '12px', fontWeight: 700 }}>
                           ⓘ

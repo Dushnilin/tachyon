@@ -24,22 +24,33 @@ function DashboardCustomizeBody({ initialLayout }: { initialLayout: DashboardLay
   );
   const [saving, setSaving] = useState(false);
 
+  const applyLive = (nextLayout: DashboardLayoutConfig) => {
+    appStore.setState({
+      uiPrefs: {
+        ...appStore.getState().uiPrefs,
+        dashboard_layout: nextLayout as unknown as Record<string, unknown>,
+      },
+    });
+  };
+
   const pickPreset = (id: Exclude<CatalogPresetId, 'custom'>) => {
     const def = DASHBOARD_PRESETS.find((p) => p.id === id) ?? DASHBOARD_PRESETS[0];
+    const nextWidgets = def.widgets.map((w) => ({ ...w }));
     setPreset(def.id);
-    setWidgets(def.widgets.map((w) => ({ ...w })));
+    setWidgets(nextWidgets);
+    applyLive({ preset: def.id, widgets: nextWidgets });
+  };
+
+  const handleCancel = () => {
+    applyLive(initialLayout);
+    closeModal('dashboard-customize');
   };
 
   const handleSave = async () => {
     const nextLayout: DashboardLayoutConfig = { preset, widgets };
     setSaving(true);
     try {
-      appStore.setState({
-        uiPrefs: {
-          ...appStore.getState().uiPrefs,
-          dashboard_layout: nextLayout as unknown as Record<string, unknown>,
-        },
-      });
+      applyLive(nextLayout);
       await endpoints.prefs.save({
         dashboard_layout: nextLayout as unknown as Record<string, unknown>,
       });
@@ -62,7 +73,11 @@ function DashboardCustomizeBody({ initialLayout }: { initialLayout: DashboardLay
         onPickPreset={pickPreset}
         onUpdateWidget={(idx, patch) => {
           setPreset('custom');
-          setWidgets((prev) => prev.map((w, i) => (i === idx ? { ...w, ...patch } : w)));
+          setWidgets((prev) => {
+            const next = prev.map((w, i) => (i === idx ? { ...w, ...patch } : w));
+            applyLive({ preset: 'custom', widgets: next });
+            return next;
+          });
         }}
         onMoveWidget={(idx, dir) => {
           const target = idx + dir;
@@ -71,6 +86,7 @@ function DashboardCustomizeBody({ initialLayout }: { initialLayout: DashboardLay
           setWidgets((prev) => {
             const next = [...prev];
             [next[idx], next[target]] = [next[target], next[idx]];
+            applyLive({ preset: 'custom', widgets: next });
             return next;
           });
         }}
@@ -79,7 +95,7 @@ function DashboardCustomizeBody({ initialLayout }: { initialLayout: DashboardLay
         <button type="button" class="btn" onClick={() => pickPreset('standard')}>
           {tr('Сбросить', 'Reset')}
         </button>
-        <button type="button" class="btn" onClick={() => closeModal('dashboard-customize')}>
+        <button type="button" class="btn" onClick={handleCancel}>
           {tr('Отмена', 'Cancel')}
         </button>
         <button type="button" class="btn btn-primary" disabled={saving} onClick={() => void handleSave()}>

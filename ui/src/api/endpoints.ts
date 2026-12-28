@@ -333,8 +333,8 @@ export const endpoints = {
     remediationExecute: (payload: JsonRecord) =>
       apiClient.post<JsonRecord>('/api/diagnostics/remediation/execute', payload),
     configPlan: () => apiClient.get<JsonRecord>('/api/diagnostics/config-plan'),
-    previewSectionReorder: (order: string[]) =>
-      apiClient.post<JsonRecord>('/api/diagnostics/preview-section-reorder', { order }),
+    previewSectionReorder: (moves: Array<{ from: string; to: string }>) =>
+      apiClient.post<JsonRecord>('/api/diagnostics/preview-section-reorder', { moves }),
     supportBundle: () => apiClient.get<JsonRecord>('/api/diagnostics/support-bundle'),
     bugreport: () => apiClient.get<JsonRecord>('/api/diagnostics/bugreport'),
     knownGood: () => apiClient.get<JsonRecord>('/api/diagnostics/known-good'),

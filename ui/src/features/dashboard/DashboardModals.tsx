@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useMemo, useState } from 'preact/hooks';
 import { endpoints } from '../../api/endpoints';
 import type { JsonRecord } from '../../api/types';
 import {
@@ -7,6 +7,8 @@ import {
   IconRefresh,
   IconShield,
   IconTrash,
+  IconUsers,
+  IconWarning,
   IconZap,
 } from '../../components/Icons';
 import { ModalActions } from '../../components/Modal';
@@ -20,18 +22,23 @@ import {
   buildDashboardSections,
   DEFAULT_SECTION_TYPE_FILTER,
   formatCompactCount,
-  latencyTone,
+  nodeLatencyTone,
   parseConnectionsSnapshot,
+  prettyBytes,
   saveSectionTypeFilter,
   type AdblockPeriod,
   type AdblockStats,
+  type AutoGroupInfo,
   type DashboardSectionItem,
   type DashboardSectionTypeFilter,
   type ServerInboundItem,
 } from './helpers';
-/* @tachyon-full-only:start */
-import { qrSvgDataUri } from '../../helpers/qr';
-/* @tachyon-full-only:end */
+import {
+  parseFailureReason,
+  PRIORITY_PROBE_CONCURRENCY,
+  probeWithConcurrency,
+  resolvePriorityLevelBadge,
+} from './priorityUtils';
 
 interface SectionTypeDef {
   id: keyof DashboardSectionTypeFilter;
@@ -129,43 +136,68 @@ function SectionTypesModal({
   );
 }
 
+function parseIntervalSec(raw?: string, fallbackSec = 180): number {
+  const s = (raw || '').trim().toLowerCase();
+  if (!s) return fallbackSec;
+  let total = 0;
+  let matched = false;
+  for (const m of s.matchAll(/(\d+)\s*(h|m|s)?/g)) {
+    const val = Number(m[1]);
+    if (!Number.isFinite(val) || val <= 0) continue;
+    matched = true;
+    const unit = m[2] || 's';
+    total += unit === 'h' ? val * 3600 : unit === 'm' ? val * 60 : val;
+  }
+  return matched && total > 0 ? total : fallbackSec;
+}
+
 function NodeDetailsModal({
   modalId,
   section,
   isPriority,
+  autoGroup,
   onSelectNode,
   onTestLatency,
 }: {
   modalId: string;
   section: DashboardSectionItem;
   isPriority: boolean;
+  autoGroup?: AutoGroupInfo;
   onSelectNode: (sectionId: string, tag: string) => Promise<void>;
   onTestLatency: (tag: string) => Promise<number>;
 }) {
+  const group = autoGroup ?? section.autoGroups.find((g) => g.kind === (isPriority ? 'priority' : 'urltest')) ?? section.autoGroups[0];
   const [members, setMembers] = useState(section.members);
-  const [selectedTag, setSelectedTag] = useState(section.activeTag);
+  const [selectedTag, setSelectedTag] = useState(group?.activeTag || section.activeTag);
+  const [selectionMode, setSelectionMode] = useState<'auto' | 'manual'>(group?.selectionMode ?? 'auto');
   const [busyTag, setBusyTag] = useState<string | null>(null);
   const [probing, setProbing] = useState(false);
+  const [probeReasons, setProbeReasons] = useState<Map<string, string>>(() => new Map());
   const [refreshingSubs, setRefreshingSubs] = useState(false);
+  const [sortBy, setSortBy] = useState<'default' | 'name' | 'protocol' | 'latency'>('default');
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
+  const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000));
   const [pinDomain, setPinDomain] = useState('');
   const [pinTag, setPinTag] = useState(section.activeTag || section.members[0]?.tag || '');
   /* @tachyon-full-only:start */
   const [tempTtlMins, setTempTtlMins] = useState('30');
   /* @tachyon-full-only:end */
-  const [prefixBg, setPrefixBg] = useState(() => {
-    const rawList = Array.isArray(appStore.getState().store?.sections)
-      ? (appStore.getState().store?.sections as JsonRecord[])
-      : [];
-    const found = rawList.find((s) => asString(s.id) === section.id);
-    return asString(found?.prefix_bg, '#2563eb');
-  });
-  const [prefixColor, setPrefixColor] = useState(() => {
-    const rawList = Array.isArray(appStore.getState().store?.sections)
-      ? (appStore.getState().store?.sections as JsonRecord[])
-      : [];
-    const found = rawList.find((s) => asString(s.id) === section.id);
-    return asString(found?.prefix_color, '#ffffff');
-  });
+  const [prefixBg, setPrefixBg] = useState(section.prefixBg || '#2563eb');
+  const [prefixColor, setPrefixColor] = useState(section.prefixColor || '#ffffff');
+
+  const intervalRaw = isPriority ? group?.activeCheckInterval || '15s' : group?.interval || '3m';
+  const intervalSec = parseIntervalSec(intervalRaw, isPriority ? 15 : 180);
+
+  useEffect(() => {
+    const id = window.setInterval(() => setNowSec(Math.floor(Date.now() / 1000)), 1000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  const countdownSec = useMemo(() => {
+    if (!group?.updatedAt || group.updatedAt <= 0) return null;
+    const elapsed = Math.max(0, nowSec - group.updatedAt);
+    return Math.max(0, intervalSec - (elapsed % intervalSec));
+  }, [group?.updatedAt, nowSec, intervalSec]);
 
   const getRawSection = (): JsonRecord | null => {
     const rawList = appStore.getState().store?.sections;
@@ -247,21 +279,31 @@ function NodeDetailsModal({
     }, tr('Цвет обновлён', 'Color updated'));
   };
 
-  const sorted = isPriority
-    ? [...members].sort((a, b) => (a.level ?? 0) - (b.level ?? 0))
-    : [...members].sort((a, b) => {
-        if (a.latencyMs > 0 && b.latencyMs > 0) return a.latencyMs - b.latencyMs;
-        if (a.latencyMs > 0) return -1;
-        if (b.latencyMs > 0) return 1;
-        return a.label.localeCompare(b.label);
-      });
+  const handleCopyLink = async (tag: string) => {
+    try {
+      const res = await endpoints.core.proxiesLink({ name: tag });
+      const link = asString(res.link ?? res.url ?? res.uri).trim();
+      if (!link) throw new Error(tr('Ссылка не найдена', 'Link not found'));
+      await navigator.clipboard.writeText(link);
+      showToast(tr('Ссылка скопирована', 'Link copied'), 'success');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : tr('Не удалось скопировать', 'Failed to copy'), 'error');
+    }
+  };
 
-  const handleSelect = async (tag: string) => {
+  const handleProbeSingle = async (tag: string) => {
     setBusyTag(tag);
     try {
-      await onSelectNode(section.id, tag);
-      setSelectedTag(tag);
-      setMembers((prev) => prev.map((m) => ({ ...m, active: m.tag === tag })));
+      const delay = await onTestLatency(tag);
+      setMembers((prev) => prev.map((m) => (m.tag === tag ? { ...m, latencyMs: delay > 0 ? delay : -1 } : m)));
+      if (delay <= 0) {
+        const reason = parseFailureReason(null, '');
+        setProbeReasons((prev) => {
+          const next = new Map(prev);
+          if (reason) next.set(tag, reason);
+          return next;
+        });
+      }
     } finally {
       setBusyTag(null);
     }
@@ -270,32 +312,180 @@ function NodeDetailsModal({
   const handleProbeAll = async () => {
     setProbing(true);
     try {
-      const next = await Promise.all(
-        members.map(async (m) => {
-          const delay = await onTestLatency(m.tag);
-          return delay > 0 ? { ...m, latencyMs: delay } : m;
+      const results = await probeWithConcurrency(
+        members,
+        PRIORITY_PROBE_CONCURRENCY,
+        async (m) => {
+          try {
+            const delay = await onTestLatency(m.tag);
+            return { tag: m.tag, delay, reason: '' };
+          } catch (err) {
+            return {
+              tag: m.tag,
+              delay: -1,
+              reason: parseFailureReason(null, err instanceof Error ? err.message : String(err)),
+            };
+          }
+        },
+      );
+      const delayMap = new Map<string, number>();
+      const reasonMap = new Map<string, string>();
+      for (const r of results) {
+        delayMap.set(r.tag, r.delay);
+        if (r.reason) reasonMap.set(r.tag, r.reason);
+      }
+      setMembers((prev) =>
+        prev.map((m) => {
+          const d = delayMap.get(m.tag);
+          return d !== undefined && d > 0 ? { ...m, latencyMs: d } : m;
         }),
       );
-      setMembers(next);
+      if (reasonMap.size > 0) setProbeReasons(reasonMap);
     } finally {
       setProbing(false);
     }
   };
 
+  const handleSelect = async (tag: string, nextMode: 'auto' | 'manual' = 'manual') => {
+    setBusyTag(tag);
+    try {
+      await onSelectNode(section.id, tag);
+      setSelectedTag(tag);
+      setSelectionMode(nextMode);
+      setMembers((prev) => prev.map((m) => ({ ...m, active: m.tag === tag })));
+    } finally {
+      setBusyTag(null);
+    }
+  };
+
+  const toggleSort = (col: 'name' | 'protocol' | 'latency') => {
+    if (sortBy === col) setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'));
+    else {
+      setSortBy(col);
+      setSortDir('asc');
+    }
+  };
+
+  const sorted = useMemo(() => {
+    const list = [...members];
+    const dir = sortDir === 'asc' ? 1 : -1;
+    if (sortBy === 'name') {
+      return list.sort((a, b) => a.label.localeCompare(b.label) * dir);
+    }
+    if (sortBy === 'protocol') {
+      return list.sort((a, b) => a.protocol.localeCompare(b.protocol) * dir);
+    }
+    if (sortBy === 'latency') {
+      return list.sort((a, b) => {
+        const la = a.latencyMs > 0 ? a.latencyMs : Number.MAX_SAFE_INTEGER;
+        const lb = b.latencyMs > 0 ? b.latencyMs : Number.MAX_SAFE_INTEGER;
+        return (la - lb) * dir;
+      });
+    }
+    return isPriority
+      ? list.sort((a, b) => (a.levelIndex ?? a.level ?? 0) - (b.levelIndex ?? b.level ?? 0))
+      : list.sort((a, b) => {
+          if (a.latencyMs > 0 && b.latencyMs > 0) return a.latencyMs - b.latencyMs;
+          if (a.latencyMs > 0) return -1;
+          if (b.latencyMs > 0) return 1;
+          return a.label.localeCompare(b.label);
+        });
+  }, [members, sortBy, sortDir, isPriority]);
+
+  const activeMember = members.find((m) => m.tag === selectedTag);
+  const arrow = (col: 'name' | 'protocol' | 'latency') => (sortBy === col ? (sortDir === 'asc' ? ' ▲' : ' ▼') : '');
+  const algoLabel = isPriority
+    ? tr('Приоритет (EWMA + RFC 3550 Jitter + штраф потерь)', 'Priority (EWMA + RFC 3550 Jitter + Loss Penalty)')
+    : tr('Минимальная задержка (URLTest)', 'Lowest latency (URLTest)');
+
   return (
     <div class="ty-stack">
+      <dl class="tachyon-details-dl">
+        <div class="tachyon-details-dl__row">
+          <dt>{tr('Выбран', 'Selected')}</dt>
+          <dd class="ty-row" style={{ gap: '6px', flexWrap: 'wrap' }}>
+            <strong>{activeMember?.label || selectedTag || '—'}</strong>
+            <span class={`badge ${selectionMode === 'auto' ? 'badge-ok' : 'badge-warn'}`}>
+              {selectionMode === 'auto' ? tr('Авто', 'Auto') : tr('Вручную', 'Manual')}
+            </span>
+            {group?.fallbackActive && (
+              <span
+                class="badge badge-warn"
+                title={tr(
+                  'Ни один сервер не прошёл все URL проверки; выбран лучший частичный результат.',
+                  'No server reached all health check URLs; fallback mode is active.',
+                )}
+              >
+                <IconWarning size={10} /> Fallback ({group.passedUrls ?? 1}/{group.totalUrls ?? Math.max(2, group.testingUrls.length)} URL)
+              </span>
+            )}
+          </dd>
+        </div>
+        <div class="tachyon-details-dl__row">
+          <dt>{tr('Алгоритм', 'Algorithm')}</dt>
+          <dd>{algoLabel}</dd>
+        </div>
+        {group?.url && (
+          <div class="tachyon-details-dl__row">
+            <dt>{tr('URL проверки', 'Health URL')}</dt>
+            <dd class="mono" style={{ fontSize: '11.5px', wordBreak: 'break-all' }}>{group.url}</dd>
+          </div>
+        )}
+        {group && group.testingUrls.length > 0 && (
+          <div class="tachyon-details-dl__row">
+            <dt>{tr('Мульти-URL', 'Multi-URL')}</dt>
+            <dd>
+              {group.testingUrls.length} URL
+              {group.multiUrlStrategy ? ` (${group.multiUrlStrategy})` : ''}
+            </dd>
+          </div>
+        )}
+        <div class="tachyon-details-dl__row">
+          <dt>{tr('Живая проверка', 'Live check')}</dt>
+          <dd class="tabnum">
+            {countdownSec !== null
+              ? `${tr('через', 'in')} ${countdownSec}${tr('с', 's')}`
+              : tr('по запросу', 'on demand')}
+          </dd>
+        </div>
+        <div class="tachyon-details-dl__row">
+          <dt>{tr('Интервал', 'Interval')}</dt>
+          <dd class="tabnum">{intervalRaw}</dd>
+        </div>
+        {!isPriority && group?.tolerance !== undefined && (
+          <div class="tachyon-details-dl__row">
+            <dt>{tr('Допуск', 'Tolerance')}</dt>
+            <dd class="tabnum">{group.tolerance} ms</dd>
+          </div>
+        )}
+        {isPriority && group?.recoveryCheckInterval && (
+          <div class="tachyon-details-dl__row">
+            <dt>{tr('Интервал восстановления', 'Recovery interval')}</dt>
+            <dd class="tabnum">{group.recoveryCheckInterval}</dd>
+          </div>
+        )}
+        {isPriority && (
+          <div class="tachyon-details-dl__row">
+            <dt>{tr('Выбирать быстрейший', 'Pick fastest')}</dt>
+            <dd>{group?.pickFastest ? tr('Да', 'Yes') : tr('Нет', 'No')}</dd>
+          </div>
+        )}
+        <div class="tachyon-details-dl__row">
+          <dt>{tr('Разрывать соединения', 'Interrupt connections')}</dt>
+          <dd>{group?.interruptExistConnections ? tr('Да', 'Yes') : tr('Нет', 'No')}</dd>
+        </div>
+      </dl>
+
       <div class="ty-row" style={{ justifyContent: 'space-between', flexWrap: 'wrap' }}>
-        <span class="ty-muted" style={{ fontSize: '12.5px' }}>
-          {isPriority
-            ? tr('Выбор по уровням приоритета.', 'Priority failover levels.')
-            : tr('Автовыбор по задержке.', 'Lowest latency selection.')}
+        <span class="ty-muted" style={{ fontSize: '12px' }}>
+          {tr(`Лимит параллельных проб: ${PRIORITY_PROBE_CONCURRENCY}`, `Probe concurrency cap: ${PRIORITY_PROBE_CONCURRENCY}`)}
         </span>
         <div class="ty-row" style={{ gap: '6px', flexWrap: 'wrap' }}>
           <button type="button" class="btn btn-sm" disabled={refreshingSubs} onClick={() => void handleRefreshSubs()}>
             <IconRefresh size={13} className={refreshingSubs ? 'ty-spin' : undefined} />
             <span>{tr('Обновить подписки', 'Refresh subs')}</span>
           </button>
-          <button type="button" class="btn btn-sm" disabled={probing} onClick={handleProbeAll}>
+          <button type="button" class="btn btn-sm" disabled={probing} onClick={() => void handleProbeAll()}>
             <IconRefresh size={13} className={probing ? 'ty-spin' : undefined} />
             <span>{probing ? tr('Проверка...', 'Testing...') : tr('Проверить задержку', 'Test latency')}</span>
           </button>
@@ -312,16 +502,46 @@ function NodeDetailsModal({
             <thead>
               <tr>
                 {isPriority && <th>{tr('Уровень', 'Level')}</th>}
-                <th>{tr('Узел', 'Node')}</th>
-                <th>{tr('Протокол', 'Protocol')}</th>
-                <th>{tr('Задержка', 'Latency')}</th>
+                <th style={{ cursor: 'pointer' }} onClick={() => toggleSort('name')}>
+                  {tr('Сервер', 'Server')}
+                  {arrow('name')}
+                </th>
+                <th style={{ cursor: 'pointer' }} onClick={() => toggleSort('protocol')}>
+                  {tr('Протокол', 'Protocol')}
+                  {arrow('protocol')}
+                </th>
+                <th style={{ cursor: 'pointer' }} onClick={() => toggleSort('latency')}>
+                  {tr('Задержка', 'Latency')}
+                  {arrow('latency')}
+                </th>
                 <th />
               </tr>
             </thead>
             <tbody>
               {sorted.map((member) => {
                 const isActive = member.tag === selectedTag;
-                const tone = latencyTone(member.latencyMs);
+                const tone = nodeLatencyTone(member.latencyMs);
+                const levelBadge = isPriority
+                  ? resolvePriorityLevelBadge(
+                      {
+                        levelName: member.levelName || String(member.level ?? 1),
+                        levelIndex: member.levelIndex ?? ((member.level ?? 1) - 1),
+                        displayName: member.label,
+                      },
+                      member.label,
+                    )
+                  : '';
+                const tel = group?.telemetry?.[member.tag];
+                const urlBreakdown = group?.urlDelays
+                  ? Object.entries(group.urlDelays)
+                      .map(([url, map]) => {
+                        const ms = map[member.tag];
+                        return ms !== undefined ? `${url.replace(/^https?:\/\//, '').split('/')[0]}: ${ms > 0 ? `${ms}ms` : 'ERR'}` : null;
+                      })
+                      .filter(Boolean)
+                  : [];
+                const reason = probeReasons.get(member.tag) || tel?.last_error || '';
+
                 return (
                   <tr
                     key={member.tag}
@@ -330,23 +550,47 @@ function NodeDetailsModal({
                   >
                     {isPriority && (
                       <td>
-                        <span class="badge badge-proto tabnum">L{member.level ?? 1}</span>
+                        <span class="badge badge-proto tabnum">{levelBadge || `[#${(member.levelIndex ?? 0) + 1}]`}</span>
                       </td>
                     )}
                     <td style={{ position: 'relative' }}>
                       {isActive && (
                         <svg
                           class="tachyon_dashboard-page__outbound-grid__item__snake"
+                          width="100%"
+                          height="100%"
                           viewBox="0 0 100 100"
                           preserveAspectRatio="none"
                           aria-hidden="true"
                         >
-                          <rect x="1" y="1" width="98" height="98" rx="4" fill="none" pathLength={100} />
+                          <rect x="1" y="1" width="98" height="98" rx="4" ry="4" fill="none" pathLength={100} />
                         </svg>
                       )}
-                      <div class="ty-row">
-                        <span class={`tachyon-status-dot ${isActive ? 'is-ok' : ''}`} />
-                        <strong>{member.label}</strong>
+                      <div class="ty-stack" style={{ gap: '2px' }}>
+                        <div class="ty-row" style={{ gap: '6px', flexWrap: 'wrap' }}>
+                          <span class={`tachyon-status-dot ${isActive ? 'is-ok' : ''}`} />
+                          <strong>{member.label}</strong>
+                          {tel?.quarantined && (
+                            <span class="badge badge-danger tabnum">
+                              {tr('Quarantine', 'Quarantine')} {tel.quarantine_rem_s ?? 0}s
+                            </span>
+                          )}
+                        </div>
+                        {(tel?.ewma_rtt_ms || tel?.jitter_ms || tel?.loss_penalty || tel?.penalty_ms || urlBreakdown.length > 0 || reason) && (
+                          <div class="ty-row" style={{ gap: '4px', flexWrap: 'wrap', fontSize: '10.5px' }}>
+                            {tel?.ewma_rtt_ms && <span class="badge badge-off tabnum">EWMA {tel.ewma_rtt_ms}ms</span>}
+                            {tel?.jitter_ms && <span class="badge badge-off tabnum">Jitter ±{tel.jitter_ms}ms</span>}
+                            {(tel?.loss_penalty || tel?.penalty_ms) && (
+                              <span class="badge badge-warn tabnum">
+                                Penalty {tel.loss_penalty ?? tel.penalty_ms}
+                              </span>
+                            )}
+                            {urlBreakdown.map((u) => (
+                              <span key={u} class="badge badge-off mono tabnum">{u}</span>
+                            ))}
+                            {reason && <span class="badge badge-danger">{reason}</span>}
+                          </div>
+                        )}
                       </div>
                     </td>
                     <td>
@@ -355,19 +599,13 @@ function NodeDetailsModal({
                       </span>
                     </td>
                     <td>
-                      <span
-                        class={`badge tabnum ${
-                          tone === 'ok'
-                            ? 'badge-ok'
-                            : tone === 'warn'
-                              ? 'badge-warn'
-                              : tone === 'danger'
-                                ? 'badge-danger'
-                                : 'badge-off'
-                        }`}
+                      <button
+                        type="button"
+                        class={`tachyon-outbound-latency tachyon-outbound-latency--${tone}`}
+                        onClick={() => void handleProbeSingle(member.tag)}
                       >
-                        {member.latencyMs > 0 ? `${member.latencyMs} ms` : '—'}
-                      </span>
+                        {member.latencyMs > 0 ? `${member.latencyMs} ms` : member.latencyMs < 0 ? 'ERR' : '—'}
+                      </button>
                     </td>
                     <td style={{ textAlign: 'right' }}>
                       <div class="ty-row" style={{ justifyContent: 'flex-end', gap: '4px' }}>
@@ -375,13 +613,21 @@ function NodeDetailsModal({
                           type="button"
                           class={`btn btn-sm${isActive ? ' btn-primary' : ''}`}
                           disabled={isActive || busyTag === member.tag}
-                          onClick={() => void handleSelect(member.tag)}
+                          onClick={() => void handleSelect(member.tag, 'manual')}
                         >
                           {isActive
                             ? tr('Активен', 'Active')
                             : busyTag === member.tag
                               ? '...'
                               : tr('Выбрать', 'Select')}
+                        </button>
+                        <button
+                          type="button"
+                          class="btn btn-sm btn-icon"
+                          title={tr('Копировать ссылку', 'Copy link')}
+                          onClick={() => void handleCopyLink(member.tag)}
+                        >
+                          <IconCopy size={12} />
                         </button>
                         {/* @tachyon-full-only:start */}
                         <button
@@ -436,6 +682,15 @@ function NodeDetailsModal({
       </div>
 
       <ModalActions>
+        {selectionMode === 'manual' && group?.groupTag && (
+          <button
+            type="button"
+            class="btn btn-primary"
+            onClick={() => void handleSelect(group.groupTag, 'auto')}
+          >
+            {tr('Перейти на автовыбор', 'Switch to auto')}
+          </button>
+        )}
         <button type="button" class="btn" onClick={() => closeModal(modalId)}>
           {tr('Закрыть', 'Close')}
         </button>
@@ -564,91 +819,136 @@ function AdguardJournalModal({
 }
 
 /* @tachyon-full-only:start */
-function ServerShareQrModal({ server }: { server: ServerInboundItem }) {
-  const [loading, setLoading] = useState(true);
-  const [uri, setUri] = useState('');
-  const [subUrl, setSubUrl] = useState('');
-  const [error, setError] = useState('');
+export function openInboundClientsModal(server: ServerInboundItem, isRunning: boolean): void {
+  const isListening = server.enabled && isRunning && !server.error;
+  const clients = server.stats.clients ?? [];
+
+  openModal({
+    id: 'dashboard-inbound-clients',
+    title: `${tr('Клиенты сервера', 'Server Clients')}: ${server.label}`,
+    size: 'lg',
+    content: (
+      <div class="tachyon-inbound-clients-modal">
+        <div class="tachyon-inbound-clients-modal__summary">
+          <span class={`tachyon-status-dot ${isListening ? 'is-ok' : ''}`} />
+          <strong>
+            {server.protocolShort} :{server.port}
+          </strong>
+          <span class="tachyon-stat-pill tachyon-stat-pill--conns tabnum">
+            {server.stats.activeClientsCount} {tr('устр.', 'dev')} • {server.stats.activeConns}{' '}
+            {tr('соед.', 'conns')}
+          </span>
+          <span class="tachyon-traffic-pill tachyon-traffic-pill--down tabnum">
+            ↓ {prettyBytes(server.stats.download)}
+          </span>
+          <span class="tachyon-traffic-pill tachyon-traffic-pill--up tabnum">
+            ↑ {prettyBytes(server.stats.upload)}
+          </span>
+        </div>
+
+        {clients.length === 0 ? (
+          <div class="tachyon-inbound-clients-modal__empty">
+            <IconUsers size={32} />
+            <div style={{ fontWeight: 600 }}>
+              {tr('Нет подключённых клиентов', 'No connected clients')}
+            </div>
+            <div class="ty-muted" style={{ fontSize: '12px' }}>
+              {tr(
+                'Активные и недавние сессии появятся здесь автоматически.',
+                'Active and recent sessions will appear here automatically.',
+              )}
+            </div>
+          </div>
+        ) : (
+          <div class="tachyon-inbound-clients-modal__table-wrap">
+            <table class="tachyon-inbound-clients-modal__table">
+              <thead>
+                <tr>
+                  <th>{tr('Устройство / Хост', 'Device / Host')}</th>
+                  <th>{tr('IP-адрес', 'IP Address')}</th>
+                  <th style={{ textAlign: 'center' }}>{tr('Соединения', 'Connections')}</th>
+                  <th>{tr('Трафик', 'Traffic')}</th>
+                  <th>{tr('Маршрут / Цель', 'Route / Target')}</th>
+                  <th style={{ textAlign: 'center' }}>{tr('Статус', 'Status')}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {clients.map((cl) => (
+                  <tr key={cl.ip}>
+                    <td class="tachyon-inbound-clients-modal__client-cell">
+                      <strong>{cl.name || cl.ip}</strong>
+                    </td>
+                    <td class="mono tabnum">{cl.ip}</td>
+                    <td class="tabnum" style={{ textAlign: 'center' }}>
+                      {cl.activeConns}
+                    </td>
+                    <td class="tabnum">
+                      ↓ {prettyBytes(cl.download)} / ↑ {prettyBytes(cl.upload)}
+                    </td>
+                    <td class="mono" style={{ fontSize: '11.5px' }}>
+                      {[cl.chain, cl.targets[0]].filter(Boolean).join(' → ') || '—'}
+                    </td>
+                    <td style={{ textAlign: 'center' }}>
+                      <span class={`badge ${cl.isOnline ? 'badge-ok' : 'badge-off'}`}>
+                        {cl.isOnline ? tr('Онлайн', 'Online') : tr('Недавно', 'Recent')}
+                      </span>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        <ModalActions>
+          <button
+            type="button"
+            class="btn"
+            onClick={() => closeModal('dashboard-inbound-clients')}
+          >
+            {tr('Закрыть', 'Close')}
+          </button>
+        </ModalActions>
+      </div>
+    ),
+  });
+}
+
+function LazyServerShareModalWrapper({ server }: { server: ServerInboundItem }) {
+  const [Mod, setMod] = useState<
+    typeof import('../clients/ServerShareModal').ServerShareModal | null
+  >(null);
 
   useEffect(() => {
     let active = true;
-    setLoading(true);
-    setError('');
-    endpoints.servers
-      .share({ id: server.id })
-      .then((res) => {
-        if (!active) return;
-        setUri(asString(res.uri || res.wg_conf));
-        setSubUrl(asString(res.sub_url));
-      })
-      .catch((err) => {
-        if (!active) return;
-        setError(err instanceof Error ? err.message : tr('Ошибка загрузки', 'Load failed'));
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
+    void import('../clients/ServerShareModal').then((m) => {
+      if (active) setMod(() => m.ServerShareModal);
+    });
     return () => {
       active = false;
     };
-  }, [server.id]);
+  }, []);
 
-  const qrSrc = uri ? qrSvgDataUri(uri) : '';
-
-  const copyText = async (text: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
-      showToast(tr('Скопировано в буфер обмена', 'Copied to clipboard'), 'success');
-    } catch {
-      showToast(tr('Не удалось скопировать', 'Failed to copy'), 'error');
-    }
-  };
-
+  if (!Mod) {
+    return <div class="ty-skeleton" style={{ height: '160px' }} />;
+  }
   return (
-    <div class="ty-stack">
-      {loading ? (
-        <div class="ty-skeleton" style={{ height: '160px' }} />
-      ) : error ? (
-        <div class="badge badge-danger">{error}</div>
-      ) : (
-        <>
-          {qrSrc && (
-            <div class="tachyon-qr-wrap">
-              <img src={qrSrc} alt={`QR ${server.label}`} width={196} height={196} />
-            </div>
-          )}
-          {uri && (
-            <div class="ty-stack" style={{ gap: '6px' }}>
-              <span class="ty-muted" style={{ fontSize: '12px' }}>
-                {tr('Ссылка подключения', 'Connection URI')}
-              </span>
-              <div class="ty-row">
-                <input class="ty-input mono" readOnly value={uri} />
-                <button type="button" class="btn" onClick={() => void copyText(uri)}>
-                  <IconCopy size={13} />
-                  <span>{tr('Копировать', 'Copy')}</span>
-                </button>
-              </div>
-            </div>
-          )}
-          {subUrl && (
-            <div class="ty-row">
-              <span class="ty-muted" style={{ fontSize: '12px' }}>
-                {tr('Подписка', 'Subscription')}:
-              </span>
-              <code class="mono">{subUrl}</code>
-            </div>
-          )}
-        </>
-      )}
-
-      <ModalActions>
-        <button type="button" class="btn" onClick={() => closeModal('server-share-qr')}>
-          {tr('Закрыть', 'Close')}
-        </button>
-      </ModalActions>
-    </div>
+    <Mod
+      serverId={server.id}
+      serverLabel={server.label}
+      protocol={server.protocol}
+      onClose={() => closeModal('server-share-qr')}
+    />
   );
+}
+
+export function openServerShareQrModal(server: ServerInboundItem): void {
+  openModal({
+    id: 'server-share-qr',
+    title: `${tr('Подключение / QR', 'Share / QR')}: ${server.label}`,
+    size: 'md',
+    content: <LazyServerShareModalWrapper server={server} />,
+  });
 }
 /* @tachyon-full-only:end */
 
@@ -668,16 +968,18 @@ export function openUrlTestDetailsModal(
   section: DashboardSectionItem,
   onSelectNode: (sectionId: string, tag: string) => Promise<void>,
   onTestLatency: (tag: string) => Promise<number>,
+  autoGroup?: AutoGroupInfo,
 ): void {
   openModal({
     id: 'urltest-details',
-    title: `${tr('Детали URLTest', 'URLTest details')}: ${section.label}`,
+    title: `${tr('Детали URLTest', 'URLTest details')}: ${autoGroup?.displayName || section.label}`,
     size: 'lg',
     content: (
       <NodeDetailsModal
         modalId="urltest-details"
         section={section}
         isPriority={false}
+        autoGroup={autoGroup}
         onSelectNode={onSelectNode}
         onTestLatency={onTestLatency}
       />
@@ -689,16 +991,18 @@ export function openPriorityDetailsModal(
   section: DashboardSectionItem,
   onSelectNode: (sectionId: string, tag: string) => Promise<void>,
   onTestLatency: (tag: string) => Promise<number>,
+  autoGroup?: AutoGroupInfo,
 ): void {
   openModal({
     id: 'priority-details',
-    title: `${tr('Детали Priority', 'Priority details')}: ${section.label}`,
+    title: `${tr('Детали Priority', 'Priority details')}: ${autoGroup?.displayName || section.label}`,
     size: 'lg',
     content: (
       <NodeDetailsModal
         modalId="priority-details"
         section={section}
         isPriority={true}
+        autoGroup={autoGroup}
         onSelectNode={onSelectNode}
         onTestLatency={onTestLatency}
       />
@@ -719,13 +1023,53 @@ export function openAdguardJournalModal(
   });
 }
 
-/* @tachyon-full-only:start */
-export function openServerShareQrModal(server: ServerInboundItem): void {
+export function openPolicyReorderConflictModal(
+  warnings: string[],
+  regressions: string[],
+  onConfirm: () => void,
+): void {
   openModal({
-    id: 'server-share-qr',
-    title: `${tr('Подключение / QR', 'Share / QR')}: ${server.label}`,
+    id: 'policy-reorder-confirm',
+    title: tr('Подтверждение изменения порядка секций', 'Confirm section reorder'),
     size: 'md',
-    content: <ServerShareQrModal server={server} />,
+    content: (
+      <div class="ty-stack">
+        <div class="ty-muted" style={{ fontSize: '12.5px' }}>
+          {tr(
+            'Предварительная проверка выявила возможные изменения маршрутизации:',
+            'Preflight check detected potential routing changes:',
+          )}
+        </div>
+        {warnings.length > 0 && (
+          <ul style={{ margin: 0, paddingLeft: '18px', fontSize: '12px' }}>
+            {warnings.map((w, i) => (
+              <li key={`w-${i}`}>{w}</li>
+            ))}
+          </ul>
+        )}
+        {regressions.length > 0 && (
+          <ul style={{ margin: 0, paddingLeft: '18px', fontSize: '12px', color: 'var(--danger)' }}>
+            {regressions.map((r, i) => (
+              <li key={`r-${i}`}>{r}</li>
+            ))}
+          </ul>
+        )}
+        <ModalActions>
+          <button type="button" class="btn" onClick={() => closeModal('policy-reorder-confirm')}>
+            {tr('Отмена', 'Cancel')}
+          </button>
+          <button
+            type="button"
+            class="btn btn-primary"
+            onClick={() => {
+              closeModal('policy-reorder-confirm');
+              onConfirm();
+            }}
+          >
+            {tr('Применить всё равно', 'Apply anyway')}
+          </button>
+        </ModalActions>
+      </div>
+    ),
   });
 }
-/* @tachyon-full-only:end */

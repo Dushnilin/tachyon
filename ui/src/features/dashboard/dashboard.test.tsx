@@ -10,8 +10,26 @@ import { appStore } from '../../store/appStore';
 import { closeAllModals } from '../../store/modalStore';
 import { dismissToast, getToasts } from '../../store/toastStore';
 import { openDashboardCustomizeModal } from './DashboardCustomizeModal';
-import { openServerShareQrModal } from './DashboardModals';
-import { DEFAULT_SECTION_TYPE_FILTER, formatIpv6Badge, parseDashboardLayout } from './helpers';
+import { openPriorityDetailsModal, openServerShareQrModal } from './DashboardModals';
+import {
+  buildInboundSummary,
+  computePolicySectionOrderWarning,
+  createInboundRateTracker,
+  decodeSubHeaderValue,
+  DEFAULT_SECTION_TYPE_FILTER,
+  formatIpv6Badge,
+  normalizeAdblockStats,
+  parseConnectionsSnapshot,
+  parseDashboardLayout,
+} from './helpers';
+import {
+  parseFailureReason,
+  PRIORITY_PROBE_CONCURRENCY,
+  probeWithConcurrency,
+  resolvePriorityLevelBadge,
+} from './priorityUtils';
+import { AdguardCard } from './AdguardCard';
+import { InboundServersStrip } from './InboundServersStrip';
 import DashboardView from './DashboardView';
 
 const mountedRoots: HTMLElement[] = [];
@@ -784,12 +802,14 @@ describe('DashboardView (1-to-1 with v2.0.5-beta.8)', () => {
         },
       });
     });
-    await flushPromises();
+    await flushPromises(12);
     expect(document.querySelector('[data-modal-id="server-share-qr"]')).not.toBeNull();
-    expect(endpoints.servers.share).toHaveBeenCalledWith({ id: 'vless-home' });
-    expect(
-      document.querySelector('[data-modal-id="server-share-qr"] img')?.getAttribute('src'),
-    ).toContain('data:image/svg+xml,');
+    await vi.waitFor(() => {
+      expect(endpoints.servers.share).toHaveBeenCalledWith({ id: 'vless-home' });
+      expect(
+        document.querySelector('[data-modal-id="server-share-qr"] img')?.getAttribute('src'),
+      ).toContain('data:image/svg+xml,');
+    });
   });
 
   it('hides InboundServersStrip in light edition while keeping other blocks working', async () => {
@@ -1052,5 +1072,465 @@ describe('DashboardView (1-to-1 with v2.0.5-beta.8)', () => {
     const testAllBtn = root.querySelector('#dashboard-test-all-sections-button') as HTMLButtonElement;
     expect(testAllBtn).not.toBeNull();
     expect(testAllBtn.classList.contains('btn-primary')).toBe(false);
+  });
+
+  it('expands inline section accordion with tabs, view switch persistence, subscription meta, country chips, and 6-column sortable table', async () => {
+    setupRealBackendMocks();
+    const curStore = appStore.getState().store!;
+    appStore.setState({
+      store: {
+        ...curStore,
+        sections: [
+          {
+            id: 'sec_media',
+            name: 'Media',
+            label: 'Media',
+            enabled: true,
+            connection_type: 'proxy',
+            outbound_source_refs: ['src_eu'],
+            condition_refs: ['cond_media'],
+            server_domain_rules: ['node-de-1=chatgpt.com'],
+          },
+          {
+            id: 'sec_dpi',
+            name: 'Desync',
+            label: 'Desync',
+            enabled: true,
+            connection_type: 'desync',
+            desync_preset: 'youtube',
+          },
+        ],
+        conditions: [
+          {
+            id: 'cond_media',
+            name: 'AI Sites',
+            condition_type: 'domains',
+            logic: 'OR',
+            negate: true,
+            domains: ['openai.com'],
+            geosite: ['category-ai-!cn'],
+          },
+        ],
+        outbound_sources: [
+          {
+            id: 'src_eu',
+            name: 'EU Sub',
+            source_type: 'subscription',
+            cached_nodes: [
+              { tag: 'node-de-1', name: '🇩🇪 DE-1', protocol: 'vless', transport: 'grpc' },
+              { tag: 'node-nl-1', name: '🇳🇱 NL-1', protocol: 'trojan', transport: 'ws' },
+              { tag: 'node-jp-1', name: '🇯🇵 JP-1', protocol: 'hysteria2' },
+            ],
+          },
+        ],
+      },
+    });
+    vi.spyOn(endpoints.runtime, 'sectionState').mockResolvedValue({
+      ok: true,
+      priority: {
+        'bal-sec_media-p1': {
+          selected_tag: 'node-de-1',
+          mode: 'manual',
+          fallback_active: true,
+          passed_urls: 1,
+          total_urls: 2,
+          updated_at: Math.floor(Date.now() / 1000) - 5,
+          telemetry: {
+            'node-de-1': { ewma_rtt_ms: 42, jitter_ms: 4, loss_penalty: 2, quarantined: true, quarantine_rem_s: 12 },
+          },
+        },
+      },
+      section_cache: {
+        sec_media: {
+          subscriptionMetadata: [
+            {
+              sourceId: 'src_eu',
+              sourceIndex: 1,
+              title: 'base64:0KLQtdGB0YIg0J/QvtC00L/QuNGB0LrQsA==',
+              nodeCount: 3,
+              hiddenCount: 1,
+              totalCount: 4,
+              updatedAt: Math.floor(Date.now() / 1000) - 120,
+              traffic: { upload: 1024, download: 2048, used: 3072, total: 10240, remaining: 7168, isUnlimited: false },
+              guardStatus: 'kept_lkg_empty',
+              guardReason: 'empty response',
+              announce: 'Maintenance tonight',
+            },
+          ],
+          outboundMetadata: {
+            names: { 'node-de-1': '🇩🇪 DE-1', 'node-nl-1': '🇳🇱 NL-1', 'node-jp-1': '🇯🇵 JP-1' },
+            protocols: { 'node-de-1': 'vless', 'node-nl-1': 'trojan', 'node-jp-1': 'hysteria2' },
+            sources: { 'node-de-1': 'sub:1', 'node-nl-1': 'sub:1', 'node-jp-1': 'sub:1' },
+            source_names: { 'node-de-1': 'EU Sub', 'node-nl-1': 'EU Sub', 'node-jp-1': 'EU Sub' },
+          },
+          priorityGroups: {
+            'bal-sec_media-p1': {
+              displayName: 'EU Priority',
+              outbounds: ['node-de-1', 'node-nl-1'],
+              health_url: 'https://www.gstatic.com/generate_204',
+              health_urls: ['https://www.gstatic.com/generate_204', 'https://cp.cloudflare.com'],
+              active_check_interval: '15s',
+              recovery_check_interval: '30s',
+              levels: [
+                { id: 'lvl-1', displayName: '🇩🇪 DE-1', order: 0, direct: false, outbounds: ['node-de-1'] },
+                { id: 'lvl-2', displayName: 'Backup EU', order: 1, direct: false, outbounds: ['node-nl-1'] },
+              ],
+            },
+          },
+        },
+        sec_dpi: { status: 'conflict', restarts: 3, unstable: true, statusMessage: 'port busy' },
+      },
+      errors: {},
+    });
+    const exitProbeSpy = vi.spyOn(endpoints.core, 'nodeExit').mockResolvedValue({ ok: true, country_code: 'DE', ip: '1.2.3.4' });
+
+    const root = mount(
+      <>
+        <DashboardView navKey="dashboard" />
+        <ModalHost />
+        <ToastHost />
+      </>,
+    );
+    await flushPromises();
+
+    // Base64 subscription title decoded
+    expect(decodeSubHeaderValue('base64:0KLQtdGB0YIg0J/QvtC00L/QuNGB0LrQsA==')).toBe('Тест Подписка');
+
+    // Click proxy section row -> expands inline accordion
+    const mediaRow = root.querySelector('[data-section-id="sec_media"]') as HTMLElement;
+    act(() => {
+      mediaRow.click();
+    });
+    expect(mediaRow.classList.contains('is-expanded')).toBe(true);
+    const acc = root.querySelector('[data-section-accordion="sec_media"]') as HTMLElement;
+    expect(acc).not.toBeNull();
+    await vi.waitFor(() => {
+      expect(acc.querySelector('.tachyon_dashboard-page__subscription-meta__progress-bar')).not.toBeNull();
+    });
+    expect(acc.textContent).toContain('Maintenance tonight');
+    expect(acc.textContent).toContain('empty response');
+    expect(acc.querySelector('.tachyon_dashboard-page__auto-groups')).not.toBeNull();
+    expect(acc.querySelector('.tachyon_dashboard-page__country-chips-container')).not.toBeNull();
+    expect(acc.querySelectorAll('.tachyon_dashboard-page__outbound-grid__item').length).toBeGreaterThanOrEqual(3);
+
+    // Switch to Table view and verify persistence + exit country click
+    act(() => {
+      (acc.querySelector('[data-nodes-view-btn="table"]') as HTMLButtonElement).click();
+    });
+    expect(localStorage.getItem('tachyon_dashboard_nodes_view_v1')).toBe('table');
+    const table = acc.querySelector('.tachyon-dashboard-nodes-table') as HTMLTableElement;
+    expect(table).not.toBeNull();
+    expect(table.querySelectorAll('thead th').length).toBe(6);
+
+    await act(async () => {
+      (table.querySelector('.tachyon-dashboard-nodes-table__cell--exit-country-clickable') as HTMLElement).click();
+    });
+    await flushPromises();
+    expect(exitProbeSpy).toHaveBeenCalled();
+
+    // Switch to Conditions tab -> shows NOT (!) badge + chips
+    act(() => {
+      (acc.querySelector('[data-accordion-tab="conditions"]') as HTMLButtonElement).click();
+    });
+    expect(acc.textContent).toContain('NOT (!)');
+    expect(acc.textContent).toContain('List: openai.com');
+    expect(acc.textContent).toContain('GeoSite: category-ai-!cn');
+
+    // Service section expands directly onto Conditions tab
+    const dpiRow = root.querySelector('[data-section-id="sec_dpi"]') as HTMLElement;
+    act(() => {
+      dpiRow.click();
+    });
+    const dpiAcc = root.querySelector('[data-section-accordion="sec_dpi"]') as HTMLElement;
+    await vi.waitFor(() => {
+      expect(dpiAcc.querySelector('[data-accordion-tab="conditions"]')?.classList.contains('is-active')).toBe(true);
+    });
+    act(() => {
+      (dpiAcc.querySelector('[data-accordion-tab="nodes"]') as HTMLButtonElement).click();
+    });
+    expect(dpiAcc.textContent).toContain('Конфликт');
+    expect(dpiAcc.textContent).toContain('Нестабильно');
+    expect(dpiAcc.textContent).toContain('port busy');
+  });
+
+  it('handles policy section order warning, pin sites modal, temp override modal & pills, and section inspector modal', async () => {
+    setupRealBackendMocks();
+    const curStore = appStore.getState().store!;
+    appStore.setState({
+      store: {
+        ...curStore,
+        sections: [
+          { id: 'sec_media', name: 'Media', label: 'Media', enabled: true, connection_type: 'proxy', outbound_source_refs: ['src_eu'], server_domain_rules: [] },
+          { id: 'sec_block', name: 'Block', label: 'Ad Block', enabled: true, connection_type: 'block' },
+        ],
+      },
+    });
+    const warn = computePolicySectionOrderWarning(appStore.getState().store!);
+    expect(warn?.moves).toEqual([{ from: 'sec_block', to: 'sec_media' }]);
+
+    const previewSpy = vi.spyOn(endpoints.diagnostics, 'previewSectionReorder').mockResolvedValue({
+      ok: true,
+      plan: { route_warnings: ['Rule shift detected'], route_regressions: [] },
+    });
+    const reorderSpy = vi.spyOn(endpoints.sections, 'reorder').mockResolvedValue({ ok: true });
+    vi.spyOn(endpoints.sections, 'tempOverrides').mockResolvedValue({
+      ok: true,
+      overrides: [
+        { section_id: 'sec_media', target_tag: 'node-nl-1', revert_tag: 'node-de-1', created_at: 1, expires_at: 999999, remaining_secs: 600, ttl_secs: 900, reason: 'ui' },
+      ],
+    });
+    const clearOvSpy = vi.spyOn(endpoints.sections, 'clearTempOverrides').mockResolvedValue({ ok: true });
+
+    const root = mount(
+      <>
+        <DashboardView navKey="dashboard" />
+        <ModalHost />
+        <ToastHost />
+      </>,
+    );
+    await flushPromises();
+
+    // Policy warning banner rendered + preflight conflict modal -> confirm -> reorder
+    expect(root.querySelector('[data-section-order-warning="1"]')).not.toBeNull();
+    await act(async () => {
+      (root.querySelector('[data-section-order-move-above="1"]') as HTMLButtonElement).click();
+    });
+    await flushPromises();
+    expect(previewSpy).toHaveBeenCalledWith([{ from: 'sec_block', to: 'sec_media' }]);
+    const confirmModal = document.querySelector('[data-modal-id="policy-reorder-confirm"]');
+    expect(confirmModal).not.toBeNull();
+    await act(async () => {
+      const applyBtn = Array.from(confirmModal!.querySelectorAll('button')).find((b) =>
+        b.textContent?.includes('Применить всё равно'),
+      ) as HTMLButtonElement;
+      applyBtn.click();
+    });
+    await flushPromises();
+    expect(reorderSpy).toHaveBeenCalledWith({ id: 'sec_block', to_index: 0 });
+
+    // Temp override pill visible on section row + banner in accordion + revert works
+    expect(root.querySelector('[data-temp-override-row-pill="sec_media"]')).not.toBeNull();
+    act(() => {
+      (root.querySelector('[data-section-id="sec_media"]') as HTMLElement).click();
+    });
+    const acc = root.querySelector('[data-section-accordion="sec_media"]') as HTMLElement;
+    await vi.waitFor(() => {
+      expect(acc.querySelector('[data-temp-override-banner="sec_media"]')).not.toBeNull();
+    });
+    await act(async () => {
+      (acc.querySelector('[data-clear-temp-override="sec_media"]') as HTMLButtonElement).click();
+    });
+    await flushPromises();
+    expect(clearOvSpy).toHaveBeenCalledWith({ section_id: 'sec_media' });
+
+    // Pin sites modal opens with quick chips
+    await act(async () => {
+      (acc.querySelector('[data-pin-sites-btn="node-de-1"]') as HTMLButtonElement).click();
+    });
+    await vi.waitFor(() => {
+      expect(document.querySelector('[data-pin-sites-modal="node-de-1"]')).not.toBeNull();
+    });
+    const pinModal = document.querySelector('[data-pin-sites-modal="node-de-1"]') as HTMLElement;
+    act(() => {
+      (pinModal.querySelector('[data-pin-quick="chatgpt.com"]') as HTMLButtonElement).click();
+    });
+    expect((pinModal.querySelector('textarea') as HTMLTextAreaElement).value).toContain('chatgpt.com');
+  });
+
+  it('verifies priorityUtils, concurrency cap, Priority modal telemetry, inbound live rates, adblock bars, and rich layout editor', async () => {
+    // resolvePriorityLevelBadge
+    expect(
+      resolvePriorityLevelBadge({ levelName: '🇩🇪 DE-1', levelIndex: 0, displayName: 'DE-1' }, 'DE-1'),
+    ).toBe('[#1]');
+    expect(
+      resolvePriorityLevelBadge({ levelName: 'Backup EU', levelIndex: 1, displayName: 'NL-1' }, 'NL-1'),
+    ).toBe('[Backup EU]');
+
+    // parseFailureReason strips generic delay test string
+    expect(parseFailureReason({ message: 'an error occurred in the delay test' })).toBe('');
+    expect(parseFailureReason({ reason: 'tls handshake timeout' })).toBe('tls handshake timeout');
+
+    // Concurrency cap strictly <= PRIORITY_PROBE_CONCURRENCY (8)
+    let inflight = 0;
+    let peak = 0;
+    await probeWithConcurrency(Array.from({ length: 20 }, (_, i) => i), PRIORITY_PROBE_CONCURRENCY, async () => {
+      inflight += 1;
+      peak = Math.max(peak, inflight);
+      await Promise.resolve();
+      inflight -= 1;
+      return 1;
+    });
+    expect(peak).toBeLessThanOrEqual(8);
+
+    // Priority modal renders level badges, telemetry pills, fallback badge & switch-to-auto
+    const root = mount(
+      <>
+        <ModalHost />
+        <ToastHost />
+      </>,
+    );
+    const fakeSection = {
+      id: 'sec_p',
+      name: 'Prio',
+      label: 'Prio',
+      category: 'proxy' as const,
+      engineLabel: 'VLESS',
+      engineBadges: [],
+      protocolBadge: 'VLESS',
+      extraCount: 0,
+      transportBadges: [],
+      protocolSummary: 'VLESS',
+      subtitle: '',
+      col2Label: 'Server',
+      col2Value: 'DE-1',
+      col3Label: 'Selector',
+      strategyType: 'priority' as const,
+      strategyLabel: 'Priority',
+      activeTag: 'node-de-1',
+      activeNodeLabel: 'DE-1',
+      download: 0,
+      upload: 0,
+      connections: 0,
+      latencyMs: 42,
+      hidden: false,
+      hideTrafficAndConns: false,
+      members: [
+        { tag: 'node-de-1', label: 'DE-1', protocol: 'VLESS', latencyMs: 42, level: 1, levelName: '🇩🇪 DE-1', levelIndex: 0, active: true },
+        { tag: 'node-nl-1', label: 'NL-1', protocol: 'VLESS', latencyMs: 88, level: 2, levelName: 'Backup EU', levelIndex: 1, active: false },
+      ],
+      subscriptionMeta: [],
+      subscriptionSourceCount: 0,
+      autoGroups: [
+        {
+          groupTag: 'bal-sec_p-p1',
+          displayName: 'EU Prio',
+          kind: 'priority' as const,
+          outbounds: ['node-de-1', 'node-nl-1'],
+          activeTag: 'node-de-1',
+          selectionMode: 'manual' as const,
+          url: 'https://www.gstatic.com/generate_204',
+          testingUrls: ['https://www.gstatic.com/generate_204', 'https://cp.cloudflare.com'],
+          activeCheckInterval: '15s',
+          recoveryCheckInterval: '30s',
+          pickFastest: true,
+          interruptExistConnections: false,
+          fallbackActive: true,
+          passedUrls: 1,
+          totalUrls: 2,
+          updatedAt: Math.floor(Date.now() / 1000) - 3,
+          levels: [],
+          telemetry: {
+            'node-de-1': { ewma_rtt_ms: 42, jitter_ms: 3, loss_penalty: 5, quarantined: true, quarantine_rem_s: 9 },
+          },
+        },
+      ],
+      conditionRefs: [],
+      conditionSummaries: [],
+      directRuleGroups: [],
+      balancerSummaries: [],
+      serverDomainRules: [],
+      sectionOrderIndex: 0,
+    };
+    act(() => {
+      openPriorityDetailsModal(
+        fakeSection,
+        vi.fn(async () => {}),
+        vi.fn(async () => 50),
+        fakeSection.autoGroups[0],
+      );
+    });
+    const pModal = document.querySelector('[data-modal-id="priority-details"]') as HTMLElement;
+    expect(pModal.textContent).toContain('[#1]');
+    expect(pModal.textContent).toContain('[Backup EU]');
+    expect(pModal.textContent).toContain('Fallback (1/2 URL)');
+    expect(pModal.textContent).toContain('EWMA 42ms');
+    expect(pModal.textContent).toContain('Jitter ±3ms');
+    expect(pModal.textContent).toContain('Penalty 5');
+    expect(pModal.textContent).toContain('Quarantine 9s');
+    expect(pModal.textContent).toContain('Перейти на автовыбор');
+
+    // Live inbound speed deltas via tracker
+    const tracker = createInboundRateTracker();
+    const srvStore = { servers: [{ id: 'srv1', label: 'VLESS Home', protocol: 'vless', listen_port: 443, enabled: true }] };
+    const snap1 = parseConnectionsSnapshot({ connections: [{ id: 'c1', metadata: { inbound: 'srv-srv1', sourceIP: '10.0.0.2', host: 'example.com' }, download: 1000, upload: 500, chains: ['Main'] }] }, srvStore, {});
+    buildInboundSummary(srvStore, snap1, {}, tracker, 1000);
+    const snap2 = parseConnectionsSnapshot({ connections: [{ id: 'c1', metadata: { inbound: 'srv-srv1', sourceIP: '10.0.0.2', host: 'example.com' }, download: 3000, upload: 1500, chains: ['Main'] }] }, srvStore, {});
+    const sum2 = buildInboundSummary(srvStore, snap2, {}, tracker, 3000);
+    expect(sum2.totalDownSpeed).toBe(1000);
+    expect(sum2.totalUpSpeed).toBe(500);
+    expect(sum2.servers[0].stats.clients[0].isOnline).toBe(true);
+
+    // InboundServersStrip: tailscale Running pill + error pill
+    const tsRoot = mount(
+      <InboundServersStrip
+        isRunning={true}
+        summary={{
+          enabledCount: 2,
+          totalCount: 2,
+          totalActiveClients: 0,
+          totalActiveConns: 0,
+          totalDownload: 0,
+          totalUpload: 0,
+          totalDownSpeed: 0,
+          totalUpSpeed: 0,
+          servers: [
+            { id: 'ts1', label: 'Mesh', country: '', enabled: true, protocol: 'tailscale', protocolShort: 'Tailscale', security: '', transport: '', port: 'Mesh', publicPort: '', behindReverseProxy: false, stats: { activeConns: 0, activeClientsCount: 0, download: 0, upload: 0, downSpeed: 0, upSpeed: 0, clients: [] } },
+            { id: 'bad1', label: 'Broken', country: '', enabled: true, protocol: 'vless', protocolShort: 'VLESS', security: '', transport: '', port: '443', publicPort: '', behindReverseProxy: false, error: 'bind failed', stats: { activeConns: 0, activeClientsCount: 0, download: 0, upload: 0, downSpeed: 0, upSpeed: 0, clients: [] } },
+          ],
+        }}
+        onOpenSubscription={() => {}}
+        onOpenServers={() => {}}
+        onShowServerQr={() => {}}
+        onOpenServerSettings={() => {}}
+      />,
+    );
+    expect(tsRoot.textContent).toContain('Работает');
+    expect(tsRoot.querySelector('.tachyon-inbound-chip__error-pill')).not.toBeNull();
+
+    // AdguardCard proportional bars, list_source, client.top_domains[0], minimal_pill & error Waiting badge
+    const abStats = normalizeAdblockStats(
+      {
+        ok: true,
+        total_blocked: 120,
+        unique_domains: 12,
+        unique_clients: 3,
+        top_domains: [{ domain: 'ads.example.com', count: 80, list_source: '/etc/lists/oisd.trs' }],
+        clients: [{ client_ip: '192.168.1.50', client_name: 'TV', blocked_count: 60, top_domains: [{ domain: 'track.tv', count: 40 }] }],
+      },
+      '24h',
+      false,
+      false,
+    );
+    const abRoot = mount(
+      <AdguardCard stats={abStats} period="24h" loading={false} viewMode="top_domains" onSelectPeriod={() => {}} onRefresh={() => {}} onOpenJournal={() => {}} />,
+    );
+    expect(abRoot.querySelector('.tachyon-adblock-bar__fill')).not.toBeNull();
+    expect(abRoot.textContent).toContain('oisd');
+
+    const abClients = mount(
+      <AdguardCard stats={abStats} period="24h" loading={false} viewMode="clients_focus" onSelectPeriod={() => {}} onRefresh={() => {}} onOpenJournal={() => {}} />,
+    );
+    expect(abClients.textContent).toContain('track.tv');
+
+    const abMin = mount(
+      <AdguardCard stats={abStats} period="24h" loading={false} viewMode="minimal_pill" onSelectPeriod={() => {}} onRefresh={() => {}} onOpenJournal={() => {}} />,
+    );
+    expect(abMin.textContent).toContain('12 дом.');
+    expect(abMin.textContent).toContain('3 устр.');
+    expect(abMin.textContent).toContain('ads.example.com');
+
+    const abErr = mount(
+      <AdguardCard stats={normalizeAdblockStats(null, '24h', false, true)} period="24h" loading={false} onSelectPeriod={() => {}} onRefresh={() => {}} onOpenJournal={() => {}} />,
+    );
+    expect(abErr.textContent).toContain('Ожидание');
+
+    // Rich DashboardLayoutEditor preset cards
+    act(() => {
+      openDashboardCustomizeModal(parseDashboardLayout({}));
+    });
+    const cust = document.querySelector('[data-dashboard-customize-modal]') as HTMLElement;
+    expect(cust.querySelectorAll('.tachyon-layout-preset-card').length).toBe(5);
+    expect(cust.querySelectorAll('.tachyon-layout-view-btn').length).toBeGreaterThan(20);
+    expect(root).not.toBeNull();
   });
 });

@@ -150,8 +150,154 @@ export interface SectionMemberItem {
   transport?: string;
   latencyMs: number;
   level?: number;
+  levelName?: string;
+  levelIndex?: number;
   active: boolean;
+  sourceKey?: string;
+  sourceName?: string;
+  prefix?: string;
+  prefixBg?: string;
+  prefixColor?: string;
+  hidden?: boolean;
+  isAutoGroup?: boolean;
+  groupKind?: 'urltest' | 'priority';
+  groupTag?: string;
+  exitCountry?: string;
+  exitIp?: string;
+  pinnedDomains?: string[];
 }
+
+export interface SubscriptionTrafficInfo {
+  upload: number;
+  download: number;
+  used: number;
+  total: number;
+  remaining: number;
+  isUnlimited: boolean;
+}
+
+export interface SubscriptionMetaItem {
+  sourceId: string;
+  sourceIndex: number;
+  sourceKey: string;
+  title: string;
+  nodeCount: number;
+  hiddenCount: number;
+  totalCount: number;
+  updatedAt?: number;
+  expire?: number;
+  refillAt?: number;
+  traffic: SubscriptionTrafficInfo;
+  webPageUrl?: string;
+  supportUrl?: string;
+  infoUrl?: string;
+  announce?: string;
+  guardStatus?: string;
+  guardReason?: string;
+  impactedSections?: string[];
+  hidden?: boolean;
+}
+
+export interface NodeTelemetryInfo {
+  ewma_rtt_ms?: number;
+  jitter_ms?: number;
+  loss_penalty?: number;
+  penalty_ms?: number;
+  quarantined?: boolean;
+  quarantine_rem_s?: number;
+  fail_count?: number;
+  score?: number;
+  last_error?: string;
+}
+
+export interface AutoGroupInfo {
+  groupTag: string;
+  displayName: string;
+  kind: 'urltest' | 'priority';
+  outbounds: string[];
+  activeTag: string;
+  selectionMode: 'auto' | 'manual';
+  url?: string;
+  testingUrls: string[];
+  multiUrlStrategy?: string;
+  interval?: string;
+  tolerance?: number;
+  idleTimeout?: string;
+  activeCheckInterval?: string;
+  recoveryCheckInterval?: string;
+  checkTimeout?: string;
+  pickFastest?: boolean;
+  switchToFasterSamePriority?: boolean;
+  fastestCheckInterval?: string;
+  interruptExistConnections?: boolean;
+  fallbackActive?: boolean;
+  passedUrls?: number;
+  totalUrls?: number;
+  urlDelays?: Record<string, Record<string, number>>;
+  updatedAt?: number;
+  levels: Array<{
+    id: string;
+    displayName: string;
+    order: number;
+    direct: boolean;
+    outbounds: string[];
+  }>;
+  telemetry?: Record<string, NodeTelemetryInfo>;
+}
+
+export interface ConditionSummaryItem {
+  id: string;
+  name: string;
+  type: string;
+  op: 'AND' | 'OR';
+  negated: boolean;
+  chips: string[];
+}
+
+export interface DirectRuleGroup {
+  label: string;
+  items: string[];
+}
+
+export interface BalancerSummaryItem {
+  id: string;
+  name: string;
+  type: string;
+  interval?: string;
+  tolerance?: number;
+  nodesCount: number;
+  activeTag?: string;
+  groupTag?: string;
+}
+
+export interface SectionServiceStatus {
+  status: 'running' | 'conflict' | 'stopped' | 'unconfigured';
+  restarts: number;
+  unstable: boolean;
+  message: string;
+}
+
+export interface TempOverrideEntry {
+  section_id: string;
+  section_label?: string;
+  target_tag: string;
+  revert_tag: string;
+  created_at: number;
+  expires_at: number;
+  remaining_secs: number;
+  ttl_secs: number;
+  reason: string;
+}
+
+export const TEMP_OVERRIDE_PRESETS = [
+  { labelRu: '5 мин', labelEn: '5m', secs: 300 },
+  { labelRu: '15 мин', labelEn: '15m', secs: 900 },
+  { labelRu: '30 мин', labelEn: '30m', secs: 1800 },
+  { labelRu: '1 час', labelEn: '1h', secs: 3600 },
+  { labelRu: '4 часа', labelEn: '4h', secs: 14400 },
+] as const;
+
+export const RECENT_CLIENT_TTL_MS = 45_000;
 
 export interface DashboardSectionItem {
   id: string;
@@ -182,6 +328,30 @@ export interface DashboardSectionItem {
   hidden: boolean;
   hideTrafficAndConns: boolean;
   members: SectionMemberItem[];
+  subscriptionMeta: SubscriptionMetaItem[];
+  subscriptionSourceCount: number;
+  autoGroups: AutoGroupInfo[];
+  conditionRefs: string[];
+  conditionSummaries: ConditionSummaryItem[];
+  directRuleGroups: DirectRuleGroup[];
+  balancerSummaries: BalancerSummaryItem[];
+  serviceStatus?: SectionServiceStatus;
+  serverDomainRules: string[];
+  sectionOrderIndex: number;
+  prefixBg?: string;
+  prefixColor?: string;
+}
+
+export interface InboundConnectedClient {
+  ip: string;
+  name: string;
+  activeConns: number;
+  upload: number;
+  download: number;
+  targets: string[];
+  chain: string;
+  isOnline: boolean;
+  lastSeenAt: number;
 }
 
 export interface InboundRuntimeStats {
@@ -191,6 +361,7 @@ export interface InboundRuntimeStats {
   upload: number;
   downSpeed: number;
   upSpeed: number;
+  clients: InboundConnectedClient[];
 }
 
 export interface ServerInboundItem {
@@ -278,6 +449,7 @@ export interface AdblockClientStat {
   blocked_count: number;
   unique_domains: number;
   last_seen: number;
+  top_domains?: Array<{ domain: string; count: number }>;
 }
 
 export interface AdblockEventItem {
@@ -299,6 +471,7 @@ export interface AdblockStats {
   clients: AdblockClientStat[];
   recent_events: AdblockEventItem[];
   disabled?: boolean;
+  error?: boolean;
 }
 
 export function asRecord(value: unknown): JsonRecord {
@@ -770,6 +943,231 @@ export interface ParsedConnectionsSnapshot {
   topDomains: TopDomainItem[];
   trafficByChain: Map<string, { download: number; upload: number; count: number }>;
   inboundStats: Map<string, InboundRuntimeStats>;
+  inboundRawConns: Array<{
+    id: string;
+    serverId: string;
+    clientIp: string;
+    clientName: string;
+    upload: number;
+    download: number;
+    target: string;
+    chain: string;
+  }>;
+  deviceNames: Map<string, string>;
+}
+
+export interface InboundRateTracker {
+  lastTs: number;
+  totalDown: number;
+  totalUp: number;
+  byServer: Map<string, { down: number; up: number }>;
+  seenConns: Map<
+    string,
+    {
+      serverId: string;
+      clientIp: string;
+      clientName: string;
+      upload: number;
+      download: number;
+      target: string;
+      chain: string;
+      lastSeenAt: number;
+    }
+  >;
+  closedServerTotals: Map<string, { upload: number; download: number }>;
+  closedClientTotals: Map<
+    string,
+    Map<
+      string,
+      { name: string; upload: number; download: number; lastTarget: string; lastChain: string; lastSeenAt: number }
+    >
+  >;
+}
+
+export function createInboundRateTracker(): InboundRateTracker {
+  return {
+    lastTs: 0,
+    totalDown: 0,
+    totalUp: 0,
+    byServer: new Map(),
+    seenConns: new Map(),
+    closedServerTotals: new Map(),
+    closedClientTotals: new Map(),
+  };
+}
+
+export function formatRemainingTtl(remainingSecs: number): string {
+  const safe = Math.max(0, Math.floor(remainingSecs));
+  const isRu =
+    typeof document !== 'undefined' &&
+    (document.documentElement?.lang || '').toLowerCase().startsWith('ru');
+  if (safe < 60) return `${safe} ${isRu ? 'с' : 's'}`;
+  const mins = Math.ceil(safe / 60);
+  if (mins < 60) return `${mins} ${isRu ? 'мин' : 'm'}`;
+  const hours = Math.floor(mins / 60);
+  const remMins = mins % 60;
+  if (remMins === 0) return `${hours} ${isRu ? 'ч' : 'h'}`;
+  return `${hours}${isRu ? 'ч' : 'h'} ${remMins}${isRu ? 'м' : 'm'}`;
+}
+
+export function decodeSubHeaderValue(raw: string): string {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return '';
+  if (trimmed.toLowerCase().startsWith('base64:')) {
+    const b64 = trimmed.slice(7).trim();
+    try {
+      const bin = atob(b64);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      return new TextDecoder('utf-8', { fatal: false }).decode(bytes).trim() || trimmed;
+    } catch {
+      return trimmed;
+    }
+  }
+  return trimmed;
+}
+
+export function formatListSourceLabel(raw: string): string {
+  const clean = String(raw || '').trim();
+  if (!clean) return '';
+  const tail = clean.split(/[\\/]/).pop() ?? clean;
+  return tail.replace(/\.(?:trs|srs|txt|list)$/i, '');
+}
+
+export function nodeLatencyTone(ms: number): 'fast' | 'medium' | 'slow' | 'neutral' {
+  if (ms === 0 || Number.isNaN(ms)) return 'neutral';
+  if (ms < 0) return 'slow';
+  if (ms < 800) return 'fast';
+  if (ms < 1500) return 'medium';
+  return 'slow';
+}
+
+const REGION_BY_COUNTRY: Record<string, string> = {
+  DE: 'EU', NL: 'EU', FI: 'EU', SE: 'EU', NO: 'EU', DK: 'EU', PL: 'EU', CZ: 'EU',
+  FR: 'EU', GB: 'EU', UK: 'EU', IT: 'EU', ES: 'EU', PT: 'EU', AT: 'EU', CH: 'EU',
+  BE: 'EU', IE: 'EU', LV: 'EU', LT: 'EU', EE: 'EU', RO: 'EU', BG: 'EU', HU: 'EU',
+  SK: 'EU', HR: 'EU', SI: 'EU', GR: 'EU', LU: 'EU', IS: 'EU', UA: 'EU', MD: 'EU',
+  BY: 'CIS', RU: 'CIS', KZ: 'CIS', AM: 'CIS', GE: 'CIS', AZ: 'CIS', UZ: 'CIS', KG: 'CIS',
+  US: 'NA', CA: 'NA', MX: 'NA',
+  BR: 'SA', AR: 'SA', CL: 'SA', CO: 'SA',
+  JP: 'AS', SG: 'AS', HK: 'AS', KR: 'AS', TW: 'AS', IN: 'AS', TH: 'AS', VN: 'AS', ID: 'AS', MY: 'AS', PH: 'AS',
+  TR: 'ME', AE: 'ME', IL: 'ME', SA: 'ME', QA: 'ME',
+  AU: 'OC', NZ: 'OC',
+  ZA: 'AF', EG: 'AF', NG: 'AF',
+};
+
+const COUNTRY_NAME_BY_CODE: Record<string, [string, string]> = {
+  DE: ['Германия', 'Germany'], NL: ['Нидерланды', 'Netherlands'], FI: ['Финляндия', 'Finland'],
+  SE: ['Швеция', 'Sweden'], NO: ['Норвегия', 'Norway'], PL: ['Польша', 'Poland'],
+  FR: ['Франция', 'France'], GB: ['Великобритания', 'UK'], UK: ['Великобритания', 'UK'],
+  CH: ['Швейцария', 'Switzerland'], AT: ['Австрия', 'Austria'], CZ: ['Чехия', 'Czechia'],
+  ES: ['Испания', 'Spain'], IT: ['Италия', 'Italy'], EE: ['Эстония', 'Estonia'],
+  LV: ['Латвия', 'Latvia'], LT: ['Литва', 'Lithuania'], RO: ['Румыния', 'Romania'],
+  US: ['США', 'USA'], CA: ['Канада', 'Canada'], TR: ['Турция', 'Turkey'],
+  AE: ['ОАЭ', 'UAE'], IL: ['Израиль', 'Israel'], JP: ['Япония', 'Japan'],
+  SG: ['Сингапур', 'Singapore'], HK: ['Гонконг', 'Hong Kong'], KR: ['Корея', 'Korea'],
+  KZ: ['Казахстан', 'Kazakhstan'], RU: ['Россия', 'Russia'], BY: ['Беларусь', 'Belarus'],
+  UA: ['Украина', 'Ukraine'], MD: ['Молдова', 'Moldova'], AM: ['Армения', 'Armenia'],
+  GE: ['Грузия', 'Georgia'], AU: ['Австралия', 'Australia'], BR: ['Бразилия', 'Brazil'],
+  IN: ['Индия', 'India'],
+};
+
+const FLAG_PAIR_EXTRACT_RE = /([\u{1F1E6}-\u{1F1FF}]{2})/u;
+
+export function extractCountryFromLabel(label: string): string {
+  const m = FLAG_PAIR_EXTRACT_RE.exec(label || '');
+  if (m) {
+    const chars = Array.from(m[1]);
+    if (chars.length === 2) {
+      const a = chars[0].codePointAt(0) ?? 0;
+      const b = chars[1].codePointAt(0) ?? 0;
+      if (a >= 0x1f1e6 && a <= 0x1f1ff && b >= 0x1f1e6 && b <= 0x1f1ff) {
+        return String.fromCharCode(65 + a - 0x1f1e6, 65 + b - 0x1f1e6);
+      }
+    }
+  }
+  const codeMatch = /(?:^|[\s[\]()\-_])(DE|NL|FI|SE|NO|PL|FR|GB|UK|CH|AT|CZ|ES|IT|EE|LV|LT|RO|US|CA|TR|AE|IL|JP|SG|HK|KR|KZ|RU|BY|UA|MD|AM|GE|AU|BR|IN)(?:$|[\s[\]()\-_])/i.exec(label || '');
+  return codeMatch ? codeMatch[1].toUpperCase() : '';
+}
+
+export function regionFromCountryCode(cc: string): string {
+  const up = String(cc || '').trim().toUpperCase();
+  return REGION_BY_COUNTRY[up] ?? (up ? 'OTHER' : '');
+}
+
+export function countryDisplayName(cc: string): string {
+  const up = String(cc || '').trim().toUpperCase();
+  const entry = COUNTRY_NAME_BY_CODE[up];
+  if (!entry) return up || tr('Другие', 'Other');
+  return tr(entry[0], entry[1]);
+}
+
+export function getPinnedDomainsForMember(
+  rules: readonly string[],
+  member: Pick<SectionMemberItem, 'tag' | 'label'>,
+): string[] {
+  const domains: string[] = [];
+  const seen = new Set<string>();
+  const labelLower = member.label.toLowerCase();
+  for (const entry of rules) {
+    const eq = entry.indexOf('=');
+    if (eq <= 0) continue;
+    const key = entry.slice(0, eq).trim();
+    if (key !== member.tag && key.toLowerCase() !== labelLower) continue;
+    for (const d of entry.slice(eq + 1).split(/[,\s]+/)) {
+      const clean = d.trim();
+      if (clean && !seen.has(clean.toLowerCase())) {
+        seen.add(clean.toLowerCase());
+        domains.push(clean);
+      }
+    }
+  }
+  return domains;
+}
+
+export interface PolicyOrderWarning {
+  moves: Array<{ from: string; to: string }>;
+  misplacedLabels: string[];
+  firstRoutingLabel: string;
+}
+
+export function computePolicySectionOrderWarning(
+  store: StoreSnapshot | null,
+): PolicyOrderWarning | null {
+  const rawSections = Array.isArray(store?.sections) ? store.sections : [];
+  const enabled: Array<{ id: string; label: string; isPolicy: boolean }> = [];
+  for (const item of rawSections) {
+    const raw = asRecord(item);
+    if (raw.enabled !== undefined && !asBool(raw.enabled, true)) continue;
+    const id = asString(raw.id ?? raw['.name']).trim();
+    if (!id) continue;
+    const connType = asString(raw.connection_type ?? raw.engine ?? raw.mode ?? raw.action).trim().toLowerCase();
+    const action = asString(raw.action).trim().toLowerCase();
+    const idLow = id.toLowerCase();
+    const isPolicy =
+      connType === 'block' ||
+      connType === 'reject' ||
+      connType === 'direct' ||
+      connType === 'bypass' ||
+      action === 'block' ||
+      action === 'reject' ||
+      action === 'direct' ||
+      idLow === 'bypass' ||
+      idLow === 'block' ||
+      idLow.startsWith('block_') ||
+      idLow.startsWith('bypass_');
+    enabled.push({ id, label: asString(raw.label || raw.display_name || raw.name, id), isPolicy });
+  }
+  const firstRoutingIdx = enabled.findIndex((s) => !s.isPolicy);
+  if (firstRoutingIdx < 0) return null;
+  const misplaced = enabled.slice(firstRoutingIdx + 1).filter((s) => s.isPolicy);
+  if (misplaced.length === 0) return null;
+  const targetId = enabled[firstRoutingIdx].id;
+  return {
+    moves: misplaced.map((m) => ({ from: m.id, to: targetId })),
+    misplacedLabels: misplaced.map((m) => m.label),
+    firstRoutingLabel: enabled[firstRoutingIdx].label,
+  };
 }
 
 export function parseConnectionsSnapshot(
@@ -817,9 +1215,10 @@ export function parseConnectionsSnapshot(
     string,
     { activeConns: number; clients: Set<string>; download: number; upload: number }
   >();
+  const inboundRawConns: ParsedConnectionsSnapshot['inboundRawConns'] = [];
 
-  for (const item of list) {
-    const conn = asRecord(item);
+  for (let idx = 0; idx < list.length; idx++) {
+    const conn = asRecord(list[idx]);
     const meta = asRecord(conn.metadata);
     const ip = asString(
       meta.sourceIP ?? meta.src_ip ?? conn.src_ip ?? conn.sourceIP,
@@ -881,6 +1280,17 @@ export function parseConnectionsSnapshot(
       prevSrv.download += dl;
       prevSrv.upload += ul;
       inboundMap.set(srvId, prevSrv);
+      const chainLabel = chains.map((c) => asString(c).trim()).filter(Boolean)[0] ?? '';
+      inboundRawConns.push({
+        id: asString(conn.id, `${srvId}:${ip}:${host}:${idx}`),
+        serverId: srvId,
+        clientIp: ip || '—',
+        clientName: deviceNames.get(ip) ?? asString(meta.sourceName, ''),
+        upload: ul,
+        download: dl,
+        target: host,
+        chain: chainLabel,
+      });
     }
   }
 
@@ -893,6 +1303,7 @@ export function parseConnectionsSnapshot(
       upload: st.upload,
       downSpeed: 0,
       upSpeed: 0,
+      clients: [],
     });
   }
 
@@ -908,6 +1319,8 @@ export function parseConnectionsSnapshot(
       .slice(0, 8),
     trafficByChain,
     inboundStats,
+    inboundRawConns,
+    deviceNames,
   };
 }
 
@@ -915,6 +1328,8 @@ export function buildInboundSummary(
   store: StoreSnapshot | null,
   parsed: ParsedConnectionsSnapshot,
   errors?: JsonRecord,
+  tracker?: InboundRateTracker,
+  nowMs: number = Date.now(),
 ): InboundSummary {
   const rawServers = Array.isArray(store?.servers) ? store.servers : [];
   const servers: ServerInboundItem[] = [];
@@ -923,6 +1338,86 @@ export function buildInboundSummary(
   let totalActiveConns = 0;
   let totalDownload = 0;
   let totalUpload = 0;
+  let totalDownSpeed = 0;
+  let totalUpSpeed = 0;
+
+  const activeConnIds = new Set<string>();
+  const activeByServer = new Map<string, Map<string, InboundConnectedClient>>();
+  for (const c of parsed.inboundRawConns) {
+    activeConnIds.add(c.id);
+    let srvClients = activeByServer.get(c.serverId);
+    if (!srvClients) {
+      srvClients = new Map();
+      activeByServer.set(c.serverId, srvClients);
+    }
+    const existing = srvClients.get(c.clientIp) ?? {
+      ip: c.clientIp,
+      name: c.clientName,
+      activeConns: 0,
+      upload: 0,
+      download: 0,
+      targets: [],
+      chain: c.chain,
+      isOnline: true,
+      lastSeenAt: nowMs,
+    };
+    existing.activeConns += 1;
+    existing.upload += c.upload;
+    existing.download += c.download;
+    if (c.target && !existing.targets.includes(c.target) && existing.targets.length < 5) {
+      existing.targets.push(c.target);
+    }
+    if (c.chain && !existing.chain) existing.chain = c.chain;
+    if (c.clientName && !existing.name) existing.name = c.clientName;
+    srvClients.set(c.clientIp, existing);
+  }
+
+  let dtSec = 0;
+  if (tracker) {
+    if (tracker.lastTs > 0 && nowMs > tracker.lastTs) {
+      dtSec = (nowMs - tracker.lastTs) / 1000;
+    }
+    // Fold closed connections into cumulative totals so recent clients stay visible for RECENT_CLIENT_TTL_MS
+    for (const [id, prev] of tracker.seenConns.entries()) {
+      if (activeConnIds.has(id)) continue;
+      const closedSrv = tracker.closedServerTotals.get(prev.serverId) ?? { upload: 0, download: 0 };
+      closedSrv.upload += prev.upload;
+      closedSrv.download += prev.download;
+      tracker.closedServerTotals.set(prev.serverId, closedSrv);
+      let closedClients = tracker.closedClientTotals.get(prev.serverId);
+      if (!closedClients) {
+        closedClients = new Map();
+        tracker.closedClientTotals.set(prev.serverId, closedClients);
+      }
+      const prevClient = closedClients.get(prev.clientIp) ?? {
+        name: prev.clientName,
+        upload: 0,
+        download: 0,
+        lastTarget: prev.target,
+        lastChain: prev.chain,
+        lastSeenAt: prev.lastSeenAt,
+      };
+      prevClient.upload += prev.upload;
+      prevClient.download += prev.download;
+      if (prev.target) prevClient.lastTarget = prev.target;
+      if (prev.chain) prevClient.lastChain = prev.chain;
+      prevClient.lastSeenAt = Math.max(prevClient.lastSeenAt, prev.lastSeenAt);
+      closedClients.set(prev.clientIp, prevClient);
+      tracker.seenConns.delete(id);
+    }
+    for (const c of parsed.inboundRawConns) {
+      tracker.seenConns.set(c.id, {
+        serverId: c.serverId,
+        clientIp: c.clientIp,
+        clientName: c.clientName,
+        upload: c.upload,
+        download: c.download,
+        target: c.target,
+        chain: c.chain,
+        lastSeenAt: nowMs,
+      });
+    }
+  }
 
   for (const item of rawServers) {
     const raw = asRecord(item);
@@ -943,18 +1438,75 @@ export function buildInboundSummary(
         : portRange || (listenPortNum > 0 ? String(listenPortNum) : asString(raw.listen_port, '443').trim());
     const pubPortNum = asNumber(raw.public_port, 0);
     const publicPort = pubPortNum > 0 ? String(pubPortNum) : '';
-    const st = parsed.inboundStats.get(id) ?? {
-      activeConns: 0,
-      activeClientsCount: 0,
-      download: 0,
-      upload: 0,
-      downSpeed: 0,
-      upSpeed: 0,
+
+    const rawSt = parsed.inboundStats.get(id);
+    const closedSrv = tracker?.closedServerTotals.get(id);
+    const curDown = (rawSt?.download ?? 0) + (closedSrv?.download ?? 0);
+    const curUp = (rawSt?.upload ?? 0) + (closedSrv?.upload ?? 0);
+    let downSpeed = 0;
+    let upSpeed = 0;
+    if (tracker) {
+      const prevSrv = tracker.byServer.get(id);
+      if (prevSrv && dtSec >= 0.4) {
+        downSpeed = Math.max(0, Math.round((curDown - prevSrv.down) / dtSec));
+        upSpeed = Math.max(0, Math.round((curUp - prevSrv.up) / dtSec));
+      }
+      tracker.byServer.set(id, { down: curDown, up: curUp });
+    }
+
+    const clientsMap = new Map<string, InboundConnectedClient>();
+    const activeClients = activeByServer.get(id);
+    if (activeClients) {
+      for (const [ip, cl] of activeClients.entries()) {
+        clientsMap.set(ip, { ...cl, targets: [...cl.targets] });
+      }
+    }
+    const closedClients = tracker?.closedClientTotals.get(id);
+    if (closedClients) {
+      for (const [ip, cl] of closedClients.entries()) {
+        const active = clientsMap.get(ip);
+        if (active) {
+          active.download += cl.download;
+          active.upload += cl.upload;
+          if (!active.chain && cl.lastChain) active.chain = cl.lastChain;
+          if (cl.lastTarget && !active.targets.includes(cl.lastTarget) && active.targets.length < 5) {
+            active.targets.push(cl.lastTarget);
+          }
+        } else if (nowMs - cl.lastSeenAt <= RECENT_CLIENT_TTL_MS) {
+          clientsMap.set(ip, {
+            ip,
+            name: cl.name || parsed.deviceNames.get(ip) || '',
+            activeConns: 0,
+            download: cl.download,
+            upload: cl.upload,
+            targets: cl.lastTarget ? [cl.lastTarget] : [],
+            chain: cl.lastChain,
+            isOnline: false,
+            lastSeenAt: cl.lastSeenAt,
+          });
+        }
+      }
+    }
+    const clients = Array.from(clientsMap.values()).sort(
+      (a, b) => Number(b.isOnline) - Number(a.isOnline) || b.download + b.upload - (a.download + a.upload),
+    );
+
+    const st: InboundRuntimeStats = {
+      activeConns: rawSt?.activeConns ?? 0,
+      activeClientsCount: activeClients?.size ?? 0,
+      download: curDown,
+      upload: curUp,
+      downSpeed,
+      upSpeed,
+      clients,
     };
+
     totalActiveClients += st.activeClientsCount;
     totalActiveConns += st.activeConns;
     totalDownload += st.download;
     totalUpload += st.upload;
+    totalDownSpeed += downSpeed;
+    totalUpSpeed += upSpeed;
     const errText = asString(errors?.[id]).trim() || undefined;
     servers.push({
       id,
@@ -973,6 +1525,16 @@ export function buildInboundSummary(
     });
   }
 
+  if (tracker) {
+    if (tracker.lastTs > 0 && dtSec >= 0.4) {
+      totalDownSpeed = Math.max(totalDownSpeed, Math.max(0, Math.round((totalDownload - tracker.totalDown) / dtSec)));
+      totalUpSpeed = Math.max(totalUpSpeed, Math.max(0, Math.round((totalUpload - tracker.totalUp) / dtSec)));
+    }
+    tracker.lastTs = nowMs;
+    tracker.totalDown = totalDownload;
+    tracker.totalUp = totalUpload;
+  }
+
   return {
     enabledCount,
     totalCount: servers.length,
@@ -980,8 +1542,8 @@ export function buildInboundSummary(
     totalActiveConns,
     totalDownload,
     totalUpload,
-    totalDownSpeed: 0,
-    totalUpSpeed: 0,
+    totalDownSpeed,
+    totalUpSpeed,
     servers,
   };
 }
@@ -1145,14 +1707,27 @@ export function buildDashboardSections(
   const rawSources = Array.isArray(store?.outbound_sources) ? store.outbound_sources : [];
   const rawGroups = Array.isArray(store?.outbound_groups) ? store.outbound_groups : [];
   const rawBalancers = Array.isArray(store?.balancers) ? store.balancers : [];
+  const rawConditions = Array.isArray(store?.conditions) ? store.conditions : [];
+
+  const conditionsById = new Map<string, JsonRecord>();
+  for (const c of rawConditions) {
+    const rec = asRecord(c);
+    const cid = asString(rec.id).trim();
+    if (cid) conditionsById.set(cid, rec);
+  }
 
   const sourcesById = new Map<string, JsonRecord>();
-  const nodeByTag = new Map<string, { label: string; protocol: string; transport: string }>();
+  const nodeByTag = new Map<
+    string,
+    { label: string; protocol: string; transport: string; sourceId: string; sourceName: string; isSub: boolean }
+  >();
   const sourceMetaById = new Map<string, { protocols: string[]; transports: string[] }>();
 
   for (const s of rawSources) {
     const src = asRecord(s);
     const sid = asString(src.id).trim();
+    const sName = decodeSubHeaderValue(asString(src.sub_title || src.name || sid));
+    const isSub = asString(src.source_type).trim().toLowerCase() === 'subscription';
     if (sid) sourcesById.set(sid, src);
     const srcProtos = new Set<string>();
     const srcTransports = new Set<string>();
@@ -1171,6 +1746,9 @@ export function buildDashboardSections(
         label: asString(node.label || node.name, tag),
         protocol: proto || 'VLESS',
         transport: transport === 'TCP' || transport === 'RAW' ? '' : transport,
+        sourceId: sid,
+        sourceName: sName,
+        isSub,
       });
     }
     const rawLinks = toStringList(src.links);
@@ -1237,7 +1815,7 @@ export function buildDashboardSections(
   };
 
   return rawSections
-    .map((entry): DashboardSectionItem | null => {
+    .map((entry, sectionOrderIndex): DashboardSectionItem | null => {
       const raw = asRecord(entry);
       // Filter disabled sections so they are not rendered or counted as active.
       if (raw.enabled !== undefined && !asBool(raw.enabled, true)) return null;
@@ -1253,14 +1831,62 @@ export function buildDashboardSections(
       const metaNames = asRecord(meta.names);
       const metaProtos = asRecord(meta.protocols);
       const metaTransports = asRecord(meta.transports);
+      const metaSources = asRecord(meta.sources);
+      const metaSourceNames = asRecord(meta.source_names);
+      const metaPrefixes = asRecord(meta.prefixes);
+      const hiddenTagsSet = new Set(toStringList(cache.hiddenOutboundTags));
       const urltestGroups = asRecord(cache.urltestGroups);
       const priorityGroups = asRecord(cache.priorityGroups);
       const prio = asRecord(priorityMap[id]);
+      const serverDomainRules = toStringList(raw.server_domain_rules);
+      const rawPrefixBg = asString(raw.prefix_bg).trim() || undefined;
+      const rawPrefixColor = asString(raw.prefix_color).trim() || undefined;
+
+      const rawSubMeta = Array.isArray(cache.subscriptionMetadata)
+        ? cache.subscriptionMetadata
+        : [];
+      const subscriptionMeta: SubscriptionMetaItem[] = rawSubMeta.map((item, idx) => {
+        const rec = asRecord(item);
+        const trRec = asRecord(rec.traffic);
+        const sIdx = asNumber(rec.sourceIndex, idx + 1);
+        const total = asNumber(trRec.total, 0);
+        const used = asNumber(trRec.used, asNumber(trRec.upload, 0) + asNumber(trRec.download, 0));
+        return {
+          sourceId: asString(rec.sourceId, `sub-${sIdx}`),
+          sourceIndex: sIdx,
+          sourceKey: `sub:${sIdx}`,
+          title: decodeSubHeaderValue(asString(rec.title, `Subscription #${sIdx}`)),
+          nodeCount: asNumber(rec.nodeCount, 0),
+          hiddenCount: asNumber(rec.hiddenCount, 0),
+          totalCount: asNumber(rec.totalCount, asNumber(rec.nodeCount, 0)),
+          updatedAt: asNumber(rec.updatedAt, 0) || undefined,
+          expire: asNumber(rec.expire, 0) || undefined,
+          refillAt: asNumber(rec.refillAt, 0) || undefined,
+          traffic: {
+            upload: asNumber(trRec.upload, 0),
+            download: asNumber(trRec.download, 0),
+            used,
+            total,
+            remaining: asNumber(trRec.remaining, Math.max(0, total - used)),
+            isUnlimited: asBool(trRec.isUnlimited, total === 0),
+          },
+          webPageUrl: asString(rec.webPageUrl).trim() || undefined,
+          supportUrl: asString(rec.supportUrl).trim() || undefined,
+          infoUrl: asString(rec.infoUrl).trim() || undefined,
+          announce: decodeSubHeaderValue(asString(rec.announce)) || undefined,
+          guardStatus: asString(rec.guardStatus).trim() || undefined,
+          guardReason: asString(rec.guardReason).trim() || undefined,
+          impactedSections: toStringList(rec.impactedSections),
+          hidden: asBool(rec.hidden, false),
+        };
+      });
+      const subSourceIndexById = new Map<string, number>();
+      subscriptionMeta.forEach((sm) => subSourceIndexById.set(sm.sourceId, sm.sourceIndex));
 
       const transports = new Set<string>();
       const protocols = new Set<string>();
       const memberTags = new Set<string>();
-      const levelByTag = new Map<string, number>();
+      const levelByTag = new Map<string, { level: number; levelName: string; levelIndex: number }>();
 
       // Collect refs from real RoutingSection schema
       const sourceRefs = toStringList(raw.outbound_source_refs);
@@ -1268,6 +1894,7 @@ export function buildDashboardSections(
         new Set([...toStringList(raw.outbound_group_ref), ...toStringList(raw.outbound_group_refs)]),
       );
       const balancerRefs = toStringList(raw.balancer_refs);
+      const conditionRefs = toStringList(raw.condition_refs);
 
       const addSourceNodes = (sid: string) => {
         const src = sourcesById.get(sid);
@@ -1299,7 +1926,8 @@ export function buildDashboardSections(
         }
       }
 
-      // Collect tags & levels from runtime section_cache priorityGroups / urltestGroups
+      // Collect tags, levels & auto-selection group info from runtime section_cache
+      const autoGroups: AutoGroupInfo[] = [];
       let hasPriorityCache = false;
       let hasUrltestCache = false;
       let cacheGroupTag = '';
@@ -1307,20 +1935,110 @@ export function buildDashboardSections(
         hasPriorityCache = true;
         if (!cacheGroupTag) cacheGroupTag = gTag;
         const grp = asRecord(gVal);
-        for (const t of toStringList(grp.outbounds)) memberTags.add(t);
-        const levels = Array.isArray(grp.levels) ? grp.levels : [];
-        levels.forEach((lvl, idx) => {
+        const outList = toStringList(grp.outbounds);
+        for (const t of outList) memberTags.add(t);
+        const levelsRaw = Array.isArray(grp.levels) ? grp.levels : [];
+        const parsedLevels = levelsRaw.map((lvl, idx) => {
           const lvlRec = asRecord(lvl);
-          for (const t of toStringList(lvlRec.outbounds)) {
-            if (!levelByTag.has(t)) levelByTag.set(t, idx + 1);
+          const lvlOuts = toStringList(lvlRec.outbounds);
+          const lvlDisp = asString(lvlRec.displayName || lvlRec.id, String(idx + 1));
+          for (const t of lvlOuts) {
+            if (!levelByTag.has(t)) {
+              levelByTag.set(t, { level: idx + 1, levelName: lvlDisp, levelIndex: idx });
+            }
           }
+          return {
+            id: asString(lvlRec.id, `level-${idx + 1}`),
+            displayName: lvlDisp,
+            order: asNumber(lvlRec.order, idx),
+            direct: asBool(lvlRec.direct, false),
+            outbounds: lvlOuts,
+          };
+        });
+        const rtPrio = asRecord(priorityMap[gTag] ?? prio);
+        const rawUrlDelays = asRecord(rtPrio.url_delays);
+        const urlDelays: Record<string, Record<string, number>> = {};
+        for (const [uKey, uVal] of Object.entries(rawUrlDelays)) {
+          const inner = asRecord(uVal);
+          const map: Record<string, number> = {};
+          for (const [tKey, ms] of Object.entries(inner)) {
+            const num = asNumber(ms, 0);
+            if (num !== 0) map[tKey] = num;
+          }
+          urlDelays[uKey] = map;
+        }
+        const rawTel = asRecord(rtPrio.telemetry ?? rtPrio.node_telemetry);
+        const telemetry: Record<string, NodeTelemetryInfo> = {};
+        for (const [tKey, tVal] of Object.entries(rawTel)) {
+          const trRec = asRecord(tVal);
+          telemetry[tKey] = {
+            ewma_rtt_ms: asNumber(trRec.ewma_rtt_ms, 0) || undefined,
+            jitter_ms: asNumber(trRec.jitter_ms, 0) || undefined,
+            loss_penalty: asNumber(trRec.loss_penalty, 0) || undefined,
+            penalty_ms: asNumber(trRec.penalty_ms, 0) || undefined,
+            quarantined: asBool(trRec.quarantined, false),
+            quarantine_rem_s: asNumber(trRec.quarantine_rem_s, 0) || undefined,
+            fail_count: asNumber(trRec.fail_count, 0) || undefined,
+            score: asNumber(trRec.score, 0) || undefined,
+            last_error: asString(trRec.last_error).trim() || undefined,
+          };
+        }
+        const rtMode = asString(rtPrio.mode).trim().toLowerCase();
+        autoGroups.push({
+          groupTag: gTag,
+          displayName: asString(grp.displayName, gTag),
+          kind: 'priority',
+          outbounds: outList,
+          activeTag: asString(rtPrio.selected_tag ?? rtPrio.active_tag ?? outList[0]),
+          selectionMode: rtMode === 'manual' ? 'manual' : 'auto',
+          url: asString(grp.health_url).trim() || undefined,
+          testingUrls: toStringList(grp.health_urls),
+          multiUrlStrategy: asString(grp.multi_url_strategy).trim() || undefined,
+          activeCheckInterval: asString(rtPrio.active_check_interval || grp.active_check_interval).trim() || undefined,
+          recoveryCheckInterval: asString(grp.recovery_check_interval).trim() || undefined,
+          checkTimeout: asString(grp.check_timeout).trim() || undefined,
+          pickFastest: asBool(grp.pick_fastest, false),
+          switchToFasterSamePriority: asBool(grp.switch_to_faster_same_priority, false),
+          fastestCheckInterval: asString(grp.fastest_check_interval).trim() || undefined,
+          interruptExistConnections: asBool(grp.interrupt_exist_connections, false),
+          fallbackActive: asBool(rtPrio.fallback_active, false),
+          passedUrls: rtPrio.passed_urls !== undefined ? asNumber(rtPrio.passed_urls, 0) : undefined,
+          totalUrls: rtPrio.total_urls !== undefined ? asNumber(rtPrio.total_urls, 0) : undefined,
+          urlDelays: Object.keys(urlDelays).length > 0 ? urlDelays : undefined,
+          updatedAt: asNumber(rtPrio.updated_at, 0) || undefined,
+          levels: parsedLevels,
+          telemetry: Object.keys(telemetry).length > 0 ? telemetry : undefined,
         });
       }
       for (const [gTag, gVal] of Object.entries(urltestGroups)) {
         hasUrltestCache = true;
         if (!cacheGroupTag) cacheGroupTag = gTag;
         const grp = asRecord(gVal);
-        for (const t of toStringList(grp.outbounds)) memberTags.add(t);
+        const outList = toStringList(grp.outbounds);
+        for (const t of outList) memberTags.add(t);
+        const rtUrl = asRecord(priorityMap[gTag]);
+        const rtMode = asString(rtUrl.mode).trim().toLowerCase();
+        autoGroups.push({
+          groupTag: gTag,
+          displayName: asString(grp.displayName, gTag),
+          kind: 'urltest',
+          outbounds: outList,
+          activeTag: asString(rtUrl.selected_tag ?? rtUrl.active_tag ?? cache.active_tag ?? outList[0]),
+          selectionMode: rtMode === 'manual' ? 'manual' : 'auto',
+          url: asString(grp.url).trim() || undefined,
+          testingUrls: toStringList(grp.testing_urls),
+          multiUrlStrategy: asString(grp.multi_url_strategy).trim() || undefined,
+          interval: asString(grp.interval).trim() || undefined,
+          tolerance: asNumber(grp.tolerance, 0) || undefined,
+          idleTimeout: asString(grp.idle_timeout).trim() || undefined,
+          activeCheckInterval: asString(grp.active_check_interval).trim() || undefined,
+          interruptExistConnections: asBool(grp.interrupt_exist_connections, false),
+          fallbackActive: asBool(rtUrl.fallback_active, false),
+          passedUrls: rtUrl.passed_urls !== undefined ? asNumber(rtUrl.passed_urls, 0) : undefined,
+          totalUrls: rtUrl.total_urls !== undefined ? asNumber(rtUrl.total_urls, 0) : undefined,
+          updatedAt: asNumber(rtUrl.updated_at, 0) || undefined,
+          levels: [],
+        });
       }
 
       // Also include any tags from outboundMetadata.names
@@ -1338,15 +2056,33 @@ export function buildDashboardSections(
           const trLabel = rawTr && rawTr !== 'TCP' && rawTr !== 'RAW' ? rawTr : '';
           if (rawProto) protocols.add(rawProto);
           if (trLabel) transports.add(trLabel);
-          return {
+          const dispLabel = asString(metaNames[tag]) || fromSource?.label || tag;
+          const metaSrcKey = asString(metaSources[tag]).trim();
+          const subIdx = fromSource?.isSub ? subSourceIndexById.get(fromSource.sourceId) : undefined;
+          const sourceKey = metaSrcKey || (subIdx ? `sub:${subIdx}` : 'manual');
+          const sourceName = asString(metaSourceNames[tag]).trim() || fromSource?.sourceName || '';
+          const lvl = levelByTag.get(tag);
+          const memberObj: SectionMemberItem = {
             tag,
-            label: asString(metaNames[tag]) || fromSource?.label || tag,
+            label: dispLabel,
             protocol: proto,
             transport: trLabel || undefined,
             latencyMs: resolveLatency(tag, 0),
-            level: levelByTag.get(tag) ?? idx + 1,
+            level: lvl?.level ?? idx + 1,
+            levelName: lvl?.levelName,
+            levelIndex: lvl?.levelIndex ?? idx,
             active: false,
+            sourceKey,
+            sourceName: sourceName || undefined,
+            prefix: asString(metaPrefixes[tag]).trim() || undefined,
+            prefixBg: rawPrefixBg,
+            prefixColor: rawPrefixColor,
+            hidden: hiddenTagsSet.has(tag),
+            exitCountry: extractCountryFromLabel(dispLabel) || undefined,
           };
+          const pinned = getPinnedDomainsForMember(serverDomainRules, memberObj);
+          if (pinned.length > 0) memberObj.pinnedDomains = pinned;
+          return memberObj;
         });
       } else {
         // Fallback for minimal/legacy `raw.outbounds`
@@ -1360,17 +2096,82 @@ export function buildDashboardSections(
           const trLabel = rawTr && rawTr !== 'TCP' && rawTr !== 'RAW' ? rawTr : '';
           if (rawProto) protocols.add(rawProto);
           if (trLabel) transports.add(trLabel);
-          return {
+          const dispLabel = asString(rec.label ?? rec.name, tag);
+          const memberObj: SectionMemberItem = {
             tag,
-            label: asString(rec.label ?? rec.name, tag),
+            label: dispLabel,
             protocol: proto,
             transport: trLabel || undefined,
             latencyMs: resolveLatency(tag, asNumber(rec.latency_ms ?? rec.latency, 0)),
             level: asNumber(rec.priority ?? rec.level, idx + 1),
+            levelIndex: idx,
             active: false,
+            sourceKey: 'manual',
+            exitCountry: extractCountryFromLabel(dispLabel) || undefined,
           };
+          const pinned = getPinnedDomainsForMember(serverDomainRules, memberObj);
+          if (pinned.length > 0) memberObj.pinnedDomains = pinned;
+          return memberObj;
         });
       }
+
+      const conditionSummaries: ConditionSummaryItem[] = conditionRefs
+        .map((cid): ConditionSummaryItem | null => {
+          const cond = conditionsById.get(cid);
+          if (!cond) return null;
+          const chips: string[] = [];
+          const pushChips = (prefix: string, arr: unknown) => {
+            for (const v of toStringList(arr)) chips.push(`${prefix}: ${v}`);
+          };
+          pushChips('List', cond.domains ?? cond.domain_list ?? cond.custom_domains);
+          pushChips('GeoSite', cond.geosite ?? cond.geosite_categories);
+          pushChips('GeoIP', cond.geoip ?? cond.geoip_categories);
+          pushChips('RuleSet', cond.rule_sets ?? cond.rulesets);
+          pushChips('Client', cond.client_ips ?? cond.source_ip_cidr);
+          pushChips('MAC', cond.client_macs ?? cond.source_mac);
+          pushChips('Port', cond.dst_ports ?? cond.ports);
+          pushChips('Member', cond.members ?? cond.member_refs);
+          const opRaw = asString(cond.logic ?? cond.operator ?? cond.match_mode, 'OR').toUpperCase();
+          return {
+            id: cid,
+            name: asString(cond.name || cond.label, cid),
+            type: asString(cond.condition_type ?? cond.type, 'rule'),
+            op: opRaw === 'AND' ? 'AND' : 'OR',
+            negated: asBool(cond.negate ?? cond.invert, false),
+            chips,
+          };
+        })
+        .filter((x): x is ConditionSummaryItem => x !== null);
+
+      const directRuleGroups: DirectRuleGroup[] = [];
+      const addDirectGroup = (grpLabel: string, arr: unknown) => {
+        const list = toStringList(arr);
+        if (list.length > 0) directRuleGroups.push({ label: grpLabel, items: list });
+      };
+      addDirectGroup(tr('Домены', 'Domains'), raw.domains ?? raw.custom_domains);
+      addDirectGroup('GeoSite', raw.geosite ?? raw.geosite_categories);
+      addDirectGroup('GeoIP', raw.geoip ?? raw.geoip_categories);
+      addDirectGroup(tr('Подсети / IP', 'Subnets / IP'), raw.subnets ?? raw.ip_cidr);
+      addDirectGroup(tr('Закрепления', 'Pinned sites'), serverDomainRules);
+
+      const balancerSummaries: BalancerSummaryItem[] = balancerRefs
+        .map((bid): BalancerSummaryItem | null => {
+          const bal = balancersById.get(bid);
+          if (!bal) return null;
+          const bTag = `bal-${id}-${bid}`;
+          const matchedAg = autoGroups.find((ag) => ag.groupTag === bTag);
+          return {
+            id: bid,
+            name: asString(bal.name || bal.label, bid),
+            type: asString(bal.balancer_type, 'urltest').toUpperCase(),
+            interval: matchedAg?.interval || (asNumber(bal.check_interval, 0) > 0 ? `${asNumber(bal.check_interval, 0)}s` : undefined),
+            tolerance: matchedAg?.tolerance ?? (asNumber(bal.tolerance, 0) || undefined),
+            nodesCount: matchedAg?.outbounds.length ?? members.length,
+            activeTag: matchedAg?.activeTag,
+            groupTag: matchedAg?.groupTag,
+          };
+        })
+        .filter((x): x is BalancerSummaryItem => x !== null);
 
       for (const t of toStringList(cache.transports)) {
         const up = t.toUpperCase();
@@ -1518,6 +2319,21 @@ export function buildDashboardSections(
         asNumber(cache.latency_ms, activeMember?.latencyMs ?? 0);
 
       const subtitle = resolveSectionSubtitle(name, label, category, desyncPresetLabel);
+      const serviceStatus: SectionServiceStatus | undefined =
+        category !== 'proxy'
+          ? {
+              status: asString(cache.status).toLowerCase() === 'conflict'
+                ? 'conflict'
+                : asString(cache.status).toLowerCase() === 'stopped'
+                  ? 'stopped'
+                  : category === 'dpi' || category === 'dns' || category === 'direct' || category === 'block'
+                    ? 'running'
+                    : 'unconfigured',
+              restarts: asNumber(cache.restarts, 0),
+              unstable: asBool(cache.unstable, false),
+              message: asString(cache.statusMessage || cache.message).trim() || subtitle,
+            }
+          : undefined;
 
       return {
         id,
@@ -1548,6 +2364,18 @@ export function buildDashboardSections(
         hidden,
         hideTrafficAndConns,
         members,
+        subscriptionMeta,
+        subscriptionSourceCount: subscriptionMeta.length,
+        autoGroups,
+        conditionRefs,
+        conditionSummaries,
+        directRuleGroups,
+        balancerSummaries,
+        serviceStatus,
+        serverDomainRules,
+        sectionOrderIndex,
+        prefixBg: rawPrefixBg,
+        prefixColor: rawPrefixColor,
       };
     })
     .filter((item): item is DashboardSectionItem => item !== null);
@@ -1557,10 +2385,11 @@ export function normalizeAdblockStats(
   raw: JsonRecord | null,
   period: AdblockPeriod,
   disabled = false,
+  error = false,
 ): AdblockStats {
   if (!raw || disabled) {
     return {
-      ok: !disabled,
+      ok: !disabled && !error,
       period,
       total_blocked: 0,
       unique_domains: 0,
@@ -1569,6 +2398,7 @@ export function normalizeAdblockStats(
       clients: [],
       recent_events: [],
       disabled,
+      error,
     };
   }
   const topDomains = Array.isArray(raw.top_domains)
@@ -1587,12 +2417,21 @@ export function normalizeAdblockStats(
   const clients = Array.isArray(raw.clients)
     ? raw.clients.map((item) => {
         const r = asRecord(item);
+        const topRaw = Array.isArray(r.top_domains) ? r.top_domains : [];
+        const top_domains = topRaw
+          .map((t) => {
+            const trRec = asRecord(t);
+            const domain = asString(trRec.domain).trim();
+            return domain ? { domain, count: asNumber(trRec.count, 0) } : null;
+          })
+          .filter((x): x is { domain: string; count: number } => x !== null);
         return {
           client_ip: asString(r.client_ip),
           client_name: asString(r.client_name),
           blocked_count: asNumber(r.blocked_count, 0),
           unique_domains: asNumber(r.unique_domains, 0),
           last_seen: asNumber(r.last_seen, 0),
+          top_domains: top_domains.length > 0 ? top_domains : undefined,
         };
       }).filter((c) => Boolean(c.client_ip))
     : [];

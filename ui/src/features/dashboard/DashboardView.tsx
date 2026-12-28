@@ -12,13 +12,14 @@ import { ActiveClientsDrawer } from './ActiveClientsDrawer';
 import { AdguardCard } from './AdguardCard';
 import {
   openAdguardJournalModal,
+  openPolicyReorderConflictModal,
   openPriorityDetailsModal,
   openSectionTypesModal,
   openUrlTestDetailsModal,
 } from './DashboardModals';
 /* @tachyon-full-only:start */
+import { openInboundClientsModal, openServerShareQrModal } from './DashboardModals';
 import { InboundServersStrip } from './InboundServersStrip';
-import { openServerShareQrModal } from './DashboardModals';
 /* @tachyon-full-only:end */
 import {
   asBool,
@@ -28,6 +29,8 @@ import {
   buildDashboardSections,
   buildInboundSummary,
   computeAutoFullWidgetIds,
+  computePolicySectionOrderWarning,
+  createInboundRateTracker,
   isAdguardEnabled,
   isServerInboundsEnabled,
   loadSectionTypeFilter,
@@ -39,13 +42,18 @@ import {
   readPrivacyMode,
   type AdblockPeriod,
   type AdblockStats,
+  type AutoGroupInfo,
   type DashboardSectionItem,
   type DashboardSectionTypeFilter,
   type ExitCountryData,
+  type PolicyOrderWarning,
   type RoutingProfilesOverview,
+  type SectionMemberItem,
   type ServerInboundItem,
+  type TempOverrideEntry,
 } from './helpers';
 import { KpiStrip } from './KpiStrip';
+import { PRIORITY_PROBE_CONCURRENCY, probeWithConcurrency } from './priorityUtils';
 import { RoutingSectionsCard } from './RoutingSectionsCard';
 import { RoutingSummaryCard } from './RoutingSummaryCard';
 import { ServicesBar } from './ServicesBar';
@@ -92,6 +100,16 @@ export default function DashboardView(_props: ScreenProps) {
   const [latencyOverrides, setLatencyOverrides] = useState<Map<string, number>>(() => new Map());
   const [selectedOverrides, setSelectedOverrides] = useState<Map<string, string>>(() => new Map());
 
+  const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
+  const [selectorSwitchingTag, setSelectorSwitchingTag] = useState<string | null>(null);
+  const [latencyFetchingId, setLatencyFetchingId] = useState<string | null>(null);
+  const [subRefreshingId, setSubRefreshingId] = useState<string | null>(null);
+  const [movingPolicy, setMovingPolicy] = useState(false);
+  const [exitProbes, setExitProbes] = useState<
+    Map<string, { loading?: boolean; country?: string; ip?: string; error?: string }>
+  >(() => new Map());
+  const [tempOverrides, setTempOverrides] = useState<TempOverrideEntry[]>([]);
+
   const [downSpeed, setDownSpeed] = useState(0);
   const [upSpeed, setUpSpeed] = useState(0);
   const [clientsHist, setClientsHist] = useState<number[]>([]);
@@ -103,6 +121,7 @@ export default function DashboardView(_props: ScreenProps) {
   const mountedRef = useRef(true);
   const manualModeSelectedRef = useRef(false);
   const probedTagsRef = useRef<Map<string, number>>(new Map());
+  const inboundRateTrackerRef = useRef(createInboundRateTracker());
   const storeRef = useRef(store);
   storeRef.current = store;
   const latencyOverridesRef = useRef(latencyOverrides);
@@ -133,10 +152,10 @@ export default function DashboardView(_props: ScreenProps) {
       try {
         const res = await endpoints.dns.blockStats(period);
         if (!mountedRef.current) return;
-        setAdblockStats(normalizeAdblockStats(res, period, false));
+        setAdblockStats(normalizeAdblockStats(res, period, false, false));
       } catch {
         if (!mountedRef.current) return;
-        setAdblockStats(normalizeAdblockStats(null, period, false));
+        setAdblockStats(normalizeAdblockStats(null, period, false, true));
       } finally {
         if (mountedRef.current) setAdblockLoading(false);
       }
@@ -170,6 +189,35 @@ export default function DashboardView(_props: ScreenProps) {
       if (mountedRef.current) setExitLoading(false);
     }
   }, []);
+
+  const loadTempOverrides = useCallback(async () => {
+    /* @tachyon-full-only:start */
+    if (edition !== 'full') return;
+    try {
+      const res = await endpoints.sections.tempOverrides();
+      if (!mountedRef.current) return;
+      const list = Array.isArray(res.overrides) ? res.overrides : [];
+      setTempOverrides(
+        list.map((raw) => {
+          const r = asRecord(raw);
+          return {
+            section_id: asString(r.section_id),
+            section_label: asString(r.section_label) || undefined,
+            target_tag: asString(r.target_tag),
+            revert_tag: asString(r.revert_tag),
+            created_at: asNumber(r.created_at, 0),
+            expires_at: asNumber(r.expires_at, 0),
+            remaining_secs: asNumber(r.remaining_secs, 0),
+            ttl_secs: asNumber(r.ttl_secs, 0),
+            reason: asString(r.reason),
+          };
+        }).filter((o) => Boolean(o.section_id)),
+      );
+    } catch {
+      // ignore polling error when temp-overrides unsupported
+    }
+    /* @tachyon-full-only:end */
+  }, [edition]);
 
   const loadDashboardSnapshot = useCallback(async () => {
     const [statusRes, telRes, connRes, modeRes, profRes, rtRes] = await Promise.allSettled([
@@ -216,7 +264,6 @@ export default function DashboardView(_props: ScreenProps) {
       setRuntimeState(nextRt);
     }
 
-    // Append sparkline samples on every completed poll tick (no leading zeros before first fetch).
     const liveObj = asRecord(nextTelemetry?.live ?? bootstrapLiveRef.current);
     const failoverGroups = asRecord(nextTelemetry?.failover).groups;
     const parsedNow = parseConnectionsSnapshot(nextConnsRaw, storeRef.current, liveObj);
@@ -238,7 +285,8 @@ export default function DashboardView(_props: ScreenProps) {
     setSectionsHist((prev) => pushBounded(prev, secsNow.length));
     setLatencyHist((prev) => pushBounded(prev, avgLat));
     setSnapshotLoaded(true);
-  }, []);
+    void loadTempOverrides();
+  }, [loadTempOverrides]);
 
   useEffect(() => {
     void loadDashboardSnapshot();
@@ -310,8 +358,16 @@ export default function DashboardView(_props: ScreenProps) {
     [store, runtimeState, parsedConns, latencyOverrides, selectedOverrides, liveObj, telemetry?.failover],
   );
 
+  const policyWarning = useMemo(() => computePolicySectionOrderWarning(store), [store]);
+
   const inboundSummary = useMemo(
-    () => buildInboundSummary(store, parsedConns, asRecord(runtimeState?.errors)),
+    () =>
+      buildInboundSummary(
+        store,
+        parsedConns,
+        asRecord(runtimeState?.errors),
+        inboundRateTrackerRef.current,
+      ),
     [store, parsedConns, runtimeState?.errors],
   );
 
@@ -407,10 +463,10 @@ export default function DashboardView(_props: ScreenProps) {
     try {
       const res = await endpoints.core.nodeDelay({ tag });
       const delay = asNumber(res.delay_ms ?? res.delay ?? res.latency_ms, 0);
-      if (delay > 0 && mountedRef.current) {
+      if (mountedRef.current) {
         setLatencyOverrides((prev) => {
           const next = new Map(prev);
-          next.set(tag, delay);
+          next.set(tag, delay > 0 ? delay : -1);
           return next;
         });
       }
@@ -420,7 +476,6 @@ export default function DashboardView(_props: ScreenProps) {
     }
   }, []);
 
-  // Warm latencies for active proxy sections in background after initial snapshot resolves.
   useEffect(() => {
     if (!snapshotLoaded || !servicesInfo.tachyonRunning) return;
     const now = Date.now();
@@ -450,18 +505,52 @@ export default function DashboardView(_props: ScreenProps) {
 
   const handleTestSectionLatency = useCallback(
     async (sec: DashboardSectionItem) => {
-      const target = sec.activeTag || sec.members[0]?.tag;
-      if (!target) return;
-      const delay = await probeNodeDelay(target);
-      if (delay > 0 && mountedRef.current) {
+      setLatencyFetchingId(sec.id);
+      try {
+        if (expandedIds.has(sec.id) && sec.members.length > 0) {
+          await probeWithConcurrency(sec.members, PRIORITY_PROBE_CONCURRENCY, async (m) => {
+            const delay = await probeNodeDelay(m.tag);
+            if (m.tag === sec.activeTag && delay > 0 && mountedRef.current) {
+              setLatencyOverrides((prev) => {
+                const next = new Map(prev);
+                next.set(sec.id, delay);
+                return next;
+              });
+            }
+            return delay;
+          });
+        } else {
+          const target = sec.activeTag || sec.members[0]?.tag;
+          if (!target) return;
+          const delay = await probeNodeDelay(target);
+          if (delay > 0 && mountedRef.current) {
+            setLatencyOverrides((prev) => {
+              const next = new Map(prev);
+              next.set(sec.id, delay);
+              return next;
+            });
+          }
+        }
+      } finally {
+        if (mountedRef.current) setLatencyFetchingId((cur) => (cur === sec.id ? null : cur));
+      }
+    },
+    [probeNodeDelay, expandedIds],
+  );
+
+  const handleTestNodeLatency = useCallback(
+    async (sectionId: string, tag: string) => {
+      const delay = await probeNodeDelay(tag);
+      const sec = sections.find((s) => s.id === sectionId);
+      if (sec && sec.activeTag === tag && delay > 0 && mountedRef.current) {
         setLatencyOverrides((prev) => {
           const next = new Map(prev);
-          next.set(sec.id, delay);
+          next.set(sectionId, delay);
           return next;
         });
       }
     },
-    [probeNodeDelay],
+    [probeNodeDelay, sections],
   );
 
   const handleTestAllSections = useCallback(async () => {
@@ -487,28 +576,189 @@ export default function DashboardView(_props: ScreenProps) {
   }, [sections, probeNodeDelay]);
 
   const handleSelectSectionNode = useCallback(async (sectionId: string, tag: string) => {
-    await endpoints.sections.selectNode({ section_id: sectionId, tag });
-    if (!mountedRef.current) return;
-    setSelectedOverrides((prev) => {
-      const next = new Map(prev);
-      next.set(sectionId, tag);
-      return next;
-    });
-    setLatencyOverrides((prev) => {
-      if (!prev.has(sectionId)) return prev;
-      const next = new Map(prev);
-      next.delete(sectionId);
-      return next;
-    });
-    showToast(tr('Активный узел обновлён', 'Active node updated'), 'success');
+    setSelectorSwitchingTag(tag);
+    try {
+      await endpoints.sections.selectNode({ section_id: sectionId, tag });
+      if (!mountedRef.current) return;
+      setSelectedOverrides((prev) => {
+        const next = new Map(prev);
+        next.set(sectionId, tag);
+        return next;
+      });
+      setLatencyOverrides((prev) => {
+        if (!prev.has(sectionId)) return prev;
+        const next = new Map(prev);
+        next.delete(sectionId);
+        return next;
+      });
+      showToast(tr('Активный узел обновлён', 'Active node updated'), 'success');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : tr('Ошибка переключения', 'Switch failed'), 'error');
+    } finally {
+      if (mountedRef.current) setSelectorSwitchingTag((cur) => (cur === tag ? null : cur));
+    }
   }, []);
 
+  const handleRefreshSubs = useCallback(async (sectionId: string, sourceId?: string) => {
+    setSubRefreshingId(sourceId ?? sectionId);
+    try {
+      await endpoints.sources.refresh(sourceId ? { id: sourceId } : { section_id: sectionId });
+      const freshStore = await endpoints.store.get();
+      if (!mountedRef.current) return;
+      appStore.setState({ store: freshStore });
+      showToast(tr('Подписки обновлены', 'Subscriptions refreshed'), 'success');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : tr('Ошибка обновления подписок', 'Failed to refresh subscriptions'), 'error');
+    } finally {
+      if (mountedRef.current) setSubRefreshingId(null);
+    }
+  }, []);
+
+  const handleCopyNodeLink = useCallback(
+    async (sectionId: string, tag: string) => {
+      try {
+        const cachedLinks = asRecord(asRecord(runtimeState?.section_cache)[sectionId]).links;
+        let link = asString(asRecord(cachedLinks)[tag]).trim();
+        if (!link) {
+          const res = await endpoints.core.proxiesLink({ name: tag });
+          link = asString(res.link ?? res.url ?? res.uri).trim();
+        }
+        if (!link) throw new Error(tr('Ссылка не найдена', 'Link not found'));
+        await navigator.clipboard.writeText(link);
+        showToast(tr('Ссылка скопирована', 'Link copied'), 'success');
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : tr('Не удалось скопировать ссылку', 'Failed to copy link'), 'error');
+      }
+    },
+    [runtimeState?.section_cache],
+  );
+
+  const handleProbeExitCountry = useCallback(async (tag: string) => {
+    setExitProbes((prev) => {
+      const next = new Map(prev);
+      next.set(tag, { loading: true });
+      return next;
+    });
+    try {
+      const res = await endpoints.core.nodeExit({ tag });
+      if (!mountedRef.current) return;
+      const country = asString(res.country_code ?? res.country).toUpperCase();
+      const ip = asString(res.ip);
+      const error = !asBool(res.ok, Boolean(country || ip))
+        ? asString(res.error, tr('Ошибка', 'Error'))
+        : undefined;
+      setExitProbes((prev) => {
+        const next = new Map(prev);
+        next.set(tag, { loading: false, country, ip, error });
+        return next;
+      });
+    } catch (err) {
+      if (!mountedRef.current) return;
+      setExitProbes((prev) => {
+        const next = new Map(prev);
+        next.set(tag, { loading: false, error: err instanceof Error ? err.message : tr('Ошибка', 'Error') });
+        return next;
+      });
+    }
+  }, []);
+
+  const handleOpenPinSites = useCallback((sec: DashboardSectionItem, member: SectionMemberItem) => {
+    void import('./PinSitesModal').then((mod) => {
+      mod.openPinSitesToServerModal(sec, member);
+    });
+  }, []);
+
+  const handleOpenTempOverride = useCallback(
+    (sec: DashboardSectionItem, member: SectionMemberItem) => {
+      /* @tachyon-full-only:start */
+      void import('./TempOverrideModal').then((mod) => {
+        mod.openTempOverrideModal(sec.id, member.tag, member.label, (entry) => {
+          if (entry) {
+            setTempOverrides((prev) => [
+              ...prev.filter((item) => item.section_id !== sec.id),
+              entry,
+            ]);
+          }
+          void loadTempOverrides();
+        });
+      });
+      /* @tachyon-full-only:end */
+      void sec;
+      void member;
+    },
+    [loadTempOverrides],
+  );
+
+  const handleClearTempOverride = useCallback(
+    async (sectionId: string) => {
+      /* @tachyon-full-only:start */
+      try {
+        await endpoints.sections.clearTempOverrides({ section_id: sectionId });
+        if (!mountedRef.current) return;
+        setTempOverrides((prev) => prev.filter((item) => item.section_id !== sectionId));
+        showToast(tr('Временное закрепление отменено', 'Temporary override cleared'), 'success');
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : tr('Ошибка отмены', 'Failed to clear override'), 'error');
+      }
+      /* @tachyon-full-only:end */
+      void sectionId;
+    },
+    [],
+  );
+
+  const executePolicyReorder = useCallback(async (warning: PolicyOrderWarning) => {
+    setMovingPolicy(true);
+    try {
+      for (const move of warning.moves) {
+        const rawList = Array.isArray(storeRef.current?.sections)
+          ? (storeRef.current?.sections as JsonRecord[])
+          : [];
+        const toIdx = rawList.findIndex((s) => asString(s.id ?? s['.name']) === move.to);
+        await endpoints.sections.reorder({ id: move.from, to_index: Math.max(0, toIdx) });
+      }
+      const freshStore = await endpoints.store.get();
+      if (!mountedRef.current) return;
+      appStore.setState({ store: freshStore });
+      showToast(tr('Порядок секций обновлён', 'Section order updated'), 'success');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : tr('Ошибка изменения порядка', 'Failed to reorder sections'), 'error');
+    } finally {
+      if (mountedRef.current) setMovingPolicy(false);
+    }
+  }, []);
+
+  const handleMovePolicySectionsAbove = useCallback(
+    async (warning: PolicyOrderWarning) => {
+      try {
+        const res = await endpoints.diagnostics.previewSectionReorder(warning.moves);
+        const plan = asRecord(res.plan ?? res);
+        const warnings = Array.isArray(plan.route_warnings)
+          ? plan.route_warnings.map((w) => asString(w)).filter(Boolean)
+          : [];
+        const regressions = Array.isArray(plan.route_regressions)
+          ? plan.route_regressions.map((r) => asString(r)).filter(Boolean)
+          : [];
+        if (warnings.length > 0 || regressions.length > 0) {
+          openPolicyReorderConflictModal(warnings, regressions, () => {
+            void executePolicyReorder(warning);
+          });
+          return;
+        }
+      } catch {
+        // proceed with reorder even if preflight endpoint failed
+      }
+      await executePolicyReorder(warning);
+    },
+    [executePolicyReorder],
+  );
+
   const handleOpenStrategyModal = useCallback(
-    (section: DashboardSectionItem) => {
-      if (section.strategyType === 'priority') {
-        openPriorityDetailsModal(section, handleSelectSectionNode, probeNodeDelay);
+    (section: DashboardSectionItem, autoGroup?: AutoGroupInfo) => {
+      const kind = autoGroup?.kind ?? section.strategyType;
+      if (kind === 'priority') {
+        openPriorityDetailsModal(section, handleSelectSectionNode, probeNodeDelay, autoGroup);
       } else {
-        openUrlTestDetailsModal(section, handleSelectSectionNode, probeNodeDelay);
+        openUrlTestDetailsModal(section, handleSelectSectionNode, probeNodeDelay, autoGroup);
       }
     },
     [handleSelectSectionNode, probeNodeDelay],
@@ -516,6 +766,60 @@ export default function DashboardView(_props: ScreenProps) {
 
   const navigateTo = useCallback((navKey: string) => {
     appStore.setState({ activeNav: navKey });
+  }, []);
+
+  const handleOpenSectionInspector = useCallback(
+    (section: DashboardSectionItem) => {
+      void import('./SectionInspectorModal').then((mod) => {
+        mod.openSectionInspectorModal({
+          initialSectionId: section.id,
+          sections,
+          showHidden,
+          selectorSwitchingTag,
+          tempOverrides,
+          exitProbes,
+          onSelectNode: (secId, tag) => void handleSelectSectionNode(secId, tag),
+          onTestSectionLatency: (sec) => void handleTestSectionLatency(sec),
+          onTestNodeLatency: (secId, tag) => void handleTestNodeLatency(secId, tag),
+          onRefreshSubs: (secId, srcId) => void handleRefreshSubs(secId, srcId),
+          onCopyNodeLink: (secId, tag) => void handleCopyNodeLink(secId, tag),
+          onPinSites: handleOpenPinSites,
+          onTempOverride: edition === 'full' ? handleOpenTempOverride : undefined,
+          onClearTempOverride: edition === 'full' ? (secId) => void handleClearTempOverride(secId) : undefined,
+          onProbeExitCountry: (tag) => void handleProbeExitCountry(tag),
+          onOpenAutoGroupDetails: handleOpenStrategyModal,
+          onOpenRoutes: () => navigateTo('section:sections'),
+        });
+      });
+    },
+    [
+      sections,
+      showHidden,
+      selectorSwitchingTag,
+      tempOverrides,
+      exitProbes,
+      edition,
+      handleSelectSectionNode,
+      handleTestSectionLatency,
+      handleTestNodeLatency,
+      handleRefreshSubs,
+      handleCopyNodeLink,
+      handleOpenPinSites,
+      handleOpenTempOverride,
+      handleClearTempOverride,
+      handleProbeExitCountry,
+      handleOpenStrategyModal,
+      navigateTo,
+    ],
+  );
+
+  const toggleExpand = useCallback((sectionId: string) => {
+    setExpandedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(sectionId)) next.delete(sectionId);
+      else next.add(sectionId);
+      return next;
+    });
   }, []);
 
   const layout = useMemo(() => parseDashboardLayout(uiPrefs), [uiPrefs]);
@@ -534,18 +838,47 @@ export default function DashboardView(_props: ScreenProps) {
 
   let inboundsNode: ComponentChildren = null;
   /* @tachyon-full-only:start */
-  const openInboundClients = (srv: ServerInboundItem) => {
-    void import('../clients/ServerClientsModal').then((mod) => {
+  const openServerSettingsModal = (srv: ServerInboundItem) => {
+    const rawServers = Array.isArray(store?.servers) ? (store?.servers as JsonRecord[]) : [];
+    const rawSections = Array.isArray(store?.sections) ? (store?.sections as JsonRecord[]) : [];
+    const initial = rawServers.find((s) => asString(s.id ?? s['.name']) === srv.id) ?? null;
+    void import('../clients/ServerModal').then((mod) => {
       openModal({
-        id: 'dashboard-inbound-clients',
-        title: `${tr('Клиенты сервера', 'Server Clients')}: ${srv.label}`,
+        id: 'dashboard-server-settings',
+        title: `${tr('Настройки сервера', 'Server Settings')}: ${srv.label}`,
         size: 'lg',
         content: (
-          <mod.ServerClientsModal
-            serverId={srv.id}
-            serverLabel={srv.label}
-            protocol={srv.protocol}
-            onClose={() => closeModal('dashboard-inbound-clients')}
+          <mod.ServerModal
+            initial={initial}
+            sections={rawSections}
+            onClose={() => closeModal('dashboard-server-settings')}
+            onSaved={() => {
+              void endpoints.store.get().then((fresh) => {
+                appStore.setState({ store: fresh });
+              });
+            }}
+          />
+        ),
+      });
+    });
+  };
+  const openServerSubModal = () => {
+    const rawServers = Array.isArray(store?.servers) ? (store?.servers as JsonRecord[]) : [];
+    void import('../clients/ServerSubscriptionModal').then((mod) => {
+      openModal({
+        id: 'dashboard-server-subscription',
+        title: tr('Общая подписка (URL / QR)', 'Shared Subscription (URL / QR)'),
+        size: 'lg',
+        content: (
+          <mod.ServerSubscriptionModal
+            settings={settings}
+            servers={rawServers}
+            onClose={() => closeModal('dashboard-server-subscription')}
+            onSaved={() => {
+              void endpoints.store.get().then((fresh) => {
+                appStore.setState({ store: fresh });
+              });
+            }}
           />
         ),
       });
@@ -557,11 +890,11 @@ export default function DashboardView(_props: ScreenProps) {
         summary={inboundSummary}
         isRunning={servicesInfo.tachyonRunning}
         viewMode={placementOf('inbounds')?.view}
-        onOpenSubscription={() => navigateTo('server')}
+        onOpenSubscription={openServerSubModal}
         onOpenServers={() => navigateTo('server')}
         onShowServerQr={(srv) => openServerShareQrModal(srv)}
-        onOpenServerSettings={() => navigateTo('server')}
-        onOpenServerClients={openInboundClients}
+        onOpenServerSettings={openServerSettingsModal}
+        onOpenServerClients={(srv) => openInboundClientsModal(srv, servicesInfo.tachyonRunning)}
       />
     );
   }
@@ -649,6 +982,16 @@ export default function DashboardView(_props: ScreenProps) {
             showHidden={showHidden}
             testingAll={testingAll}
             viewMode={view}
+            expandedIds={expandedIds}
+            policyWarning={policyWarning}
+            movingPolicy={movingPolicy}
+            tempOverrides={tempOverrides}
+            selectorSwitchingTag={selectorSwitchingTag}
+            exitProbes={exitProbes}
+            latencyFetchingId={latencyFetchingId}
+            subRefreshingId={subRefreshingId}
+            onToggleExpand={toggleExpand}
+            onMovePolicySectionsAbove={(w) => void handleMovePolicySectionsAbove(w)}
             onOpenSectionTypes={() => openSectionTypesModal(typeFilter, setTypeFilter)}
             onToggleShowHidden={() => {
               const next = !showHidden;
@@ -662,6 +1005,18 @@ export default function DashboardView(_props: ScreenProps) {
             onTestAll={() => void handleTestAllSections()}
             onOpenStrategyModal={handleOpenStrategyModal}
             onTestSectionLatency={(sec) => void handleTestSectionLatency(sec)}
+            onTestNodeLatency={(secId, tag) => void handleTestNodeLatency(secId, tag)}
+            onSelectNode={(secId, tag) => void handleSelectSectionNode(secId, tag)}
+            onRefreshSubs={(secId, srcId) => void handleRefreshSubs(secId, srcId)}
+            onCopyNodeLink={(secId, tag) => void handleCopyNodeLink(secId, tag)}
+            onPinSites={handleOpenPinSites}
+            onTempOverride={edition === 'full' ? handleOpenTempOverride : undefined}
+            onClearTempOverride={
+              edition === 'full' ? (secId) => void handleClearTempOverride(secId) : undefined
+            }
+            onProbeExitCountry={(tag) => void handleProbeExitCountry(tag)}
+            onOpenInModal={handleOpenSectionInspector}
+            onOpenCondition={() => navigateTo('section:conditions')}
             onOpenRoutes={() => navigateTo('section:sections')}
             onEditSectionIcon={openIconPicker}
           />

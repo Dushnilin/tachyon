@@ -1,16 +1,49 @@
+import { useEffect, useState } from 'preact/hooks';
 import {
   IconEye,
   IconRefresh,
   IconSliders,
+  IconWarning,
   IconZap,
 } from '../../components/Icons';
 import { tr } from '../../i18n';
 import {
+  formatRemainingTtl,
   latencyTone,
   prettyBytes,
+  type AutoGroupInfo,
   type DashboardSectionItem,
   type DashboardSectionTypeFilter,
+  type PolicyOrderWarning,
+  type SectionMemberItem,
+  type TempOverrideEntry,
 } from './helpers';
+import type { SectionAccordionProps } from './SectionAccordion';
+
+let cachedSectionAccordion: ((props: SectionAccordionProps) => preact.JSX.Element) | null = null;
+
+function LazySectionAccordion(props: SectionAccordionProps) {
+  const [Comp, setComp] = useState<((p: SectionAccordionProps) => preact.JSX.Element) | null>(
+    () => cachedSectionAccordion,
+  );
+
+  useEffect(() => {
+    if (Comp) return;
+    let active = true;
+    void import('./SectionAccordion').then((mod) => {
+      cachedSectionAccordion = mod.SectionAccordion;
+      if (active) setComp(() => mod.SectionAccordion);
+    });
+    return () => {
+      active = false;
+    };
+  }, [Comp]);
+
+  if (!Comp) {
+    return <div class="ty-skeleton" style={{ height: '96px', margin: '10px' }} />;
+  }
+  return <Comp {...props} />;
+}
 
 export interface RoutingSectionsCardProps {
   sections: DashboardSectionItem[];
@@ -18,11 +51,31 @@ export interface RoutingSectionsCardProps {
   showHidden: boolean;
   testingAll: boolean;
   viewMode?: string;
+  expandedIds?: Set<string>;
+  policyWarning?: PolicyOrderWarning | null;
+  movingPolicy?: boolean;
+  tempOverrides?: TempOverrideEntry[];
+  selectorSwitchingTag?: string | null;
+  exitProbes?: Map<string, { loading?: boolean; country?: string; ip?: string; error?: string }>;
+  latencyFetchingId?: string | null;
+  subRefreshingId?: string | null;
+  onToggleExpand?: (sectionId: string) => void;
+  onMovePolicySectionsAbove?: (warning: PolicyOrderWarning) => void;
   onOpenSectionTypes: () => void;
   onToggleShowHidden: () => void;
   onTestAll: () => void;
-  onOpenStrategyModal: (section: DashboardSectionItem) => void;
-  onTestSectionLatency?: (section: DashboardSectionItem) => void;
+  onOpenStrategyModal: (section: DashboardSectionItem, group?: AutoGroupInfo) => void;
+  onTestSectionLatency: (section: DashboardSectionItem) => void;
+  onTestNodeLatency?: (sectionId: string, tag: string) => void;
+  onSelectNode?: (sectionId: string, tag: string) => void;
+  onRefreshSubs?: (sectionId: string, sourceId?: string) => void;
+  onCopyNodeLink?: (sectionId: string, tag: string) => void;
+  onPinSites?: (section: DashboardSectionItem, member: SectionMemberItem) => void;
+  onTempOverride?: (section: DashboardSectionItem, member: SectionMemberItem) => void;
+  onClearTempOverride?: (sectionId: string) => void;
+  onProbeExitCountry?: (tag: string) => void;
+  onOpenInModal?: (section: DashboardSectionItem) => void;
+  onOpenCondition?: (condId: string) => void;
   onOpenRoutes: () => void;
   onEditSectionIcon?: (section: DashboardSectionItem) => void;
 }
@@ -315,11 +368,31 @@ export function RoutingSectionsCard({
   showHidden,
   testingAll,
   viewMode = 'rows',
+  expandedIds,
+  policyWarning,
+  movingPolicy = false,
+  tempOverrides,
+  selectorSwitchingTag = null,
+  exitProbes,
+  latencyFetchingId = null,
+  subRefreshingId = null,
+  onToggleExpand,
+  onMovePolicySectionsAbove,
   onOpenSectionTypes,
   onToggleShowHidden,
   onTestAll,
   onOpenStrategyModal,
   onTestSectionLatency,
+  onTestNodeLatency,
+  onSelectNode,
+  onRefreshSubs,
+  onCopyNodeLink,
+  onPinSites,
+  onTempOverride,
+  onClearTempOverride,
+  onProbeExitCountry,
+  onOpenInModal,
+  onOpenCondition,
   onOpenRoutes,
   onEditSectionIcon,
 }: RoutingSectionsCardProps) {
@@ -328,6 +401,91 @@ export function RoutingSectionsCard({
     (s) => Boolean(typeFilter[s.category]) && (showHidden || !s.hidden),
   );
   const hasTestableSections = sections.some((s) => s.category === 'proxy' || s.members.length > 0);
+
+  const findTempOverride = (sec: DashboardSectionItem): TempOverrideEntry | null =>
+    tempOverrides?.find(
+      (item) =>
+        item.section_id === sec.id ||
+        item.section_id === sec.name ||
+        `sel-${item.section_id}` === sec.id,
+    ) ?? null;
+
+  const handleRowActivate = (sec: DashboardSectionItem) => {
+    if (onToggleExpand) {
+      onToggleExpand(sec.id);
+    } else if (sec.strategyType === 'urltest' || sec.strategyType === 'priority') {
+      onOpenStrategyModal(sec);
+    } else {
+      onOpenRoutes();
+    }
+  };
+
+  const renderTempOverridePill = (sec: DashboardSectionItem) => {
+    const ov = findTempOverride(sec);
+    if (!ov) return null;
+    return (
+      <span
+        class="tachyon-temp-override-pill"
+        data-temp-override-row-pill={ov.section_id}
+        title={tr(
+          `Временный маршрут до авто-возврата (${ov.revert_tag || 'авто'})`,
+          `Temporary route before auto-revert (${ov.revert_tag || 'auto'})`,
+        )}
+        onClick={(ev) => ev.stopPropagation()}
+      >
+        <span>
+          ⏱ {ov.target_tag} · {formatRemainingTtl(ov.remaining_secs)}
+        </span>
+        {onClearTempOverride && (
+          <button
+            type="button"
+            class="tachyon-temp-override-pill__revert"
+            data-action="revert-temp-override"
+            onClick={(ev) => {
+              ev.stopPropagation();
+              onClearTempOverride(ov.section_id);
+            }}
+          >
+            {tr('Вернуть', 'Revert')}
+          </button>
+        )}
+      </span>
+    );
+  };
+
+  const renderAccordion = (section: DashboardSectionItem) => {
+    if (!expandedIds?.has(section.id)) return null;
+    return (
+      <div
+        class="tachyon-routing-row__accordion"
+        data-section-accordion={section.id}
+        onClick={(ev) => ev.stopPropagation()}
+      >
+        <LazySectionAccordion
+          section={section}
+          showHidden={showHidden}
+          selectorSwitchingTag={selectorSwitchingTag}
+          tempOverride={findTempOverride(section)}
+          exitProbes={exitProbes}
+          latencyFetching={latencyFetchingId === section.id}
+          subRefreshingId={subRefreshingId}
+          onSelectNode={(secId, tag) => onSelectNode?.(secId, tag)}
+          onTestSectionLatency={(sec) => onTestSectionLatency(sec)}
+          onTestNodeLatency={(secId, tag) => onTestNodeLatency?.(secId, tag)}
+          onRefreshSubs={(secId, srcId) => onRefreshSubs?.(secId, srcId)}
+          onCopyNodeLink={(secId, tag) => onCopyNodeLink?.(secId, tag)}
+          onPinSites={(sec, m) => onPinSites?.(sec, m)}
+          onTempOverride={onTempOverride}
+          onClearTempOverride={onClearTempOverride}
+          onProbeExitCountry={(tag) => onProbeExitCountry?.(tag)}
+          onOpenAutoGroupDetails={(sec, ag) => onOpenStrategyModal(sec, ag)}
+          onOpenInModal={onOpenInModal}
+          onOpenRoutes={onOpenRoutes}
+          onOpenCondition={onOpenCondition}
+        />
+      </div>
+    );
+  };
 
   const renderIconButton = (section: DashboardSectionItem) => {
     const isMain = `${section.name} ${section.label}`.toLowerCase().includes('main') || `${section.name} ${section.label}`.toLowerCase().includes('основн');
@@ -511,55 +669,113 @@ export function RoutingSectionsCard({
         </div>
       </div>
 
+      {policyWarning && (
+        <div class="tachyon-section-order-warning" data-section-order-warning="1" role="status">
+          <div class="tachyon-section-order-warning__icon">
+            <IconWarning size={15} />
+          </div>
+          <div class="tachyon-section-order-warning__body">
+            <div class="tachyon-section-order-warning__title">
+              {tr(
+                'Нарушен приоритет секций Block / Bypass',
+                'Block / Bypass section priority violated',
+              )}
+            </div>
+            <div class="tachyon-section-order-warning__desc">
+              {tr(
+                `Секции ${policyWarning.misplacedLabels.join(', ')} находятся ниже «${policyWarning.firstRoutingLabel}» и могут не срабатывать.`,
+                `Sections ${policyWarning.misplacedLabels.join(', ')} sit below "${policyWarning.firstRoutingLabel}" and may be shadowed.`,
+              )}
+            </div>
+          </div>
+          <div class="tachyon-section-order-warning__actions">
+            {onMovePolicySectionsAbove && (
+              <button
+                type="button"
+                class="tachyon-section-order-warning__btn tachyon-section-order-warning__btn--primary"
+                data-section-order-move-above="1"
+                disabled={movingPolicy}
+                onClick={() => onMovePolicySectionsAbove(policyWarning)}
+              >
+                {movingPolicy
+                  ? tr('Перемещение...', 'Moving...')
+                  : tr('Поднять выше', 'Move above')}
+              </button>
+            )}
+            <button
+              type="button"
+              class="tachyon-section-order-warning__btn"
+              data-section-order-to-sections="1"
+              onClick={onOpenRoutes}
+            >
+              {tr('К секциям', 'To sections')}
+            </button>
+          </div>
+        </div>
+      )}
+
       {visibleSections.length === 0 ? (
         <div class="ty-muted" style={{ fontSize: '12.5px', padding: '8px 0' }}>
           {tr('Нет секций, соответствующих выбранным типам', 'No routing sections match the selected filters')}
         </div>
       ) : viewMode === 'cards_grid' ? (
         <div class="tachyon-section-grid">
-          {visibleSections.map((section) => (
-            <div key={section.id} class={`tachyon-routing-bento-card${section.hidden ? ' is-hidden' : ''}`} data-section-id={section.id}>
-              <div class="ty-row" style={{ justifyContent: 'space-between', gap: '8px' }}>
-                <div class="ty-row" style={{ gap: '8px', minWidth: 0 }}>
-                  {renderIconButton(section)}
-                  <strong class="tachyon-routing-row__name">{section.label}</strong>
+          {visibleSections.map((section) => {
+            const expanded = Boolean(expandedIds?.has(section.id));
+            return (
+              <div key={section.id} class="tachyon-section-accordion-wrap" style={{ gridColumn: expanded ? '1 / -1' : undefined }}>
+                <div
+                  class={`tachyon-routing-bento-card${section.hidden ? ' is-hidden' : ''}${expanded ? ' is-expanded' : ''}`}
+                  data-section-id={section.id}
+                  onClick={() => handleRowActivate(section)}
+                >
+                  <div class="ty-row" style={{ justifyContent: 'space-between', gap: '8px' }}>
+                    <div class="ty-row" style={{ gap: '8px', minWidth: 0 }}>
+                      {renderIconButton(section)}
+                      <strong class="tachyon-routing-row__name">{section.label}</strong>
+                    </div>
+                    {renderLatencyBtn(section)}
+                  </div>
+                  <div class="ty-row" style={{ flexWrap: 'wrap', gap: '4px' }}>
+                    {renderTempOverridePill(section)}
+                    {renderEngineBadges(section)}
+                    {renderStrategy(section)}
+                  </div>
+                  <div class="tachyon-section-card__foot tabnum">
+                    <span>↓ {prettyBytes(section.download)} / ↑ {prettyBytes(section.upload)}</span>
+                    <span>{section.connections} {tr('соед.', 'conns')}</span>
+                  </div>
                 </div>
-                {renderLatencyBtn(section)}
+                {renderAccordion(section)}
               </div>
-              <div class="ty-row" style={{ flexWrap: 'wrap', gap: '4px' }}>
-                {renderEngineBadges(section)}
-                {renderStrategy(section)}
-              </div>
-              <div class="tachyon-section-card__foot tabnum">
-                <span>↓ {prettyBytes(section.download)} / ↑ {prettyBytes(section.upload)}</span>
-                <span>{section.connections} {tr('соед.', 'conns')}</span>
-              </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       ) : viewMode === 'compact_tiles' ? (
         <div class="tachyon-section-tiles">
-          {visibleSections.map((section) => (
-            <button
-              key={section.id}
-              type="button"
-              class={`tachyon-routing-compact-tile${section.hidden ? ' is-hidden' : ''}`}
-              data-section-id={section.id}
-              onClick={() =>
-                section.strategyType === 'urltest' || section.strategyType === 'priority'
-                  ? onOpenStrategyModal(section)
-                  : onOpenRoutes()
-              }
-            >
-              <span class="ty-row" style={{ gap: '6px', minWidth: 0 }}>
-                <span class="tachyon-routing-row__icon">
-                  <SectionGlyph section={section} />
-                </span>
-                <strong class="tachyon-routing-row__name">{section.label}</strong>
-              </span>
-              {renderLatencyBtn(section)}
-            </button>
-          ))}
+          {visibleSections.map((section) => {
+            const expanded = Boolean(expandedIds?.has(section.id));
+            return (
+              <div key={section.id} class="tachyon-section-accordion-wrap" style={{ gridColumn: expanded ? '1 / -1' : undefined }}>
+                <button
+                  type="button"
+                  class={`tachyon-routing-compact-tile${section.hidden ? ' is-hidden' : ''}${expanded ? ' is-expanded' : ''}`}
+                  style={{ width: '100%' }}
+                  data-section-id={section.id}
+                  onClick={() => handleRowActivate(section)}
+                >
+                  <span class="ty-row" style={{ gap: '6px', minWidth: 0 }}>
+                    <span class="tachyon-routing-row__icon">
+                      <SectionGlyph section={section} />
+                    </span>
+                    <strong class="tachyon-routing-row__name">{section.label}</strong>
+                  </span>
+                  {renderLatencyBtn(section)}
+                </button>
+                {renderAccordion(section)}
+              </div>
+            );
+          })}
         </div>
       ) : viewMode === 'protocol_matrix' ? (
         <div class="table-wrap">
@@ -575,27 +791,46 @@ export function RoutingSectionsCard({
               </tr>
             </thead>
             <tbody>
-              {visibleSections.map((section) => (
-                <tr key={section.id} class={section.hidden ? 'is-hidden' : undefined} data-section-id={section.id}>
-                  <td>
-                    <div class="ty-row" style={{ gap: '6px' }}>
-                      {renderIconButton(section)}
-                      <strong>{section.label}</strong>
-                    </div>
-                  </td>
-                  <td>
-                    <div class="ty-row" style={{ flexWrap: 'wrap', gap: '4px' }}>
-                      {renderEngineBadges(section)}
-                    </div>
-                  </td>
-                  <td>{renderStrategy(section)}</td>
-                  <td class="tabnum" style={{ textAlign: 'right' }}>
-                    ↓ {prettyBytes(section.download)} / ↑ {prettyBytes(section.upload)}
-                  </td>
-                  <td class="tabnum" style={{ textAlign: 'right' }}>{section.connections}</td>
-                  <td style={{ textAlign: 'right' }}>{renderLatencyBtn(section)}</td>
-                </tr>
-              ))}
+              {visibleSections.map((section) => {
+                const expanded = Boolean(expandedIds?.has(section.id));
+                return (
+                  <>
+                    <tr
+                      key={section.id}
+                      class={`${section.hidden ? 'is-hidden' : ''}${expanded ? ' is-expanded' : ''}`.trim() || undefined}
+                      style={{ cursor: 'pointer' }}
+                      data-section-id={section.id}
+                      onClick={() => handleRowActivate(section)}
+                    >
+                      <td>
+                        <div class="ty-row" style={{ gap: '6px' }}>
+                          {renderIconButton(section)}
+                          <strong>{section.label}</strong>
+                          {renderTempOverridePill(section)}
+                        </div>
+                      </td>
+                      <td>
+                        <div class="ty-row" style={{ flexWrap: 'wrap', gap: '4px' }}>
+                          {renderEngineBadges(section)}
+                        </div>
+                      </td>
+                      <td>{renderStrategy(section)}</td>
+                      <td class="tabnum" style={{ textAlign: 'right' }}>
+                        ↓ {prettyBytes(section.download)} / ↑ {prettyBytes(section.upload)}
+                      </td>
+                      <td class="tabnum" style={{ textAlign: 'right' }}>{section.connections}</td>
+                      <td style={{ textAlign: 'right' }}>{renderLatencyBtn(section)}</td>
+                    </tr>
+                    {expanded && (
+                      <tr key={`${section.id}-acc`}>
+                        <td colSpan={6} style={{ padding: 0, borderTop: 'none' }}>
+                          {renderAccordion(section)}
+                        </td>
+                      </tr>
+                    )}
+                  </>
+                );
+              })}
             </tbody>
           </table>
         </div>
@@ -604,92 +839,94 @@ export function RoutingSectionsCard({
           {visibleSections.map((section) => {
             const totalTraffic = section.download + section.upload;
             const hasMobileNode = !section.hideTrafficAndConns && section.category !== 'dpi';
+            const expanded = Boolean(expandedIds?.has(section.id));
             return (
-              <div
-                key={section.id}
-                class={`tachyon-routing-row${hasMobileNode ? ' tachyon-routing-row--has-mobile-node' : ''}${section.hidden ? ' is-hidden' : ''}`}
-                data-section-id={section.id}
-                onClick={() =>
-                  section.strategyType === 'urltest' || section.strategyType === 'priority'
-                    ? onOpenStrategyModal(section)
-                    : onOpenRoutes()
-                }
-              >
-                {/* Col 1: Icon + Title + Status Dot + Badges + Subtitle */}
-                <div class="tachyon-routing-row__identity">
-                  {renderIconButton(section)}
-                  <div class="tachyon-routing-row__titles">
-                    <div class="tachyon-routing-row__title-line">
-                      <span class="tachyon-routing-row__name">{section.label}</span>
-                      <span class="tachyon-routing-row__status-dot is-online" />
-                      {renderEngineBadges(section)}
-                    </div>
-                    {hasMobileNode && (
-                      <div class="tachyon-routing-row__mobile-node">
-                        <span class="tachyon-routing-row__mobile-server">{section.col2Value}</span>
-                        <span class="tachyon-routing-row__mobile-sep">•</span>
-                        <span class="tachyon-routing-row__mobile-sel">{section.strategyLabel}</span>
+              <div key={section.id} class="tachyon-section-accordion-wrap">
+                <div
+                  class={`tachyon-routing-row${hasMobileNode ? ' tachyon-routing-row--has-mobile-node' : ''}${section.hidden ? ' is-hidden' : ''}${expanded ? ' is-expanded' : ''}`}
+                  data-section-id={section.id}
+                  aria-expanded={expanded}
+                  onClick={() => handleRowActivate(section)}
+                >
+                  {/* Col 1: Icon + Title + Status Dot + Badges + Subtitle */}
+                  <div class="tachyon-routing-row__identity">
+                    {renderIconButton(section)}
+                    <div class="tachyon-routing-row__titles">
+                      <div class="tachyon-routing-row__title-line">
+                        <span class="tachyon-routing-row__name">{section.label}</span>
+                        <span class="tachyon-routing-row__status-dot is-online" />
+                        {section.hidden && (
+                          <span class="badge badge-off tachyon-outbound-mini-badge">
+                            {tr('Скрыто', 'Hidden')}
+                          </span>
+                        )}
+                        {renderTempOverridePill(section)}
+                        {renderEngineBadges(section)}
                       </div>
-                    )}
-                    <div class="tachyon-routing-row__subtitle">{section.subtitle}</div>
+                      {hasMobileNode && (
+                        <div class="tachyon-routing-row__mobile-node">
+                          <span class="tachyon-routing-row__mobile-server">{section.col2Value}</span>
+                          <span class="tachyon-routing-row__mobile-sep">•</span>
+                          <span class="tachyon-routing-row__mobile-sel">{section.strategyLabel}</span>
+                        </div>
+                      )}
+                      <div class="tachyon-routing-row__subtitle">{section.subtitle}</div>
+                    </div>
                   </div>
-                </div>
 
-                {/* Col 2: Engine / Server */}
-                <div class="tachyon-routing-row__col">
-                  <span class="tachyon-routing-row__col-label">{section.col2Label}</span>
-                  <span class="tachyon-routing-row__col-value" title={section.col2Value}>
-                    {section.col2Value}
-                  </span>
-                </div>
-
-                {/* Col 3: Strategy / Selector */}
-                <div class="tachyon-routing-row__col">
-                  <span class="tachyon-routing-row__col-label">{section.col3Label}</span>
-                  {renderStrategy(section)}
-                </div>
-
-                {/* Col 4: Traffic */}
-                {section.hideTrafficAndConns ? (
-                  <div class="tachyon-routing-row__col tachyon-routing-row__col--empty" />
-                ) : (
-                  <div
-                    class="tachyon-routing-row__col tachyon-routing-row__col--num"
-                    title={`↓ ${prettyBytes(section.download)} • ↑ ${prettyBytes(section.upload)}`}
-                  >
-                    <span class="tachyon-routing-row__col-label">{tr('Трафик', 'Traffic')}</span>
-                    <span class="tachyon-routing-row__col-value tabnum">
-                      {prettyBytes(totalTraffic)}
+                  {/* Col 2: Engine / Server */}
+                  <div class="tachyon-routing-row__col">
+                    <span class="tachyon-routing-row__col-label">{section.col2Label}</span>
+                    <span class="tachyon-routing-row__col-value" title={section.col2Value}>
+                      {section.col2Value}
                     </span>
                   </div>
-                )}
 
-                {/* Col 5: Conns */}
-                {section.hideTrafficAndConns ? (
-                  <div class="tachyon-routing-row__col tachyon-routing-row__col--empty" />
-                ) : (
-                  <div class="tachyon-routing-row__col tachyon-routing-row__col--num">
-                    <span class="tachyon-routing-row__col-label">{tr('Соед.', 'Conns')}</span>
-                    <span class="tachyon-routing-row__col-value tabnum">
-                      {section.connections}
+                  {/* Col 3: Strategy / Selector */}
+                  <div class="tachyon-routing-row__col">
+                    <span class="tachyon-routing-row__col-label">{section.col3Label}</span>
+                    {renderStrategy(section)}
+                  </div>
+
+                  {/* Col 4: Traffic */}
+                  {section.hideTrafficAndConns ? (
+                    <div class="tachyon-routing-row__col tachyon-routing-row__col--empty" />
+                  ) : (
+                    <div
+                      class="tachyon-routing-row__col tachyon-routing-row__col--num"
+                      title={`↓ ${prettyBytes(section.download)} • ↑ ${prettyBytes(section.upload)}`}
+                    >
+                      <span class="tachyon-routing-row__col-label">{tr('Трафик', 'Traffic')}</span>
+                      <span class="tachyon-routing-row__col-value tabnum">
+                        {prettyBytes(totalTraffic)}
+                      </span>
+                    </div>
+                  )}
+
+                  {/* Col 5: Conns */}
+                  {section.hideTrafficAndConns ? (
+                    <div class="tachyon-routing-row__col tachyon-routing-row__col--empty" />
+                  ) : (
+                    <div class="tachyon-routing-row__col tachyon-routing-row__col--num">
+                      <span class="tachyon-routing-row__col-label">{tr('Соед.', 'Conns')}</span>
+                      <span class="tachyon-routing-row__col-value tabnum">
+                        {section.connections}
+                      </span>
+                    </div>
+                  )}
+
+                  {/* Col 6: Latency pill + Chevron */}
+                  <div class="tachyon-routing-row__right">
+                    {renderLatencyBtn(section)}
+                    <span
+                      class={`tachyon-routing-row__chevron${expanded ? ' is-selected' : ''}`}
+                      aria-hidden="true"
+                    >
+                      ›
                     </span>
                   </div>
-                )}
-
-                {/* Col 6: Latency pill + Chevron */}
-                <div class="tachyon-routing-row__right">
-                  {renderLatencyBtn(section)}
-                  <span
-                    class="tachyon-routing-row__chevron"
-                    aria-hidden="true"
-                    onClick={(ev) => {
-                      ev.stopPropagation();
-                      onOpenRoutes();
-                    }}
-                  >
-                    ›
-                  </span>
                 </div>
+                {renderAccordion(section)}
               </div>
             );
           })}

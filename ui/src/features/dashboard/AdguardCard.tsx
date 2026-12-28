@@ -1,6 +1,11 @@
 import { IconRefresh } from '../../components/Icons';
 import { tr } from '../../i18n';
-import { formatCompactCount, type AdblockPeriod, type AdblockStats } from './helpers';
+import {
+  formatCompactCount,
+  formatListSourceLabel,
+  type AdblockPeriod,
+  type AdblockStats,
+} from './helpers';
 
 export interface AdguardCardProps {
   stats: AdblockStats;
@@ -34,97 +39,115 @@ export function AdguardCard({
     ? 'badge-off'
     : hasBlocks
       ? 'badge-ok'
-      : 'badge-off';
+      : stats.error
+        ? 'badge-warn'
+        : 'badge-off';
   const badgeText = stats.disabled
     ? tr('Выкл', 'Off')
     : hasBlocks
       ? tr('Активна', 'Active')
-      : tr('Нет событий', 'Idle');
+      : stats.error
+        ? tr('Ожидание', 'Waiting')
+        : tr('Нет событий', 'Idle');
+
+  const renderHeader = () => (
+    <div class="tachyon-adblock-header">
+      <div class="tachyon-adblock-title-wrap">
+        <span class={`tachyon-adblock-icon${hasBlocks ? ' is-active' : ''}`}>
+          <svg
+            width={14}
+            height={14}
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <circle cx="12" cy="12" r="10" />
+            <line x1="4.93" y1="4.93" x2="19.07" y2="19.07" />
+          </svg>
+        </span>
+        <span class="tachyon-dual-card__title-text">
+          {tr('Блокировка рекламы', 'Adblock')}
+        </span>
+        {viewMode === 'minimal_pill' ? (
+          <strong class="tachyon-adblock-pill-total tabnum">
+            {formatCompactCount(stats.total_blocked)}
+          </strong>
+        ) : (
+          <span class={`badge ${badgeClass}`}>{badgeText}</span>
+        )}
+      </div>
+
+      <div class="tachyon-adblock-actions">
+        <div class="tachyon-adblock-periods" role="group">
+          {PERIODS.map((p) => (
+            <button
+              key={p.id}
+              type="button"
+              class={`tachyon-adblock-period-btn${period === p.id ? ' is-active' : ''}`}
+              aria-pressed={period === p.id}
+              onClick={() => onSelectPeriod(p.id)}
+            >
+              {tr(p.ru, p.en)}
+            </button>
+          ))}
+        </div>
+
+        <button
+          type="button"
+          class="btn btn-icon"
+          title={tr('Обновить статистику', 'Refresh stats')}
+          aria-label={tr('Обновить статистику', 'Refresh stats')}
+          disabled={loading}
+          onClick={onRefresh}
+        >
+          <IconRefresh size={13} className={loading ? 'ty-spin' : undefined} />
+        </button>
+
+        <button
+          type="button"
+          class="btn btn-sm tachyon-adblock-link-btn"
+          onClick={onOpenJournal}
+        >
+          {tr('Журнал →', 'Logs →')}
+        </button>
+      </div>
+    </div>
+  );
 
   if (viewMode === 'minimal_pill') {
+    const footText = topDomain
+      ? `${tr('Топ', 'Top')}: ${topDomain.domain} (${formatCompactCount(topDomain.count)})`
+      : tr('Нет блокировок за период', 'No blocks in period');
     return (
       <div
         class="tachyon-adguard-card tachyon-adblock-minimal"
         data-adblock-period={period}
         data-adblock-view="minimal_pill"
       >
-        <div class="ty-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
-          <span class="tachyon-dual-card__title-text">
-            {tr('Блокировка рекламы', 'Adblock')}
+        {renderHeader()}
+        <div class="tachyon-adblock-minimal-sub">
+          <span class="tachyon-adblock-minimal-meta tabnum">
+            {formatCompactCount(stats.unique_domains)} {tr('дом.', 'dom.')} ·{' '}
+            {formatCompactCount(stats.unique_clients)} {tr('устр.', 'dev.')}
           </span>
-          <span class={`badge ${badgeClass}`}>{badgeText}</span>
-          <span class="tachyon-stat-pill tabnum">
-            {formatCompactCount(stats.total_blocked)} {tr('блок.', 'blocked')}
+          <span class="tachyon-adblock-minimal-top" title={footText}>
+            {footText}
           </span>
         </div>
-        <button type="button" class="btn btn-sm" onClick={onOpenJournal}>
-          {tr('Журнал →', 'Logs →')}
-        </button>
       </div>
     );
   }
 
+  const maxDomainCount = Math.max(1, stats.top_domains[0]?.count ?? 1);
+  const maxClientCount = Math.max(1, stats.clients[0]?.blocked_count ?? 1);
+
   return (
     <div class="tachyon-adguard-card" data-adblock-period={period} data-adblock-view={viewMode}>
-      <div class="tachyon-adblock-header">
-        <div class="tachyon-adblock-title-wrap">
-          <span class={`tachyon-adblock-icon${hasBlocks ? ' is-active' : ''}`}>
-            <svg
-              width={14}
-              height={14}
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="2"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-              aria-hidden="true"
-            >
-              <circle cx="12" cy="12" r="10" />
-              <line x1="4.93" y1="4.93" x2="19.07" y2="19.07" />
-            </svg>
-          </span>
-          <span class="tachyon-dual-card__title-text">
-            {tr('Блокировка рекламы', 'Adblock')}
-          </span>
-          <span class={`badge ${badgeClass}`}>{badgeText}</span>
-        </div>
-
-        <div class="tachyon-adblock-actions">
-          <div class="tachyon-adblock-periods" role="group">
-            {PERIODS.map((p) => (
-              <button
-                key={p.id}
-                type="button"
-                class={`tachyon-adblock-period-btn${period === p.id ? ' is-active' : ''}`}
-                aria-pressed={period === p.id}
-                onClick={() => onSelectPeriod(p.id)}
-              >
-                {tr(p.ru, p.en)}
-              </button>
-            ))}
-          </div>
-
-          <button
-            type="button"
-            class="btn btn-icon"
-            title={tr('Обновить статистику', 'Refresh stats')}
-            aria-label={tr('Обновить статистику', 'Refresh stats')}
-            disabled={loading}
-            onClick={onRefresh}
-          >
-            <IconRefresh size={13} className={loading ? 'ty-spin' : undefined} />
-          </button>
-
-          <button
-            type="button"
-            class="btn btn-sm tachyon-adblock-link-btn"
-            onClick={onOpenJournal}
-          >
-            {tr('Журнал →', 'Logs →')}
-          </button>
-        </div>
-      </div>
+      {renderHeader()}
 
       <div class="tachyon-adblock-metrics">
         <div class="tachyon-adblock-metric">
@@ -153,32 +176,77 @@ export function AdguardCard({
         </div>
       </div>
 
-      {viewMode === 'top_domains' && stats.top_domains.length > 0 ? (
-        <div class="tachyon-adblock-list">
-          {stats.top_domains.slice(0, 4).map((d) => (
-            <div key={d.domain} class="tachyon-adblock-list__row">
-              <span class="tachyon-adblock-foot__dom mono" title={d.domain}>
-                {d.domain}
-              </span>
-              <strong class="tachyon-adblock-foot__cnt tabnum">
-                {formatCompactCount(d.count)}
-              </strong>
-            </div>
-          ))}
-        </div>
-      ) : viewMode === 'clients_focus' && stats.clients.length > 0 ? (
-        <div class="tachyon-adblock-list">
-          {stats.clients.slice(0, 3).map((c) => (
-            <div key={c.client_ip || c.client_name} class="tachyon-adblock-list__row">
-              <span class="tachyon-adblock-foot__dom" title={c.client_name || c.client_ip}>
-                {c.client_name || c.client_ip}
-              </span>
-              <strong class="tachyon-adblock-foot__cnt tabnum">
-                {formatCompactCount(c.blocked_count)}
-              </strong>
-            </div>
-          ))}
-        </div>
+      {viewMode === 'top_domains' ? (
+        stats.top_domains.length > 0 ? (
+          <div class="tachyon-adblock-list">
+            {stats.top_domains.slice(0, 4).map((d) => {
+              const pct = Math.max(8, Math.round((d.count / maxDomainCount) * 100));
+              const srcLabel = d.list_source ? formatListSourceLabel(d.list_source) : '';
+              return (
+                <div key={d.domain} class="tachyon-adblock-row">
+                  <div class="tachyon-adblock-row__top">
+                    <span class="tachyon-adblock-row__name mono" title={d.domain}>
+                      {d.domain}
+                    </span>
+                    <span class="tachyon-adblock-row__meta">
+                      {srcLabel && <span class="tachyon-adblock-row__src">{srcLabel}</span>}
+                      <strong class="tachyon-adblock-row__cnt tabnum">
+                        {formatCompactCount(d.count)}
+                      </strong>
+                    </span>
+                  </div>
+                  <div class="tachyon-adblock-bar">
+                    <div class="tachyon-adblock-bar__fill" style={{ width: `${pct}%` }} />
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        ) : (
+          <div class="tachyon-adblock-foot is-empty">
+            {tr(
+              'За выбранный период блокировок DNS не зафиксировано',
+              'No blocked DNS requests in this period',
+            )}
+          </div>
+        )
+      ) : viewMode === 'clients_focus' ? (
+        stats.clients.length > 0 ? (
+          <div class="tachyon-adblock-list">
+            {stats.clients.slice(0, 3).map((c) => {
+              const pct = Math.max(8, Math.round((c.blocked_count / maxClientCount) * 100));
+              const label = c.client_name
+                ? `${c.client_name} (${c.client_ip})`
+                : c.client_ip;
+              const topDom = c.top_domains?.[0]?.domain ?? '';
+              return (
+                <div key={c.client_ip || c.client_name} class="tachyon-adblock-row">
+                  <div class="tachyon-adblock-row__top">
+                    <span class="tachyon-adblock-row__name" title={label}>
+                      {label}
+                    </span>
+                    <span class="tachyon-adblock-row__meta">
+                      {topDom && <span class="tachyon-adblock-row__src mono">{topDom}</span>}
+                      <strong class="tachyon-adblock-row__cnt tabnum">
+                        {formatCompactCount(c.blocked_count)}
+                      </strong>
+                    </span>
+                  </div>
+                  <div class="tachyon-adblock-bar">
+                    <div class="tachyon-adblock-bar__fill" style={{ width: `${pct}%` }} />
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        ) : (
+          <div class="tachyon-adblock-foot is-empty">
+            {tr(
+              'За выбранный период блокировок по устройствам нет',
+              'No blocked devices in this period',
+            )}
+          </div>
+        )
       ) : topDomain ? (
         <div class="tachyon-adblock-foot">
           <span class="tachyon-adblock-foot__lbl">{tr('Чаще всего:', 'Top blocked:')}</span>
