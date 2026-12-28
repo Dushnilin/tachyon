@@ -3022,3 +3022,40 @@
     flex-wrap: wrap;
   }
 }
+
+.tachyon-section-inspector-modal {
+  --dashboard-grid-columns: 2;
+  --dashboard-grid-min-width: 240px;
+}
+
+.tachyon-sec-modal__kpi-bar {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.tachyon-sec-modal__kpi-tile {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-btn);
+  background: var(--surface, var(--bg));
+  min-width: 0;
+}
+
+.tachyon-sec-modal__kpi-tile small {
+  font-size: 11px;
+  color: var(--text3);
+}
+
+@media (max-width: 640px) {
+  .tachyon-section-inspector-modal {
+    --dashboard-grid-columns: 1;
+    --dashboard-grid-min-width: 180px;
+  }
+  .tachyon-sec-modal__kpi-bar {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

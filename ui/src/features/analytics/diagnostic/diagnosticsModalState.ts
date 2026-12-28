@@ -20,8 +20,12 @@ export interface DiagnosticCheckCardModel {
 export interface DiagnosticsModalOptions {
   checks: DiagnosticCheckCardModel[];
   running?: boolean;
+  completedCount?: number;
+  activeCheckLabel?: string;
+  preExpandId?: string;
   onRunChecks: () => Promise<void> | void;
-  onOpenDoctor?: () => void;
+  onOpenDoctor?: (runFixOnOpen?: boolean) => void;
+  onOpenAiDoctor?: () => void;
   onQuickFix?: (fixId: string, label?: string) => void;
 }
 
@@ -44,8 +48,19 @@ export function subscribeDiagnosticsModal(listener: () => void): () => void {
   };
 }
 
-export function updateDiagnosticsModalSnapshot(checks: DiagnosticCheckCardModel[], running: boolean): void {
+export function updateDiagnosticsModalSnapshot(
+  checks: DiagnosticCheckCardModel[],
+  running: boolean,
+  completedCount?: number,
+  activeCheckLabel?: string,
+): void {
   if (!liveDiagOptions) return;
-  liveDiagOptions = { ...liveDiagOptions, checks, running };
+  liveDiagOptions = {
+    ...liveDiagOptions,
+    checks,
+    running,
+    completedCount,
+    activeCheckLabel,
+  };
   for (const fn of diagListeners) fn();
 }

@@ -493,6 +493,10 @@ export function CommandPalette({
             ref={inputRef}
             type="text"
             class="tachyon-cmdk-input"
+            role="combobox"
+            aria-autocomplete="list"
+            aria-expanded="true"
+            aria-controls="tachyon-cmdk-list"
             value={query}
             placeholder={tr(
               'Поиск разделов, действий и тем...',
@@ -513,7 +517,7 @@ export function CommandPalette({
           </button>
         </div>
 
-        <div class="tachyon-cmdk-list" role="listbox">
+        <div id="tachyon-cmdk-list" class="tachyon-cmdk-list" role="listbox">
           {items.length === 0 ? (
             <div class="tachyon-cmdk-empty">
               {tr('Ничего не найдено', 'No matching results')}
@@ -549,6 +553,10 @@ export function CommandPalette({
               );
             })
           )}
+        </div>
+        <div class="tachyon-cmdk-ftr">
+          <span>{tr('↑↓ — выбор · Enter — открыть · Esc — закрыть', '↑↓ navigate · Enter open · Esc close')}</span>
+          <span>{tr('Палитра команд Tachyon', 'Tachyon Command Palette')}</span>
         </div>
       </div>
     </div>

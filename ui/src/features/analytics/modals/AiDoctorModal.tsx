@@ -19,7 +19,7 @@ import { tr } from '../../../i18n';
 import { appStore, refreshStatus } from '../../../store/appStore';
 import { closeModal, openModal } from '../../../store/modalStore';
 import { showToast } from '../../../store/toastStore';
-import { asArray, asBool, asNumber, asRecord, asString, copyText, extractErrorMessage } from '../helpers';
+import { asArray, asBool, asNumber, asRecord, asString, copyText, extractErrorMessage, isEntwarePlatform, isOpenWrtOnlyFix } from '../helpers';
 import { AiDoctorMarkdown } from './AiDoctorMarkdown';
 import { loadLanClientsForModal, type LanClientItem } from './lanClientsHelper';
 
@@ -146,7 +146,8 @@ function deviceCategoryIcon(hostname: string) {
   return <IconServer size={14} />;
 }
 
-export function AiDoctorModalContent({ modalId }: { modalId: string }) {
+export function AiDoctorModalContent({ modalId, autoRun = true }: { modalId: string; autoRun?: boolean }) {
+  const isEntware = isEntwarePlatform(appStore.getState().bootstrap?.platform);
   const [activeTab, setActiveTab] = useState<'diagnosis' | 'devices' | 'history'>('diagnosis');
   const [query, setQuery] = useState('');
   const [loading, setLoading] = useState(false);
@@ -172,16 +173,18 @@ export function AiDoctorModalContent({ modalId }: { modalId: string }) {
     const nextReport = asString(rec.report, asString(rec.analysis));
     const nextRoot = asString(rec.root_cause);
     const nextMode = asString(rec.mode);
-    const nextSteps = asArray(rec.remediation_plan).map((item) => {
-      const s = asRecord(item);
-      return {
-        fixId: asString(s.fix_id),
-        label: asString(s.label, asString(s.fix_id)),
-        reason: asString(s.reason),
-        riskTier: asString(s.risk_tier, 'safe'),
-        advisoryOnly: asBool(s.advisory_only, false),
-      };
-    });
+    const nextSteps = asArray(rec.remediation_plan)
+      .map((item) => {
+        const s = asRecord(item);
+        return {
+          fixId: asString(s.fix_id),
+          label: asString(s.label, asString(s.fix_id)),
+          reason: asString(s.reason),
+          riskTier: asString(s.risk_tier, 'safe'),
+          advisoryOnly: asBool(s.advisory_only, false),
+        };
+      })
+      .filter((s) => !(isEntware && isOpenWrtOnlyFix(s.fixId)));
     if (!nextReport && !nextRoot) return;
     setMode(nextMode);
     setRootCause(nextRoot);
@@ -212,7 +215,10 @@ export function AiDoctorModalContent({ modalId }: { modalId: string }) {
         }
       })
       .catch(() => undefined);
-    // Load cached AI Doctor report once on modal open.
+    if (autoRun) {
+      void runAnalysis();
+    }
+    // Load cached AI Doctor report and optionally auto-run on modal open.
   }, []);
 
   const runAnalysis = async () => {
@@ -650,13 +656,13 @@ export function AiDoctorModalContent({ modalId }: { modalId: string }) {
   );
 }
 
-export function openAiDoctorModal(): void {
+export function openAiDoctorModal(options?: { autoRun?: boolean }): void {
   const modalId = 'diag-ai-doctor';
   openModal({
     id: modalId,
     title: 'AI Doctor',
     size: 'lg',
-    content: <AiDoctorModalContent modalId={modalId} />,
+    content: <AiDoctorModalContent modalId={modalId} autoRun={options?.autoRun ?? true} />,
   });
 }
 /* @tachyon-full-only:end */

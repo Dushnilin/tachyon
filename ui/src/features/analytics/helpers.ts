@@ -92,6 +92,19 @@ export function asBool(val: unknown, fallback = false): boolean {
   return fallback;
 }
 
+export function isEntwarePlatform(platform?: unknown): boolean {
+  const plat = asRecord(platform);
+  const kind = asString(plat.kind).toLowerCase();
+  const os = asString(plat.os).toLowerCase();
+  return Boolean(plat.is_keenetic || kind.includes('entware') || os.includes('entware') || os.includes('keenetic'));
+}
+
+export function isOpenWrtOnlyFix(fixId: string): boolean {
+  const base = fixId.split(':')[0].toLowerCase();
+  if (base === 'install_entware_netfilter_pkgs') return false;
+  return base.includes('dnsmasq') || base.includes('odhcpd') || base.includes('uhttpd');
+}
+
 export function prettyBytes(bytes: number): string {
   const safe = Math.max(0, Number.isFinite(bytes) ? bytes : 0);
   if (safe < 1024) return `${Math.round(safe)} B`;

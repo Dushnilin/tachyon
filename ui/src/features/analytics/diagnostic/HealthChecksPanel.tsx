@@ -4,8 +4,6 @@ import { confirmDialog } from '../../../components/ConfirmDialog';
 import {
   IconActivity,
   IconCheck,
-  IconCircleSlash,
-  IconClose,
   IconRefresh,
   IconSearch,
   IconWarning,
@@ -15,7 +13,9 @@ import { tr } from '../../../i18n';
 import { appStore, useAppSelector } from '../../../store/appStore';
 import { showToast } from '../../../store/toastStore';
 import { asArray, asBool, asNumber, asRecord, asString, extractErrorMessage } from '../helpers';
+import { DiagnosticCheckCard } from './DiagnosticCheckCard';
 import { updateDiagnosticsModalSnapshot, type DiagnosticCheckCardModel } from './diagnosticsModalState';
+import { openDiagnosticsModal } from './RoutingModals';
 
 interface DoctorFindingItem {
   id: string;
@@ -25,13 +25,6 @@ interface DoctorFindingItem {
   quickFixId: string;
   quickFixLabel: string;
   riskTier: string;
-}
-
-function getSeverityRank(state: 'ok' | 'warn' | 'error' | 'info'): number {
-  if (state === 'error') return 0;
-  if (state === 'warn') return 1;
-  if (state === 'info') return 2;
-  return 3;
 }
 
 function buildIdleChecks(fwLabel: string): DiagnosticCheckCardModel[] {
@@ -47,21 +40,13 @@ function buildIdleChecks(fwLabel: string): DiagnosticCheckCardModel[] {
   ];
 }
 
-function alertStateModifier(status: DiagnosticCheckCardModel['status']): string {
-  if (status === 'ok') return 'tachyon_diagnostic_alert--success';
-  if (status === 'warn') return 'tachyon_diagnostic_alert--warning';
-  if (status === 'error') return 'tachyon_diagnostic_alert--error';
-  return 'tachyon_diagnostic_alert--skipped';
-}
-
-function renderCheckIcon(status: DiagnosticCheckCardModel['status']) {
-  if (status === 'ok') return <IconCheck size={13} />;
-  if (status === 'warn') return <IconWarning size={13} />;
-  if (status === 'error') return <IconClose size={13} />;
-  return <IconCircleSlash size={13} />;
-}
-
-export function HealthChecksPanel({ onOpenDoctor }: { onOpenDoctor?: () => void }) {
+export function HealthChecksPanel({
+  onOpenDoctor,
+  onOpenAiDoctor,
+}: {
+  onOpenDoctor?: (runFixOnOpen?: boolean) => void;
+  onOpenAiDoctor?: () => void;
+}) {
   const bootstrap = useAppSelector((s) => s.bootstrap);
   const storeSettings = useAppSelector((s) => s.store?.settings);
 
@@ -81,6 +66,7 @@ export function HealthChecksPanel({ onOpenDoctor }: { onOpenDoctor?: () => void 
   const displayedChecks = checks ?? idleChecks;
   const latestChecksRef = useRef(displayedChecks);
   latestChecksRef.current = displayedChecks;
+  const runChecksRef = useRef<() => Promise<void>>(() => Promise.resolve());
 
   const handleQuickFix = useCallback(async (fixId: string, label?: string, riskTier = 'safe') => {
     if (!fixId) return;
@@ -110,165 +96,189 @@ export function HealthChecksPanel({ onOpenDoctor }: { onOpenDoctor?: () => void 
     }
   }, []);
 
+  const openDiagModal = useCallback(
+    (opts?: { checks?: DiagnosticCheckCardModel[]; running?: boolean; completedCount?: number; activeCheckLabel?: string; preExpandId?: string }) => {
+      openDiagnosticsModal({
+        checks: opts?.checks ?? latestChecksRef.current,
+        running: opts?.running ?? running,
+        completedCount: opts?.completedCount,
+        activeCheckLabel: opts?.activeCheckLabel,
+        preExpandId: opts?.preExpandId,
+        onRunChecks: () => runChecksRef.current(),
+        onOpenDoctor,
+        onOpenAiDoctor,
+        onQuickFix: (fixId, label) => {
+          void handleQuickFix(fixId, label).then(() => runChecksRef.current());
+        },
+      });
+    },
+    [running, onOpenDoctor, onOpenAiDoctor, handleQuickFix],
+  );
+
   const runChecks = useCallback(async () => {
     const suffix = tr('проверки', 'checks');
+    const pendingList = buildIdleChecks(fwLabel);
     setRunning(true);
     setHasRun(true);
-    updateDiagnosticsModalSnapshot(latestChecksRef.current, true);
-    const [dnsRes, coreRes, inboundsRes, nftRes, runtimeSecRes, fakeipRes, healRes, doctorRes] =
-      await Promise.allSettled([
-        endpoints.dns.dnsCheck({ domain: 'www.youtube.com' }),
-        endpoints.diagnostics.coreHealth(),
-        endpoints.diagnostics.inboundsCheck(),
-        endpoints.diagnostics.nftCheck(),
-        endpoints.runtime.sectionState(),
-        endpoints.dns.fakeipCheck(),
-        endpoints.diagnostics.selfHealStatus(),
-        endpoints.diagnostics.doctor(),
-      ]);
+    const liveResults: DiagnosticCheckCardModel[] = [...pendingList];
+    let doneCount = 0;
+    const activeNames = new Set(pendingList.map((c) => c.label));
+    const pushProgress = (id: string, card: DiagnosticCheckCardModel) => {
+      const idx = liveResults.findIndex((c) => c.id === id);
+      if (idx >= 0) liveResults[idx] = card;
+      activeNames.delete(card.label);
+      doneCount += 1;
+      setChecks([...liveResults]);
+      updateDiagnosticsModalSnapshot(
+        [...liveResults],
+        true,
+        doneCount,
+        activeNames.values().next().value,
+      );
+    };
 
-    const nextChecks: DiagnosticCheckCardModel[] = [];
+    openDiagModal({
+      checks: [...liveResults],
+      running: true,
+      completedCount: 0,
+      activeCheckLabel: pendingList[0]?.label,
+    });
 
-    // 1. DNS
-    if (dnsRes.status === 'fulfilled') {
-      const rec = asRecord(dnsRes.value);
-      const ok = asBool(rec.ok, true);
-      const ms = asNumber(rec.latency_ms, 0);
-      nextChecks.push({
-        id: 'dns',
-        label: `DNS ${suffix}`,
-        status: ok ? 'ok' : 'error',
-        detail: ok ? `${asString(rec.domain, 'www.youtube.com')}${ms > 0 ? ` · ${ms} ms` : ''}` : asString(rec.error, tr('Ошибка DNS', 'DNS failed')),
-        items: [
-          { key: 'Domain', value: asString(rec.domain, 'www.youtube.com'), state: ok ? 'ok' : 'error' },
-          ...(ms > 0 ? [{ key: 'Latency', value: `${ms} ms`, state: 'info' as const }] : []),
-          ...(asArray(rec.ips).length > 0 ? [{ key: 'IPs', value: asArray(rec.ips).map((v) => asString(v)).join(', '), state: 'info' as const }] : []),
-        ],
-      });
-    } else {
-      nextChecks.push({ id: 'dns', label: `DNS ${suffix}`, status: 'error', detail: extractErrorMessage(dnsRes.reason, tr('Ошибка запроса', 'Failed')), items: [] });
-    }
-
-    // 2. Tachyon Core
-    if (coreRes.status === 'fulfilled') {
-      const rec = asRecord(coreRes.value);
-      const ok = asBool(rec.ok, false) && asBool(rec.healthy, true);
-      nextChecks.push({
-        id: 'core',
-        label: `Tachyon Core ${suffix}`,
-        status: ok ? 'ok' : 'error',
-        detail: ok ? tr('Ядро отвечает', 'Core healthy') : asString(rec.error, tr('Сбой ядра', 'Core degraded')),
-        quickFix: ok ? undefined : { id: 'restart_core', label: tr('Перезапустить ядро', 'Restart core'), riskTier: 'safe' },
-        items: [
-          { key: 'Running', value: asBool(rec.ok, false) ? 'yes' : 'no', state: asBool(rec.ok, false) ? 'ok' : 'error' },
-          ...(asString(rec.version) ? [{ key: 'Version', value: asString(rec.version), state: 'info' as const }] : []),
-        ],
-      });
-    } else {
-      nextChecks.push({
-        id: 'core',
-        label: `Tachyon Core ${suffix}`,
-        status: 'error',
-        detail: extractErrorMessage(coreRes.reason, tr('Ядро недоступно', 'Core unreachable')),
-        quickFix: { id: 'restart_core', label: tr('Перезапустить ядро', 'Restart core'), riskTier: 'safe' },
-        items: [],
-      });
-    }
-
-    // 3. Inbounds
-    if (inboundsRes.status === 'fulfilled') {
-      const rec = asRecord(inboundsRes.value);
-      const enabledCount = asNumber(rec.enabled_count, 0);
-      const rawItems = asArray(rec.items).map(asRecord);
-      if (enabledCount > 0 || rawItems.length > 0) {
-        let hasErr = false;
-        let hasWarn = false;
-        const parsedItems = rawItems.map((it) => {
-          const name = asString(it.label || it.tag || it.section, 'inbound');
-          const proto = asString(it.protocol);
-          const listen = asString(it.listen);
-          const listenPort = asNumber(it.listen_port, 0);
-          const runtimeOk = asBool(it.runtime_ok, true);
-          const listening = asBool(it.listening, true);
-          const portConflict = asBool(it.port_conflict, false);
-          const fwRequired = asBool(it.firewall_required, false);
-          const fwOpen = asNumber(it.firewall_open, -1);
-          const routesConfigured = asBool(it.routes_configured, true);
-          const itemErr = !runtimeOk || !listening || portConflict;
-          const itemWarn = !itemErr && ((fwRequired && fwOpen === 0) || !routesConfigured);
-          if (itemErr) hasErr = true;
-          if (itemWarn) hasWarn = true;
-          const flags = [
-            proto,
-            listenPort > 0 ? `${listen || '*'}:${listenPort}` : listen,
-            portConflict ? 'port conflict' : !runtimeOk ? 'runtime fail' : !listening ? 'not listening' : fwRequired && fwOpen === 0 ? 'firewall closed' : !routesConfigured ? 'no routes' : 'OK',
-          ].filter(Boolean);
-          return {
-            key: name,
-            value: flags.join(' · '),
-            state: itemErr ? ('error' as const) : itemWarn ? ('warn' as const) : ('ok' as const),
-          };
+    const dnsP = endpoints.dns.dnsCheck({ domain: 'www.youtube.com' }).then(
+      (val) => {
+        const rec = asRecord(val);
+        const ok = asBool(rec.ok, true);
+        const ms = asNumber(rec.latency_ms, 0);
+        pushProgress('dns', {
+          id: 'dns',
+          label: `DNS ${suffix}`,
+          status: ok ? 'ok' : 'error',
+          detail: ok ? `${asString(rec.domain, 'www.youtube.com')}${ms > 0 ? ` · ${ms} ms` : ''}` : asString(rec.error, tr('Ошибка DNS', 'DNS failed')),
+          items: [
+            { key: 'Domain', value: asString(rec.domain, 'www.youtube.com'), state: ok ? 'ok' : 'error' },
+            ...(ms > 0 ? [{ key: 'Latency', value: `${ms} ms`, state: 'info' as const }] : []),
+            ...(asArray(rec.ips).length > 0 ? [{ key: 'IPs', value: asArray(rec.ips).map((v) => asString(v)).join(', '), state: 'info' as const }] : []),
+          ],
         });
-        nextChecks.push({
-          id: 'inbounds',
-          label: `Inbounds ${suffix}`,
-          status: hasErr ? 'error' : hasWarn ? 'warn' : 'ok',
-          detail: tr(`Активных: ${enabledCount}`, `Enabled: ${enabledCount}`),
-          items: parsedItems,
+      },
+      (err) => {
+        pushProgress('dns', { id: 'dns', label: `DNS ${suffix}`, status: 'error', detail: extractErrorMessage(err, tr('Ошибка запроса', 'Failed')), items: [] });
+      },
+    );
+
+    const coreP = endpoints.diagnostics.coreHealth().then(
+      (val) => {
+        const rec = asRecord(val);
+        const ok = asBool(rec.ok, false) && asBool(rec.healthy, true);
+        pushProgress('core', {
+          id: 'core',
+          label: `Tachyon Core ${suffix}`,
+          status: ok ? 'ok' : 'error',
+          detail: ok ? tr('Ядро отвечает', 'Core healthy') : asString(rec.error, tr('Сбой ядра', 'Core degraded')),
+          quickFix: ok ? undefined : { id: 'restart_core', label: tr('Перезапустить ядро', 'Restart core'), riskTier: 'safe' },
+          items: [
+            { key: 'Running', value: asBool(rec.ok, false) ? 'yes' : 'no', state: asBool(rec.ok, false) ? 'ok' : 'error' },
+            ...(asString(rec.version) ? [{ key: 'Version', value: asString(rec.version), state: 'info' as const }] : []),
+          ],
         });
-      } else {
-        nextChecks.push({
-          id: 'inbounds',
-          label: `Inbounds ${suffix}`,
-          status: 'ok',
-          detail: tr('Активных: 0', 'Enabled: 0'),
+      },
+      (err) => {
+        pushProgress('core', {
+          id: 'core',
+          label: `Tachyon Core ${suffix}`,
+          status: 'error',
+          detail: extractErrorMessage(err, tr('Ядро недоступно', 'Core unreachable')),
+          quickFix: { id: 'restart_core', label: tr('Перезапустить ядро', 'Restart core'), riskTier: 'safe' },
           items: [],
         });
-      }
-    } else {
-      nextChecks.push({
-        id: 'inbounds',
-        label: `Inbounds ${suffix}`,
-        status: 'warn',
-        detail: extractErrorMessage(inboundsRes.reason, tr('Недоступно', 'Unavailable')),
-        items: [],
-      });
-    }
+      },
+    );
 
-    // 4. Nftables / iptables
-    if (nftRes.status === 'fulfilled') {
-      const rec = asRecord(nftRes.value);
-      const na = asBool(rec.not_applicable, false);
-      const tableExist = asBool(rec.table_exist ?? rec.table_present, false);
-      const mangleOk = asBool(rec.rules_mangle_exist, false);
-      const proxyOk = asBool(rec.rules_proxy_exist, false);
-      const nftStatus: DiagnosticCheckCardModel['status'] = na ? 'ok' : tableExist ? (mangleOk || proxyOk ? 'ok' : 'warn') : 'error';
-      nextChecks.push({
-        id: 'nft',
-        label: `${fwLabel} ${suffix}`,
-        status: nftStatus,
-        detail: na
-          ? tr('Не требуется (TUN/SOCKS/eBPF)', 'Not required (TUN/SOCKS/eBPF)')
-          : `${asString(rec.table_name, 'TachyonTable')} · ${tableExist ? tr('таблица активна', 'table active') : tr('таблица отсутствует', 'table missing')}`,
-        quickFix: nftStatus === 'error' ? { id: 'restart_core', label: tr('Перезапустить ядро', 'Restart core'), riskTier: 'safe' } : undefined,
-        items: na
-          ? [{ key: 'Mode', value: 'N/A', state: 'info' }]
-          : [
-              { key: 'Table', value: tableExist ? 'present' : 'missing', state: tableExist ? 'ok' : 'error' },
-              { key: 'Mangle rules', value: String(asNumber(rec.mangle_rules_count, 0)), state: mangleOk ? 'ok' : 'warn' },
-              { key: 'Proxy rules', value: String(asNumber(rec.proxy_rules_count, 0)), state: proxyOk ? 'ok' : 'warn' },
-            ],
-      });
-    } else {
-      nextChecks.push({ id: 'nft', label: `${fwLabel} ${suffix}`, status: 'warn', detail: extractErrorMessage(nftRes.reason, tr('Недоступно', 'Unavailable')), items: [] });
-    }
+    const inboundsP = endpoints.diagnostics.inboundsCheck().then(
+      (val) => {
+        const rec = asRecord(val);
+        const enabledCount = asNumber(rec.enabled_count, 0);
+        const rawItems = asArray(rec.items).map(asRecord);
+        if (enabledCount > 0 || rawItems.length > 0) {
+          let hasErr = false;
+          let hasWarn = false;
+          const parsedItems = rawItems.map((it) => {
+            const name = asString(it.label || it.tag || it.section, 'inbound');
+            const proto = asString(it.protocol);
+            const listen = asString(it.listen);
+            const listenPort = asNumber(it.listen_port, 0);
+            const runtimeOk = asBool(it.runtime_ok, true);
+            const listening = asBool(it.listening, true);
+            const portConflict = asBool(it.port_conflict, false);
+            const fwRequired = asBool(it.firewall_required, false);
+            const fwOpen = asNumber(it.firewall_open, -1);
+            const routesConfigured = asBool(it.routes_configured, true);
+            const itemErr = !runtimeOk || !listening || portConflict;
+            const itemWarn = !itemErr && ((fwRequired && fwOpen === 0) || !routesConfigured);
+            if (itemErr) hasErr = true;
+            if (itemWarn) hasWarn = true;
+            const flags = [
+              proto,
+              listenPort > 0 ? `${listen || '*'}:${listenPort}` : listen,
+              portConflict ? 'port conflict' : !runtimeOk ? 'runtime fail' : !listening ? 'not listening' : fwRequired && fwOpen === 0 ? 'firewall closed' : !routesConfigured ? 'no routes' : 'OK',
+            ].filter(Boolean);
+            return {
+              key: name,
+              value: flags.join(' · '),
+              state: itemErr ? ('error' as const) : itemWarn ? ('warn' as const) : ('ok' as const),
+            };
+          });
+          pushProgress('inbounds', {
+            id: 'inbounds',
+            label: `Inbounds ${suffix}`,
+            status: hasErr ? 'error' : hasWarn ? 'warn' : 'ok',
+            detail: tr(`Активных: ${enabledCount}`, `Enabled: ${enabledCount}`),
+            items: parsedItems,
+          });
+        } else {
+          pushProgress('inbounds', { id: 'inbounds', label: `Inbounds ${suffix}`, status: 'ok', detail: tr('Активных: 0', 'Enabled: 0'), items: [] });
+        }
+      },
+      (err) => {
+        pushProgress('inbounds', { id: 'inbounds', label: `Inbounds ${suffix}`, status: 'warn', detail: extractErrorMessage(err, tr('Недоступно', 'Unavailable')), items: [] });
+      },
+    );
 
-    // 5. Outbounds
-    {
+    const nftP = endpoints.diagnostics.nftCheck().then(
+      (val) => {
+        const rec = asRecord(val);
+        const na = asBool(rec.not_applicable, false);
+        const tableExist = asBool(rec.table_exist ?? rec.table_present, false);
+        const mangleOk = asBool(rec.rules_mangle_exist, false);
+        const proxyOk = asBool(rec.rules_proxy_exist, false);
+        const nftStatus: DiagnosticCheckCardModel['status'] = na ? 'ok' : tableExist ? (mangleOk || proxyOk ? 'ok' : 'warn') : 'error';
+        pushProgress('nft', {
+          id: 'nft',
+          label: `${fwLabel} ${suffix}`,
+          status: nftStatus,
+          detail: na
+            ? tr('Не требуется (TUN/SOCKS/eBPF)', 'Not required (TUN/SOCKS/eBPF)')
+            : `${asString(rec.table_name, 'TachyonTable')} · ${tableExist ? tr('таблица активна', 'table active') : tr('таблица отсутствует', 'table missing')}`,
+          quickFix: nftStatus === 'error' ? { id: 'restart_core', label: tr('Перезапустить ядро', 'Restart core'), riskTier: 'safe' } : undefined,
+          items: na
+            ? [{ key: 'Mode', value: 'N/A', state: 'info' }]
+            : [
+                { key: 'Table', value: tableExist ? 'present' : 'missing', state: tableExist ? 'ok' : 'error' },
+                { key: 'Mangle rules', value: String(asNumber(rec.mangle_rules_count, 0)), state: mangleOk ? 'ok' : 'warn' },
+                { key: 'Proxy rules', value: String(asNumber(rec.proxy_rules_count, 0)), state: proxyOk ? 'ok' : 'warn' },
+              ],
+        });
+      },
+      (err) => {
+        pushProgress('nft', { id: 'nft', label: `${fwLabel} ${suffix}`, status: 'warn', detail: extractErrorMessage(err, tr('Недоступно', 'Unavailable')), items: [] });
+      },
+    );
+
+    const outboundsP = endpoints.runtime.sectionState().catch(() => ({})).then(async (rtRaw) => {
       const storeSections = asArray(appStore.getState().store?.sections)
         .map(asRecord)
         .filter((s) => s.enabled !== false && s.enabled !== '0');
-      const rtState = runtimeSecRes.status === 'fulfilled' ? asRecord(runtimeSecRes.value) : {};
+      const rtState = asRecord(rtRaw);
       const secCache = asRecord(rtState.section_cache);
       const prioMap = asRecord(rtState.priority);
       const errMap = asRecord(rtState.errors);
@@ -288,45 +298,32 @@ export function HealthChecksPanel({ onOpenDoctor }: { onOpenDoctor?: () => void 
             return { key: label, value: tr('Активно (DNS)', 'Active (DNS)'), state: 'ok' };
           }
           if (action === 'desync') {
-            return { key: label, value: tr('Активно (DPI)', 'Active (DPI)'), state: 'ok' };
+            return { key: label, value: tr('Активно (Десинхронизация)', 'Active (Desync)'), state: 'ok' };
           }
           const cacheRec = asRecord(secCache[id]);
           const prioRec = asRecord(prioMap[id]);
           const activeNode = asString(
             prioRec.active_node || prioRec.selected || cacheRec.active_node || cacheRec.selected || sec.selected_node || sec.outbound || id,
           ).trim();
+          const pfx = activeNode ? `[${activeNode}] ` : '';
           const secErr = asString(errMap[id] ?? cacheRec.error).trim();
           if (secErr) {
-            return {
-              key: label,
-              value: `${activeNode ? `[${activeNode}] ` : ''}${tr('Ошибка', 'Error')}: ${secErr}`,
-              state: 'error',
-            };
+            return { key: label, value: `${pfx}${tr('Ошибка', 'Error')}: ${secErr}`, state: 'error' };
           }
           try {
             const delayRes = asRecord(await endpoints.core.nodeDelay({ tag: activeNode || id }));
             const ms = asNumber(delayRes.delay_ms ?? delayRes.delay ?? delayRes.latency_ms, 0);
             if (ms > 0) {
-              return {
-                key: label,
-                value: activeNode && activeNode !== id ? `${activeNode} · ${ms} ms` : `${ms} ms`,
-                state: 'ok',
-              };
+              return { key: label, value: activeNode && activeNode !== id ? `${activeNode} · ${ms} ms` : `${ms} ms`, state: 'ok' };
             }
             const reason = asString(delayRes.reason || delayRes.error || delayRes.message).trim();
             return {
               key: label,
-              value: reason
-                ? `${activeNode ? `[${activeNode}] ` : ''}${tr('Нет ответа', 'Not responding')}: ${reason}`
-                : `${activeNode ? `[${activeNode}] ` : ''}${tr('Нет ответа', 'Not responding')}`,
+              value: `${pfx}${tr('Нет ответа', 'Not responding')}${reason ? `: ${reason}` : ''}`,
               state: action === 'vpn' ? 'warn' : 'error',
             };
           } catch (err) {
-            return {
-              key: label,
-              value: `${activeNode ? `[${activeNode}] ` : ''}${extractErrorMessage(err, tr('Нет ответа', 'Not responding'))}`,
-              state: 'warn',
-            };
+            return { key: label, value: `${pfx}${extractErrorMessage(err, tr('Нет ответа', 'Not responding'))}`, state: 'warn' };
           }
         }),
       );
@@ -336,41 +333,25 @@ export function HealthChecksPanel({ onOpenDoctor }: { onOpenDoctor?: () => void 
         const anyOk = outboundItems.some((it) => it.state !== 'error');
         const outStatus: DiagnosticCheckCardModel['status'] = allOk ? 'ok' : anyOk ? 'warn' : 'error';
         const okCount = outboundItems.filter((it) => it.state === 'ok').length;
-        nextChecks.push({
+        pushProgress('outbounds', {
           id: 'outbounds',
           label: `Outbounds ${suffix}`,
           status: outStatus,
           detail: tr(`Работают: ${okCount} / ${outboundItems.length}`, `Healthy: ${okCount} / ${outboundItems.length}`),
-          quickFix:
-            outStatus === 'error' || outStatus === 'warn'
-              ? {
-                  id: 'reset_outbound_pool',
-                  label: tr('Сбросить пул узлов', 'Reset node pool'),
-                  riskTier: 'safe',
-                }
-              : undefined,
+          quickFix: outStatus === 'error' || outStatus === 'warn' ? { id: 'reset_outbound_pool', label: tr('Сбросить пул узлов', 'Reset node pool'), riskTier: 'safe' } : undefined,
           items: outboundItems,
         });
       } else {
         const proxyFallback = await endpoints.diagnostics.proxyCheck().catch(() => null);
         const rec = asRecord(proxyFallback);
         const ok = proxyFallback ? asBool(rec.ok, true) : true;
-        const lines = asString(rec.report ?? rec.output)
-          .split(/\r?\n/)
-          .map((l) => l.trim())
-          .filter(Boolean);
-        nextChecks.push({
+        const lines = asString(rec.report ?? rec.output).split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+        pushProgress('outbounds', {
           id: 'outbounds',
           label: `Outbounds ${suffix}`,
           status: ok ? 'ok' : 'warn',
           detail: lines[0] || (ok ? tr('Активных секций нет', 'No active sections') : tr('Обнаружены замечания', 'Issues found')),
-          quickFix: ok
-            ? undefined
-            : {
-                id: 'reset_outbound_pool',
-                label: tr('Сбросить пул узлов', 'Reset node pool'),
-                riskTier: 'safe',
-              },
+          quickFix: ok ? undefined : { id: 'reset_outbound_pool', label: tr('Сбросить пул узлов', 'Reset node pool'), riskTier: 'safe' },
           items: lines.slice(0, 8).map((line, idx) => ({
             key: `#${idx + 1}`,
             value: line,
@@ -378,39 +359,46 @@ export function HealthChecksPanel({ onOpenDoctor }: { onOpenDoctor?: () => void 
           })),
         });
       }
-    }
+    });
 
-    // 6. FakeIP
-    if (fakeipRes.status === 'fulfilled') {
-      const rec = asRecord(fakeipRes.value);
-      const fakeipEnabled = asBool(rec.fakeip_enabled, false);
-      const fakeipV4Ok = asBool(rec.fakeip_v4, asBool(rec.fakeip, false));
-      const exitIp = asString(rec.IP ?? rec.IPv4);
-      nextChecks.push({
-        id: 'fakeip',
-        label: `FakeIP ${suffix}`,
-        status: fakeipEnabled ? (fakeipV4Ok ? 'ok' : 'error') : 'ok',
-        detail: fakeipEnabled
-          ? fakeipV4Ok
-            ? `${tr('FakeIP активен', 'FakeIP active')}${exitIp ? ` · ${exitIp}` : ''}`
-            : tr('FakeIP недоступен (ошибка v4-пробы)', 'FakeIP probe failed (v4=false)')
-          : `${tr('Режим RealIP', 'RealIP mode')}${exitIp ? ` · ${exitIp}` : ''}`,
-        items: [
-          { key: 'Enabled', value: fakeipEnabled ? 'yes' : 'no', state: 'info' },
-          ...(fakeipEnabled ? [{ key: 'IPv4 probe', value: fakeipV4Ok ? 'OK' : 'FAIL', state: fakeipV4Ok ? ('ok' as const) : ('error' as const) }] : []),
-          ...(asBool(rec.aaaa_suppressed, false) ? [{ key: 'AAAA', value: 'suppressed', state: 'info' as const }] : []),
-        ],
-      });
-    } else {
-      nextChecks.push({ id: 'fakeip', label: `FakeIP ${suffix}`, status: 'warn', detail: extractErrorMessage(fakeipRes.reason, tr('Недоступно', 'Unavailable')), items: [] });
-    }
+    const fakeipP = endpoints.dns.fakeipCheck().then(
+      (val) => {
+        const rec = asRecord(val);
+        const fakeipEnabled = asBool(rec.fakeip_enabled, false);
+        const fakeipV4Ok = asBool(rec.fakeip_v4, asBool(rec.fakeip, false));
+        const exitIp = asString(rec.IP ?? rec.IPv4);
+        pushProgress('fakeip', {
+          id: 'fakeip',
+          label: `FakeIP ${suffix}`,
+          status: fakeipEnabled ? (fakeipV4Ok ? 'ok' : 'error') : 'ok',
+          detail: fakeipEnabled
+            ? fakeipV4Ok
+              ? `${tr('FakeIP активен', 'FakeIP active')}${exitIp ? ` · ${exitIp}` : ''}`
+              : tr('FakeIP недоступен (ошибка v4-пробы)', 'FakeIP probe failed (v4=false)')
+            : `${tr('Режим RealIP', 'RealIP mode')}${exitIp ? ` · ${exitIp}` : ''}`,
+          items: [
+            { key: 'Enabled', value: fakeipEnabled ? 'yes' : 'no', state: 'info' },
+            ...(fakeipEnabled ? [{ key: 'IPv4 probe', value: fakeipV4Ok ? 'OK' : 'FAIL', state: fakeipV4Ok ? ('ok' as const) : ('error' as const) }] : []),
+            ...(asBool(rec.aaaa_suppressed, false) ? [{ key: 'AAAA', value: 'suppressed', state: 'info' as const }] : []),
+          ],
+        });
+      },
+      (err) => {
+        pushProgress('fakeip', { id: 'fakeip', label: `FakeIP ${suffix}`, status: 'warn', detail: extractErrorMessage(err, tr('Недоступно', 'Unavailable')), items: [] });
+      },
+    );
 
-    if (healRes.status === 'fulfilled') {
-      setActiveBackoffs(asArray(asRecord(healRes.value).active_backoffs).length);
-    }
+    const healP = endpoints.diagnostics.selfHealStatus().catch(() => null);
+    const doctorP = endpoints.diagnostics.doctor().catch(() => null);
 
-    if (doctorRes.status === 'fulfilled') {
-      const parsed = asArray(asRecord(doctorRes.value).findings).map((item) => {
+    await Promise.all([dnsP, coreP, inboundsP, nftP, outboundsP, fakeipP]);
+    const [healVal, doctorVal] = await Promise.all([healP, doctorP]);
+
+    if (healVal) {
+      setActiveBackoffs(asArray(asRecord(healVal).active_backoffs).length);
+    }
+    if (doctorVal) {
+      const parsed = asArray(asRecord(doctorVal).findings).map((item) => {
         const f = asRecord(item);
         return {
           id: asString(f.id),
@@ -425,11 +413,13 @@ export function HealthChecksPanel({ onOpenDoctor }: { onOpenDoctor?: () => void 
       setFindings(parsed);
     }
 
-    setChecks(nextChecks);
+    setChecks([...liveResults]);
     setLastCheckedAt(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
     setRunning(false);
-    updateDiagnosticsModalSnapshot(nextChecks, false);
-  }, [fwLabel]);
+    updateDiagnosticsModalSnapshot([...liveResults], false, liveResults.length, '');
+  }, [fwLabel, openDiagModal]);
+
+  runChecksRef.current = runChecks;
 
   const okCount = displayedChecks.filter((c) => c.status === 'ok').length;
   const warnCount = displayedChecks.filter((c) => c.status === 'warn').length;
@@ -528,111 +518,25 @@ export function HealthChecksPanel({ onOpenDoctor }: { onOpenDoctor?: () => void 
         )}
 
         <div class="tachyon_diagnostic-page__checks-grid">
-          {displayedChecks.map((item) => {
-            const isIdle = item.status === 'idle';
-            const hasItems = !isIdle && item.items.length > 0;
-            const isExpanded = hasItems && (expanded[item.id] ?? item.status === 'error');
-            const countsTone = item.status === 'error' ? 'error' : item.status === 'warn' ? 'warning' : 'success';
-            const totalItems = item.items.length;
-            const itemOk = item.items.filter((i) => i.state === 'ok' || i.state === 'info').length;
-            const itemWarn = item.items.filter((i) => i.state === 'warn').length;
-            const itemErr = item.items.filter((i) => i.state === 'error').length;
-            const countsParts: string[] = [];
-            if (itemErr > 0) countsParts.push(`FAIL ${itemErr}`);
-            if (itemWarn > 0) countsParts.push(`WARN ${itemWarn}`);
-            countsParts.push(`${itemOk}/${totalItems} OK`);
-            const sortedItems = hasItems
-              ? item.items
-                  .map((sub, idx) => ({ sub, idx }))
-                  .sort((a, b) => {
-                    const diff = getSeverityRank(a.sub.state) - getSeverityRank(b.sub.state);
-                    return diff !== 0 ? diff : a.idx - b.idx;
-                  })
-                  .map((entry) => entry.sub)
-              : [];
-
-            return (
-              <div
-                key={item.id}
-                class={`tachyon_diagnostic_alert ${alertStateModifier(item.status)}${hasItems ? ' tachyon_diagnostic_alert--collapsible' : ''}${isExpanded ? ' tachyon_diagnostic_alert--expanded' : ''}`}
-                onClick={() => {
-                  if (!hasItems) return;
-                  setExpanded((prev) => ({ ...prev, [item.id]: !isExpanded }));
-                }}
-              >
-                <span class="tachyon_diagnostic_alert__icon">{renderCheckIcon(item.status)}</span>
-                <div class="tachyon_diagnostic_alert__content">
-                  <b class="tachyon_diagnostic_alert__title">
-                    <span>{item.label}</span>
-                    {hasItems && (
-                      <span class={`tachyon_diagnostic_alert__counts-badge tachyon_diagnostic_alert__counts-badge--${countsTone}`}>
-                        {countsParts.join(' · ')}
-                      </span>
-                    )}
-                    {item.quickFix && (item.status === 'error' || item.status === 'warn') && (
-                      <button
-                        type="button"
-                        class="btn tachyon_diagnostic_alert__fix-btn"
-                        data-check-quickfix={item.quickFix.id}
-                        disabled={fixingId === item.quickFix.id}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          void handleQuickFix(
-                            item.quickFix!.id,
-                            item.quickFix!.label,
-                            item.quickFix!.riskTier ?? 'safe',
-                          ).then(() => runChecks());
-                        }}
-                      >
-                        <IconWrench size={12} />
-                        {fixingId === item.quickFix.id ? '...' : item.quickFix.label}
-                      </button>
-                    )}
-                  </b>
-                  <div class="tachyon_diagnostic_alert__description">{item.detail}</div>
-                  {hasItems && (
-                    <>
-                      <div class="tachyon_diagnostic_alert__preview">
-                        {sortedItems.slice(0, 4).map((sub, idx) => (
-                          <span
-                            key={`${sub.key}-${idx}`}
-                            class={`tachyon_diagnostic_alert__preview-chip${sub.state === 'error' ? ' tachyon_diagnostic_alert__preview-chip--error' : sub.state === 'warn' ? ' tachyon_diagnostic_alert__preview-chip--warning' : sub.state === 'info' ? ' tachyon_diagnostic_alert__preview-chip--info' : ''}`}
-                          >
-                            <span
-                              class={`tachyon_diagnostic_alert__preview-dot${sub.state === 'error' ? ' tachyon_diagnostic_alert__preview-dot--error' : sub.state === 'warn' ? ' tachyon_diagnostic_alert__preview-dot--warning' : sub.state === 'info' ? ' tachyon_diagnostic_alert__preview-dot--info' : ''}`}
-                            />
-                            <span class="tachyon_diagnostic_alert__preview-key">{sub.key}</span>
-                            {sub.value && <span class="tachyon_diagnostic_alert__preview-val">{sub.value}</span>}
-                          </span>
-                        ))}
-                      </div>
-                      <span class="tachyon_diagnostic_alert__toggle-hint">
-                        {isExpanded
-                          ? `${tr('Скрыть таблицу проверок', 'Hide check table')} (${item.items.length}) ▴`
-                          : `${tr('Развернуть таблицу проверок', 'Expand check table')} (${item.items.length}) ▾`}
-                      </span>
-                    </>
-                  )}
-                </div>
-                {hasItems && (
-                  <div class={`tachyon_diagnostic_alert__summary${isExpanded ? ' tachyon_diagnostic_alert__summary--expanded' : ''}`}>
-                    {sortedItems.map((sub, idx) => (
-                      <div
-                        key={`${sub.key}-row-${idx}`}
-                        class={`tachyon_diagnostic_alert__summary__item tachyon_diagnostic_alert__summary__item--${sub.state === 'warn' ? 'warning' : sub.state === 'ok' ? 'success' : sub.state}`}
-                      >
-                        <span class="tachyon_diagnostic_alert__summary__item__icon">
-                          {sub.state === 'ok' ? <IconCheck size={13} /> : sub.state === 'warn' ? <IconWarning size={13} /> : sub.state === 'error' ? <IconClose size={13} /> : <IconActivity size={13} />}
-                        </span>
-                        <b>{sub.key}</b>
-                        <div>{sub.value || '—'}</div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            );
-          })}
+          {displayedChecks.map((item) => (
+            <DiagnosticCheckCard
+              key={item.id}
+              item={item}
+              isOpen={item.status !== 'idle' && item.items.length > 0 && (expanded[item.id] ?? item.status === 'error')}
+              running={running}
+              fixing={Boolean(item.quickFix && fixingId === item.quickFix.id)}
+              onToggle={(hasItems) => {
+                if (hasItems) {
+                  const curOpen = expanded[item.id] ?? item.status === 'error';
+                  setExpanded((prev) => ({ ...prev, [item.id]: !curOpen }));
+                }
+                openDiagModal({ preExpandId: hasItems ? item.id : undefined });
+              }}
+              onQuickFix={(id, label, tier) => {
+                void handleQuickFix(id, label, tier).then(() => runChecks());
+              }}
+            />
+          ))}
         </div>
 
         {findings.length > 0 && (
@@ -640,7 +544,7 @@ export function HealthChecksPanel({ onOpenDoctor }: { onOpenDoctor?: () => void 
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
               <b style={{ fontSize: '12.5px' }}>{tr(`Проблемы Doctor (${findings.length})`, `Doctor findings (${findings.length})`)}</b>
               {onOpenDoctor && (
-                <button type="button" class="btn btn-sm" onClick={onOpenDoctor}>
+                <button type="button" class="btn btn-sm" onClick={() => onOpenDoctor()}>
                   {tr('Открыть отчёт Doctor', 'Open Doctor report')}
                 </button>
               )}

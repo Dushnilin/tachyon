@@ -44,7 +44,7 @@ function ChipEditor({
             <span class="mono">{String(val)}</span>
             <button
               type="button"
-              class="ty-btn-icon"
+              class="btn-icon"
               style={{ padding: 0, width: '14px', height: '14px', border: 'none', background: 'transparent', cursor: 'pointer', color: 'var(--text2)' }}
               aria-label={`${tr('Удалить', 'Remove')} ${String(val)}`}
               onClick={() => onRemove(idx)}

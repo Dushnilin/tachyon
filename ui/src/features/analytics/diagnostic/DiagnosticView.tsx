@@ -521,7 +521,12 @@ export default function DiagnosticView(_props: ScreenProps) {
       </div>
 
       <div id="diagnostic-status" class="tachyon_diagnostic-page">
-        <HealthChecksPanel onOpenDoctor={() => openDoctorReportModal()} />
+        <HealthChecksPanel
+          onOpenDoctor={(runFixOnOpen) => openDoctorReportModal({ runFixOnOpen })}
+          /* @tachyon-full-only:start */
+          onOpenAiDoctor={() => openAiDoctorModal({ autoRun: true })}
+          /* @tachyon-full-only:end */
+        />
         <OperationsDock
           onOpenLeakCheck={openLeakCheckModal}
           onOpenMtuScan={openMtuScanModal}
@@ -538,7 +543,7 @@ export default function DiagnosticView(_props: ScreenProps) {
           onOpenPrometheusMetrics={openPrometheusMetricsModal}
           onOpenSupport={openSupportModal}
           /* @tachyon-full-only:start */
-          onOpenAiDoctor={openAiDoctorModal}
+          onOpenAiDoctor={() => openAiDoctorModal({ autoRun: true })}
           onOpenAiChat={openAiChatModal}
           onOpenFuzzer={openStrategyFuzzerModal}
           /* @tachyon-full-only:end */

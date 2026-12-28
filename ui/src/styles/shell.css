@@ -1460,6 +1460,17 @@
   font-size: 13px;
 }
 
+.tachyon-cmdk-ftr {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 14px;
+  border-top: 1px solid var(--border);
+  font-size: 11px;
+  color: var(--text3);
+}
+
 /* Theme modal */
 .tachyon-theme-section {
   padding: 12px;

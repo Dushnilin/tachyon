@@ -4,6 +4,7 @@ import type { JsonRecord } from '../../../api/types';
 import { IconCheck, IconRefresh } from '../../../components/Icons';
 import { ModalActions } from '../../../components/Modal';
 import { tr } from '../../../i18n';
+import { appStore } from '../../../store/appStore';
 import { closeModal, openModal } from '../../../store/modalStore';
 import { showToast } from '../../../store/toastStore';
 import {
@@ -13,6 +14,7 @@ import {
   asRecord,
   asString,
   extractErrorMessage,
+  isEntwarePlatform,
   prettyBytes,
 } from '../helpers';
 
@@ -137,6 +139,9 @@ function StabilityModalContent({ modalId }: { modalId: string }) {
   const fleet = asRecord(report?.server_fleet);
   const sh = asRecord(report?.service_health);
   const ap = asRecord(report?.adaptive_probes);
+  const isEntware = isEntwarePlatform(appStore.getState().bootstrap?.platform);
+  const shSections = asArray(sh.sections).map(asRecord).slice(0, 6);
+  const apLayers = asRecord(ap.layers);
   const servers = asArray(stats?.servers).map(asRecord);
   const totalServers = asNumber(stats?.total_servers ?? fleet.total_servers, servers.length);
   const healthyServers = asNumber(stats?.healthy_count ?? fleet.healthy_count, 0);
@@ -190,13 +195,13 @@ function StabilityModalContent({ modalId }: { modalId: string }) {
 
           <div class="modal-tabs" role="tablist">
             <button type="button" role="tab" aria-selected={tab === 'overview'} class={`modal-tab${tab === 'overview' ? ' active' : ''}`} onClick={() => setTab('overview')}>
-              {tr('Обзор', 'Overview')}
+              {tr('Системное здоровье и демоны', 'System Health & Daemons')}
             </button>
             <button type="button" role="tab" aria-selected={tab === 'fleet'} class={`modal-tab${tab === 'fleet' ? ' active' : ''}`} onClick={() => setTab('fleet')}>
-              {tr('Серверы', 'Server Fleet')} ({totalServers})
+              {tr('Парк серверов и рейтинг', 'Server Fleet & Ranking')} ({totalServers})
             </button>
             <button type="button" role="tab" aria-selected={tab === 'incidents'} class={`modal-tab${tab === 'incidents' ? ' active' : ''}`} onClick={() => setTab('incidents')}>
-              {tr('Инциденты', 'Incidents')} ({incidents.length})
+              {tr('Инциденты и таймлайн', 'Incidents & Timeline')} ({incidents.length})
             </button>
           </div>
 
@@ -233,7 +238,9 @@ function StabilityModalContent({ modalId }: { modalId: string }) {
                       </tr>
                     </thead>
                     <tbody>
-                      {Object.keys(daemons).map((name) => {
+                      {Object.keys(daemons)
+                        .filter((name) => !(isEntware && name === 'dnsmasq'))
+                        .map((name) => {
                         const info = asRecord(daemons[name]);
                         const isRunning = asBool(info.running, false);
                         const [title, subtitle] = DAEMON_LABELS[name] ?? [name, ''];
@@ -298,6 +305,7 @@ function StabilityModalContent({ modalId }: { modalId: string }) {
                 </div>
               </div>
 
+              {/* @tachyon-full-only:start */}
               {(Object.keys(sh).length > 0 || Object.keys(ap).length > 0) && (
                 <div class="card ty-stack" style={{ gap: '5px', fontSize: '12px' }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
@@ -311,11 +319,32 @@ function StabilityModalContent({ modalId }: { modalId: string }) {
                     <strong>{asString(sh.root_cause, '—')}</strong>
                   </div>
                   <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <span class="ty-muted">{tr('Интервалы слоёв:', 'Probe layers:')}</span>
+                    <strong class="mono" style={{ fontSize: '11px' }}>
+                      {Object.keys(apLayers).length > 0
+                        ? `Critical ${asNumber(apLayers.critical_failover_interval_secs, 0)}s / WAN+DNS ${asNumber(apLayers.wan_dns_interval_secs, 0)}s / Diag ${asNumber(apLayers.diagnostic_interval_secs, 0)}s`
+                        : asBool(ap.enabled, false)
+                          ? `${asNumber(ap.current_interval_secs, 0)}s (${asString(ap.last_plan_reason, 'active')})`
+                          : tr('Выкл (фикс. 15с)', 'Off (15s fixed)')}
+                    </strong>
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                     <span class="ty-muted">{tr('Выполнено / Пропущено / Восстановлений:', 'Executed / Skipped / Restores:')}</span>
                     <strong>{asNumber(ap.probes_executed, 0)} / {asNumber(ap.probes_skipped, 0)} / {asNumber(ap.priority_restores, 0)}</strong>
                   </div>
+                  {shSections.map((sec, idx) => (
+                    <div key={asString(sec.section_id, String(idx))} style={{ display: 'flex', justifyContent: 'space-between', gap: '8px', borderTop: '1px solid var(--border)', paddingTop: '3px' }}>
+                      <span class="ty-muted">
+                        {asString(sec.section_label || sec.section_id)} ({asString(sec.selected_leaf || sec.selector_tag, '—')})
+                      </span>
+                      <strong>
+                        {asString(sec.status, 'unknown').toUpperCase()} • {asString(sec.cause, '—')}
+                      </strong>
+                    </div>
+                  ))}
                 </div>
               )}
+              {/* @tachyon-full-only:end */}
             </div>
           )}
 

@@ -99,6 +99,17 @@ function parsePatterns(raw: unknown): FuzzerPatternsConfig {
   };
 }
 
+function parseDpiBanner(det: Record<string, unknown>, rawDiag: unknown) {
+  const filterDiagnosis = rawDiag && typeof rawDiag === 'object' ? asRecord(rawDiag) : null;
+  if (!asString(det.type) && !filterDiagnosis) return null;
+  return {
+    type: asString(det.type, 'unknown'),
+    confidence: asNumber(det.confidence, 0),
+    summary: asString(det.summary, asString(det.description, asString(det.details))),
+    filterDiagnosis,
+  };
+}
+
 function parseResults(raw: unknown): FuzzerStrategyResult[] {
   return asArray(raw).map((entry, idx) => {
     const r = asRecord(entry);
@@ -139,6 +150,10 @@ export function StrategyFuzzerModalContent({
 }) {
   const rules = useMemo(() => readRuleSections(), []);
   const suites = useMemo(() => targetSuiteOptions(), []);
+  const bootSys = asRecord(appStore.getState().bootstrap?.system);
+  const coreInstalled =
+    bootSys.tachyon_core_installed !== false &&
+    bootSys.core_installed !== false;
 
   const [activeTab, setActiveTab] = useState<FuzzerTabId>('benchmark');
   const [mode, setMode] = useState('presets');
@@ -147,9 +162,15 @@ export function StrategyFuzzerModalContent({
   const [selectedDeviceProfile, setSelectedDeviceProfile] = useState('auto');
   const [lanClients, setLanClients] = useState<LanClientItem[]>([]);
   const [selectedDevices, setSelectedDevices] = useState<SelectedLanDeviceForFuzzer[]>([]);
-  const [selectedRuleSection, setSelectedRuleSection] = useState(
-    options.initialRuleSection ?? rules[0]?.id ?? '',
+  const preferredSection = useMemo(
+    () =>
+      options.initialRuleSection ??
+      rules.find((r) => (r.action || '').toLowerCase() === 'desync')?.id ??
+      rules[0]?.id ??
+      '',
+    [options.initialRuleSection, rules],
   );
+  const [selectedRuleSection, setSelectedRuleSection] = useState(preferredSection);
   const [selectedTargets, setSelectedTargets] = useState<string[]>(
     options.initialCustomDomains?.length ? ['custom'] : ['youtube_suite'],
   );
@@ -160,7 +181,12 @@ export function StrategyFuzzerModalContent({
   const [progressPct, setProgressPct] = useState(0);
   const [statusText, setStatusText] = useState('');
   const [currentStrategy, setCurrentStrategy] = useState('');
-  const [dpiBanner, setDpiBanner] = useState<{ type: string; confidence: number; summary: string } | null>(null);
+  const [dpiBanner, setDpiBanner] = useState<{
+    type: string;
+    confidence: number;
+    summary: string;
+    filterDiagnosis?: Record<string, unknown> | null;
+  } | null>(null);
   const [results, setResults] = useState<FuzzerStrategyResult[]>([]);
   const [bestStrategy, setBestStrategy] = useState<FuzzerStrategyResult | null>(null);
   const [filterMode, setFilterMode] = useState<'all' | 'success' | 'fast'>('all');
@@ -264,13 +290,8 @@ export function StrategyFuzzerModalContent({
       if (errStr) setError(errStr);
 
       const det = asRecord(data.dpi_detection);
-      if (asString(det.type)) {
-        setDpiBanner({
-          type: asString(det.type),
-          confidence: asNumber(det.confidence, 0),
-          summary: asString(det.summary, asString(det.description)),
-        });
-      }
+      const nextBanner = parseDpiBanner(det, data.filter_diagnosis ?? det.filter_diagnosis);
+      if (nextBanner) setDpiBanner(nextBanner);
 
       const parsedRows = parseResults(data.results ?? data.strategies);
       if (parsedRows.length > 0) setResults(parsedRows);
@@ -425,13 +446,8 @@ export function StrategyFuzzerModalContent({
         .catch(() => null);
       if (detRes && mountedRef.current) {
         const d = asRecord(detRes);
-        if (asString(d.type)) {
-          setDpiBanner({
-            type: asString(d.type),
-            confidence: asNumber(d.confidence, 0),
-            summary: asString(d.summary, asString(d.description)),
-          });
-        }
+        const nextBanner = parseDpiBanner(d, d.filter_diagnosis);
+        if (nextBanner) setDpiBanner(nextBanner);
       }
 
       const startRes = asRecord(
@@ -536,13 +552,13 @@ export function StrategyFuzzerModalContent({
   }, [results, filterMode]);
 
   const tabs: Array<{ id: FuzzerTabId; label: string; icon: preact.ComponentChild }> = [
-    { id: 'benchmark', label: tr('Бенчмарк и тест', 'Benchmark & Test'), icon: <IconZap size={13} /> },
-    { id: 'inspector', label: tr('Инспектор пути', 'Path Inspector'), icon: <IconGlobe size={13} /> },
+    { id: 'benchmark', label: tr('Бенчмарк и тестирование', 'Benchmark & Test'), icon: <IconZap size={13} /> },
+    { id: 'inspector', label: tr('Инспектор маршрута', 'Path Inspector'), icon: <IconGlobe size={13} /> },
     { id: 'patterns', label: tr('Конструктор паттернов', 'Pattern Builder'), icon: <IconWrench size={13} /> },
     { id: 'custom', label: tr('Мои стратегии', 'My Strategies'), icon: <IconPlus size={13} /> },
     { id: 'ai', label: 'AI Doctor RAG', icon: <IconSparkles size={13} /> },
     { id: 'history', label: tr('История', 'History'), icon: <IconList size={13} /> },
-    { id: 'scoreboard', label: 'L3 Scoreboard', icon: <IconShield size={13} /> },
+    { id: 'scoreboard', label: tr('Таблица L3', 'L3 Scoreboard'), icon: <IconShield size={13} /> },
   ];
 
   return (
@@ -732,7 +748,7 @@ export function StrategyFuzzerModalContent({
             </div>
             <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap', marginTop: '4px' }}>
               <button type="button" class="btn btn-sm" onClick={handleUseSectionDomains}>
-                {tr('Взять домены из секции', 'Use domains from section')}
+                {tr('Использовать домены из секции', 'Use domains from section')}
               </button>
               <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '12px', cursor: 'pointer' }}>
                 <input
@@ -755,19 +771,134 @@ export function StrategyFuzzerModalContent({
             )}
           </div>
 
-          {dpiBanner && (
-            <div class="ty-verdict-card">
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '6px' }}>
-                <strong style={{ fontSize: '12px' }}>
-                  {tr('Анализ сетевого фильтра', 'Transit Filter Detection')}: {dpiBanner.type}
-                </strong>
-                {dpiBanner.confidence > 0 && (
-                  <span class="badge badge-proto">{dpiBanner.confidence}%</span>
+          {dpiBanner && (() => {
+            const typeLabels: Record<string, string> = {
+              rst: tr('Сброс TCP на транзите', 'Transit RST'),
+              throttle: tr('Ограничение скорости', 'Throttling'),
+              dns_block: tr('Фильтрация DNS', 'DNS Filter'),
+              ip_block: tr('Таймаут IP', 'IP Timeout'),
+              sandbox_error: tr('Ошибка песочницы', 'Sandbox Error'),
+              unknown: tr('Фильтрация маршрута', 'Transit Filter'),
+              none: tr('Прямое OK', 'Direct OK'),
+            };
+            const traitLabels: Record<string, string> = {
+              control_sni_ok: tr('Контроль SNI OK', 'Control SNI OK'),
+              control_sni_failed: tr('Контроль SNI FAIL', 'Control SNI FAIL'),
+              tls13_filtered: tr('Лимит TLS 1.3', 'TLS 1.3 Limited'),
+              tls12_filtered: tr('Лимит TLS 1.2', 'TLS 1.2 Limited'),
+              ip_level_loss: tr('Потери IP', 'IP Loss'),
+              post_handshake_cap: tr('Лимит 16–32 КБ', '16-32 KB Cap'),
+              sni_filtered_both_tls: tr('SNI TLS 1.2/1.3', 'SNI TLS 1.2+1.3'),
+            };
+            const bannerCls =
+              dpiBanner.type === 'none'
+                ? 'tachyon-fuzzer-dpi-banner is-ok'
+                : dpiBanner.type === 'rst' || dpiBanner.type === 'ip_block' || dpiBanner.type === 'sandbox_error'
+                  ? 'tachyon-fuzzer-dpi-banner is-danger'
+                  : 'tachyon-fuzzer-dpi-banner';
+            const diag = dpiBanner.filterDiagnosis;
+            const probes = diag ? asRecord(diag.probes) : {};
+            const fmtP = (okKey: string, msKey: string, uKey?: string) => {
+              if (uKey && asBool(probes[uKey], false)) return 'N/A';
+              const ok = asBool(probes[okKey], false);
+              const ms = asNumber(probes[msKey], 0);
+              return ok ? `OK${ms > 0 ? ` (${ms} ms)` : ''}` : 'FAIL';
+            };
+            const probeParts: string[] = [];
+            if (diag && Object.keys(probes).length > 0) {
+              const host = asString(probes.host);
+              const rip = asString(probes.resolved_ip);
+              if (host) probeParts.push(`${tr('Цель', 'Target')}: ${rip ? `${host} (${rip})` : host}`);
+              probeParts.push(`Phase 0 (${asString(probes.control_sni, 'control')}): ${fmtP('phase0_ok', 'phase0_ms')}`);
+              probeParts.push(`TLS 1.3: ${fmtP('tls13_ok', 'tls13_ms', 'tls13_server_unsupported')}`);
+              probeParts.push(`TLS 1.2: ${fmtP('tls12_ok', 'tls12_ms', 'tls12_server_unsupported')}`);
+              if (typeof probes.repeat_ok === 'boolean') {
+                probeParts.push(`${tr('Повтор', 'Repeat')}: ${probes.repeat_ok ? 'OK' : 'FAIL'}`);
+              }
+            }
+            const tClass = asString(diag?.transport_class, 'unknown').toUpperCase();
+            const fClass = asString(diag?.filter_class);
+            const classLabel = asString(diag?.class_label);
+            const badgeText = [fClass && fClass.toUpperCase() !== tClass ? `${tClass} / ${fClass}` : fClass || tClass, classLabel]
+              .filter(Boolean)
+              .join(' · ');
+            const traits = diag ? asArray(diag.traits).map((t) => asString(t)).filter(Boolean) : [];
+            const minStrat = asString(diag?.minimal_recommended_strategy);
+            const canApplyRec =
+              Boolean(minStrat) && minStrat !== 'none' && (Boolean(selectedRuleSection) || Boolean(options.onApplyStrategy));
+
+            const rowStyle = { display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '6px' } as const;
+            return (
+              <div id="tachyon-fuzzer-dpi-banner" class={bannerCls}>
+                <div style={rowStyle}>
+                  <strong style={{ fontSize: '12.5px' }}>
+                    {tr('Диагностика транзитного маршрута', 'Transit Path Diagnostics')}: {typeLabels[dpiBanner.type] || dpiBanner.type}
+                  </strong>
+                  {dpiBanner.confidence > 0 && (
+                    <span class="badge badge-proto">{dpiBanner.confidence}% {tr('уверенность', 'confidence')}</span>
+                  )}
+                </div>
+                {dpiBanner.summary && <div class="ty-muted" style={{ fontSize: '11.5px', marginTop: '4px' }}>{dpiBanner.summary}</div>}
+                {diag && (
+                  <div class="tachyon-fuzzer-filter-box">
+                    <div style={{ ...rowStyle, marginBottom: '4px' }}>
+                      <strong style={{ fontSize: '12px' }}>{tr('Диагностика сетевых фильтров', 'Network Filter Diagnosis')}</strong>
+                      <span class="mono" style={{ fontSize: '11px', padding: '2px 6px', borderRadius: '4px', border: '1px solid var(--border)', fontWeight: 600 }}>
+                        {badgeText}
+                      </span>
+                    </div>
+                    {asString(diag.summary) && (
+                      <div style={{ fontSize: '11.5px', opacity: 0.9, marginBottom: '6px' }}>{asString(diag.summary)}</div>
+                    )}
+                    {probeParts.length > 0 && (
+                      <div class="mono" style={{ fontSize: '11px', opacity: 0.85, marginBottom: '6px', fontVariantNumeric: 'tabular-nums' }}>
+                        {probeParts.join(' | ')}
+                      </div>
+                    )}
+                    {traits.length > 0 && (
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px', marginBottom: '6px' }}>
+                        {traits.map((trait) => (
+                          <span key={trait} class="badge badge-off" style={{ fontSize: '10px' }}>
+                            {traitLabels[trait] || trait}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                    <div style={{ ...rowStyle, justifyContent: 'flex-start', borderTop: '1px solid var(--border)', paddingTop: '6px', fontSize: '11.5px' }}>
+                      <strong>{tr('Минимальная рекомендуемая стратегия:', 'Minimal Recommended Strategy:')}</strong>
+                      <code class="mono" style={{ fontSize: '11px' }}>{minStrat || 'preset=auto'}</code>
+                      {canApplyRec && (
+                        <button
+                          type="button"
+                          class="btn btn-primary btn-sm"
+                          style={{ padding: '2px 8px', fontSize: '11px' }}
+                          onClick={() =>
+                            void applyStrategy({
+                              id: 'diagnosis_recommended',
+                              name: asString(diag.recommended_strategy_name, tr('Рекомендованная стратегия', 'Recommended Strategy')),
+                              engine: 'desync',
+                              args: minStrat,
+                              success: true,
+                              ttfb_ms: 0,
+                              speed_kbps: 0,
+                              score: 0,
+                            })
+                          }
+                        >
+                          {tr('Применить рекомендованную', 'Apply Recommended')}
+                        </button>
+                      )}
+                      {asString(diag.recommendation_reason) && (
+                        <div class="ty-muted" style={{ width: '100%', fontSize: '11px' }}>
+                          {asString(diag.recommendation_reason)}
+                        </div>
+                      )}
+                    </div>
+                  </div>
                 )}
               </div>
-              {dpiBanner.summary && <div class="ty-muted" style={{ fontSize: '11.5px' }}>{dpiBanner.summary}</div>}
-            </div>
-          )}
+            );
+          })()}
 
           {(running || currentStrategy || progressPct > 0) && (
             <div class="ty-stack" style={{ gap: '6px' }}>
@@ -827,9 +958,16 @@ export function StrategyFuzzerModalContent({
                   {tr('Применить лучшую', 'Apply Best Match')}
                 </button>
               )}
+              {!coreInstalled && !running && (
+                <span class="badge badge-warn" style={{ alignSelf: 'center' }}>
+                  {tr('Tachyon Core не установлен', 'Tachyon Core is not installed')}
+                </span>
+              )}
               <button
                 type="button"
                 class={`btn btn-sm${running ? ' btn-danger' : ' btn-primary'}`}
+                disabled={!running && !coreInstalled}
+                title={!coreInstalled ? tr('Сначала установите Tachyon Core', 'Install Tachyon Core first') : undefined}
                 onClick={() => void handleStartBenchmark()}
               >
                 {running ? <IconSquare size={13} /> : <IconZap size={13} />}
@@ -997,7 +1135,7 @@ export function openStrategyFuzzerModal(options: FuzzerModalOptions = {}): void 
   const modalId = 'diag-strategy-fuzzer';
   openModal({
     id: modalId,
-    title: tr('Подбор и тест стратегий', 'Strategy Fuzzer & Auto-Tuner'),
+    title: tr('Автоподбор профилей десинхронизации (Fuzzer)', 'Strategy Fuzzer & Auto-Tuner'),
     size: 'xl',
     content: <StrategyFuzzerModalContent modalId={modalId} options={options} />,
   });

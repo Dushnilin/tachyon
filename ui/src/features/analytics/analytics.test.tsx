@@ -1295,10 +1295,16 @@ describe('Analytics: DiagnosticView & MonitoringView', () => {
       expect(host.querySelectorAll('.tachyon-diag-btn--danger').length).toBe(3);
       expect(host.querySelectorAll('.tachyon-diag-btn--neutral').length).toBeGreaterThanOrEqual(9);
 
-      // Trigger diagnostics explicitly
+      // Trigger diagnostics explicitly -> opens modal immediately with 2-col grid
       clickButton(host, /Запустить диагностику/i);
+      const diagModal = await waitForDialog(host);
       await flushPromises(16);
       expect(host.querySelector('.tachyon_diagnostic-summary-banner')).not.toBeNull();
+      expect(diagModal.getAttribute('data-modal-id')).toBe('diag-full-checks');
+      expect(diagModal.querySelector('.tachyon_diagnostic-modal__checks-grid')).not.toBeNull();
+      expect(diagModal.textContent).toContain('Диагностика');
+      closeAllModals();
+      await flushPromises(4);
 
       // FakeIP check card must report ERROR when fakeip: false, fakeip_v4: false
       const fakeipCard = Array.from(host.querySelectorAll('.tachyon_diagnostic_alert')).find((el) =>
@@ -1399,12 +1405,11 @@ describe('Analytics: DiagnosticView & MonitoringView', () => {
       closeAllModals();
       await flushPromises(4);
 
-      // Full 3-tab AI Doctor modal with Markdown rendering & LAN Devices bypass toggle
+      // Full 3-tab AI Doctor modal auto-runs on open with Markdown rendering & LAN Devices bypass toggle
       clickButton(host, /Запустить ИИ-доктора/i);
       const aiDialog = await waitForDialog(host);
       await flushPromises(10);
-      clickButton(aiDialog, /Запустить AI Doctor/i);
-      await flushPromises(10);
+      expect(aiDialog.textContent).toContain('Повторить анализ');
       expect(aiDialog.textContent).toContain('Задержка DNS-резолвера');
       expect(aiDialog.querySelector('.ty-ai-md h3')?.textContent).toContain('Диагноз');
       expect(aiDialog.querySelector('.ty-ai-md code')?.textContent).toBe('dns');
@@ -1516,7 +1521,7 @@ describe('Analytics: DiagnosticView & MonitoringView', () => {
     ).toBe(true);
 
     // Tab 2: Path Inspector (completed/total -> 75%, progress_lines, current_line, secondary_apply_args)
-    clickButton(fzDialog, /Инспектор пути/i);
+    clickButton(fzDialog, /Инспектор маршрута/i);
     await flushPromises(8);
     expect(fzDialog.textContent).toContain('75%');
     expect(fzDialog.textContent).toContain('checking target 3/4');
@@ -1560,7 +1565,7 @@ describe('Analytics: DiagnosticView & MonitoringView', () => {
     ).toBe(true);
 
     // Tab 7: L3 Scoreboard
-    clickButton(fzDialog, /L3 Scoreboard/i);
+    clickButton(fzDialog, /Таблица L3/i);
     await flushPromises(8);
     expect(fzDialog.querySelector('.ty-clienthello-vis')).not.toBeNull();
     expect(fzDialog.textContent).toContain('www.youtube.com');
@@ -1575,11 +1580,11 @@ describe('Analytics: DiagnosticView & MonitoringView', () => {
     expect(stabDialog.textContent).toContain('94% OPTIMAL');
     expect(stabDialog.textContent).toContain('1d 0h 0m');
     expect(stabDialog.textContent).toContain('Tachyon Core');
-    clickButton(stabDialog, /Серверы/i);
+    clickButton(stabDialog, /Парк серверов и рейтинг/i);
     await flushPromises(4);
     expect(stabDialog.textContent).toContain('NL Edge');
     expect(stabDialog.textContent).toContain('42 ms');
-    clickButton(stabDialog, /Инциденты/i);
+    clickButton(stabDialog, /Инциденты и таймлайн/i);
     await flushPromises(4);
     expect(stabDialog.textContent).toContain('Transient DNS timeout recovered');
     closeAllModals();
@@ -2340,6 +2345,116 @@ describe('Analytics: DiagnosticView & MonitoringView', () => {
       '/api/dns/benchmark/start',
       expect.anything(),
     );
+    closeAllModals();
+  });
+
+  it('Wave 8: Diagnostics modal real progress %, Fuzzer filter_diagnosis + apply recommended, UtilityModals Download & AutoRefresh', async () => {
+    const { openDiagnosticsModal, openViewLogsModal, openCoreConfigModal, openGlobalCheckModal, openPrometheusMetricsModal } =
+      await import('./modals/UtilityModals');
+    const { openStrategyFuzzerModal } = await import('./modals/StrategyFuzzerModal');
+
+    // 1. Diagnostics modal: real progress % + 2-col grid + xl width class
+    const host = mount(
+      <>
+        <ModalHost />
+        <ToastHost />
+      </>,
+    );
+    act(() => {
+      openDiagnosticsModal({
+        running: true,
+        completedCount: 3,
+        activeCheckLabel: 'Nftables проверки',
+        checks: [
+          { id: 'dns', label: 'DNS проверки', status: 'ok', detail: 'OK', items: [{ key: 'Domain', value: 'youtube.com', state: 'ok' }] },
+          { id: 'core', label: 'Tachyon Core проверки', status: 'ok', detail: 'OK', items: [] },
+          { id: 'inbounds', label: 'Inbounds проверки', status: 'ok', detail: 'OK', items: [] },
+          { id: 'nft', label: 'Nftables проверки', status: 'idle', detail: '', items: [] },
+          { id: 'outbounds', label: 'Outbounds проверки', status: 'idle', detail: '', items: [] },
+          { id: 'fakeip', label: 'FakeIP проверки', status: 'idle', detail: '', items: [] },
+        ],
+        onRunChecks: () => undefined,
+      });
+    });
+    const diagDlg = await waitForDialog(host);
+    expect(diagDlg.className).toContain('ty-modal--xl');
+    expect(diagDlg.querySelector('.tachyon_diagnostic-modal__checks-grid')).not.toBeNull();
+    expect(diagDlg.textContent).toContain('3 / 6');
+    expect(diagDlg.textContent).toContain('Nftables проверки');
+    expect(diagDlg.querySelector('[role="progressbar"]')?.getAttribute('aria-valuenow')).toBe('50');
+    closeAllModals();
+    await flushPromises(4);
+
+    // 2. UtilityModals: Download button in all 4 modals + ViewLogs Auto-refresh Switch + Prometheus default off
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes('/api/logs')) return new Response(JSON.stringify({ logs: ['line 1'] }), { status: 200 });
+      if (url.includes('/api/core/config')) return new Response(JSON.stringify({ config: '{}' }), { status: 200 });
+      if (url.includes('/api/diagnostics/global-check')) return new Response(JSON.stringify({ report: 'ok' }), { status: 200 });
+      if (url.includes('/api/core/metrics')) return new Response('tachyon_up 1\n', { status: 200 });
+      if (url.includes('/api/fuzzer/status')) {
+        return new Response(
+          JSON.stringify({
+            running: false,
+            progress_pct: 100,
+            dpi_detection: {
+              type: 'rst',
+              confidence: 92,
+              summary: 'RST on ClientHello',
+              filter_diagnosis: {
+                transport_class: 'tls',
+                filter_class: 'L2',
+                class_label: 'Split + Fake',
+                summary: 'SNI filter detected',
+                probes: { host: 'example.com', control_sni: 'ya.ru', phase0_ok: true, phase0_ms: 21, tls13_ok: false, tls12_ok: false, repeat_ok: false },
+                traits: ['control_sni_ok', 'sni_filtered_both_tls'],
+                minimal_recommended_strategy: '--desync=fake,split2',
+                recommendation_reason: 'Minimal working profile',
+              },
+            },
+            results: [],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes('/api/fuzzer/apply')) return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    });
+
+    for (const [opener, checkSwitch] of [
+      [openViewLogsModal, 'logs'],
+      [openCoreConfigModal, 'cfg'],
+      [openGlobalCheckModal, 'gc'],
+      [openPrometheusMetricsModal, 'prom'],
+    ] as const) {
+      act(() => opener());
+      const dlg = await waitForDialog(host);
+      await flushPromises(6);
+      expect(dlg.textContent).toContain('Скачать');
+      if (checkSwitch === 'logs') {
+        const sw = dlg.querySelector('input[role="switch"]') as HTMLInputElement;
+        expect(sw).not.toBeNull();
+        expect(sw.checked).toBe(true);
+      }
+      if (checkSwitch === 'prom') {
+        const cb = dlg.querySelector('input[type="checkbox"]') as HTMLInputElement;
+        expect(cb).not.toBeNull();
+        expect(cb.checked).toBe(false);
+      }
+      closeAllModals();
+      await flushPromises(4);
+    }
+
+    // 3. Fuzzer filter_diagnosis + "Применить рекомендованную"
+    act(() => openStrategyFuzzerModal({ initialRuleSection: 'sec_desync' }));
+    const fzDlg = await waitForDialog(host);
+    await flushPromises(10);
+    expect(fzDlg.textContent).toContain('Диагностика сетевых фильтров');
+    expect(fzDlg.textContent).toContain('L2 · Split + Fake');
+    expect(fzDlg.textContent).toContain('--desync=fake,split2');
+    clickButton(fzDlg, /Применить рекомендованную/i);
+    await flushPromises(6);
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/api/fuzzer/apply'))).toBe(true);
     closeAllModals();
   });
 });

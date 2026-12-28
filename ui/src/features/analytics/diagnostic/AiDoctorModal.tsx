@@ -2,10 +2,10 @@
 import { tr } from '../../../i18n';
 import { showToast } from '../../../store/toastStore';
 
-export function openAiDoctorModal(): void {
+export function openAiDoctorModal(options?: { autoRun?: boolean }): void {
   void import('../modals/AiDoctorModal')
     .then((mod) => {
-      mod.openAiDoctorModal();
+      mod.openAiDoctorModal(options);
     })
     .catch(() => {
       showToast(tr('Не удалось открыть AI Doctor', 'Failed to open AI Doctor'), 'error');

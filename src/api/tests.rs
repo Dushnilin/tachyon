@@ -4295,3 +4295,58 @@ fn test_device_trace_resolves_mac_and_rejects_unknown_mac() {
         .join()
         .unwrap();
 }
+
+#[test]
+fn test_core_switch_history_http_shape() {
+    std::thread::Builder::new()
+        .stack_size(8 * 1024 * 1024)
+        .spawn(|| {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            rt.block_on(async {
+                let dir = std::env::temp_dir()
+                    .join(format!("tachyon-switch-history-api-{}", std::process::id()));
+                let _ = std::fs::remove_dir_all(&dir);
+                std::fs::create_dir_all(&dir).unwrap();
+                let state = AppState::load_or_create(dir.join("tachyon.json")).unwrap();
+                {
+                    let mut d = state.data.write().await;
+                    d.settings.panel_auth_enabled = false;
+                }
+                let core = Arc::new(CoreManager::new(Arc::clone(&state)));
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let addr = listener.local_addr().unwrap();
+                let srv = tokio::spawn(run_server_on_listener(
+                    listener,
+                    addr.to_string(),
+                    String::new(),
+                    Arc::clone(&state),
+                    Arc::clone(&core),
+                ));
+
+                let (status, val) = send_http_request(
+                    addr,
+                    "GET",
+                    "/api/core/switch-history?limit=10&group=sec_a&reason=failover",
+                    None,
+                )
+                .await;
+                assert_eq!(status, 200, "{val}");
+                assert!(val["events"].is_array(), "{val}");
+                assert!(val.get("stats").is_some(), "{val}");
+                #[cfg(not(feature = "switch-history"))]
+                {
+                    assert_eq!(val["disabled"], true, "{val}");
+                    assert_eq!(val["events"].as_array().unwrap().len(), 0);
+                }
+
+                srv.abort();
+                let _ = std::fs::remove_dir_all(&dir);
+            });
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}

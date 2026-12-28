@@ -77,6 +77,9 @@ function MtuScanModalContent({ modalId }: { modalId: string }) {
 
   return (
     <div class="ty-stack" style={{ gap: '12px' }}>
+      <div class="ty-muted" style={{ fontSize: '12px' }}>
+        {tr('Проверяет фрагментацию DF-пакетами в диапазоне 1460..1280 байт.', 'Probes DF-packet fragmentation across 1460..1280 bytes.')}
+      </div>
       <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
         <input
           type="text"
@@ -302,6 +305,9 @@ function SpeedtestModalContent({ modalId }: { modalId: string }) {
           </div>
           <div class="ty-muted" style={{ fontSize: '12px' }}>
             {dlMb} / {totMb} MB · {asNumber(snap.elapsed_ms, 0)} ms
+            {!running && (asString(snap.status) === 'completed' || asString(snap.status) === 'cancelled' || asBool(snap.cancelled, false)) && (
+              <> · <strong>{asBool(snap.cancelled, false) || asString(snap.status) === 'cancelled' ? tr('Отменено', 'Cancelled') : tr('Завершено', 'Completed')}</strong></>
+            )}
           </div>
           {asString(snap.error) && <div class="badge badge-danger" style={{ whiteSpace: 'normal' }}>{asString(snap.error)}</div>}
         </div>
@@ -318,7 +324,7 @@ export function openSpeedtestModal(): void {
   const modalId = 'diag-speedtest';
   openModal({
     id: modalId,
-    title: tr('Замер скорости (Speedtest)', 'Speedtest'),
+    title: tr('Потоковый спидтест канала (10–100 МБ)', 'Channel Speedtest (10–100 MB)'),
     size: 'md',
     content: <SpeedtestModalContent modalId={modalId} />,
   });

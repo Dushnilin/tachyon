@@ -415,11 +415,74 @@ function RouteExplainModalContent({ modalId, options }: { modalId: string; optio
             </ol>
           )}
 
-          {(asString(eng.outbound) || asString(eng.action)) && (
-            <div class="card ty-stack" style={{ gap: '4px', fontSize: '12px' }}>
-              <strong>{tr('Живая проверка ядра (tachyon-core)', 'Live core check (tachyon-core)')}{asString(eng.matched_rule) ? ` — ${asString(eng.matched_rule)}` : ''}</strong>
-              <div>{tr('Фактический выход:', 'Actual outbound:')} <code>{asString(eng.effective_outbound || eng.outbound || eng.action)}</code></div>
-              {asString(eng.dns_upstream) && <div class="ty-muted">DNS: {asString(eng.dns_upstream)}</div>}
+          {(asString(eng.outbound) || asString(eng.action)) && (() => {
+            const staticOut = asString(routeResult.selected_outbound ?? routeResult.outbound ?? asRecord(asRecord(routeResult.stages)['7_engine_outbound']).selected_node);
+            const engOut = asString(eng.effective_outbound || eng.outbound || eng.action);
+            const secId = asString(routeResult.matched_section_id ?? routeResult.matched_section).trim();
+            const expectedTag = asString(routeResult.runtime_outbound_tag).trim();
+            const engLower = engOut.toLowerCase();
+            const matchesExpected =
+              Boolean(engLower) &&
+              ((Boolean(staticOut) && staticOut.toLowerCase() === engLower) ||
+                (Boolean(expectedTag) && expectedTag.toLowerCase() === engLower) ||
+                (Boolean(secId) &&
+                  (engLower === `sel-${secId.toLowerCase()}` ||
+                    engLower === `desync-sec-${secId.toLowerCase()}` ||
+                    engLower.startsWith(`bal-${secId.toLowerCase()}-`))));
+            const mismatch = Boolean(staticOut && engOut) && !matchesExpected && engLower !== 'direct';
+            const probe = asRecord(eng.probe);
+            const fmtProbe = (label: string, raw: unknown) => {
+              if (!raw || typeof raw !== 'object') return '';
+              const p = asRecord(raw);
+              return asBool(p.ok, false)
+                ? `${label}: OK (${asNumber(p.delay, 0)} ms)`
+                : `${label}: FAIL (${asString(p.error, 'error')})`;
+            };
+            const probeParts = (
+              [
+                [tr('Маршрут', 'Routed'), probe.routed],
+                [tr('Прямой', 'Direct'), probe.direct],
+                [tr('Прокси', 'Proxy'), probe.proxy],
+              ] as Array<[string, unknown]>
+            )
+              .map(([lbl, v]) => fmtProbe(lbl, v))
+              .filter(Boolean);
+            const dstIps = asArray(eng.destination_addresses).map((x) => asString(x)).filter(Boolean);
+            const engMeta = [
+              asString(eng.dns_upstream) && `DNS: ${asString(eng.dns_upstream)}`,
+              asString(eng.fake_ip) && `FakeIP: ${asString(eng.fake_ip)}`,
+              dstIps.length > 0 && `IPs: ${dstIps.join(', ')}`,
+            ].filter(Boolean);
+            return (
+              <div class={`tachyon-health-card ${mismatch ? 'is-warn' : ''}`} style={{ flexDirection: 'column', alignItems: 'flex-start', gap: '4px', fontSize: '12px' }}>
+                <strong>
+                  {tr('Живая проверка ядра (tachyon-core)', 'Live core check (tachyon-core)')}
+                  {asString(eng.matched_rule) ? ` — ${asString(eng.matched_rule)}` : ''}
+                </strong>
+                <div>
+                  {tr('Фактический выход:', 'Actual outbound:')} <code>{engOut}</code>
+                  {asString(eng.outbound_type) ? ` (${asString(eng.outbound_type)})` : ''}
+                </div>
+                {engMeta.length > 0 && <div class="ty-muted">{engMeta.join(' · ')}</div>}
+                {probeParts.length > 0 && <div class="mono ty-muted" style={{ fontSize: '11px' }}>{probeParts.join(' · ')}</div>}
+                {mismatch && (
+                  <div style={{ fontWeight: 600, color: 'var(--warn)' }}>
+                    {tr(
+                      'Статическая модель и выход ядра различаются — проверьте правила и DNS-кэш.',
+                      'Static simulation differs from live outbound — check rules and DNS cache.',
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+
+          {(asString(routeResult.trace_kind ?? eng.trace_kind) === 'simulation' || Array.isArray(routeResult.live_only_fields)) && (
+            <div class="ty-muted" style={{ fontSize: '11px', padding: '6px 8px', border: '1px dashed var(--border)', borderRadius: '6px' }}>
+              {tr(
+                `Симуляция без реального трафика. Живые поля (${asArray(routeResult.live_only_fields).map(String).join(', ') || 'fake_ip, resolved_ip'}) доступны в Мониторинге.`,
+                `Simulation without live traffic. Live-only fields (${asArray(routeResult.live_only_fields).map(String).join(', ') || 'fake_ip, resolved_ip'}) appear in Monitoring.`,
+              )}
             </div>
           )}
         </div>
@@ -521,7 +584,7 @@ export function openRouteExplainModal(options?: RouteExplainModalOptions): void 
   const modalId = 'diag-route-explain';
   openModal({
     id: modalId,
-    title: tr('Трассировка маршрута', 'Route Decision Explainer'),
+    title: tr('Анализатор решений маршрутизации', 'Route Decision Explainer'),
     size: 'xl',
     content: <RouteExplainModalContent modalId={modalId} options={options} />,
   });

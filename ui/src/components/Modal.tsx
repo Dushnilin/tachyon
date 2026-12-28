@@ -19,7 +19,8 @@ export function ModalActions({ children, className }: ModalActionsProps) {
 
 function sizeClass(size?: ModalSpec['size']): string {
   if (size === 'sm') return 'ty-modal--compact';
-  if (size === 'lg' || size === 'xl') return 'ty-modal--wide';
+  if (size === 'lg') return 'ty-modal--wide';
+  if (size === 'xl') return 'ty-modal--xl';
   return 'ty-modal--default';
 }
 

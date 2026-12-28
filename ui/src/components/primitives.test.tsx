@@ -763,8 +763,8 @@ describe('native UI primitives', () => {
     });
     expect(listSpy).toHaveBeenCalled();
     expect(histEl.querySelector('[data-status-reason="rev-2"]')?.textContent).toContain('health check failed');
-    const diffBtn = Array.from(histEl.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Diff') as HTMLButtonElement;
-    act(() => diffBtn.click());
+    // Latest revision (idx === 0) auto-expands on initial load
+    expect(Array.from(histEl.querySelectorAll('button')).some((b) => b.textContent?.trim() === 'Скрыть')).toBe(true);
     expect(histEl.textContent).not.toContain('secret1');
     expect(histEl.textContent).toContain('***');
     expect(histEl.textContent).toContain('2');

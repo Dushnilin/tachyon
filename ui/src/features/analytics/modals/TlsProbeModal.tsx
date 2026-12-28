@@ -10,7 +10,7 @@ const FINGERPRINTS = ['chrome', 'firefox', 'safari', 'ios', 'randomized', 'defau
 
 function TlsProbeModalContent({ modalId }: { modalId: string }) {
   const [tab, setTab] = useState<'tls' | 'urltest' | 'sni'>('tls');
-  const [target, setTarget] = useState('www.cloudflare.com');
+  const [target, setTarget] = useState('www.microsoft.com');
   const [sni, setSni] = useState('');
   const [fingerprint, setFingerprint] = useState('chrome');
   const [httpGet, setHttpGet] = useState('/');
@@ -28,7 +28,7 @@ function TlsProbeModalContent({ modalId }: { modalId: string }) {
     setError(null);
     try {
       const payload: JsonRecord = {
-        target: target.trim() || 'www.cloudflare.com',
+        target: target.trim() || 'www.microsoft.com',
         fingerprint,
         timeout_ms: Math.max(500, Number(timeoutMs) || 5000),
       };
@@ -108,7 +108,7 @@ function TlsProbeModalContent({ modalId }: { modalId: string }) {
           <div class="ty-fuzzer-grid">
             <label class="ty-fuzzer-field">
               <span class="ty-fuzzer-label">{tr('Цель (host[:port])', 'Target (host[:port])')}</span>
-              <input type="text" class="ty-input" value={target} onInput={(e) => setTarget((e.currentTarget as HTMLInputElement).value)} placeholder="www.cloudflare.com" />
+              <input type="text" class="ty-input" value={target} onInput={(e) => setTarget((e.currentTarget as HTMLInputElement).value)} placeholder="www.microsoft.com" />
             </label>
             <label class="ty-fuzzer-field">
               <span class="ty-fuzzer-label">SNI ({tr('необяз.', 'optional')})</span>
@@ -136,24 +136,48 @@ function TlsProbeModalContent({ modalId }: { modalId: string }) {
           <button type="button" class="btn btn-primary btn-sm" disabled={loading} onClick={() => void runTlsProbe()}>
             {loading ? tr('Проверка...', 'Probing...') : tr('Проверить TLS', 'Probe TLS')}
           </button>
-          {tlsResult && (
-            <div class={`tachyon-health-card ${asBool(tlsResult.ok, false) ? 'is-ok' : 'is-error'}`} style={{ flexWrap: 'wrap' }}>
-              <div style={{ fontSize: '12.5px', fontVariantNumeric: 'tabular-nums' }}>
-                <div>
-                  <strong>{asString(tlsResult.target, target)}</strong> · {asString(tlsResult.tls_version, '—')}
-                  {asString(tlsResult.alpn) ? ` · ALPN ${asString(tlsResult.alpn)}` : ''}
-                  {asNumber(tlsResult.http_status, 0) > 0 ? ` · HTTP ${asNumber(tlsResult.http_status, 0)}` : ''}
+          {tlsResult && (() => {
+            const d = asRecord(tlsResult.data ?? tlsResult);
+            const cert = asRecord(d.certificate ?? d.cert);
+            const sanRaw = d.san ?? cert.san ?? d.dns_names ?? cert.dns_names;
+            const meta: Array<[string, string]> = [
+              ['Subject', asString(d.subject ?? cert.subject)],
+              ['Issuer', asString(d.issuer ?? cert.issuer)],
+              ['SAN', Array.isArray(sanRaw) ? sanRaw.map(String).join(', ') : asString(sanRaw)],
+              ['Cipher', asString(d.cipher ?? d.cipher_suite)],
+            ];
+            return (
+              <div class={`tachyon-health-card ${asBool(tlsResult.ok, false) ? 'is-ok' : 'is-error'}`} style={{ flexDirection: 'column', alignItems: 'stretch', gap: '6px' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                  <div style={{ fontSize: '12.5px', fontVariantNumeric: 'tabular-nums' }}>
+                    <div>
+                      <strong>{asString(tlsResult.target, target)}</strong> · {asString(tlsResult.tls_version, '—')}
+                      {asString(tlsResult.alpn) ? ` · ALPN ${asString(tlsResult.alpn)}` : ''}
+                      {asNumber(tlsResult.http_status, 0) > 0 ? ` · HTTP ${asNumber(tlsResult.http_status, 0)}` : ''}
+                    </div>
+                    <div class="ty-muted">
+                      TCP: {asNumber(tlsResult.tcp_ms, 0)} ms · TLS: {asNumber(tlsResult.tls_ms, 0)} ms · Total: {asNumber(tlsResult.total_ms, 0)} ms
+                    </div>
+                    {meta.some(([, v]) => v) && (
+                      <div class="mono ty-muted" style={{ fontSize: '11px', marginTop: '4px', wordBreak: 'break-word' }}>
+                        {meta.filter(([, v]) => v).map(([k, v]) => <div key={k}>{k}: {v}</div>)}
+                      </div>
+                    )}
+                    {asString(tlsResult.error) && <div style={{ color: 'var(--danger)' }}>{asString(tlsResult.error)}</div>}
+                  </div>
+                  <span class={`badge ${asBool(tlsResult.ok, false) ? 'badge-ok' : 'badge-danger'}`}>
+                    {asBool(tlsResult.ok, false) ? 'OK' : 'FAIL'}
+                  </span>
                 </div>
-                <div class="ty-muted">
-                  TCP: {asNumber(tlsResult.tcp_ms, 0)} ms · TLS: {asNumber(tlsResult.tls_ms, 0)} ms · Total: {asNumber(tlsResult.total_ms, 0)} ms
-                </div>
-                {asString(tlsResult.error) && <div style={{ color: 'var(--danger)' }}>{asString(tlsResult.error)}</div>}
+                <details>
+                  <summary class="ty-muted" style={{ fontSize: '11px', cursor: 'pointer' }}>JSON</summary>
+                  <pre class="config-pre" style={{ maxHeight: '180px', fontSize: '11px', margin: '4px 0 0' }}>
+                    {JSON.stringify(tlsResult.data ?? tlsResult, null, 2)}
+                  </pre>
+                </details>
               </div>
-              <span class={`badge ${asBool(tlsResult.ok, false) ? 'badge-ok' : 'badge-danger'}`}>
-                {asBool(tlsResult.ok, false) ? 'OK' : 'FAIL'}
-              </span>
-            </div>
-          )}
+            );
+          })()}
         </div>
       )}
 

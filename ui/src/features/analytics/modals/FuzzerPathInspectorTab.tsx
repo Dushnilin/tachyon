@@ -20,6 +20,20 @@ interface InspectorProtocol {
   hint: string;
 }
 
+interface InspectorFailureRow {
+  host: string;
+  ip: string;
+  status: string;
+  cause: string;
+  stage: string;
+  filter_hop: number;
+  baseline_kbps: number;
+  solved_kbps: number;
+  solved_by: string;
+  apply_args: string;
+  tachyon_desync?: Record<string, unknown> | null;
+}
+
 interface InspectorReport {
   summary: {
     desync_verdict: string;
@@ -41,9 +55,46 @@ interface InspectorReport {
     primary_apply_args: string;
     fallback_strategy: string;
     fallback_apply_args: string;
+    tachyon_desync?: Record<string, unknown> | null;
   };
+  failures: InspectorFailureRow[];
   recommended_protocols: InspectorProtocol[];
 }
+
+function formatInspectDesyncSummary(p?: Record<string, unknown> | null): string {
+  if (!p) return '';
+  const bits: string[] = [];
+  for (const [k, label] of [
+    ['desync_mode', 'mode'],
+    ['desync_fooling', 'fooling'],
+    ['desync_split_pos', 'split_pos'],
+    ['desync_fake_sni', 'fake_sni'],
+  ] as const) {
+    const v = asString(p[k]);
+    if (v) bits.push(`${label}=${v}`);
+  }
+  if (asBool(p.desync_tlsrec_first, false)) bits.push('tlsrec_first=1');
+  if (asBool(p.desync_host_fake, false)) bits.push('host_fake=1');
+  if (asNumber(p.desync_wsize, 0) > 0) bits.push(`wsize=${asNumber(p.desync_wsize, 0)}`);
+  if (p.desync_wscale != null) bits.push(`wscale=${String(p.desync_wscale)}`);
+  if (asNumber(p.desync_repeats, 0) > 0) bits.push(`repeats=${asNumber(p.desync_repeats, 0)}`);
+  return bits.join(' · ');
+}
+
+const QUIC_LABELS: Record<string, string> = {
+  block: tr('Отключить QUIC (TCP)', 'Block QUIC (TCP)'),
+  allow: tr('Разрешить QUIC/HTTP3', 'Allow QUIC'),
+  auto: tr('Авто', 'Auto'),
+  desync: tr('Desync UDP', 'UDP desync'),
+};
+const STATUS_LABELS: Record<string, string> = {
+  ok_plain: tr('Напрямую OK', 'Plain OK'),
+  solved_by_desync: tr('Решено desync', 'Solved'),
+  needs_tunnel: tr('Нужен туннель', 'Tunnel'),
+  skipped_dns: tr('Сбой DNS', 'DNS err'),
+};
+const localizeInspectQuicAction = (a: string) => QUIC_LABELS[a] || a;
+const localizeInspectStatus = (s: string) => STATUS_LABELS[s] || s;
 
 function parseReport(raw: unknown): InspectorReport | null {
   if (!raw || typeof raw !== 'object') return null;
@@ -73,7 +124,24 @@ function parseReport(raw: unknown): InspectorReport | null {
       primary_apply_args: asString(rec.primary_apply_args),
       fallback_strategy: asString(rec.secondary_strategy, asString(rec.fallback_strategy)),
       fallback_apply_args: asString(rec.secondary_apply_args, asString(rec.fallback_apply_args)),
+      tachyon_desync: rec.tachyon_desync && typeof rec.tachyon_desync === 'object' ? asRecord(rec.tachyon_desync) : null,
     },
+    failures: asArray(r.failures).map((entry) => {
+      const f = asRecord(entry);
+      return {
+        host: asString(f.host),
+        ip: asString(f.ip),
+        status: asString(f.status),
+        cause: asString(f.cause),
+        stage: asString(f.stage),
+        filter_hop: asNumber(f.filter_hop, 0),
+        baseline_kbps: asNumber(f.baseline_kbps, 0),
+        solved_kbps: asNumber(f.solved_kbps, 0),
+        solved_by: asString(f.solved_by),
+        apply_args: asString(f.apply_args),
+        tachyon_desync: f.tachyon_desync && typeof f.tachyon_desync === 'object' ? asRecord(f.tachyon_desync) : null,
+      };
+    }),
     recommended_protocols: protosRaw.map((item) => {
       const p = asRecord(item);
       return {
@@ -355,7 +423,7 @@ export function FuzzerPathInspectorTab(props: FuzzerPathInspectorTabProps) {
         <div style={{ display: 'flex', gap: '8px' }}>
           <button type="button" class="btn btn-primary btn-sm" disabled={running} onClick={() => void handleStart()}>
             <IconGlobe size={13} />
-            {tr('Запустить', 'Run Path Inspector')}
+            {tr('Запустить инспектор', 'Run Path Inspector')}
           </button>
           <button type="button" class="btn btn-danger btn-sm" disabled={!running} onClick={() => void handleStop()}>
             <IconSquare size={13} />
@@ -390,6 +458,23 @@ export function FuzzerPathInspectorTab(props: FuzzerPathInspectorTabProps) {
         </pre>
       )}
 
+      {!running && !report && !error && (
+        <div
+          style={{
+            padding: '12px',
+            borderRadius: '8px',
+            border: '1px dashed var(--border)',
+            fontSize: '12px',
+            color: 'var(--text2)',
+          }}
+        >
+          {tr(
+            'Прямые пробы мимо туннеля: этап/хоп ограничений, проверка 2/2 прогона и рейтинг протоколов. Применение только вручную.',
+            'Direct probes bypass the tunnel: diagnoses stage/hop limits, verifies 2/2 runs, and ranks protocols. Manual apply only.',
+          )}
+        </div>
+      )}
+
       {report && vm && (
         <div class="ty-stack" style={{ gap: '10px' }}>
           <div class={vm.cls}>
@@ -405,7 +490,7 @@ export function FuzzerPathInspectorTab(props: FuzzerPathInspectorTabProps) {
               <div style={{ fontSize: '12px' }}>{report.summary.verdict_summary}</div>
             )}
             <div class="ty-muted" style={{ fontSize: '11.5px' }}>
-              QUIC: {report.recommendation.quic_action} ·{' '}
+              QUIC: {localizeInspectQuicAction(report.recommendation.quic_action)} ·{' '}
               {report.summary.raw_sockets
                 ? tr('RAW-сокеты: доступны', 'RAW sockets: available')
                 : tr('RAW-сокеты: недоступны', 'RAW sockets: unavailable')}
@@ -430,6 +515,11 @@ export function FuzzerPathInspectorTab(props: FuzzerPathInspectorTabProps) {
               <code style={{ fontSize: '11.5px', wordBreak: 'break-all' }}>
                 {report.recommendation.primary_apply_args}
               </code>
+              {formatInspectDesyncSummary(report.recommendation.tachyon_desync) && (
+                <div class="mono ty-muted" style={{ fontSize: '11px' }}>
+                  {formatInspectDesyncSummary(report.recommendation.tachyon_desync)}
+                </div>
+              )}
               <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
                 <button
                   type="button"
@@ -462,6 +552,70 @@ export function FuzzerPathInspectorTab(props: FuzzerPathInspectorTabProps) {
                   </button>
                 )}
               </div>
+            </div>
+          )}
+
+          {report.failures.length > 0 && (
+            <div class="ty-bench-table-wrap">
+              <table class="ty-table" style={{ fontSize: '11.5px' }}>
+                <thead>
+                  <tr>
+                    <th>{tr('Цель', 'Target')}</th>
+                    <th>{tr('Статус', 'Status')}</th>
+                    <th>{tr('Этап и причина', 'Stage / Cause')}</th>
+                    <th style={{ textAlign: 'center' }}>{tr('Хоп', 'Hop')}</th>
+                    <th>{tr('Скорость', 'Speed')}</th>
+                    <th>{tr('Рабочая стратегия', 'Strategy')}</th>
+                    <th style={{ textAlign: 'right' }}>{tr('Детали', 'Action')}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {report.failures.map((item, idx) => {
+                    const kbps = item.solved_kbps > 0 ? item.solved_kbps : item.baseline_kbps;
+                    const color =
+                      item.status === 'ok_plain' || item.status === 'solved_by_desync'
+                        ? 'var(--success)'
+                        : item.status === 'needs_tunnel'
+                          ? 'var(--danger)'
+                          : 'var(--text2)';
+                    const desyncSummary = formatInspectDesyncSummary(item.tachyon_desync);
+                    return (
+                      <tr key={`${item.host}-${idx}`}>
+                        <td class="mono" style={{ wordBreak: 'break-word' }}>
+                          <div>{item.host}</div>
+                          {item.ip && <div class="ty-muted" style={{ fontSize: '10px' }}>{item.ip}</div>}
+                        </td>
+                        <td style={{ fontWeight: 600, color }} title={item.status}>
+                          {localizeInspectStatus(item.status)}
+                        </td>
+                        <td>
+                          <div>{item.cause || '—'}</div>
+                          {item.stage && <div class="ty-muted" style={{ fontSize: '10px' }}>{item.stage}</div>}
+                        </td>
+                        <td class="ty-tabnum" style={{ textAlign: 'center' }}>{item.filter_hop || '—'}</td>
+                        <td class="ty-tabnum">{kbps > 0 ? `${kbps} kbps` : '—'}</td>
+                        <td class="mono" title={desyncSummary || item.solved_by}>
+                          <div>{item.solved_by || '—'}</div>
+                          {desyncSummary && <div class="ty-muted" style={{ fontSize: '10px' }}>{desyncSummary}</div>}
+                        </td>
+                        <td style={{ textAlign: 'right' }}>
+                          {item.solved_by && item.apply_args ? (
+                            <button
+                              type="button"
+                              class="btn btn-sm"
+                              onClick={() => void applyInspectorStrategy(`${item.host}: ${item.solved_by}`, item.apply_args)}
+                            >
+                              {tr('Применить', 'Apply')}
+                            </button>
+                          ) : (
+                            <span class="ty-muted">—</span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
             </div>
           )}
 

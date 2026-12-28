@@ -766,6 +766,9 @@ pub(super) async fn dispatch_parity_api(
             let args = vec!["component_action_status".to_string(), job_id];
             Box::pin(dispatch_ubus_cli_json(stream, state, core, &args)).await?;
         }
+        ("GET", "/api/core/switch-history") => {
+            Box::pin(handle_core_switch_history(stream, state, core, query)).await?;
+        }
         ("GET", "/api/components/jobs/log") => {
             let job_id = extract_single_query_param(query, "job_id").unwrap_or_default();
             let offset = extract_single_query_param(query, "offset")
@@ -777,4 +780,99 @@ pub(super) async fn dispatch_parity_api(
     }
 
     Ok(true)
+}
+
+#[cfg(not(feature = "switch-history"))]
+async fn handle_core_switch_history(
+    stream: &mut TcpStream,
+    _state: &Arc<AppState>,
+    _core: &Arc<CoreManager>,
+    _query: &str,
+) -> anyhow::Result<()> {
+    send_json(
+        stream,
+        200,
+        &json!({
+            "events": [],
+            "stats": Value::Null,
+            "disabled": true,
+            "requires_full": true,
+            "edition": crate::store::TACHYON_EDITION,
+        }),
+    )
+    .await
+}
+
+#[cfg(feature = "switch-history")]
+async fn handle_core_switch_history(
+    stream: &mut TcpStream,
+    state: &Arc<AppState>,
+    core: &Arc<CoreManager>,
+    query: &str,
+) -> anyhow::Result<()> {
+    let limit = extract_single_query_param(query, "limit")
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(crate::switch_history::LIMIT);
+    let group = extract_single_query_param(query, "group").unwrap_or_default();
+    let reason = extract_single_query_param(query, "reason").unwrap_or_default();
+    match crate::switch_history::recent(&crate::switch_history::path(), limit, &group, &reason) {
+        Ok(events) => {
+            let store_snap = state.data.read().await;
+            let tag_map = crate::ubus_bridge::build_telemetry_tag_display_map(&store_snap);
+            let mut tag_cache: std::collections::HashMap<String, String> =
+                std::collections::HashMap::new();
+            let enriched: Vec<Value> = events
+                .into_iter()
+                .map(|ev| {
+                    let mut val =
+                        crate::store::to_json_value_via_compact(&ev).unwrap_or(Value::Null);
+                    if let Some(obj) = val.as_object_mut() {
+                        for (raw_key, disp_key) in [
+                            ("group", "group_display_name"),
+                            ("from", "from_display_name"),
+                            ("to", "to_display_name"),
+                            ("primary", "primary_display_name"),
+                        ] {
+                            if let Some(raw_val) = obj
+                                .get(raw_key)
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(str::to_owned)
+                            {
+                                let resolved = if let Some(cached) = tag_cache.get(&raw_val) {
+                                    cached.clone()
+                                } else {
+                                    let name =
+                                        crate::ubus_bridge::resolve_telemetry_tag_display_name(
+                                            &raw_val,
+                                            &tag_map,
+                                            &store_snap,
+                                        );
+                                    tag_cache.insert(raw_val, name.clone());
+                                    name
+                                };
+                                obj.insert(disp_key.to_string(), json!(resolved));
+                            }
+                        }
+                    }
+                    val
+                })
+                .collect();
+            send_json(
+                stream,
+                200,
+                &json!({ "events": enriched, "stats": core.switch_history_stats() }),
+            )
+            .await
+        }
+        Err(_) => {
+            send_json(
+                stream,
+                500,
+                &json!({ "ok": false, "error": "Switch history unavailable" }),
+            )
+            .await
+        }
+    }
 }

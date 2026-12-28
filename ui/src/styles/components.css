@@ -1101,7 +1101,7 @@ select::-ms-expand {
   }
 }
 
-/* Modal overlay & sizes (compact 600px / default 680px / wide 880px) */
+/* Modal overlay & sizes (compact 600px / default 680px / wide 880px / xl 1020px) */
 .ty-modal-overlay {
   position: fixed;
   inset: 0;
@@ -1148,6 +1148,11 @@ select::-ms-expand {
 .ty-modal--wide {
   width: min(95vw, 880px);
   max-width: min(95vw, 880px);
+}
+
+.ty-modal--xl {
+  width: min(95vw, 1020px);
+  max-width: min(95vw, 1020px);
 }
 
 .ty-modal__header {
@@ -1378,7 +1383,8 @@ select::-ms-expand {
   .ty-modal,
   .ty-modal--compact,
   .ty-modal--default,
-  .ty-modal--wide {
+  .ty-modal--wide,
+  .ty-modal--xl {
     width: calc(100vw - 16px);
     max-width: calc(100vw - 16px);
     max-height: calc(100dvh - 16px);

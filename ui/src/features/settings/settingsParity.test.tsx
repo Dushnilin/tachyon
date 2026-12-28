@@ -868,6 +868,28 @@ describe('Settings 9 tabs (100% parity + widgets + Updates + Telegram)', () => {
       current_password: 'oldpass',
     });
 
+    // After switching to custom, renaming username alone must NOT demand a new password
+    await flushPromises();
+    const userInput = authRoot.querySelector('input[aria-label="Логин"]') as HTMLInputElement;
+    expect(userInput).not.toBeNull();
+    act(() => {
+      userInput.value = 'admin2';
+      userInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    const applyAuthBtn2 = Array.from(authRoot.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Применить авторизацию'),
+    ) as HTMLButtonElement;
+    expect(applyAuthBtn2.disabled).toBe(false);
+    act(() => applyAuthBtn2.click());
+    await flushPromises();
+    expect(authRoot.querySelector('[role="alert"]')?.textContent ?? '').toBe('');
+    expect(authSpy).toHaveBeenCalledTimes(2);
+    expect(authSpy).toHaveBeenLastCalledWith({
+      auth_enabled: true,
+      auth_mode: 'custom',
+      username: 'admin2',
+    });
+
     // SnapshotsWidget: { name } on save, { file } on delete/restore, unix timestamp formatting
     vi.spyOn(endpoints.snapshots, 'list').mockResolvedValue({
       success: true,

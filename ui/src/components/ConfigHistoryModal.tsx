@@ -48,6 +48,22 @@ function formatScopeLabel(scope: string): string {
   switch (scope) {
     case 'settings':
       return tr('Настройки', 'Settings');
+    case 'section':
+      return tr('Секция', 'Section');
+    case 'outbound_source':
+      return tr('Источник', 'Source');
+    case 'outbound_group':
+      return tr('Группа', 'Group');
+    case 'condition':
+      return tr('Условие', 'Condition');
+    case 'balancer':
+      return tr('Балансировщик', 'Balancer');
+    case 'server':
+      return tr('Сервер', 'Server');
+    case 'profile':
+      return tr('Профиль', 'Profile');
+    case 'schedule':
+      return tr('Расписание', 'Schedule');
     case 'guest_mode':
       return tr('Гостевой режим', 'Guest mode');
     case 'telegram':
@@ -132,6 +148,10 @@ export function ConfigHistoryModalContent({
         throw new Error(raw.error || tr('Не удалось загрузить историю', 'Failed to load history'));
       }
       setHistory(raw);
+      const firstId = raw.revisions?.[0]?.id;
+      if (firstId) {
+        setExpandedIds((prev) => (Object.keys(prev).length > 0 ? prev : { [firstId]: true }));
+      }
       setRemainingSecs(
         typeof raw.lkg_remaining_secs === 'number' && raw.lkg_remaining_secs > 0
           ? raw.lkg_remaining_secs

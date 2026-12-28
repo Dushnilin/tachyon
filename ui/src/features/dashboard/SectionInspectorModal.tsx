@@ -2,11 +2,12 @@ import { useState } from 'preact/hooks';
 import { ModalActions } from '../../components/Modal';
 import { tr } from '../../i18n';
 import { closeModal, openModal } from '../../store/modalStore';
-import type {
-  AutoGroupInfo,
-  DashboardSectionItem,
-  SectionMemberItem,
-  TempOverrideEntry,
+import {
+  prettyBytes,
+  type AutoGroupInfo,
+  type DashboardSectionItem,
+  type SectionMemberItem,
+  type TempOverrideEntry,
 } from './helpers';
 import { SectionAccordion } from './SectionAccordion';
 
@@ -75,6 +76,33 @@ function SectionInspectorModalBody({
           ))}
         </div>
       )}
+
+      <div class="tachyon-sec-modal__kpi-bar" style={{ fontVariantNumeric: 'tabular-nums' }}>
+        <div class="tachyon-sec-modal__kpi-tile">
+          <small>{tr('Активный узел', 'Active node')}</small>
+          <strong style={{ fontSize: '12.5px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            {current.activeNodeLabel || current.activeTag || '—'}
+          </strong>
+        </div>
+        <div class="tachyon-sec-modal__kpi-tile">
+          <small>{tr('Задержка', 'Latency')}</small>
+          <strong>
+            <span class={`badge ${current.latencyMs > 0 ? (current.latencyMs < 180 ? 'badge-ok' : current.latencyMs < 350 ? 'badge-warn' : 'badge-danger') : 'badge-off'}`}>
+              {current.latencyMs > 0 ? `${Math.round(current.latencyMs)} ms` : '—'}
+            </span>
+          </strong>
+        </div>
+        <div class="tachyon-sec-modal__kpi-tile">
+          <small>{tr('Соединения', 'Connections')}</small>
+          <strong style={{ fontSize: '13px' }}>{current.hideTrafficAndConns ? '—' : current.connections}</strong>
+        </div>
+        <div class="tachyon-sec-modal__kpi-tile">
+          <small>{tr('Трафик', 'Traffic')}</small>
+          <strong style={{ fontSize: '12.5px' }}>
+            {current.hideTrafficAndConns ? '—' : prettyBytes(current.download + current.upload)}
+          </strong>
+        </div>
+      </div>
 
       <SectionAccordion
         key={current.id}

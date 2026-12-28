@@ -5,9 +5,10 @@ import { IconCopy, IconRefresh, IconWrench } from '../../../components/Icons';
 import { confirmDialog } from '../../../components/ConfirmDialog';
 import { ModalActions } from '../../../components/Modal';
 import { tr } from '../../../i18n';
+import { appStore } from '../../../store/appStore';
 import { closeModal, openModal } from '../../../store/modalStore';
 import { showToast } from '../../../store/toastStore';
-import { asArray, asBool, asNumber, asRecord, asString, copyText, extractErrorMessage } from '../helpers';
+import { asArray, asBool, asNumber, asRecord, asString, copyText, extractErrorMessage, isEntwarePlatform, isOpenWrtOnlyFix } from '../helpers';
 
 function riskBadge(risk: string): { label: string; cls: string } {
   if (risk === 'config_change') return { label: tr('Изменение конфига', 'Config change'), cls: 'badge badge-warn' };
@@ -167,11 +168,16 @@ function DoctorReportModalContent({ modalId, options }: { modalId: string; optio
     }
   };
 
-  const findings = asArray(doctorData?.findings).map(asRecord);
+  const isEntware = isEntwarePlatform(appStore.getState().bootstrap?.platform);
+  const findings = asArray(doctorData?.findings)
+    .map(asRecord)
+    .filter((f) => !(isEntware && isOpenWrtOnlyFix(asString(f.quick_fix_id))));
   const activeFindings = findings.filter((f) => !f.suppressed_by);
   const suppressedFindings = findings.filter((f) => Boolean(f.suppressed_by));
   const pipeline = asArray(doctorData?.pipeline_nodes).map(asRecord);
-  const skipped = asArray(doctorData?.skipped_needs_confirmation).map(asRecord);
+  const skipped = asArray(doctorData?.skipped_needs_confirmation)
+    .map(asRecord)
+    .filter((s) => !(isEntware && isOpenWrtOnlyFix(asString(s.fix_id))));
   const advisory = asArray(doctorData?.advisory_only).map(asRecord);
   const sh = selfHeal ?? asRecord(doctorData?.self_heal_status);
   const backoffs = asArray(sh.active_backoffs).map(asRecord);
@@ -285,7 +291,7 @@ function DoctorReportModalContent({ modalId, options }: { modalId: string; optio
               {suppressedFindings.length > 0 && (
                 <div class="ty-stack" style={{ gap: '6px' }}>
                   <button type="button" class="btn btn-sm" onClick={() => setShowSuppressed((v) => !v)}>
-                    {showSuppressed ? tr('Скрыть подавленные', 'Hide suppressed') : tr('Показать подавленные', 'Show suppressed')} ({suppressedFindings.length})
+                    {showSuppressed ? tr('Скрыть вторичные симптомы', 'Hide secondary symptoms') : tr('Показать вторичные симптомы', 'Show secondary symptoms')} ({suppressedFindings.length})
                   </button>
                   {showSuppressed && suppressedFindings.map((f, idx) => renderFindingCard(f, false, idx))}
                 </div>
@@ -380,7 +386,7 @@ function DoctorReportModalContent({ modalId, options }: { modalId: string; optio
                   }}
                 >
                   <IconCopy size={12} />
-                  {tr('Копировать отчёт', 'Copy report')}
+                  {tr('Скопировать отчёт', 'Copy report')}
                 </button>
               </div>
             </div>

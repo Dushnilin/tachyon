@@ -78,6 +78,7 @@ function ServiceCheckModalContent({ modalId }: { modalId: string }) {
   const [results, setResults] = useState<Record<string, { state: RowState; data?: ServiceResult | null }>>({});
   const [loadingTargets, setLoadingTargets] = useState(true);
   const [running, setRunning] = useState(false);
+  const [hasCompleted, setHasCompleted] = useState(false);
   const [progress, setProgress] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [sectionFilter, setSectionFilter] = useState('ALL');
@@ -236,7 +237,10 @@ function ServiceCheckModalContent({ modalId }: { modalId: string }) {
     };
 
     await Promise.all(Array.from({ length: concurrency }, () => worker()));
-    if (!cancelledRef.current && myRun === runSeqRef.current) setRunning(false);
+    if (!cancelledRef.current && myRun === runSeqRef.current) {
+      setRunning(false);
+      setHasCompleted(true);
+    }
   };
 
   const handleCheckCustom = async () => {
@@ -345,7 +349,13 @@ function ServiceCheckModalContent({ modalId }: { modalId: string }) {
                     <td>
                       <span class="badge badge-proto">{formatRouteType(d?.route_type || item.route_type)}</span>
                       {d?.route_mismatch && (
-                        <div style={{ marginTop: '3px', fontSize: '10.5px', fontWeight: 600, color: 'var(--warn)' }}>
+                        <div
+                          title={tr(
+                            'Настроен прокси, но проверка прошла напрямую.',
+                            'Configured for proxy, but probe bypassed it.',
+                          )}
+                          style={{ marginTop: '3px', fontSize: '10.5px', fontWeight: 600, color: 'var(--warn)', cursor: 'help' }}
+                        >
                           {tr('мимо прокси', 'bypassed proxy')}
                         </div>
                       )}
@@ -384,7 +394,7 @@ function ServiceCheckModalContent({ modalId }: { modalId: string }) {
         </div>
         <ModalActions>
           <button type="button" class="btn btn-primary btn-sm" disabled={running || targets.length === 0} onClick={() => void runCheckAll()}>
-            {running ? `${tr('Проверка...', 'Testing...')} ${progress}%` : tr('Проверить все', 'Check all')}
+            {running ? `${tr('Проверка...', 'Testing...')} ${progress}%` : hasCompleted ? tr('Проверить снова', 'Check again') : tr('Проверить все', 'Check all')}
           </button>
           <button type="button" class="btn btn-sm" onClick={() => closeModal(modalId)}>
             {tr('Закрыть', 'Close')}

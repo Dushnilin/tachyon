@@ -550,17 +550,36 @@ describe('Task 7: Маршруты (StudioDeck, SectionModal, AmneziaPremium, Ru
   });
 
   it('BalancersView + BalancerModal + SwitchHistoryModal renders URLTest/Priority cards, opens history, and saves', async () => {
-    const incidentsSpy = vi.spyOn(endpoints.diagnostics, 'incidents').mockResolvedValue({
+    const switchHistSpy = vi.spyOn(endpoints.core, 'switchHistory').mockResolvedValue({
       ok: true,
-      items: [
+      events: [
         {
           timestamp: 1700001234,
           group: 'bal_fast',
+          group_display_name: 'Быстрый пул',
           from: 'nl-1',
           to: 'de-2',
           reason: 'failover',
+          source: 'core_failover',
+          observed: true,
+          priority: true,
+          old_level: 0,
+          new_level: 1,
+          trigger: 'probe',
           from_delay_ms: 420,
           to_delay_ms: 38,
+          probe: {
+            member: 'nl-1',
+            url: 'https://www.gstatic.com/generate_204',
+            http_status: 504,
+            latency_ms: 420,
+          },
+          policy: {
+            mode: 'priority',
+            priority_cost_limit_ms: 350,
+            tolerance_applied: false,
+          },
+          quarantined_members: ['nl-1'],
         },
       ],
     });
@@ -587,11 +606,14 @@ describe('Task 7: Маршруты (StudioDeck, SectionModal, AmneziaPremium, Ru
     expect(histBtn).toBeTruthy();
     act(() => histBtn?.click());
     await flushPromises();
-    expect(incidentsSpy).toHaveBeenCalledTimes(1);
+    expect(switchHistSpy).toHaveBeenCalledTimes(1);
     const histModal = root.querySelector('[role="dialog"]')!;
     expect(histModal.textContent).toContain('Переход на резерв');
     expect(histModal.textContent).toContain('nl-1');
     expect(histModal.textContent).toContain('de-2');
+    expect(histModal.textContent).toContain('L0 → L1');
+    expect(histModal.textContent).toContain('Периодическая проверка');
+    expect(histModal.textContent).toContain('https://www.gstatic.com/generate_204');
     closeAllModals();
     await flushPromises();
 

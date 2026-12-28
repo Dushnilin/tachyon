@@ -1,10 +1,11 @@
-import { useRef, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { tr } from '../i18n';
 import { closeModal, openModal } from '../store/modalStore';
 import { showToast } from '../store/toastStore';
 import {
   BUILTIN_THEMES,
   CUSTOM_THEME_COLOR_FIELDS,
+  computeThemeCssVars,
   deleteCustomTheme,
   exportThemeJson,
   inferSchemeFromBg,
@@ -15,7 +16,7 @@ import {
   type TachyonThemeDefinition,
   type ThemeScheme,
 } from '../theme/catalog';
-import { resolveActiveTheme } from '../theme/engine';
+import { applyThemeConfig, resolveActiveTheme } from '../theme/engine';
 import { ModalActions } from './Modal';
 import { applyAndBroadcastTheme } from '../theme/activeTheme';
 
@@ -43,6 +44,22 @@ export function ThemeBuilderModalContent({
   const [jsonError, setJsonError] = useState('');
   const [jsonOk, setJsonOk] = useState('');
   const fileRef = useRef<HTMLInputElement>(null);
+  const committedRef = useRef(false);
+
+  useEffect(() => {
+    if (typeof document === 'undefined' || !document.documentElement) return;
+    const root = document.documentElement;
+    const vars = computeThemeCssVars({ id: editingTheme?.id ?? 'preview', name, scheme, colors });
+    for (const [k, v] of Object.entries(vars)) root.style.setProperty(k, v);
+    root.setAttribute('data-tachyon-theme-scheme', scheme);
+    root.setAttribute('data-darkmode', scheme === 'light' ? 'false' : 'true');
+  }, [colors, scheme, name, editingTheme?.id]);
+
+  useEffect(() => {
+    return () => {
+      if (!committedRef.current) applyThemeConfig();
+    };
+  }, []);
 
   const setToken = (key: keyof TachyonThemeColors, raw: string) => {
     const nextHex = normalizeHexColor(raw, colors[key]);
@@ -109,6 +126,7 @@ export function ThemeBuilderModalContent({
   };
 
   const handleSave = () => {
+    committedRef.current = true;
     const saved = upsertCustomTheme({
       id: editingTheme?.id,
       name: name.trim() || tr('Моя тема', 'My Theme'),
@@ -123,6 +141,7 @@ export function ThemeBuilderModalContent({
 
   const handleDelete = () => {
     if (!editingTheme) return;
+    committedRef.current = true;
     deleteCustomTheme(editingTheme.id);
     void applyAndBroadcastTheme({ mode: 'manual', themeId: BUILTIN_THEMES[0].id });
     showToast(tr('Тема удалена', 'Custom theme deleted'), 'success');

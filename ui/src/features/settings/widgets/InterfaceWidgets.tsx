@@ -262,6 +262,9 @@ export function PanelAuthWidget() {
   const [authMode, setAuthMode] = useState<'luci' | 'custom'>(
     metaAuthMode === 'custom' ? 'custom' : 'luci',
   );
+  const [savedAuthMode, setSavedAuthMode] = useState<'luci' | 'custom'>(
+    metaAuthMode === 'custom' ? 'custom' : 'luci',
+  );
   const [username, setUsername] = useState('admin');
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
@@ -288,6 +291,7 @@ export function PanelAuthWidget() {
         if (typeof st.auth_enabled === 'boolean') setAuthEnabled(st.auth_enabled);
         if (st.auth_mode === 'custom' || st.auth_mode === 'luci') {
           setAuthMode(st.auth_mode);
+          setSavedAuthMode(st.auth_mode);
         }
         if (typeof st.username === 'string' && st.username.trim()) {
           setUsername(st.username.trim());
@@ -325,7 +329,7 @@ export function PanelAuthWidget() {
         setStatusError(tr('Укажите логин для входа в панель', 'Username is required'));
         return;
       }
-      const switchingToCustom = (metaAuthMode === 'custom' ? 'custom' : 'luci') === 'luci';
+      const switchingToCustom = savedAuthMode === 'luci';
       if (switchingToCustom && !newPassword) {
         setStatusError(
           tr(
@@ -358,6 +362,7 @@ export function PanelAuthWidget() {
       if (resp.ok === false) {
         throw new Error(resp.error || tr('Не удалось обновить параметры входа', 'Failed to update credentials'));
       }
+      setSavedAuthMode(authMode);
       setCurrentPassword('');
       setNewPassword('');
       setConfirm('');
