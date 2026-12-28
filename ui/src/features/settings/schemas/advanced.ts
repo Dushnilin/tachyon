@@ -240,13 +240,14 @@ export const ADVANCED_SCHEMA: readonly SettingsFieldSpec[] = [
   },
   {
     uciKey: 'clash_mode',
-    type: 'select',
+    type: 'combobox',
     labelRu: 'Режим маршрутизации ядра (clash_mode)',
     labelEn: 'Core Routing Mode (clash_mode)',
     descRu:
-      'Начальный режим Clash API (rule, global, direct). Во время работы переключается с дашборда без перезапуска.',
+      'Начальный режим Clash API (rule, global, direct или пользовательский слаг). Во время работы переключается с дашборда без перезапуска.',
     descEn:
-      'Initial Clash API mode (rule, global, direct). Can be switched live from the dashboard without restarting.',
+      'Initial Clash API mode (rule, global, direct, or a custom mode slug). Can be switched live from the dashboard without restarting.',
+    placeholder: 'rule',
     defaultValue: 'rule',
     options: [
       { value: 'rule', labelRu: 'rule', labelEn: 'rule' },

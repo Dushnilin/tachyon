@@ -12,7 +12,7 @@ import {
 import { ModalActions } from '../../../components/Modal';
 import { tr } from '../../../i18n';
 import type { ScreenProps } from '../../../shell/screenRegistry';
-import { useAppSelector } from '../../../store/appStore';
+import { isFullFeatureAvailable, useAppSelector } from '../../../store/appStore';
 import { closeModal, openModal } from '../../../store/modalStore';
 import { showToast } from '../../../store/toastStore';
 import '../../../styles/analytics.css';
@@ -27,6 +27,7 @@ import {
   humanizeRouteTag,
   isLoopbackIp,
   parseConnectionsPayload,
+  parseDnsBlockStats,
   prettyBytes,
   routeToneClass,
   type NormalizedConnection,
@@ -43,6 +44,7 @@ interface ClosedConnection extends NormalizedConnection {
 }
 
 const CLOSED_PAGE_STEP = 250;
+const CLOSED_CONNECTION_LIMIT = 300;
 
 function streamStateLabel(state: WsStreamState, paused: boolean): string {
   if (paused) return tr('Пауза', 'Paused');
@@ -127,6 +129,12 @@ function MultiSelectDropdown({
 
 export default function MonitoringView(_props: ScreenProps) {
   const storeDevices = useAppSelector((s) => s.store?.devices);
+  const edition = useAppSelector((s) => s.edition);
+  const capabilities = useAppSelector((s) => s.capabilities);
+  const hasAdguardHosts =
+    edition !== 'light' &&
+    isFullFeatureAvailable('adguard_hosts') &&
+    capabilities.adguard_hosts !== false;
   const [activeTab, setActiveTab] = useState<MonitoringTab>('connections');
   const [sourceFilter, setSourceFilter] = useState<DataSourceFilter>('all');
   const [connections, setConnections] = useState<NormalizedConnection[]>([]);
@@ -188,6 +196,33 @@ export default function MonitoringView(_props: ScreenProps) {
     };
   }, []);
 
+  useEffect(() => {
+    if (!hasAdguardHosts) {
+      setBlockedCount(0);
+      if (activeTab === 'dns') setActiveTab('connections');
+      return;
+    }
+    let active = true;
+    const loadBlockedCount = () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      void endpoints.dns
+        .blockStats('24h')
+        .then((raw) => {
+          if (!active) return;
+          setBlockedCount(parseDnsBlockStats(raw, '24h').totalBlocked);
+        })
+        .catch(() => {
+          // Optional badge count refresh should not interrupt monitoring.
+        });
+    };
+    loadBlockedCount();
+    const timer = setInterval(loadBlockedCount, 10_000);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, [hasAdguardHosts, activeTab]);
+
   const recordClosed = (removed: NormalizedConnection[]) => {
     if (removed.length === 0) return;
     const now = Date.now();
@@ -201,7 +236,7 @@ export default function MonitoringView(_props: ScreenProps) {
         }
       }
       if (added.length === 0) return prev;
-      return [...added, ...prev].slice(0, 500);
+      return [...added, ...prev].slice(0, CLOSED_CONNECTION_LIMIT);
     });
   };
 
@@ -575,9 +610,11 @@ export default function MonitoringView(_props: ScreenProps) {
             <button type="button" role="tab" aria-selected={activeTab === 'domains'} class={`tachyon_monitoring-page__tab${activeTab === 'domains' ? ' tachyon_monitoring-page__tab--active' : ''}`} onClick={() => setActiveTab('domains')}>
               {tr('Домены', 'Domains')}
             </button>
-            <button type="button" role="tab" aria-selected={activeTab === 'dns'} class={`tachyon_monitoring-page__tab${activeTab === 'dns' ? ' tachyon_monitoring-page__tab--active' : ''}`} onClick={() => setActiveTab('dns')}>
-              {tr(`Журнал DNS (${blockedCount})`, `Blocked / DNS Journal (${blockedCount})`)}
-            </button>
+            {hasAdguardHosts && (
+              <button type="button" role="tab" aria-selected={activeTab === 'dns'} class={`tachyon_monitoring-page__tab${activeTab === 'dns' ? ' tachyon_monitoring-page__tab--active' : ''}`} onClick={() => setActiveTab('dns')}>
+                {tr(`Заблокированные (${blockedCount})`, `Blocked (${blockedCount})`)}
+              </button>
+            )}
             <button type="button" role="tab" aria-selected={activeTab === 'logs'} class={`tachyon_monitoring-page__tab${activeTab === 'logs' ? ' tachyon_monitoring-page__tab--active' : ''}`} onClick={() => setActiveTab('logs')}>
               {tr('Логи ядра', 'Core Logs')}
             </button>
@@ -803,7 +840,7 @@ export default function MonitoringView(_props: ScreenProps) {
             />
           )}
 
-          {activeTab === 'dns' && (
+          {hasAdguardHosts && activeTab === 'dns' && (
             <DnsJournalTable searchQuery={search} onCountChange={setBlockedCount} />
           )}
 

@@ -4,6 +4,7 @@ import type { JsonRecord } from '../../../api/types';
 import { IconRefresh } from '../../../components/Icons';
 import { ModalActions } from '../../../components/Modal';
 import { tr } from '../../../i18n';
+import { appStore } from '../../../store/appStore';
 import { closeModal, openModal } from '../../../store/modalStore';
 import { asArray, asBool, asNumber, asRecord, asString, extractErrorMessage } from '../helpers';
 
@@ -225,7 +226,20 @@ function RouteExplainModalContent({ modalId, options }: { modalId: string; optio
         const res = asRecord(await endpoints.diagnostics.routeExplain({ client_ip: clientIp.trim() || '192.168.1.100', target: tgt, port: prt, protocol: pr }));
         setRouteResult(res);
       } else {
-        const res = asRecord(await endpoints.diagnostics.deviceTrace({ ip: clientIp.trim() }));
+        const input = clientIp.trim();
+        const isMacInput = /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/i.test(input);
+        const devices = asArray(appStore.getState().store?.devices).map(asRecord);
+        const matchedDev = devices.find(
+          (d) =>
+            (isMacInput && asString(d.mac).toLowerCase() === input.toLowerCase()) ||
+            (!isMacInput && input && asString(d.ip) === input),
+        );
+        const resolvedIp = isMacInput ? asString(matchedDev?.ip) : input;
+        const resolvedMac = isMacInput ? input : asString(matchedDev?.mac);
+        const payload: Record<string, string> = {};
+        if (resolvedIp) payload.ip = resolvedIp;
+        if (resolvedMac) payload.mac = resolvedMac;
+        const res = asRecord(await endpoints.diagnostics.deviceTrace(payload));
         setDeviceResult(res);
       }
     } catch (err) {
@@ -411,6 +425,32 @@ function RouteExplainModalContent({ modalId, options }: { modalId: string; optio
               <div class="ty-kpi-tile"><small>QoS</small><strong style={{ fontSize: '13px' }}>{asString(qos.profile || qos.tier || qos.status, asBool(qos.active ?? qos.enabled, false) ? 'ON' : 'OFF')}</strong></div>
               <div class="ty-kpi-tile"><small>{tr('Соединения', 'Connections')}</small><strong style={{ fontSize: '13px' }}>{asNumber(conns.total, 0)} (T:{asNumber(conns.tcp_count, 0)} U:{asNumber(conns.udp_count, 0)})</strong></div>
             </div>
+            {(() => {
+              const interfaces = asArray(deviceResult.interfaces ?? dev.interfaces).map((x) => asString(x)).filter(Boolean);
+              const schedule = asString(deviceResult.schedule ?? dev.schedule);
+              const schedules = asArray(deviceResult.schedules).map((x) => {
+                const sr = asRecord(x);
+                return asString(sr.name || sr.label || x);
+              }).filter(Boolean);
+              const bypass = asBool(deviceResult.bypass ?? dev.bypass ?? asRecord(deviceResult.client).is_excluded, false);
+              if (interfaces.length === 0 && !schedule && schedules.length === 0 && !bypass) return null;
+              return (
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }} data-device-trace-tags>
+                  {bypass && (
+                    <span class="badge badge-warn">{tr('Прямой маршрут (bypass)', 'Direct bypass')}</span>
+                  )}
+                  {interfaces.map((iface) => (
+                    <span key={`if-${iface}`} class="badge badge-off">{tr('Интерфейс:', 'Interface:')} {iface}</span>
+                  ))}
+                  {schedule && (
+                    <span class="badge badge-proto">{tr('Расписание:', 'Schedule:')} {schedule}</span>
+                  )}
+                  {schedules.map((sch) => (
+                    <span key={`sch-${sch}`} class="badge badge-proto">{tr('Расписание:', 'Schedule:')} {sch}</span>
+                  ))}
+                </div>
+              );
+            })()}
             {matchedSections.length > 0 && (
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
                 {matchedSections.map((sec, idx) => <span key={asString(sec.id, String(idx))} class="badge badge-proto">{asString(sec.label || sec.name || sec.id)}</span>)}

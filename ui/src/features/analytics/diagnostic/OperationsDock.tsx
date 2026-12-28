@@ -60,6 +60,7 @@ export function OperationsDock(props: OperationsDockProps) {
   const canFuzzer = isFullFeatureAvailable('fuzzer');
   /* @tachyon-full-only:end */
 
+  const coreRunning = asBool(status?.running ?? status?.core_running, false);
   const autostartEnabled = autostartOverride ?? asBool(system?.autostart_enabled ?? status?.autostart_enabled, true);
 
   const runCoreAction = async (action: 'start' | 'stop' | 'restart') => {
@@ -131,14 +132,17 @@ export function OperationsDock(props: OperationsDockProps) {
             <IconRefresh size={12} />
             {tr('Перезапустить', 'Restart')}
           </button>
-          <button type="button" class="btn btn-sm" disabled={busyAction !== null} onClick={() => void runCoreAction('start')}>
-            <IconPlay size={12} />
-            {tr('Запустить', 'Start')}
-          </button>
-          <button type="button" class="btn btn-danger btn-sm" disabled={busyAction !== null} onClick={() => void runCoreAction('stop')}>
-            <IconSquare size={12} />
-            {tr('Остановить', 'Stop')}
-          </button>
+          {coreRunning ? (
+            <button type="button" class="btn btn-sm" disabled={busyAction !== null} onClick={() => void runCoreAction('stop')}>
+              <IconSquare size={12} />
+              {tr('Остановить', 'Stop')}
+            </button>
+          ) : (
+            <button type="button" class="btn btn-sm" disabled={busyAction !== null} onClick={() => void runCoreAction('start')}>
+              <IconPlay size={12} />
+              {tr('Запустить', 'Start')}
+            </button>
+          )}
           <button type="button" class="btn btn-sm" disabled={busyAction !== null} onClick={() => void handleToggleAutostart(!autostartEnabled)}>
             {autostartEnabled ? tr('Отключить автозапуск', 'Disable autostart') : tr('Включить автозапуск', 'Enable autostart')}
           </button>

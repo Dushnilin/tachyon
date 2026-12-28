@@ -80,6 +80,12 @@ export default function DiagnosticView(_props: ScreenProps) {
   const fw = asString(system.firewall_backend ?? platform.firewall_backend, 'nftables');
   const coreRunning = Boolean(status?.running ?? status?.core_running);
   const coreVersion = asString(status?.version ?? bootstrap?.version, '—');
+  const tachyonVersion = asString(system.tachyon_version ?? bootstrap?.version, '—');
+  const tachyonShaRaw = asString(system.tachyon_commit_sha, '');
+  const tachyonShortSha = tachyonShaRaw.length >= 7 ? tachyonShaRaw.slice(0, 7) : tachyonShaRaw;
+  const tachyonVersionDisplay = tachyonShortSha
+    ? `${tachyonVersion} (${tachyonShortSha})`
+    : tachyonVersion;
   const uptime = asNumber(status?.uptime, 0);
   const autostart = asBool(system.autostart_enabled ?? status?.autostart_enabled, true);
 
@@ -108,16 +114,18 @@ export default function DiagnosticView(_props: ScreenProps) {
   const hostUptime = asNumber(system.host_uptime_secs, 0) || uptime;
   const loadAvg = asString(system.load_avg, '—');
 
+  const tachyonRunning = asBool(tachyonDaemon.running, coreRunning);
   const rows: SysInfoRow[] = [
     {
-      key: tr('Демон Tachyon', 'Tachyon daemon'),
-      value: asBool(tachyonDaemon.running, coreRunning) ? tr('Работает', 'Running') : tr('Остановлен', 'Stopped'),
+      key: 'Tachyon',
+      value: tachyonVersionDisplay,
       subvalue: [
         asNumber(tachyonDaemon.pid, 0) > 0 ? `PID ${asNumber(tachyonDaemon.pid, 0)}` : '',
         asNumber(memRssKb.tachyon, 0) > 0 ? prettyBytes(asNumber(memRssKb.tachyon, 0) * 1024) : '',
         asString(tachyonDaemon.pretty) || (uptime > 0 ? formatUptime(uptime) : ''),
+        autostart ? tr('автозапуск', 'autostart') : tr('ручной', 'manual'),
       ].filter(Boolean).join(' · ') || undefined,
-      tag: { label: autostart ? tr('Автозапуск', 'Autostart') : tr('Ручной', 'Manual'), kind: autostart ? 'success' : 'warning' },
+      tag: { label: tachyonRunning ? 'active' : 'stopped', kind: tachyonRunning ? 'success' : 'warning' },
     },
     {
       key: 'Watchdog',

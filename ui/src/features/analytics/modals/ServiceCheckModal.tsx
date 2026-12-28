@@ -30,6 +30,19 @@ interface ServiceResult {
 
 type RowState = 'pending' | 'testing' | 'done' | 'missing';
 
+function formatSectionName(name: string): string {
+  if (!name) return '';
+  const clean = name.trim();
+  const sectionMap: Record<string, string> = {
+    'Базовая связность': tr('Базовая связность', 'Basic connectivity'),
+    'Свои домены': tr('Свои домены', 'Custom domains'),
+    Custom: tr('Свои', 'Custom'),
+    'UDP / QUIC': tr('UDP / QUIC протоколы', 'UDP / QUIC protocols'),
+    'X (Twitter)': 'X / Twitter',
+  };
+  return sectionMap[clean] ?? clean;
+}
+
 function formatRouteType(routeType: string): string {
   const clean = (routeType || '').trim();
   if (!clean || clean === 'direct') return tr('Прямой', 'Direct');
@@ -129,7 +142,11 @@ function ServiceCheckModalContent({ modalId }: { modalId: string }) {
     return targets.filter((t) => {
       if (sectionFilter !== 'ALL' && t.section !== sectionFilter) return false;
       if (!q) return true;
-      return t.domain.toLowerCase().includes(q) || t.section.toLowerCase().includes(q);
+      return (
+        t.domain.toLowerCase().includes(q) ||
+        t.section.toLowerCase().includes(q) ||
+        formatSectionName(t.section).toLowerCase().includes(q)
+      );
     });
   }, [targets, sectionFilter, search]);
 
@@ -276,7 +293,7 @@ function ServiceCheckModalContent({ modalId }: { modalId: string }) {
         <select class="ty-select" style={{ width: 'auto', minWidth: '180px' }} value={sectionFilter} onChange={(e) => setSectionFilter((e.currentTarget as HTMLSelectElement).value)}>
           <option value="ALL">{tr('Все сервисы', 'All services')} ({targets.length})</option>
           {sections.map(([sec, count]) => (
-            <option key={sec} value={sec}>{sec} ({count})</option>
+            <option key={sec} value={sec}>{formatSectionName(sec)} ({count})</option>
           ))}
         </select>
         <input
@@ -322,7 +339,7 @@ function ServiceCheckModalContent({ modalId }: { modalId: string }) {
                 return (
                   <tr key={item.id}>
                     <td>
-                      <div style={{ fontWeight: 600 }}>{item.section}</div>
+                      <div style={{ fontWeight: 600 }}>{formatSectionName(item.section)}</div>
                       <div class="ty-muted" style={{ fontSize: '11px', fontFamily: 'var(--mono)' }}>{item.domain}</div>
                     </td>
                     <td>

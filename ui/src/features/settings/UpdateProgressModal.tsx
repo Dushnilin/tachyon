@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { endpoints } from '../../api/endpoints';
+import { IconClock } from '../../components/Icons';
 import { ModalActions } from '../../components/Modal';
 import { tr } from '../../i18n';
 import { closeModal, openModal } from '../../store/modalStore';
@@ -15,16 +16,89 @@ interface JobRecordPayload {
   result?: Record<string, unknown>;
 }
 
-interface UpdateProgressBodyProps {
+export interface UpdateProgressOptions {
   component: string;
+  componentTitle?: string;
   action: string;
   jobId?: string;
   useComponentJobStatus?: boolean;
+  currentVersion?: string;
+  targetVersion?: string;
+  currentSha?: string;
+  targetSha?: string;
+  expectedVersion?: string;
+  expectedSha?: string;
+  expectedEdition?: 'full' | 'light';
   releaseUrl?: string;
   reloadOnComplete?: boolean;
-  initialResult?: Record<string, unknown> | null;
+  autoCloseMs?: number;
+  onInstall?: () => void;
+  installText?: string;
+  onComplete?: (ok: boolean, data: Record<string, unknown>) => void;
+  result?: Record<string, unknown> | null;
+  title?: string;
   initialMessage?: string;
+}
+
+interface UpdateProgressBodyProps extends Omit<UpdateProgressOptions, 'result' | 'title'> {
+  initialResult?: Record<string, unknown> | null;
   onClose: () => void;
+}
+
+const PHASE_LABELS: Record<string, { ru: string; en: string }> = {
+  starting: { ru: 'Подготовка операции', en: 'Preparing operation' },
+  checking: { ru: 'Проверка релизов', en: 'Checking releases' },
+  downloading: { ru: 'Загрузка', en: 'Downloading' },
+  extracting: { ru: 'Распаковка', en: 'Extracting' },
+  verifying: { ru: 'Проверка контрольной суммы', en: 'Verifying checksum' },
+  backup: { ru: 'Создание резервной копии', en: 'Creating backup' },
+  installing: { ru: 'Установка обновления', en: 'Installing update' },
+  removing: { ru: 'Удаление', en: 'Removing' },
+  restarting: { ru: 'Перезапуск службы', en: 'Restarting service' },
+  rollback: { ru: 'Откат', en: 'Rolling back' },
+  completed: { ru: 'Завершено', en: 'Completed' },
+  done: { ru: 'Завершено', en: 'Completed' },
+  failed: { ru: 'Ошибка', en: 'Failed' },
+};
+
+function formatSha(sha?: string): string {
+  if (!sha) return '';
+  const clean = sha.trim();
+  return clean.length >= 7 ? clean.slice(0, 7) : clean;
+}
+
+function formatElapsed(totalSeconds: number): string {
+  const safe = Math.max(0, Math.floor(totalSeconds));
+  const mins = Math.floor(safe / 60);
+  const secs = safe % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
+export function renderVersionBadgeText(opts: {
+  currentVersion?: string;
+  targetVersion?: string;
+  currentSha?: string;
+  targetSha?: string;
+  action: string;
+}): string {
+  const cVer = (opts.currentVersion ?? '').trim();
+  const tVer = (opts.targetVersion ?? '').trim();
+  const cSha = formatSha(opts.currentSha);
+  const tSha = formatSha(opts.targetSha);
+
+  if (tVer) {
+    if (cVer === tVer) {
+      if (cSha && tSha && cSha !== tSha) return `${cVer} (${cSha} → ${tSha})`;
+      if (tSha) return `${cVer} (${tSha})`;
+      if (cSha) return `${cVer} (${cSha} → ${tr('новая сборка', 'new build')})`;
+      return `${cVer} (${tr('новая сборка', 'new build')})`;
+    }
+    const currentPart = cVer ? (cSha ? `${cVer} (${cSha})` : cVer) : '';
+    const targetPart = tSha ? `${tVer} (${tSha})` : tVer;
+    return currentPart ? `${currentPart} → ${targetPart}` : targetPart;
+  }
+  if (cVer) return cSha || cVer;
+  return opts.action;
 }
 
 function isComponentJob(jobId?: string, explicitFlag?: boolean): boolean {
@@ -33,17 +107,34 @@ function isComponentJob(jobId?: string, explicitFlag?: boolean): boolean {
   return jobId.startsWith('comp-') || jobId.startsWith('cli-edition-');
 }
 
+function isOutdatedCheckStatus(status: string): boolean {
+  return status === 'outdated' || status === 'outdated_same_release';
+}
+
 function UpdateProgressBody({
   component,
+  componentTitle,
   action,
   jobId,
   useComponentJobStatus,
+  currentVersion,
+  targetVersion: initialTargetVersion,
+  currentSha,
+  targetSha: initialTargetSha,
+  expectedVersion,
+  expectedSha,
+  expectedEdition,
   releaseUrl,
   reloadOnComplete,
+  autoCloseMs,
+  onInstall,
+  installText,
+  onComplete,
   initialResult,
   initialMessage,
   onClose,
 }: UpdateProgressBodyProps) {
+  const isCheckAction = action === 'check_update';
   const hasSyncResult = Boolean(initialResult && typeof initialResult === 'object');
   const syncOk = hasSyncResult ? initialResult!.ok !== false : true;
   const syncLogs =
@@ -62,43 +153,145 @@ function UpdateProgressBody({
               ? tr('Операция завершена', 'Operation complete')
               : tr('Ошибка обновления', 'Update failed')),
         )
-      : initialMessage || tr('Выполняется операция…', 'Running operation…'),
+      : initialMessage || tr('Операция запущена. Ожидание вывода журнала…', 'Operation started. Waiting for log output…'),
   );
-  const [phaseLabel, setPhaseLabel] = useState(hasSyncResult ? 'done' : 'running');
+  const [phaseRaw, setPhaseRaw] = useState(hasSyncResult ? (syncOk ? 'completed' : 'failed') : 'starting');
   const [done, setDone] = useState(hasSyncResult);
   const [failed, setFailed] = useState(hasSyncResult && !syncOk);
   const [progressPct, setProgressPct] = useState<number>(hasSyncResult ? 100 : 0);
   const [log, setLog] = useState(syncLogs);
+  const [elapsedSeconds, setElapsedSeconds] = useState(0);
+  const [targetVersion, setTargetVersion] = useState(initialTargetVersion);
+  const [targetSha, setTargetSha] = useState(initialTargetSha);
   const [reloading, setReloading] = useState(false);
+  const [reloadStatus, setReloadStatus] = useState('');
+  const [checkUpdateFound, setCheckUpdateFound] = useState<{
+    latestVersion: string;
+    latestSha?: string;
+    status: string;
+  } | null>(null);
+
   const logOffsetRef = useRef(0);
+  const autoCloseRef = useRef<number | null>(null);
+  const reloadActiveRef = useRef(false);
+  const logPreRef = useRef<HTMLPreElement | null>(null);
+
+  useEffect(() => {
+    if (done) return;
+    const timer = window.setInterval(() => {
+      setElapsedSeconds((prev) => prev + 1);
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [done]);
+
+  useEffect(() => {
+    if (logPreRef.current) {
+      logPreRef.current.scrollTop = logPreRef.current.scrollHeight;
+    }
+  }, [log]);
+
+  useEffect(() => {
+    return () => {
+      reloadActiveRef.current = false;
+      if (autoCloseRef.current !== null) {
+        window.clearTimeout(autoCloseRef.current);
+        autoCloseRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (hasSyncResult) return;
     let active = true;
     let timer: number | null = null;
 
-    const triggerReloadProbe = () => {
+    const scheduleAutoClose = (hasInstallCta: boolean) => {
+      if (hasInstallCta || reloadOnComplete) return;
+      const delay = autoCloseMs ?? (isCheckAction ? 1200 : 0);
+      if (delay > 0) {
+        autoCloseRef.current = window.setTimeout(() => {
+          autoCloseRef.current = null;
+          if (active) onClose();
+        }, delay);
+      }
+    };
+
+    const triggerReloadProbe = (resolvedTargetVer?: string, resolvedTargetSha?: string) => {
       if (!reloadOnComplete) return;
       setReloading(true);
+      reloadActiveRef.current = true;
+      setReloadStatus(tr('Ожидание перезапуска служб роутера…', 'Waiting for router services to restart…'));
+
+      const normTargetVer = (expectedVersion || resolvedTargetVer || '').replace(/^v/i, '').trim();
+      const normTargetSha = formatSha(expectedSha || resolvedTargetSha).toLowerCase();
+      const normTargetEdition = (expectedEdition || '').trim().toLowerCase();
+      const normInitialVer = (currentVersion || '').replace(/^v/i, '').trim();
+      const normInitialSha = formatSha(currentSha).toLowerCase();
+      const verifyIdentity = component === 'tachyon' || Boolean(normTargetVer || normTargetSha || normTargetEdition);
+      const expectingChange = Boolean(
+        (normTargetVer && normTargetVer !== normInitialVer) ||
+          (normTargetSha && normTargetSha !== normInitialSha) ||
+          normTargetEdition,
+      );
+      const maxAttempts = 30;
       let attempts = 0;
+      let sawUnavailable = false;
+
       const probe = async () => {
-        if (!active) return;
+        if (!active || !reloadActiveRef.current) return;
         attempts += 1;
+        setReloadStatus(
+          `${tr('Проверка готовности панели и ядра…', 'Verifying router and service readiness…')} (${attempts}/${maxAttempts})`,
+        );
         try {
-          await endpoints.meta.get();
-          if (active && typeof window !== 'undefined') {
-            window.location.reload();
+          const boot = await endpoints.bootstrap.get();
+          if (!active || !reloadActiveRef.current) return;
+          const sys = (boot?.system ?? {}) as Record<string, unknown>;
+          const curVer = String(sys.tachyon_version ?? '').replace(/^v/i, '').trim();
+          const curSha = formatSha(String(sys.tachyon_commit_sha ?? '')).toLowerCase();
+          const curEdition = String(boot?.edition ?? sys.tachyon_edition ?? '').trim().toLowerCase();
+
+          const verMismatch = Boolean(normTargetVer && curVer && curVer !== normTargetVer);
+          const shaMismatch = Boolean(
+            normTargetSha &&
+              curSha &&
+              curSha !== normTargetSha &&
+              (!normTargetVer || normTargetVer === curVer),
+          );
+          const editionMismatch = Boolean(
+            normTargetEdition && curEdition && curEdition !== normTargetEdition,
+          );
+
+          if (verifyIdentity && (verMismatch || shaMismatch || editionMismatch) && attempts < maxAttempts - 2) {
+            timer = window.setTimeout(() => void probe(), 1500);
+            return;
           }
+          if (verifyIdentity && !expectingChange && !sawUnavailable && attempts < 2) {
+            timer = window.setTimeout(() => void probe(), 1500);
+            return;
+          }
+          setReloadStatus(tr('Службы запущены. Перезагрузка страницы…', 'Services are online. Reloading page…'));
+          timer = window.setTimeout(() => {
+            if (active && reloadActiveRef.current && typeof window !== 'undefined') {
+              window.location.reload();
+            }
+          }, 800);
           return;
         } catch {
-          if (attempts < 20 && active) {
+          sawUnavailable = true;
+          if (attempts < maxAttempts && active && reloadActiveRef.current) {
             timer = window.setTimeout(() => void probe(), 1500);
-          } else if (active) {
-            setReloading(false);
+            return;
+          }
+          if (active && reloadActiveRef.current) {
+            setReloadStatus(
+              tr('Службы перезапущены. Нажмите кнопку для обновления страницы.', 'Services restarted. Click to reload page.'),
+            );
           }
         }
       };
-      timer = window.setTimeout(() => void probe(), 1500);
+
+      timer = window.setTimeout(() => void probe(), 3500);
     };
 
     const pollComponentJob = async (id: string) => {
@@ -118,7 +311,12 @@ function UpdateProgressBody({
         // Optional log endpoint failure should not block job completion tracking.
       }
 
-      if (st.phase) setPhaseLabel(String(st.phase));
+      if (st.phase) setPhaseRaw(String(st.phase));
+      const latestVer = String(st.latest_version ?? '').trim();
+      const latestShaVal = String(st.latest_sha ?? '').trim();
+      if (latestVer) setTargetVersion(latestVer);
+      if (latestShaVal) setTargetSha(latestShaVal);
+
       const pct = Number(st.progress_pct ?? 0);
       if (Number.isFinite(pct) && pct > 0) setProgressPct(pct);
 
@@ -132,17 +330,18 @@ function UpdateProgressBody({
         statusStr === 'ok' ||
         statusStr === 'success' ||
         statusStr === 'failed' ||
-        statusStr === 'error';
+        statusStr === 'error' ||
+        (isCheckAction && Boolean(st.status) && !runningFlag);
 
       if (isTerminal && !runningFlag) {
         setDone(true);
-        setPhaseLabel(statusStr || (st.success === false ? 'failed' : 'done'));
         const exitBad = typeof st.exit_code === 'number' && st.exit_code !== 0;
         const isFailed =
           st.success === false ||
           exitBad ||
           statusStr === 'failed' ||
           statusStr === 'error';
+        setPhaseRaw(isFailed ? 'failed' : 'completed');
         setFailed(isFailed);
         setStatusText(
           String(
@@ -153,9 +352,22 @@ function UpdateProgressBody({
                 : tr('Операция завершена', 'Operation complete')),
           ),
         );
+        onComplete?.(!isFailed, st);
         if (!isFailed) {
           setProgressPct(100);
-          triggerReloadProbe();
+          const foundUpdate = isCheckAction && isOutdatedCheckStatus(statusStr);
+          if (foundUpdate) {
+            setCheckUpdateFound({
+              latestVersion: latestVer || String(st.latest_tag ?? ''),
+              latestSha: latestShaVal || undefined,
+              status: statusStr,
+            });
+          }
+          if (reloadOnComplete) {
+            triggerReloadProbe(latestVer || targetVersion, latestShaVal || targetSha);
+          } else {
+            scheduleAutoClose(isCheckAction ? foundUpdate : Boolean(onInstall));
+          }
         }
         return;
       }
@@ -186,7 +398,7 @@ function UpdateProgressBody({
           timer = window.setTimeout(() => void poll(), 1200);
           return;
         }
-        if (match.phase) setPhaseLabel(String(match.phase));
+        if (match.phase) setPhaseRaw(String(match.phase));
         const pct = Number(match.progress_pct ?? 0);
         if (Number.isFinite(pct)) setProgressPct(pct);
         if (Array.isArray(match.logs) && match.logs.length > 0) {
@@ -202,10 +414,10 @@ function UpdateProgressBody({
           status === 'error';
         if (isTerminal) {
           setDone(true);
-          setPhaseLabel(status);
           const resObj = (match.result ?? {}) as Record<string, unknown>;
           const isFailed =
             status === 'failed' || status === 'error' || resObj.ok === false;
+          setPhaseRaw(isFailed ? 'failed' : 'completed');
           setFailed(isFailed);
           setStatusText(
             String(
@@ -216,7 +428,11 @@ function UpdateProgressBody({
                   : tr('Операция завершена', 'Operation complete')),
             ),
           );
-          if (!isFailed) triggerReloadProbe();
+          onComplete?.(!isFailed, resObj);
+          if (!isFailed) {
+            if (reloadOnComplete) triggerReloadProbe(targetVersion, targetSha);
+            else scheduleAutoClose(Boolean(onInstall));
+          }
           return;
         }
         setStatusText(
@@ -227,6 +443,7 @@ function UpdateProgressBody({
         if (!active) return;
         setDone(true);
         setFailed(true);
+        setPhaseRaw('failed');
         setStatusText(
           err instanceof Error ? err.message : tr('Ошибка чтения статуса', 'Failed to read status'),
         );
@@ -238,53 +455,115 @@ function UpdateProgressBody({
       active = false;
       if (timer !== null) window.clearTimeout(timer);
     };
-  }, [component, action, jobId, useComponentJobStatus, hasSyncResult, reloadOnComplete]);
+  }, [
+    component,
+    action,
+    isCheckAction,
+    jobId,
+    useComponentJobStatus,
+    hasSyncResult,
+    reloadOnComplete,
+    autoCloseMs,
+    currentVersion,
+    currentSha,
+    expectedVersion,
+    expectedSha,
+    expectedEdition,
+    onInstall,
+    onComplete,
+    onClose,
+    targetVersion,
+    targetSha,
+  ]);
+
+  const phaseInfo = PHASE_LABELS[phaseRaw.toLowerCase()];
+  const phaseLabel = phaseInfo
+    ? tr(phaseInfo.ru, phaseInfo.en)
+    : phaseRaw || (progressPct > 0 ? `${progressPct}%` : '');
+  const versionBadge = renderVersionBadgeText({
+    currentVersion,
+    targetVersion,
+    currentSha,
+    targetSha,
+    action,
+  });
+
+  const handleReloadNow = () => {
+    reloadActiveRef.current = false;
+    if (typeof window !== 'undefined') window.location.reload();
+  };
 
   return (
-    <div class="ty-stack">
-      <div class="ty-row" style={{ justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
-        <strong style={{ fontSize: '13px' }}>
-          {component} — {action}
-        </strong>
-        <span class="tachyon-stream-tag ty-tabnum">
-          {failed
-            ? tr('Ошибка', 'Error')
-            : done
-              ? tr('Готово', 'Done')
-              : `${phaseLabel} · ${progressPct}%`}
+    <div class="tachyon-update-modal__body ty-stack" data-update-progress-modal>
+      <div class="tachyon-update-modal__header">
+        <div class="tachyon-update-modal__header-info">
+          <strong class="tachyon-update-modal__component-name">
+            {componentTitle || component}
+          </strong>
+          <span class="tachyon-update-modal__version-badge ty-tabnum" data-update-version-badge>
+            {versionBadge}
+          </span>
+        </div>
+        {phaseLabel && (
+          <span
+            class={`tachyon-update-modal__phase-badge${failed ? ' is-error' : done ? ' is-done' : ''}`}
+            data-update-phase-badge
+          >
+            {phaseLabel}
+          </span>
+        )}
+        <span class="tachyon-update-modal__timer-badge ty-tabnum" data-update-timer-badge>
+          <IconClock size={12} />
+          <span>{formatElapsed(elapsedSeconds)}</span>
         </span>
       </div>
+
       <p style={{ margin: 0, fontSize: '13px', color: failed ? 'var(--bad)' : 'var(--text2)' }}>
-        {reloading
-          ? tr('Служба перезапускается, ожидание готовности…', 'Services restarting, waiting for panel…')
-          : statusText}
+        {reloading ? reloadStatus || tr('Служба перезапускается, ожидание готовности…', 'Services restarting, waiting for panel…') : statusText}
       </p>
-      {log && (
-        <pre
-          class="mono"
-          style={{
-            margin: 0,
-            padding: '10px',
-            maxHeight: '220px',
-            overflow: 'auto',
-            borderRadius: 'var(--r-btn)',
-            border: '1px solid var(--border)',
-            background: 'var(--bg)',
-            fontSize: '11.5px',
-          }}
-        >
-          {log}
-        </pre>
-      )}
-      <ModalActions>
-        {log && (
+
+      <div class="tachyon-update-modal__log-panel">
+        <div class="tachyon-update-modal__log-header">
+          <strong>{tr('Журнал операции', 'Operation log')}</strong>
           <button
             type="button"
-            class="btn btn-sm"
-            style={{ marginRight: 'auto' }}
+            class="btn btn-sm tachyon-update-modal__log-copy"
+            disabled={!log}
             onClick={() => void copyToClipboard(log, 'Лог скопирован', 'Log copied')}
           >
             {tr('Копировать лог', 'Copy log')}
+          </button>
+        </div>
+        <pre ref={logPreRef} class="tachyon-update-modal__log mono">
+          {log || tr('Операция запущена. Ожидание вывода журнала…', 'Operation started. Waiting for log output…')}
+        </pre>
+      </div>
+
+      <ModalActions>
+        {done && !failed && (isCheckAction ? Boolean(checkUpdateFound) : Boolean(onInstall)) && onInstall && (
+          <button
+            type="button"
+            class="btn btn-sm btn-primary"
+            data-update-modal-install-btn
+            onClick={() => {
+              onClose();
+              onInstall();
+            }}
+          >
+            {installText ||
+              (checkUpdateFound?.latestVersion
+                ? tr(`Установить ${checkUpdateFound.latestVersion}`, `Install ${checkUpdateFound.latestVersion}`)
+                : tr('Установить', 'Install'))}
+          </button>
+        )}
+        {reloading && (
+          <button
+            type="button"
+            class="btn btn-sm btn-primary"
+            data-update-modal-reload-btn
+            onClick={handleReloadNow}
+          >
+            {tr('Перезагрузить страницу', 'Reload now')}
           </button>
         )}
         {releaseUrl && done && !failed && (
@@ -297,7 +576,7 @@ function UpdateProgressBody({
             {tr('Что нового?', "What's new?")}
           </a>
         )}
-        <button type="button" class="btn" onClick={onClose}>
+        <button type="button" class="btn btn-sm" onClick={onClose}>
           {tr('Закрыть', 'Close')}
         </button>
       </ModalActions>
@@ -305,29 +584,35 @@ function UpdateProgressBody({
   );
 }
 
-export function openUpdateProgressModal(opts: {
-  component: string;
-  action: string;
-  jobId?: string;
-  useComponentJobStatus?: boolean;
-  releaseUrl?: string;
-  reloadOnComplete?: boolean;
-  result?: Record<string, unknown> | null;
-  title?: string;
-  initialMessage?: string;
-}): string {
+export function openUpdateProgressModal(opts: UpdateProgressOptions): string {
   let modalId = '';
+  const defaultTitle =
+    opts.action === 'check_update'
+      ? `${tr('Проверка обновлений…', 'Checking for updates…')}: ${opts.componentTitle || opts.component}`
+      : tr('Ход обновления', 'Update progress');
   modalId = openModal({
-    title: opts.title ?? tr('Ход обновления', 'Update progress'),
+    title: opts.title ?? defaultTitle,
     size: 'md',
     content: (
       <UpdateProgressBody
         component={opts.component}
+        componentTitle={opts.componentTitle}
         action={opts.action}
         jobId={opts.jobId}
         useComponentJobStatus={opts.useComponentJobStatus}
+        currentVersion={opts.currentVersion}
+        targetVersion={opts.targetVersion}
+        currentSha={opts.currentSha}
+        targetSha={opts.targetSha}
+        expectedVersion={opts.expectedVersion}
+        expectedSha={opts.expectedSha}
+        expectedEdition={opts.expectedEdition}
         releaseUrl={opts.releaseUrl}
         reloadOnComplete={opts.reloadOnComplete}
+        autoCloseMs={opts.autoCloseMs}
+        onInstall={opts.onInstall}
+        installText={opts.installText}
+        onComplete={opts.onComplete}
         initialResult={opts.result}
         initialMessage={opts.initialMessage}
         onClose={() => {

@@ -534,6 +534,38 @@ export function RoutingProfilesWidget() {
                           })
                         }
                       />
+                      <input
+                        type="number"
+                        min={1}
+                        class="ty-input ty-tabnum"
+                        aria-label={tr('Порог активации (сбоев)', 'Activate threshold (failures)')}
+                        placeholder="3"
+                        value={String(p.probe_activate_count ?? 3)}
+                        onInput={(e) =>
+                          patchProfile(p.id, {
+                            probe_activate_count: Math.max(
+                              1,
+                              Number((e.currentTarget as HTMLInputElement).value) || 3,
+                            ),
+                          })
+                        }
+                      />
+                      <input
+                        type="number"
+                        min={1}
+                        class="ty-input ty-tabnum"
+                        aria-label={tr('Порог восстановления (успехов)', 'Recover threshold (successes)')}
+                        placeholder="3"
+                        value={String(p.probe_recover_count ?? 3)}
+                        onInput={(e) =>
+                          patchProfile(p.id, {
+                            probe_recover_count: Math.max(
+                              1,
+                              Number((e.currentTarget as HTMLInputElement).value) || 3,
+                            ),
+                          })
+                        }
+                      />
                       <label class="ty-row" style={{ gap: '8px', fontSize: '12px' }}>
                         <Switch
                           checked={p.probe_check_tunnel !== false}

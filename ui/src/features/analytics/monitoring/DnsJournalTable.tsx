@@ -16,6 +16,19 @@ import {
 
 const PERIODS: DnsBlockPeriod[] = ['1h', '24h', '7d', 'all'];
 
+function getPeriodLabel(period: DnsBlockPeriod): string {
+  switch (period) {
+    case '1h':
+      return tr('1 час', '1 hour');
+    case '24h':
+      return tr('24 часа', '24 hours');
+    case '7d':
+      return tr('7 дней', '7 days');
+    case 'all':
+      return tr('Всё время', 'All');
+  }
+}
+
 function hasActiveSelection(el: HTMLElement | null): boolean {
   if (!el || typeof window === 'undefined' || typeof window.getSelection !== 'function') return false;
   const sel = window.getSelection();
@@ -128,7 +141,7 @@ export function DnsJournalTable({
         <div class="btn-group">
           {PERIODS.map((p) => (
             <button key={p} type="button" class={`btn btn-sm${period === p ? ' btn-primary' : ''}`} onClick={() => setPeriod(p)}>
-              {p === 'all' ? tr('Всё время', 'All') : p}
+              {getPeriodLabel(p)}
             </button>
           ))}
         </div>

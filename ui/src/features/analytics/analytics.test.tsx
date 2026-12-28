@@ -1889,8 +1889,8 @@ describe('Analytics: DiagnosticView & MonitoringView', () => {
     expect(host.textContent).toContain('www.youtube.com');
     expect(host.textContent).toContain('github.com');
 
-    // DNS Journal tab
-    clickButton(host, /Журнал DNS/i);
+    // Blocked / DNS Journal tab
+    clickButton(host, /Заблокированные/i);
     await flushPromises(8);
     expect(host.textContent).toContain('tracker.example.net');
     expect(host.textContent).toContain('42');
@@ -2009,5 +2009,62 @@ describe('Analytics: DiagnosticView & MonitoringView', () => {
     await flushPromises(2);
     expect(monRoot.querySelector('.tachyon_monitoring-page__tabs')).not.toBeNull();
     expect(monRoot.querySelector('.tachyon_monitoring-page__tab--active')).not.toBeNull();
+  });
+
+  it('Wave 2 analytics parity: Tachyon version+SHA card, mutually exclusive OperationsDock, adguard_hosts gating & localized period labels', async () => {
+    appStore.setState({
+      edition: 'full',
+      capabilities: { adguard_hosts: true },
+      status: { ok: true, running: true, version: '1.9.0' },
+      bootstrap: {
+        ok: true,
+        version: '2.0.5-beta.8',
+        system: { tachyon_version: '2.0.5-beta.8', tachyon_commit_sha: 'abcdef123456' },
+      },
+    });
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      if (url.includes('/api/dns/block-stats')) {
+        return jsonResponse({
+          ok: true,
+          period: '24h',
+          total_blocked: 7,
+          unique_clients: 1,
+          unique_domains: 1,
+          top_domains: [],
+          clients: [],
+          recent_events: [],
+        });
+      }
+      return jsonResponse({ ok: true });
+    }));
+
+    const diagRoot = mount(<DiagnosticView navKey="diagnostic" />);
+    await flushPromises(4);
+    const firstRow = diagRoot.querySelector('.tachyon_diagnostic-sys-row');
+    expect(firstRow?.textContent).toContain('Tachyon');
+    expect(firstRow?.textContent).toContain('2.0.5-beta.8 (abcdef1)');
+    expect(firstRow?.textContent).toContain('active');
+
+    // When running, OperationsDock shows Stop and hides Start
+    expect(diagRoot.textContent).toContain('Остановить');
+    expect(diagRoot.textContent).not.toContain('Запустить');
+
+    // MonitoringView fetches block stats immediately on mount
+    const monRoot = mount(<MonitoringView navKey="monitoring" />);
+    await flushPromises(6);
+    expect(monRoot.textContent).toContain('Заблокированные (7)');
+
+    // Clicking Blocked tab shows localized period labels
+    clickButton(monRoot, /Заблокированные/i);
+    await flushPromises(4);
+    expect(monRoot.textContent).toContain('1 час');
+    expect(monRoot.textContent).toContain('24 часа');
+    expect(monRoot.textContent).toContain('7 дней');
+
+    // Light/disabled adguard_hosts hides Blocked tab
+    appStore.setState({ capabilities: { adguard_hosts: false } });
+    const monNoHosts = mount(<MonitoringView navKey="monitoring" />);
+    await flushPromises(4);
+    expect(monNoHosts.textContent).not.toContain('Заблокированные');
   });
 });

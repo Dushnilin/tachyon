@@ -544,3 +544,268 @@
     gap: 10px;
   }
 }
+
+.tachyon_updates-summary-pill {
+  gap: 6px;
+}
+
+.tachyon-status-dot-inline.is-accent {
+  background: var(--accent);
+}
+
+.tachyon_updates-row__identity {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.tachyon_updates-row__subtitle {
+  font-size: 12px;
+  color: var(--text2);
+}
+
+.tachyon-updates-menu__divider {
+  height: 1px;
+  margin: 3px 6px;
+  background: var(--border);
+}
+
+a.tachyon-updates-menu__item {
+  display: block;
+  text-decoration: none;
+}
+
+.tachyon_updates-safe-settings__warn {
+  padding: 8px 10px;
+  border-radius: var(--r-btn);
+  border: 1px solid var(--danger-border, var(--warn-border));
+  background: var(--danger-soft, var(--warn-soft));
+  color: var(--bad, var(--danger));
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.tachyon-edition-bar__main {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.tachyon-edition-bar__left {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  min-width: 0;
+}
+
+.tachyon-edition-bar__label {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.tachyon-edition-bar__desc {
+  font-size: 12px;
+  color: var(--text2);
+}
+
+.tachyon-edition-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--hover);
+  color: var(--text2);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.tachyon-edition-badge--warn {
+  border-color: var(--warn-border);
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+.tachyon-edition-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 8px 12px;
+  border-radius: var(--r-btn);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.tachyon-edition-banner--warn {
+  border: 1px solid var(--warn-border);
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+.tachyon-edition-banner--info {
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text2);
+}
+
+.tachyon-edition-banner__text {
+  flex: 1 1 260px;
+  min-width: 0;
+}
+
+/* Update progress modal & list update steps */
+.tachyon-update-modal__header {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.tachyon-update-modal__header-info {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-right: auto;
+  min-width: 0;
+}
+
+.tachyon-update-modal__component-name {
+  font-size: 13.5px;
+  color: var(--text);
+}
+
+.tachyon-update-modal__version-badge {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  padding: 2px 7px;
+  border-radius: var(--r-xs);
+  border: 1px solid var(--border);
+  background: var(--hover);
+  color: var(--text2);
+}
+
+.tachyon-update-modal__phase-badge {
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--accent-ring);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.tachyon-update-modal__phase-badge.is-done {
+  border-color: var(--border-strong);
+  background: var(--hover);
+  color: var(--success);
+}
+
+.tachyon-update-modal__phase-badge.is-error {
+  border-color: var(--danger-border, var(--warn-border));
+  background: var(--danger-soft, var(--warn-soft));
+  color: var(--bad, var(--danger));
+}
+
+.tachyon-update-modal__timer-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  padding: 2px 7px;
+  border-radius: var(--r-xs);
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text2);
+}
+
+.tachyon-update-modal__log-panel {
+  border: 1px solid var(--border);
+  border-radius: var(--r-btn);
+  background: var(--bg);
+  overflow: hidden;
+}
+
+.tachyon-update-modal__log-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+  background: var(--hover);
+  font-size: 12px;
+}
+
+.tachyon-update-modal__log {
+  margin: 0;
+  padding: 10px;
+  max-height: 220px;
+  overflow: auto;
+  font-size: 11.5px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.tachyon-update-steps {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.tachyon-update-step {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: var(--r-btn);
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text2);
+  font-size: 12px;
+}
+
+.tachyon-update-step.is-active {
+  border-color: var(--accent-ring);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-weight: 600;
+}
+
+.tachyon-update-step.is-done {
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+.tachyon-update-step.is-error {
+  border-color: var(--danger-border, var(--warn-border));
+  background: var(--danger-soft, var(--warn-soft));
+  color: var(--bad, var(--danger));
+}
+
+.tachyon-update-step__num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  border: 1px solid currentColor;
+  font-size: 11px;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+@media (max-width: 600px) {
+  .tachyon-update-steps {
+    grid-template-columns: 1fr;
+  }
+}

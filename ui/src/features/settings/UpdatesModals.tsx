@@ -165,16 +165,23 @@ function VersionPickerBody({
   component,
   title,
   currentVersion,
+  channel: initialChannel = 'auto',
+  onChannelChange,
   onInstall,
   onClose,
 }: {
   component: string;
   title: string;
   currentVersion: string;
+  channel?: string;
+  onChannelChange?: (nextChannel: string) => void;
   onInstall: (tag: string, releaseUrl?: string) => void;
   onClose: () => void;
 }) {
   const [page, setPage] = useState(1);
+  const [channel, setChannel] = useState(initialChannel || 'auto');
+  const [channelBusy, setChannelBusy] = useState(false);
+  const [customTag, setCustomTag] = useState('');
   const [releases, setReleases] = useState<ReleaseEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -185,7 +192,7 @@ function VersionPickerBody({
     try {
       const resp = await endpoints.components.releases({
         component,
-        count: 10,
+        count: 5,
         page: targetPage,
       });
       setReleases(Array.isArray(resp) ? (resp as ReleaseEntry[]) : []);
@@ -201,8 +208,82 @@ function VersionPickerBody({
     void load(page);
   }, [load, page]);
 
+  const handleChannelSelect = async (nextChannel: string) => {
+    if (channelBusy || nextChannel === channel) return;
+    setChannelBusy(true);
+    const prev = channel;
+    setChannel(nextChannel);
+    try {
+      await endpoints.components.action({
+        component: 'tachyon',
+        action: 'set_update_channel',
+        variant: nextChannel,
+      });
+      onChannelChange?.(nextChannel);
+      setPage(1);
+      await load(1);
+    } catch (err) {
+      setChannel(prev);
+      setError(err instanceof Error ? err.message : tr('Не удалось сменить канал обновлений', 'Failed to switch update channel'));
+    } finally {
+      setChannelBusy(false);
+    }
+  };
+
+  const handleInstallCustomTag = () => {
+    const trimmed = customTag.trim();
+    if (!trimmed) return;
+    onClose();
+    onInstall(trimmed);
+  };
+
   return (
     <div class="ty-stack" data-version-picker-modal>
+      <div class="ty-row" style={{ gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
+        <label class="ty-row" style={{ gap: '6px', fontSize: '12px' }}>
+          <span class="ty-muted">{tr('Канал:', 'Channel:')}</span>
+          <select
+            class="ty-select tachyon-version-picker__channel-select"
+            data-version-picker-channel
+            aria-label={tr('Канал обновлений', 'Update channel')}
+            style={{ width: 'auto', minHeight: '30px', fontSize: '12px', padding: '2px 26px 2px 8px' }}
+            value={channel}
+            disabled={channelBusy || loading}
+            onChange={(e) => void handleChannelSelect((e.currentTarget as HTMLSelectElement).value)}
+          >
+            <option value="auto">{tr('Авто (по текущей сборке)', 'Auto (follow current build)')}</option>
+            <option value="stable">{tr('Только стабильные', 'Stable only')}</option>
+            <option value="beta">{tr('Beta и RC (предрелизные)', 'Beta & RC (prereleases)')}</option>
+          </select>
+        </label>
+        <div class="ty-row" style={{ gap: '6px', flex: '1 1 220px', minWidth: '180px' }}>
+          <input
+            type="text"
+            class="ty-input mono"
+            data-version-picker-custom-tag
+            style={{ flex: '1 1 auto', minHeight: '30px', fontSize: '12px' }}
+            placeholder={tr('Пользовательский тег (например v1.2.3)', 'Custom tag (e.g. v1.2.3)')}
+            value={customTag}
+            onInput={(e) => setCustomTag((e.currentTarget as HTMLInputElement).value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && customTag.trim()) {
+                e.preventDefault();
+                handleInstallCustomTag();
+              }
+            }}
+          />
+          <button
+            type="button"
+            class="btn btn-sm btn-primary"
+            data-version-picker-custom-install
+            disabled={!customTag.trim() || channelBusy}
+            onClick={handleInstallCustomTag}
+          >
+            {tr('Установить', 'Install')}
+          </button>
+        </div>
+      </div>
+
       {error && (
         <div class="tachyon-auth-error" role="alert">
           {error}
@@ -250,6 +331,8 @@ function VersionPickerBody({
                     <button
                       type="button"
                       class="btn btn-sm"
+                      title={tr('Описание релиза', 'Release notes')}
+                      aria-label={tr('Описание релиза', 'Release notes')}
                       onClick={() =>
                         openReleaseNotesModal({
                           title,
@@ -259,7 +342,22 @@ function VersionPickerBody({
                         })
                       }
                     >
-                      {tr('Описание', 'Notes')}
+                      <svg
+                        width="13"
+                        height="13"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="2"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                        aria-hidden="true"
+                      >
+                        <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+                        <polyline points="14 2 14 8 20 8" />
+                        <line x1="16" y1="13" x2="8" y2="13" />
+                        <line x1="16" y1="17" x2="8" y2="17" />
+                      </svg>
                     </button>
                   )}
                   <button
@@ -288,18 +386,18 @@ function VersionPickerBody({
             disabled={loading || page <= 1}
             onClick={() => setPage((p) => Math.max(1, p - 1))}
           >
-            {tr('Назад', 'Prev')}
+            {tr('← Предыдущая', '← Prev')}
           </button>
           <span class="ty-muted ty-tabnum" style={{ fontSize: '12px' }}>
-            {page}
+            {tr(`Страница ${page}`, `Page ${page}`)}
           </span>
           <button
             type="button"
             class="btn btn-sm"
-            disabled={loading || releases.length < 10}
+            disabled={loading || releases.length < 5}
             onClick={() => setPage((p) => p + 1)}
           >
-            {tr('Далее', 'Next')}
+            {tr('Следующая →', 'Next →')}
           </button>
         </div>
         <button type="button" class="btn" onClick={onClose}>
@@ -314,6 +412,8 @@ export function openVersionPickerModal(opts: {
   component: string;
   title: string;
   currentVersion: string;
+  channel?: string;
+  onChannelChange?: (nextChannel: string) => void;
   onInstall: (tag: string, releaseUrl?: string) => void;
 }): string {
   let modalId = '';
@@ -325,6 +425,8 @@ export function openVersionPickerModal(opts: {
         component={opts.component}
         title={opts.title}
         currentVersion={opts.currentVersion}
+        channel={opts.channel}
+        onChannelChange={opts.onChannelChange}
         onInstall={opts.onInstall}
         onClose={() => {
           if (modalId) closeModal(modalId);

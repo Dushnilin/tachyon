@@ -16,7 +16,7 @@ import {
 } from '../../../components/Icons';
 import { ModalActions } from '../../../components/Modal';
 import { tr } from '../../../i18n';
-import { appStore } from '../../../store/appStore';
+import { appStore, refreshStatus } from '../../../store/appStore';
 import { closeModal, openModal } from '../../../store/modalStore';
 import { showToast } from '../../../store/toastStore';
 import { asArray, asBool, asNumber, asRecord, asString, copyText, extractErrorMessage } from '../helpers';
@@ -275,6 +275,7 @@ export function AiDoctorModalContent({ modalId }: { modalId: string }) {
         showToast(asString(outcome.message, tr('Изменение откачено', 'Rolled back')), 'warn');
       } else if (isOk) {
         setFixStates((prev) => ({ ...prev, [step.fixId]: 'fixed' }));
+        void refreshStatus();
         showToast(asString(outcome.message, tr('Исправление выполнено', 'Fix applied')), 'success');
       } else {
         setFixStates((prev) => ({ ...prev, [step.fixId]: 'error' }));
@@ -364,6 +365,7 @@ export function AiDoctorModalContent({ modalId }: { modalId: string }) {
     setConfirmRestore(false);
     try {
       await endpoints.diagnostics.quickFix({ fix_id: 'restore_native_internet' });
+      void refreshStatus();
       showToast(
         tr('Прямой интернет восстановлен (Tachyon остановлен)', 'Native direct internet restored'),
         'success',

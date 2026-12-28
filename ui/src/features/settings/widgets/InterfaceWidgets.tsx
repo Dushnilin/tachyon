@@ -807,32 +807,27 @@ const COMPONENT_CARDS: ReadonlyArray<{
   fixed?: boolean;
 }> = [
   { id: 'tachyon', ru: 'Tachyon', en: 'Tachyon', fixed: true },
-  { id: 'tachyon-core', ru: 'Tachyon Core', en: 'Tachyon Core', fixed: true },
-  { id: 'fptn', ru: 'FPTN', en: 'FPTN' },
-  { id: 'direct_bypass', ru: 'Direct Bypass', en: 'Direct Bypass' },
-  { id: 'torrserver_direct', ru: 'TorrServer Direct', en: 'TorrServer Direct' },
+  { id: 'tachyon_core', ru: 'Tachyon Core', en: 'Tachyon Core', fixed: true },
 ];
 
 export function ComponentsVisibilityWidget() {
   useDraft();
-  const hiddenRaw = draftStore.getField('settings', 'hidden_tabs');
-  const hidden = Array.isArray(hiddenRaw) ? (hiddenRaw as string[]) : [];
 
   const toggle = (cardId: string, show: boolean) => {
-    const key = `comp:${cardId}`;
-    const next = show
-      ? hidden.filter((h) => h !== key)
-      : hidden.includes(key)
-        ? hidden
-        : [...hidden, key];
-    draftStore.setField('settings', 'hidden_tabs', next);
+    draftStore.setField('settings', `show_component_${cardId}`, show);
   };
 
   return (
     <div class="tachyon-settings-list-card" data-components-visibility-widget>
       {COMPONENT_CARDS.map((card) => {
-        const key = `comp:${card.id}`;
-        const visible = card.fixed || !hidden.includes(key);
+        const rawVal = draftStore.getField('settings', `show_component_${card.id}`);
+        const visible =
+          card.fixed ||
+          rawVal === undefined ||
+          rawVal === null ||
+          rawVal === true ||
+          rawVal === 1 ||
+          rawVal === '1';
         return (
           <label
             key={card.id}

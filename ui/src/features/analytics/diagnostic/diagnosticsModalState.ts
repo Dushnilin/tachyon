@@ -3,6 +3,11 @@ export interface DiagnosticCheckCardModel {
   label: string;
   status: 'ok' | 'warn' | 'error' | 'idle';
   detail: string;
+  quickFix?: {
+    id: string;
+    label: string;
+    riskTier?: string;
+  };
   items: Array<{
     key: string;
     value?: string;

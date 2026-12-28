@@ -4,6 +4,7 @@ import { endpoints } from '../../../api/endpoints';
 import { IconCopy, IconRefresh, IconWrench } from '../../../components/Icons';
 import { ModalActions } from '../../../components/Modal';
 import { tr } from '../../../i18n';
+import { appStore } from '../../../store/appStore';
 import { closeModal, openModal } from '../../../store/modalStore';
 import { showToast } from '../../../store/toastStore';
 import { asArray, asRecord, asString, copyText, extractErrorMessage } from '../helpers';
@@ -35,6 +36,12 @@ function DiagnosticsModalContent({ modalId }: { modalId: string }) {
   const passed = checks.filter((c) => c.status === 'ok').length;
   const warns = checks.filter((c) => c.status === 'warn').length;
   const errs = checks.filter((c) => c.status === 'error').length;
+  const allItems = checks.flatMap((c) => c.items.filter((it) => it.state !== 'info'));
+  const totalAssertions = allItems.length > 0 ? allItems.length : checks.length;
+  const passedAssertions =
+    allItems.length > 0
+      ? allItems.filter((it) => it.state === 'ok').length
+      : passed;
   const ordered = running ? checks : [...checks].sort((a, b) => {
     const rank = (s: DiagnosticCheckCardModel['status']) => (s === 'error' ? 0 : s === 'warn' ? 1 : s === 'idle' ? 2 : 3);
     return rank(a.status) - rank(b.status);
@@ -54,13 +61,24 @@ function DiagnosticsModalContent({ modalId }: { modalId: string }) {
 
   const allExpanded = checks.filter((c) => c.items.length > 0).every((c) => Boolean(expanded[c.id]));
 
-  const buildReport = () => checks.map((c) => {
-    const lines = [`[${c.status.toUpperCase()}] ${c.label} — ${c.detail}`];
-    for (const item of c.items) {
-      lines.push(`  - [${item.state.toUpperCase()}] ${item.key}${item.value ? `: ${item.value}` : ''}`);
-    }
-    return lines.join('\n');
-  }).join('\n\n');
+  const buildReport = () => {
+    const boot = appStore.getState().bootstrap;
+    const sys = asRecord(boot?.system);
+    const plat = asRecord(boot?.platform);
+    const version = asString(sys.tachyon_version ?? boot?.version, '—');
+    const engine = asString(sys.active_engine, 'tachyon-core');
+    const os = asString(sys.openwrt_release ?? plat.os, 'OpenWrt');
+    const device = asString(sys.router_model ?? plat.model, 'Router');
+    const header = `System: ${version} | ${engine} | ${os} | ${device}`;
+    const body = checks.map((c) => {
+      const lines = [`[${c.status.toUpperCase()}] ${c.label} — ${c.detail}`];
+      for (const item of c.items) {
+        lines.push(`  - [${item.state.toUpperCase()}] ${item.key}${item.value ? `: ${item.value}` : ''}`);
+      }
+      return lines.join('\n');
+    }).join('\n\n');
+    return `${header}\n\n${body}`;
+  };
 
   return (
     <div class="ty-stack" style={{ gap: '12px' }}>
@@ -76,7 +94,7 @@ function DiagnosticsModalContent({ modalId }: { modalId: string }) {
                   : tr(`Все подсистемы в норме (${passed}/${checks.length})`, `All subsystems healthy (${passed}/${checks.length})`)}
           </strong>
           <div class="ty-muted" style={{ fontSize: '11.5px', fontFamily: 'var(--mono)' }}>
-            PASS: {passed} · WARN: {warns} · FAIL: {errs}
+            {passedAssertions} / {totalAssertions} · PASS: {passed} · WARN: {warns} · FAIL: {errs}
           </div>
         </div>
         <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
@@ -117,9 +135,24 @@ function DiagnosticsModalContent({ modalId }: { modalId: string }) {
                   <strong style={{ fontSize: '13px' }}>{c.label}</strong>
                   <div class="ty-muted" style={{ fontSize: '12px' }}>{c.detail}</div>
                 </div>
-                <span class={`badge ${c.status === 'ok' ? 'badge-ok' : c.status === 'warn' ? 'badge-warn' : c.status === 'error' ? 'badge-danger' : 'badge-off'}`}>
-                  {c.status.toUpperCase()}
-                </span>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                  {c.quickFix && (c.status === 'error' || c.status === 'warn') && snap?.onQuickFix && (
+                    <button
+                      type="button"
+                      class="btn btn-sm"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        snap.onQuickFix?.(c.quickFix!.id, c.quickFix!.label);
+                      }}
+                    >
+                      <IconWrench size={12} />
+                      {c.quickFix.label}
+                    </button>
+                  )}
+                  <span class={`badge ${c.status === 'ok' ? 'badge-ok' : c.status === 'warn' ? 'badge-warn' : c.status === 'error' ? 'badge-danger' : 'badge-off'}`}>
+                    {c.status.toUpperCase()}
+                  </span>
+                </div>
               </div>
               {isOpen && c.items.length > 0 && (
                 <div class="tbl-wrap">

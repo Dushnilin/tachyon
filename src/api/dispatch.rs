@@ -4478,7 +4478,7 @@ pub(super) async fn dispatch_api(
         ("GET", "/api/updates/check")
         | ("GET", "/api/components/status")
         | ("GET", "/api/releases") => {
-            let info = Box::pin(core.check_updates()).await;
+            let info = Box::pin(build_managed_updates_payload(state, core)).await;
             send_json(stream, 200, &info).await
         }
         ("GET", "/api/updates/status") => {
@@ -4511,17 +4511,7 @@ pub(super) async fn dispatch_api(
         }
         ("POST", "/api/components/action") => {
             let val = serde_json::from_slice::<Value>(body).unwrap_or_else(|_| json!({}));
-            let component = val
-                .get("component")
-                .or_else(|| val.get("id"))
-                .and_then(Value::as_str)
-                .unwrap_or("tachyon-core");
-            let action = val
-                .get("action")
-                .and_then(Value::as_str)
-                .unwrap_or("update");
-            let variant = val.get("variant").and_then(Value::as_str);
-            let res = Box::pin(core.component_action(component, action, variant)).await;
+            let res = Box::pin(handle_component_action(state, core, &val)).await;
             send_json(stream, 200, &res).await
         }
         ("POST", "/api/wizard/preview") => {
@@ -5789,5 +5779,331 @@ pub(super) async fn execute_remediation_plan(
         "ok": all_ok,
         "dry_run": dry_run,
         "results": results,
+    })
+}
+
+pub(crate) fn map_component_action_for_updater(action: &str) -> &str {
+    match action.trim() {
+        "update" => "install",
+        other => other,
+    }
+}
+
+struct ComponentEntrySpec<'a> {
+    id: &'a str,
+    name: &'a str,
+    repo: String,
+    current_version: &'a str,
+    current_sha: &'a str,
+    installed: bool,
+    edition: &'a str,
+    update_channel: &'a str,
+    backup_version: &'a str,
+    cached: Option<&'a Value>,
+}
+
+fn build_component_entry(spec: ComponentEntrySpec<'_>) -> Value {
+    let ComponentEntrySpec {
+        id,
+        name,
+        repo,
+        current_version,
+        current_sha,
+        installed,
+        edition,
+        update_channel,
+        backup_version,
+        cached,
+    } = spec;
+    let cached_str = |k: &str| -> String {
+        cached
+            .and_then(|c| c.get(k))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string()
+    };
+    let latest = cached_str("latest_version");
+    let latest_tag = {
+        let tag = cached_str("latest_tag");
+        if tag.is_empty() { latest.clone() } else { tag }
+    };
+    let status = {
+        let raw = cached_str("status");
+        if !raw.is_empty() {
+            raw
+        } else if !installed {
+            "not_installed".to_string()
+        } else {
+            "unknown".to_string()
+        }
+    };
+    let prerelease = cached
+        .and_then(|c| c.get("prerelease"))
+        .and_then(Value::as_bool)
+        .unwrap_or_else(|| {
+            !latest.is_empty() && crate::updater::split_version_parts(&latest).1.is_some()
+        });
+    let release_notes = cached
+        .and_then(|c| c.get("release_notes").or_else(|| c.get("body")))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let release_url = cached_str("release_url");
+    let latest_sha = cached_str("latest_sha");
+    let resolved_cur_sha = {
+        let from_cache = cached_str("current_sha");
+        if !from_cache.is_empty() {
+            from_cache
+        } else {
+            current_sha.to_string()
+        }
+    };
+    let checked_at = cached
+        .and_then(|c| c.get("checked_at").or_else(|| c.get("updated_at")))
+        .cloned()
+        .unwrap_or(Value::Null);
+    let can_rollback = installed && !backup_version.is_empty() && backup_version != current_version;
+
+    json!({
+        "id": id,
+        "component": id,
+        "name": name,
+        "repo": repo,
+        "installed": installed,
+        "version": current_version,
+        "latest": latest,
+        "latest_tag": latest_tag,
+        "status": status,
+        "prerelease": prerelease,
+        "release_notes": release_notes,
+        "release_url": release_url,
+        "current_sha": resolved_cur_sha,
+        "latest_sha": latest_sha,
+        "backup_version": backup_version,
+        "can_rollback": can_rollback,
+        "edition": edition,
+        "update_channel": update_channel,
+        "checked_at": checked_at,
+    })
+}
+
+async fn build_managed_updates_payload(state: &Arc<AppState>, _core: &Arc<CoreManager>) -> Value {
+    let (core_ver_raw, core_edition_raw) = {
+        let live = state.live.read().await;
+        (live.core_version.clone(), live.core_edition.clone())
+    };
+    let update_channel = {
+        let ch = &state.data.read().await.settings.component_update_channel;
+        crate::updater::normalize_update_channel(ch).to_string()
+    };
+    let data_dir = crate::snapshots::data_dir_for_state(state);
+    let (tachyon_bak, core_bak) = tokio::task::spawn_blocking(move || {
+        (
+            crate::snapshots::read_backup_meta(&data_dir, "tachyon"),
+            crate::snapshots::read_backup_meta(&data_dir, "tachyon-core"),
+        )
+    })
+    .await
+    .unwrap_or((None, None));
+
+    let core_ver_clean = core_ver_raw.trim().to_string();
+    let core_installed = !core_ver_clean.is_empty() && core_ver_clean != "not installed";
+    let core_ver_display = if core_installed {
+        core_ver_clean.as_str()
+    } else {
+        "not installed"
+    };
+    let core_edition = if core_edition_raw.trim().is_empty() {
+        String::new()
+    } else {
+        core_edition_raw.trim().to_ascii_lowercase()
+    };
+
+    let check_cache = crate::updater::read_component_check_cache_for(
+        crate::store::TACHYON_VERSION,
+        crate::store::TACHYON_COMMIT_SHA,
+        core_installed.then_some(core_ver_clean.as_str()),
+        &update_channel,
+    );
+    let find_cached = |comp: &str| -> Option<&Value> {
+        check_cache
+            .get("results")
+            .and_then(Value::as_array)
+            .and_then(|arr| {
+                arr.iter()
+                    .find(|r| r.get("component").and_then(Value::as_str) == Some(comp))
+            })
+    };
+    let tachyon_cached = find_cached("tachyon");
+    let core_cached = find_cached("tachyon-core")
+        .or_else(|| find_cached("tachyon_core"))
+        .or_else(|| find_cached("sing_box"));
+
+    let tachyon_bak_ver = tachyon_bak
+        .as_ref()
+        .map(|m| m.version.as_str())
+        .unwrap_or("");
+    let core_bak_ver = core_bak.as_ref().map(|m| m.version.as_str()).unwrap_or("");
+
+    let tachyon_entry = build_component_entry(ComponentEntrySpec {
+        id: "tachyon",
+        name: "Tachyon",
+        repo: crate::updater::component_repo("tachyon"),
+        current_version: crate::store::TACHYON_VERSION,
+        current_sha: crate::store::TACHYON_COMMIT_SHA,
+        installed: true,
+        edition: crate::store::TACHYON_EDITION,
+        update_channel: &update_channel,
+        backup_version: tachyon_bak_ver,
+        cached: tachyon_cached,
+    });
+    let core_entry = build_component_entry(ComponentEntrySpec {
+        id: "tachyon-core",
+        name: "Tachyon Core",
+        repo: crate::updater::component_repo("tachyon-core"),
+        current_version: core_ver_display,
+        current_sha: "",
+        installed: core_installed,
+        edition: &core_edition,
+        update_channel: &update_channel,
+        backup_version: core_bak_ver,
+        cached: core_cached,
+    });
+
+    let checked_at = tachyon_entry
+        .get("checked_at")
+        .filter(|v| !v.is_null())
+        .or_else(|| core_entry.get("checked_at").filter(|v| !v.is_null()))
+        .cloned()
+        .unwrap_or(Value::Null);
+    let orch_latest = tachyon_entry
+        .get("latest")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let core_latest = core_entry
+        .get("latest")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+
+    json!({
+        "ok": true,
+        "update_channel": update_channel,
+        "checked_at": checked_at,
+        "orchestrator_version": crate::store::TACHYON_VERSION,
+        "orchestrator_latest": orch_latest,
+        "core_installed": core_ver_display,
+        "core_latest": core_latest,
+        "components": [tachyon_entry, core_entry],
+        "results": check_cache.get("results").cloned().unwrap_or_else(|| json!([])),
+        "check_cache": check_cache,
+    })
+}
+
+async fn handle_component_action(
+    state: &Arc<AppState>,
+    core: &Arc<CoreManager>,
+    val: &Value,
+) -> Value {
+    let component = val
+        .get("component")
+        .or_else(|| val.get("id"))
+        .and_then(Value::as_str)
+        .unwrap_or("tachyon-core")
+        .trim();
+    let raw_action = val
+        .get("action")
+        .and_then(Value::as_str)
+        .unwrap_or("update")
+        .trim();
+    let variant = val
+        .get("variant")
+        .or_else(|| val.get("arg"))
+        .or_else(|| val.get("tag"))
+        .or_else(|| val.get("channel"))
+        .and_then(Value::as_str);
+
+    if raw_action == "set_update_channel" {
+        let channel = crate::updater::normalize_update_channel(variant.unwrap_or("auto"));
+        let mut candidate = state.data.read().await.clone();
+        candidate.settings.component_update_channel = channel.to_string();
+        let save_ok = commit_and_sync(state, candidate).await.is_ok();
+        crate::updater::invalidate_all_update_caches();
+        let job_id = format!("rust-channel-{channel}");
+        return json!({
+            "ok": save_ok,
+            "success": save_ok,
+            "job_id": job_id,
+            "status": if save_ok { "completed" } else { "failed" },
+            "phase": if save_ok { "completed" } else { "failed" },
+            "running": false,
+            "completed": true,
+            "component": component,
+            "action": raw_action,
+            "update_channel": channel,
+            "changed": save_ok,
+            "exit_code": i32::from(!save_ok),
+            "message": match channel {
+                "beta" => "Канал обновлений: Beta и RC",
+                "stable" => "Канал обновлений: только стабильные",
+                _ => "Канал обновлений: Авто",
+            }
+        });
+    }
+
+    let mapped_action = map_component_action_for_updater(raw_action);
+    if matches!(
+        mapped_action,
+        "check_update"
+            | "install"
+            | "reinstall"
+            | "install_version"
+            | "install_tachyon_core"
+            | "install_stable"
+            | "install_extended"
+            | "install_extended_compressed"
+            | "install_tiny"
+            | "install_lx"
+    ) {
+        let mut res = Box::pin(crate::updater::start_component_action(
+            core,
+            component,
+            mapped_action,
+            variant,
+        ))
+        .await;
+        if let Some(obj) = res.as_object_mut() {
+            let ok = obj.get("success").and_then(Value::as_bool).unwrap_or(false);
+            obj.entry("ok".to_string()).or_insert_with(|| json!(ok));
+        }
+        return res;
+    }
+
+    let v = Box::pin(core.component_action(component, raw_action, variant)).await;
+    let ok = v.get("ok").and_then(Value::as_bool).unwrap_or(true);
+    let msg = v
+        .pointer("/result/message")
+        .or_else(|| v.pointer("/result/error"))
+        .or_else(|| v.get("message"))
+        .or_else(|| v.get("error"))
+        .and_then(Value::as_str)
+        .unwrap_or("OK");
+    let public_comp = match component.to_ascii_lowercase().as_str() {
+        "tachyon-core" | "tachyon_core" | "tachyoncore" | "sing-box" | "sing_box" | "singbox" => {
+            "tachyon-core"
+        }
+        _ => component,
+    };
+    json!({
+        "ok": ok,
+        "success": ok,
+        "component": public_comp,
+        "action": raw_action,
+        "status": if ok { "completed" } else { "failed" },
+        "running": false,
+        "completed": true,
+        "exit_code": i32::from(!ok),
+        "message": msg,
+        "result": v,
     })
 }

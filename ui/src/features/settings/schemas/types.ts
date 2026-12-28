@@ -30,6 +30,8 @@ export interface SettingsSchemaContext {
   failClosedSections?: string[];
   isFullAvailable?: boolean;
   isKeenetic?: boolean;
+  isEntware?: boolean;
+  capabilities?: Record<string, unknown>;
 }
 
 export interface SettingsFieldSpec {
@@ -67,6 +69,7 @@ export interface SettingsFieldSpec {
   rows?: number;
   fullOnly?: boolean;
   keeneticOnly?: boolean;
+  entwareOnly?: boolean;
   capability?: string;
   depends?: (values: Record<string, unknown>) => boolean;
   validate?: (
@@ -223,6 +226,15 @@ export function buildSettingsFields(
     }
     if (spec.keeneticOnly && !ctx.isKeenetic) {
       continue;
+    }
+    if (spec.entwareOnly && !ctx.isEntware) {
+      continue;
+    }
+    if (spec.capability && ctx.capabilities) {
+      const capVal = ctx.capabilities[spec.capability];
+      if (capVal === false || capVal === 0 || capVal === '0') {
+        continue;
+      }
     }
     const key = spec.storeKey ?? spec.uciKey;
     const options = spec.dynamicOptions

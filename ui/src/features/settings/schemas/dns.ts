@@ -437,6 +437,7 @@ export const DNS_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: 'entware_dns_mode',
     type: 'select',
+    entwareOnly: true,
     labelRu: 'Режим перехвата DNS (Entware)',
     labelEn: 'Entware DNS Interception Mode',
     descRu:
@@ -460,6 +461,7 @@ export const DNS_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: 'entware_dns_port',
     type: 'number',
+    entwareOnly: true,
     labelRu: 'Локальный порт DNS (Entware)',
     labelEn: 'Entware Local DNS Port',
     descRu:

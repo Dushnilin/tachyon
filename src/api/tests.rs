@@ -4091,3 +4091,128 @@ fn test_devices_bypass_validates_ip() {
         .join()
         .unwrap();
 }
+
+#[test]
+fn test_updates_check_and_component_action_contract() {
+    assert_eq!(map_component_action_for_updater("update"), "install");
+    assert_eq!(map_component_action_for_updater("install"), "install");
+    assert_eq!(
+        map_component_action_for_updater("check_update"),
+        "check_update"
+    );
+
+    std::thread::Builder::new()
+        .stack_size(8 * 1024 * 1024)
+        .spawn(|| {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            rt.block_on(async {
+                let dir = std::env::temp_dir()
+                    .join(format!("tachyon-updates-contract-{}", std::process::id()));
+                let _ = std::fs::remove_dir_all(&dir);
+                std::fs::create_dir_all(&dir).unwrap();
+                let state = AppState::load_or_create(dir.join("tachyon.json")).unwrap();
+                state.data.write().await.settings.panel_auth_enabled = false;
+                let core = Arc::new(CoreManager::new(Arc::clone(&state)));
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let addr = listener.local_addr().unwrap();
+                let srv = tokio::spawn(run_server_on_listener(
+                    listener,
+                    addr.to_string(),
+                    String::new(),
+                    Arc::clone(&state),
+                    Arc::clone(&core),
+                ));
+
+                for path in ["/api/updates/check", "/api/components/status"] {
+                    let (st, val) = send_http_request(addr, "GET", path, None).await;
+                    assert_eq!(st, 200, "{path}: {val}");
+                    assert_eq!(val["ok"], true, "{path}: {val}");
+                    let comps = val["components"].as_array().expect("components array");
+                    let ids: Vec<&str> = comps
+                        .iter()
+                        .filter_map(|c| c.get("id").and_then(Value::as_str))
+                        .collect();
+                    assert_eq!(ids, vec!["tachyon", "tachyon-core"], "{path}: {val}");
+                    for forbidden in ["fptn", "direct_bypass", "torrserver_direct"] {
+                        assert!(
+                            !ids.contains(&forbidden),
+                            "unexpected {forbidden} in {ids:?}"
+                        );
+                    }
+                    for comp in comps {
+                        for field in [
+                            "id",
+                            "status",
+                            "version",
+                            "latest",
+                            "latest_tag",
+                            "prerelease",
+                            "release_notes",
+                            "release_url",
+                            "current_sha",
+                            "latest_sha",
+                            "backup_version",
+                            "can_rollback",
+                            "edition",
+                            "update_channel",
+                            "checked_at",
+                        ] {
+                            assert!(comp.get(field).is_some(), "missing field {field} in {comp}");
+                        }
+                    }
+                }
+
+                // Channel switch persists and returns uniform { ok, success, update_channel }.
+                let (ch_st, ch_val) = send_http_request(
+                    addr,
+                    "POST",
+                    "/api/components/action",
+                    Some(&json!({
+                        "component": "tachyon",
+                        "action": "set_update_channel",
+                        "variant": "beta",
+                    })),
+                )
+                .await;
+                assert_eq!(ch_st, 200, "{ch_val}");
+                assert_eq!(ch_val["ok"], true, "{ch_val}");
+                assert_eq!(ch_val["success"], true, "{ch_val}");
+                assert_eq!(ch_val["update_channel"], "beta", "{ch_val}");
+                assert_eq!(
+                    state.data.read().await.settings.component_update_channel,
+                    "beta"
+                );
+
+                // Unsupported legacy component routed through updater::start_component_action.
+                let (act_st, act_val) = send_http_request(
+                    addr,
+                    "POST",
+                    "/api/components/action",
+                    Some(&json!({
+                        "component": "fptn",
+                        "action": "update",
+                    })),
+                )
+                .await;
+                assert_eq!(act_st, 200, "{act_val}");
+                assert_eq!(act_val["ok"], false, "{act_val}");
+                assert_eq!(act_val["success"], false, "{act_val}");
+                assert!(
+                    act_val["error"]
+                        .as_str()
+                        .unwrap_or("")
+                        .contains("Unsupported component"),
+                    "expected updater rejection, got {act_val}"
+                );
+
+                srv.abort();
+                let _ = std::fs::remove_dir_all(&dir);
+            });
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}

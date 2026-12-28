@@ -127,6 +127,20 @@ const NOTIFY_KEYS: Array<{ key: string; ru: string; en: string; descRu: string; 
   },
 ];
 
+function validateHourOrTimeOption(value: unknown): true | string {
+  const raw = String(value ?? '').trim();
+  if (!raw) return true;
+  if (/^[0-9]{1,2}$/.test(raw)) {
+    const hour = parseInt(raw, 10);
+    if (hour >= 0 && hour <= 23) return true;
+  }
+  if (/^([01]?\d|2[0-3]):[0-5]\d$/.test(raw)) return true;
+  return tr(
+    'Укажите час (0–23) или время ЧЧ:ММ (например 23:00)',
+    'Enter an hour (0–23) or time HH:MM (e.g. 23:00)',
+  );
+}
+
 function isEnabledFlag(val: unknown): boolean {
   return val === true || val === 1 || val === '1' || val === 'true';
 }
@@ -138,6 +152,7 @@ export default function TelegramView(_props: ScreenProps) {
   const [status, setStatus] = useState<Record<string, unknown> | null>(null);
   const [diagChecks, setDiagChecks] = useState<DiagCheck[]>([]);
   const [diagUsername, setDiagUsername] = useState('');
+  const [testMessage, setTestMessage] = useState('');
   const [busy, setBusy] = useState(false);
 
   const loadStatus = useCallback(async () => {
@@ -174,7 +189,8 @@ export default function TelegramView(_props: ScreenProps) {
   const runTest = async () => {
     setBusy(true);
     try {
-      await endpoints.telegram.test({});
+      const msg = testMessage.trim();
+      await endpoints.telegram.test(msg ? { message: msg } : {});
       showToast(tr('Тестовое уведомление отправлено', 'Test notification sent'), 'success');
     } catch (err) {
       showToast(err instanceof Error ? err.message : tr('Ошибка отправки теста', 'Test send failed'), 'error');
@@ -370,26 +386,22 @@ export default function TelegramView(_props: ScreenProps) {
       key: 'quiet_hours_start',
       type: 'text',
       depends: (vals) => isBotEnabled(vals) && isEnabledFlag(vals.quiet_hours_enabled),
-      label: tr('Начало тихих часов (ЧЧ:ММ)', 'Quiet Hours Start (HH:MM)'),
+      label: tr('Начало тихих часов (час или ЧЧ:ММ)', 'Quiet Hours Start (hour or HH:MM)'),
       placeholder: '23:00',
       validate: (val, vals) => {
         if (!isEnabledFlag(vals.quiet_hours_enabled)) return true;
-        return /^([01]?\d|2[0-3]):[0-5]\d$/.test(String(val ?? '').trim())
-          ? true
-          : tr('Формат ЧЧ:ММ (например 23:00)', 'Expected HH:MM (e.g. 23:00)');
+        return validateHourOrTimeOption(val);
       },
     },
     {
       key: 'quiet_hours_end',
       type: 'text',
       depends: (vals) => isBotEnabled(vals) && isEnabledFlag(vals.quiet_hours_enabled),
-      label: tr('Окончание тихих часов (ЧЧ:ММ)', 'Quiet Hours End (HH:MM)'),
+      label: tr('Окончание тихих часов (час или ЧЧ:ММ)', 'Quiet Hours End (hour or HH:MM)'),
       placeholder: '07:00',
       validate: (val, vals) => {
         if (!isEnabledFlag(vals.quiet_hours_enabled)) return true;
-        return /^([01]?\d|2[0-3]):[0-5]\d$/.test(String(val ?? '').trim())
-          ? true
-          : tr('Формат ЧЧ:ММ (например 07:00)', 'Expected HH:MM (e.g. 07:00)');
+        return validateHourOrTimeOption(val);
       },
     },
     {
@@ -463,9 +475,6 @@ export default function TelegramView(_props: ScreenProps) {
           <button type="button" class="btn btn-sm" disabled={busy} onClick={() => void runAction('restart')}>
             {tr('Перезапустить', 'Restart')}
           </button>
-          <button type="button" class="btn btn-sm btn-primary" disabled={busy} onClick={() => void runTest()}>
-            {tr('Тест', 'Test')}
-          </button>
           <button type="button" class="btn btn-sm" disabled={busy} onClick={() => void runDiagnose()}>
             {tr('Диагностика', 'Diagnose')}
           </button>
@@ -524,6 +533,38 @@ export default function TelegramView(_props: ScreenProps) {
           <SchemaForm fields={notifyFields} values={formValues} onChange={handleFieldChange} />
         </div>
       )}
+
+      <div
+        class="ty-form-row"
+        data-field-key="_test_telegram_connection"
+        style={{ borderTop: '1px solid var(--border)', paddingTop: '12px' }}
+      >
+        <label class="ty-form-row__label" for="ty-tg-test-message">
+          {tr('Проверка подключения', 'Connection test')}
+        </label>
+        <div class="ty-form-row__control">
+          <div class="ty-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
+            <input
+              id="ty-tg-test-message"
+              type="text"
+              class="ty-input"
+              style={{ flex: '1 1 220px', minWidth: '180px' }}
+              placeholder={tr('Текст тестового сообщения (необязательно)', 'Custom test message (optional)')}
+              value={testMessage}
+              onInput={(e) => setTestMessage((e.currentTarget as HTMLInputElement).value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !busy) {
+                  e.preventDefault();
+                  void runTest();
+                }
+              }}
+            />
+            <button type="button" class="btn btn-sm btn-primary" disabled={busy} onClick={() => void runTest()}>
+              {tr('Отправить тест', 'Send test')}
+            </button>
+          </div>
+        </div>
+      </div>
     </section>
   );
 }

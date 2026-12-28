@@ -4,6 +4,7 @@ import type { JsonRecord } from '../../../api/types';
 import { ModalActions } from '../../../components/Modal';
 import { tr } from '../../../i18n';
 import { appStore, useAppSelector } from '../../../store/appStore';
+import { draftStore } from '../../../store/draftStore';
 import { closeModal, openModal } from '../../../store/modalStore';
 import { showToast } from '../../../store/toastStore';
 import { asArray, asBool, asNumber, asRecord, asString, extractErrorMessage } from '../helpers';
@@ -61,6 +62,7 @@ function MtuScanModalContent({ modalId }: { modalId: string }) {
     if (!recMtu || allFailed) return;
     try {
       await endpoints.config.saveSettings({ tun_mtu: recMtu });
+      draftStore.setField('settings', 'tun_mtu', recMtu);
       const prev = appStore.getState().store;
       if (prev) {
         appStore.setState({
@@ -210,6 +212,10 @@ function SpeedtestModalContent({ modalId }: { modalId: string }) {
     return () => {
       mountedRef.current = false;
       stopPolling();
+      if (runningRef.current) {
+        runningRef.current = false;
+        void endpoints.diagnostics.speedtestCancel().catch(() => undefined);
+      }
     };
   }, [pollStatus, stopPolling]);
 

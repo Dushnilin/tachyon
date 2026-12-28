@@ -16,20 +16,23 @@ import {
 } from './UpdatesModals';
 
 interface ComponentInfo {
-  id: string;
+  id: 'tachyon' | 'tachyon-core';
   title: string;
+  subtitleRu: string;
+  subtitleEn: string;
   currentVersion: string;
   latestVersion: string;
   status: string;
+  installed: boolean;
   repo: string;
   backupVersion: string;
   canRollback: boolean;
   currentSha: string;
   latestSha: string;
+  edition: string;
   prerelease: boolean;
   releaseNotes: string;
   releaseUrl: string;
-  fixed?: boolean;
 }
 
 interface SafeUpdateState {
@@ -37,6 +40,7 @@ interface SafeUpdateState {
   remaining_secs: number;
   safe_update_enabled: boolean;
   safe_update_confirm_mins: 5 | 10 | 15;
+  preflightReady: boolean;
   preflightErrors: string[];
   preflightWarnings: string[];
   state?: {
@@ -46,11 +50,39 @@ interface SafeUpdateState {
   } | null;
 }
 
+const MANAGED_DEFS: ReadonlyArray<{
+  id: 'tachyon' | 'tachyon-core';
+  title: string;
+  subtitleRu: string;
+  subtitleEn: string;
+  defaultRepo: string;
+}> = [
+  {
+    id: 'tachyon',
+    title: 'Tachyon',
+    subtitleRu: 'Панель и сервис управления',
+    subtitleEn: 'Web panel and management daemon',
+    defaultRepo: 'Dushnilin/tachyon',
+  },
+  {
+    id: 'tachyon-core',
+    title: 'Tachyon Core',
+    subtitleRu: 'Сетевое ядро маршрутизации',
+    subtitleEn: 'Network routing core',
+    defaultRepo: 'Dushnilin/tachyon-core',
+  },
+];
+
 function formatCountdown(secs: number): string {
   const safe = Math.max(0, Math.floor(secs));
   const m = Math.floor(safe / 60);
   const s = safe % 60;
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
+function formatShortSha(sha: string): string {
+  const clean = sha.trim();
+  return clean.length >= 7 ? clean.slice(0, 7) : clean;
 }
 
 function normalizeConfirmMins(raw: unknown): 5 | 10 | 15 {
@@ -63,6 +95,50 @@ function normalizeConfirmMins(raw: unknown): 5 | 10 | 15 {
 
 function isOutdatedStatus(status: string): boolean {
   return status === 'outdated' || status === 'outdated_same_release';
+}
+
+function isNotInstalledVersion(version: string): boolean {
+  const v = version.trim().toLowerCase();
+  return !v || v === '—' || v === 'not installed';
+}
+
+function formatEditionBadge(raw: string): string {
+  const low = raw.trim().toLowerCase();
+  if (low === 'light') return 'Light';
+  if (low === 'full') return 'Full';
+  return '';
+}
+
+function buildPreservedSummaryItems(preserved: Record<string, unknown>): string[] {
+  if (!preserved.has_preserved) return [];
+  const items: string[] = [];
+  if (Number(preserved.servers ?? 0) > 0) {
+    items.push(`${tr('серверы', 'servers')}: ${Number(preserved.servers)}`);
+  }
+  if (Number(preserved.profiles ?? 0) > 0) {
+    items.push(`${tr('профили', 'profiles')}: ${Number(preserved.profiles)}`);
+  }
+  if (Number(preserved.schedules ?? 0) > 0) {
+    items.push(`${tr('расписания', 'schedules')}: ${Number(preserved.schedules)}`);
+  }
+  if (preserved.guest_mode_enabled) {
+    items.push(tr('гостевой режим', 'guest mode'));
+  }
+  if (preserved.telegram_enabled) {
+    items.push('Telegram');
+  }
+  if (Number(preserved.hosts_lists ?? 0) > 0) {
+    items.push(`${tr('списки hosts', 'hosts lists')}: ${Number(preserved.hosts_lists)}`);
+  }
+  if (Number(preserved.warp_auto_sources ?? 0) > 0) {
+    items.push(`${tr('источники WARP Auto', 'WARP Auto sources')}: ${Number(preserved.warp_auto_sources)}`);
+  }
+  return items;
+}
+
+function isSafeRepoUrl(repo: string): string {
+  const clean = repo.trim().replace(/^https?:\/\/github\.com\//i, '').replace(/\/+$/, '');
+  return clean ? `https://github.com/${clean}` : '';
 }
 
 export default function UpdatesView(_props: ScreenProps) {
@@ -85,103 +161,133 @@ export default function UpdatesView(_props: ScreenProps) {
     {
       id: 'tachyon',
       title: 'Tachyon',
+      subtitleRu: MANAGED_DEFS[0].subtitleRu,
+      subtitleEn: MANAGED_DEFS[0].subtitleEn,
       currentVersion: String(sysInfo.tachyon_version ?? '—'),
       latestVersion: String(sysInfo.tachyon_latest_version ?? ''),
       status: 'unknown',
-      repo: 'Dushnilin/tachyon',
-      backupVersion: '',
-      canRollback: false,
-      currentSha: '',
+      installed: true,
+      repo: MANAGED_DEFS[0].defaultRepo,
+      backupVersion: String(sysInfo.tachyon_backup_version ?? ''),
+      canRollback: Boolean(sysInfo.tachyon_backup_version),
+      currentSha: String(sysInfo.tachyon_commit_sha ?? ''),
       latestSha: '',
+      edition: edition === 'light' ? 'light' : 'full',
       prerelease: false,
       releaseNotes: '',
       releaseUrl: '',
-      fixed: true,
     },
     {
       id: 'tachyon-core',
       title: 'Tachyon Core',
+      subtitleRu: MANAGED_DEFS[1].subtitleRu,
+      subtitleEn: MANAGED_DEFS[1].subtitleEn,
       currentVersion: String(sysInfo.tachyon_core_version ?? '—'),
       latestVersion: String(sysInfo.tachyon_core_latest_version ?? ''),
       status: 'unknown',
-      repo: 'Dushnilin/tachyon-core',
-      backupVersion: '',
-      canRollback: false,
+      installed: !isNotInstalledVersion(String(sysInfo.tachyon_core_version ?? '')),
+      repo: MANAGED_DEFS[1].defaultRepo,
+      backupVersion: String(sysInfo.tachyon_core_backup_version ?? ''),
+      canRollback: Boolean(sysInfo.tachyon_core_backup_version),
       currentSha: '',
       latestSha: '',
+      edition: String((statusInfo as Record<string, unknown>).core_edition ?? sysInfo.core_edition ?? ''),
       prerelease: false,
       releaseNotes: '',
       releaseUrl: '',
-      fixed: true,
     },
   ]);
 
-  const applyCheckData = useCallback((resp: Record<string, unknown>) => {
-    const compList = Array.isArray(resp.components)
-      ? (resp.components as Array<Record<string, unknown>>)
-      : [];
-    const findComp = (id: string) => compList.find((c) => c && c.id === id);
+  const applyCheckData = useCallback(
+    (resp: Record<string, unknown>) => {
+      const compList = Array.isArray(resp.components)
+        ? (resp.components as Array<Record<string, unknown>>)
+        : [];
+      const resultList = Array.isArray(resp.results)
+        ? (resp.results as Array<Record<string, unknown>>)
+        : [];
+      const findEntry = (id: 'tachyon' | 'tachyon-core') =>
+        compList.find((c) => c && (c.id === id || c.component === id)) ??
+        resultList.find((r) => r && (r.component === id || (id === 'tachyon-core' && r.component === 'sing_box')));
 
-    const parseEntry = (
-      id: string,
-      title: string,
-      fallbackVer: unknown,
-      fallbackLatest: unknown,
-      fallbackRepo: string,
-      fixed = false,
-    ): ComponentInfo => {
-      const entry = findComp(id);
-      const currentVersion = String(entry?.version ?? fallbackVer ?? '—').trim() || '—';
-      const latestVersion = String(entry?.latest ?? fallbackLatest ?? '').trim();
-      const rawStatus = String(entry?.status ?? '').trim();
-      const currentSha = String(entry?.current_sha ?? '').trim();
-      const latestSha = String(entry?.latest_sha ?? '').trim();
-      const status = rawStatus
-        ? rawStatus
-        : latestVersion && currentVersion !== '—' && latestVersion !== currentVersion
-          ? 'outdated'
-          : currentSha && latestSha && currentSha.slice(0, 7) !== latestSha.slice(0, 7)
-            ? 'outdated_same_release'
-            : latestVersion && currentVersion === latestVersion
-              ? 'latest'
-              : 'unknown';
-      const prerelease =
-        Boolean(entry?.prerelease) || /-(beta|rc|alpha)/i.test(latestVersion);
-      return {
-        id,
-        title: String(entry?.name ?? title),
-        currentVersion,
-        latestVersion,
-        status,
-        repo: String(entry?.repo ?? fallbackRepo),
-        backupVersion: String(entry?.backup_version ?? '').trim(),
-        canRollback: Boolean(entry?.can_rollback),
-        currentSha,
-        latestSha,
-        prerelease,
-        releaseNotes: String(entry?.release_notes ?? entry?.body ?? ''),
-        releaseUrl: String(entry?.release_url ?? ''),
-        fixed,
-      };
-    };
+      const next: ComponentInfo[] = MANAGED_DEFS.map((def) => {
+        const entry = findEntry(def.id);
+        const fallbackVer =
+          def.id === 'tachyon'
+            ? (resp.orchestrator_version ?? sysInfo.tachyon_version)
+            : (resp.core_installed ?? sysInfo.tachyon_core_version);
+        const fallbackLatest =
+          def.id === 'tachyon'
+            ? resp.orchestrator_latest
+            : resp.core_latest;
+        const currentVersion = String(entry?.version ?? entry?.current_version ?? fallbackVer ?? '—').trim() || '—';
+        const installed =
+          entry?.installed !== undefined
+            ? Boolean(entry.installed)
+            : def.id === 'tachyon'
+              ? true
+              : !isNotInstalledVersion(currentVersion);
+        const latestVersion = String(entry?.latest ?? entry?.latest_version ?? fallbackLatest ?? '').trim();
+        const rawStatus = String(entry?.status ?? '').trim();
+        const currentSha = String(entry?.current_sha ?? (def.id === 'tachyon' ? sysInfo.tachyon_commit_sha ?? '' : '')).trim();
+        const latestSha = String(entry?.latest_sha ?? '').trim();
+        const status = rawStatus
+          ? rawStatus
+          : !installed
+            ? 'not_installed'
+            : latestVersion && currentVersion !== '—' && latestVersion !== currentVersion
+              ? 'outdated'
+              : currentSha && latestSha && formatShortSha(currentSha) !== formatShortSha(latestSha)
+                ? 'outdated_same_release'
+                : latestVersion && currentVersion === latestVersion
+                  ? 'latest'
+                  : 'unknown';
+        const backupVersion = String(
+          entry?.backup_version ??
+            (def.id === 'tachyon'
+              ? sysInfo.tachyon_backup_version ?? ''
+              : sysInfo.tachyon_core_backup_version ?? ''),
+        ).trim();
+        const canRollback =
+          entry?.can_rollback !== undefined
+            ? Boolean(entry.can_rollback) && Boolean(backupVersion) && backupVersion !== currentVersion
+            : installed && Boolean(backupVersion) && backupVersion !== currentVersion;
+        const prerelease =
+          Boolean(entry?.prerelease) || /-(beta|rc|alpha)/i.test(latestVersion);
+        const compEdition = String(
+          entry?.edition ??
+            (def.id === 'tachyon'
+              ? edition
+              : (statusInfo as Record<string, unknown>).core_edition ?? sysInfo.core_edition ?? ''),
+        ).trim();
 
-    const next: ComponentInfo[] = [
-      parseEntry('tachyon', 'Tachyon', resp.orchestrator_version, resp.orchestrator_latest, 'Dushnilin/tachyon', true),
-      parseEntry('tachyon-core', 'Tachyon Core', resp.core_installed, resp.core_latest, 'Dushnilin/tachyon-core', true),
-    ];
+        return {
+          id: def.id,
+          title: def.title,
+          subtitleRu: def.subtitleRu,
+          subtitleEn: def.subtitleEn,
+          currentVersion,
+          latestVersion,
+          status,
+          installed,
+          repo: String(entry?.repo ?? def.defaultRepo),
+          backupVersion,
+          canRollback,
+          currentSha,
+          latestSha,
+          edition: compEdition,
+          prerelease,
+          releaseNotes: String(entry?.release_notes ?? entry?.body ?? ''),
+          releaseUrl: String(entry?.release_url ?? ''),
+        };
+      });
 
-    for (const extra of compList) {
-      const id = String(extra?.id ?? '').trim();
-      if (!id || id === 'tachyon' || id === 'tachyon-core') continue;
-      next.push(
-        parseEntry(id, String(extra?.name ?? id), extra?.version, extra?.latest, String(extra?.repo ?? ''), false),
-      );
-    }
-    setComponents(next);
-  }, []);
+      setComponents(next);
+    },
+    [edition, statusInfo, sysInfo],
+  );
 
-  const checkUpdates = useCallback(async () => {
-    setChecking(true);
+  const loadCachedUpdates = useCallback(async () => {
     try {
       const resp = await endpoints.updates.check();
       applyCheckData(resp);
@@ -192,10 +298,61 @@ export default function UpdatesView(_props: ScreenProps) {
           : tr('Ошибка проверки обновлений', 'Update check failed'),
         'error',
       );
-    } finally {
-      setChecking(false);
     }
   }, [applyCheckData]);
+
+  const pollCheckJob = useCallback(async (jobId: string) => {
+    for (let i = 0; i < 20; i++) {
+      const st = await endpoints.components.jobStatus(jobId);
+      const statusStr = String(st.status ?? '').toLowerCase();
+      if (
+        st.completed === true ||
+        st.running === false ||
+        statusStr === 'completed' ||
+        statusStr === 'done' ||
+        statusStr === 'failed' ||
+        statusStr === 'error'
+      ) {
+        return;
+      }
+      await new Promise((resolve) => window.setTimeout(resolve, 600));
+    }
+  }, []);
+
+  const checkUpdates = useCallback(
+    async (triggerLiveJobs = false) => {
+      setChecking(true);
+      try {
+        if (triggerLiveJobs) {
+          const started = await Promise.allSettled([
+            endpoints.components.action({ component: 'tachyon', action: 'check_update' }),
+            endpoints.components.action({ component: 'tachyon-core', action: 'check_update' }),
+          ]);
+          const jobIds: string[] = [];
+          for (const res of started) {
+            if (res.status === 'fulfilled') {
+              const id = typeof res.value.job_id === 'string' ? res.value.job_id : '';
+              if (id.startsWith('comp-')) jobIds.push(id);
+            }
+          }
+          if (jobIds.length > 0) {
+            await Promise.allSettled(jobIds.map((id) => pollCheckJob(id)));
+          }
+        }
+        await loadCachedUpdates();
+      } catch (err) {
+        showToast(
+          err instanceof Error
+            ? err.message
+            : tr('Ошибка проверки обновлений', 'Update check failed'),
+          'error',
+        );
+      } finally {
+        setChecking(false);
+      }
+    },
+    [loadCachedUpdates, pollCheckJob],
+  );
 
   const refreshSafeUpdate = useCallback(async () => {
     try {
@@ -215,6 +372,7 @@ export default function UpdatesView(_props: ScreenProps) {
         remaining_secs: Number(st.remaining_secs ?? 0),
         safe_update_enabled: Boolean(st.safe_update_enabled),
         safe_update_confirm_mins: normalizeConfirmMins(st.safe_update_confirm_mins),
+        preflightReady: preflight ? preflight.ready !== false : true,
         preflightErrors: errors,
         preflightWarnings: warnings,
         state: (st.state as SafeUpdateState['state']) ?? null,
@@ -225,7 +383,7 @@ export default function UpdatesView(_props: ScreenProps) {
   }, []);
 
   useEffect(() => {
-    void checkUpdates();
+    void checkUpdates(false);
     void refreshSafeUpdate();
     const target = edition === 'light' ? 'full' : 'light';
     endpoints.updates
@@ -284,16 +442,24 @@ export default function UpdatesView(_props: ScreenProps) {
   const handleChannelChange = async (nextChannel: string) => {
     draftStore.setField('settings', 'component_update_channel', nextChannel);
     try {
-      await endpoints.config.saveSettings({ component_update_channel: nextChannel });
+      await endpoints.components.action({
+        component: 'tachyon',
+        action: 'set_update_channel',
+        variant: nextChannel,
+      });
     } catch {
-      // Keep local draft value updated even if auto-save fails offline.
+      try {
+        await endpoints.config.saveSettings({ component_update_channel: nextChannel });
+      } catch {
+        // Keep local draft value updated if offline.
+      }
     }
-    void checkUpdates();
+    void checkUpdates(false);
   };
 
   const runAction = async (
     comp: ComponentInfo,
-    action: 'update' | 'reinstall' | 'rollback',
+    action: 'update' | 'check_update' | 'reinstall' | 'rollback',
   ) => {
     if (action === 'reinstall') {
       const confirmed = await confirmDialog({
@@ -318,12 +484,28 @@ export default function UpdatesView(_props: ScreenProps) {
           : null;
       openUpdateProgressModal({
         component: comp.id,
+        componentTitle: comp.title,
         action,
         jobId: typeof resp.job_id === 'string' ? resp.job_id : undefined,
+        useComponentJobStatus: action === 'check_update' ? true : undefined,
+        currentVersion: comp.installed ? comp.currentVersion : undefined,
+        targetVersion: action === 'update' ? comp.latestVersion || undefined : undefined,
+        currentSha: comp.currentSha || undefined,
+        targetSha: action === 'update' ? comp.latestSha || undefined : undefined,
+        expectedVersion: action === 'update' && comp.id === 'tachyon' ? comp.latestVersion || undefined : undefined,
+        expectedSha: action === 'update' && comp.id === 'tachyon' ? comp.latestSha || undefined : undefined,
         releaseUrl: comp.releaseUrl || undefined,
-        reloadOnComplete: comp.id === 'tachyon',
+        reloadOnComplete: comp.id === 'tachyon' && action !== 'check_update',
         result: resultObj,
         initialMessage: String(resultObj?.message ?? resp.message ?? ''),
+        onInstall:
+          action === 'check_update'
+            ? () => void runAction(comp, 'update')
+            : undefined,
+        onComplete: () => {
+          void loadCachedUpdates();
+          void refreshSafeUpdate();
+        },
       });
       await refreshSafeUpdate();
     } catch (err) {
@@ -351,9 +533,14 @@ export default function UpdatesView(_props: ScreenProps) {
       });
       openUpdateProgressModal({
         component: comp.id,
+        componentTitle: comp.title,
         action: `install ${tag}`,
         jobId: typeof resp.job_id === 'string' ? resp.job_id : undefined,
         useComponentJobStatus: true,
+        currentVersion: comp.installed ? comp.currentVersion : undefined,
+        targetVersion: tag,
+        currentSha: comp.currentSha || undefined,
+        expectedVersion: comp.id === 'tachyon' ? tag : undefined,
         releaseUrl,
         reloadOnComplete: comp.id === 'tachyon',
         initialMessage: String(resp.message ?? ''),
@@ -395,9 +582,11 @@ export default function UpdatesView(_props: ScreenProps) {
               );
               openUpdateProgressModal({
                 component: 'tachyon',
-                action: `edition → ${target}`,
+                componentTitle: `Tachyon (${target === 'light' ? 'Light' : 'Full'})`,
+                action: 'reinstall',
                 jobId: typeof res.job_id === 'string' ? res.job_id : undefined,
                 useComponentJobStatus: true,
+                expectedEdition: target,
                 reloadOnComplete: true,
                 initialMessage: String(res.message ?? ''),
               });
@@ -437,7 +626,7 @@ export default function UpdatesView(_props: ScreenProps) {
         'Будет восстановлена предыдущая версия компонента.',
         'The previous component version will be restored.',
       ),
-      confirmLabel: tr('Откатить', 'Rollback'),
+      confirmLabel: tr('Откатить сейчас', 'Rollback now'),
       danger: true,
     });
     if (!ok) return;
@@ -450,52 +639,47 @@ export default function UpdatesView(_props: ScreenProps) {
     }
   };
 
-  const hiddenTabsRaw = draftStore.getField('settings', 'hidden_tabs');
-  const hiddenTabs = Array.isArray(hiddenTabsRaw) ? (hiddenTabsRaw as string[]) : [];
-  const visibleComponents = components.filter((c) => {
-    if (c.fixed) return true;
-    return !hiddenTabs.includes(`comp:${c.id}`);
-  });
-
-  const outdatedCount = visibleComponents.filter((c) => isOutdatedStatus(c.status)).length;
+  const outdatedCount = components.filter((c) => isOutdatedStatus(c.status)).length;
   const coreEdition = (
     String((statusInfo as Record<string, unknown>).core_edition ?? '').trim() ||
     String(editionMeta?.current_core_edition ?? '').trim() ||
     String(sysInfo.core_edition ?? '').trim()
   ).toLowerCase();
+  const coreEditionLabel = coreEdition === 'light' ? 'Light' : coreEdition === 'full' ? 'Full' : coreEdition || tr('неизвестно', 'unknown');
   const normalizedPanelEdition = edition === 'light' ? 'light' : 'full';
   const coreMismatch = Boolean(
     sysInfo.core_edition_mismatch ||
       (coreEdition && coreEdition !== 'unknown' && coreEdition !== normalizedPanelEdition),
   );
   const rawPreserved = editionMeta?.preserved_full_config ?? sysInfo.preserved_full_config;
-  const preservedCfg =
+  const preservedItems =
     edition === 'light' && rawPreserved && typeof rawPreserved === 'object'
-      ? (rawPreserved as Record<string, unknown>)
-      : null;
+      ? buildPreservedSummaryItems(rawPreserved as Record<string, unknown>)
+      : [];
 
   const summaryPill = checking
     ? tr('Проверка…', 'Checking…')
     : outdatedCount > 0
-      ? tr(`Доступно обновлений: ${outdatedCount}`, `${outdatedCount} updates available`)
+      ? tr('Доступно обновление', 'Update available')
       : tr('Всё актуально', 'All up to date');
+  const summaryDotClass = checking ? 'is-muted' : outdatedCount > 0 ? 'is-accent' : 'is-ok';
 
   return (
     <div id="updates-status" class="tachyon_updates-page" data-screen="updates">
-      {/* 1. Safe Update Panel (top block) */}
+      {/* 1. Safe Update Panel */}
       <section id="tachyon-safe-update-panel" class="tachyon_updates-panel">
         {safeUpdate?.pending && (
           <div class="tachyon_updates-safe-banner" data-safe-update-banner>
             <div class="ty-row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
               <div class="ty-stack" style={{ gap: '2px' }}>
                 <strong style={{ fontSize: '13px' }}>
-                  {tr('Ожидается подтверждение безопасного обновления', 'Safe update awaiting confirmation')}
+                  {tr('Ожидается подтверждение обновления', 'Update confirmation pending')}
                 </strong>
                 <span class="ty-muted ty-tabnum" style={{ fontSize: '12px' }}>
-                  {safeUpdate.state?.component ?? 'tachyon'}:{' '}
+                  {safeUpdate.state?.component ?? 'tachyon-core'}:{' '}
                   {safeUpdate.state?.previous_version ?? '—'} →{' '}
                   {safeUpdate.state?.target_version ?? '—'} ·{' '}
-                  {formatCountdown(safeUpdate.remaining_secs)}
+                  {tr('осталось', 'remaining')}: {formatCountdown(safeUpdate.remaining_secs)}
                 </span>
               </div>
               <div class="ty-row" style={{ gap: '8px' }}>
@@ -503,7 +687,7 @@ export default function UpdatesView(_props: ScreenProps) {
                   {tr('Подтвердить обновление', 'Confirm update')}
                 </button>
                 <button type="button" class="btn btn-sm btn-danger" onClick={() => void handleSafeRollback()}>
-                  {tr('Откатить', 'Rollback')}
+                  {tr('Откатить сейчас', 'Rollback now')}
                 </button>
               </div>
             </div>
@@ -539,15 +723,16 @@ export default function UpdatesView(_props: ScreenProps) {
                   })
                 }
               >
-                <option value="5">5 min</option>
-                <option value="10">10 min</option>
-                <option value="15">15 min</option>
+                <option value="5">5 {tr('мин', 'min')}</option>
+                <option value="10">10 {tr('мин', 'min')}</option>
+                <option value="15">15 {tr('мин', 'min')}</option>
               </select>
             </label>
           </div>
-          {safeUpdate?.preflightErrors && safeUpdate.preflightErrors.length > 0 && (
-            <div class="tachyon-auth-error" role="alert" data-safe-update-errors>
-              {safeUpdate.preflightErrors.join(' · ')}
+          {safeUpdate?.safe_update_enabled && !safeUpdate.preflightReady && (
+            <div class="tachyon_updates-safe-settings__warn" role="alert" data-safe-update-errors>
+              {safeUpdate.preflightErrors.join('; ') ||
+                tr('Откат не готов к безопасному обновлению', 'Rollback prerequisites are not met')}
             </div>
           )}
           {safeUpdate?.preflightWarnings && safeUpdate.preflightWarnings.length > 0 && (
@@ -558,7 +743,7 @@ export default function UpdatesView(_props: ScreenProps) {
         </div>
       </section>
 
-      {/* 2. Unified Components List Panel (middle block) */}
+      {/* 2. Unified Components List Panel */}
       <section class="tachyon_updates-panel">
         <div class="tachyon_updates-panel__header">
           <div class="ty-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
@@ -569,7 +754,8 @@ export default function UpdatesView(_props: ScreenProps) {
               class={`tachyon_updates-summary-pill${outdatedCount > 0 ? ' is-outdated' : ''}`}
               data-updates-summary-pill
             >
-              {summaryPill}
+              <span class={`tachyon-status-dot-inline ${summaryDotClass}`} />
+              <span>{summaryPill}</span>
             </span>
           </div>
           <div class="ty-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
@@ -599,14 +785,14 @@ export default function UpdatesView(_props: ScreenProps) {
                 disabled={busyComp !== null}
                 onClick={() => void handleUpdateAll()}
               >
-                {tr('Обновить все', 'Update all')} ({outdatedCount})
+                {tr('Обновить всё', 'Update all')}
               </button>
             )}
             <button
               type="button"
               class="btn btn-sm btn-primary"
               disabled={checking}
-              onClick={() => void checkUpdates()}
+              onClick={() => void checkUpdates(true)}
             >
               {checking
                 ? tr('Проверка…', 'Checking…')
@@ -616,99 +802,156 @@ export default function UpdatesView(_props: ScreenProps) {
         </div>
 
         <div id="tachyon_updates-components" class="tachyon_updates-list">
-          {visibleComponents.map((comp) => {
+          {components.map((comp) => {
             const outdated = isOutdatedStatus(comp.status);
             const sameRelease = comp.status === 'outdated_same_release';
-            const dotClass = outdated ? 'is-warn' : comp.status === 'latest' ? 'is-ok' : 'is-muted';
-            const isManaged = comp.id === 'tachyon' || comp.id === 'tachyon-core';
-            const repoUrl = comp.repo ? `https://github.com/${comp.repo}` : '';
+            const isDevNewer = comp.status === 'newer_than_release' || comp.status === 'dev';
+            const edBadge = formatEditionBadge(comp.edition);
+            const shortCurSha = formatShortSha(comp.currentSha);
+            const shortLatestSha = formatShortSha(comp.latestSha);
+            const versionChip = comp.installed
+              ? shortCurSha
+                ? `${comp.currentVersion} (${shortCurSha})`
+                : comp.currentVersion
+              : tr('Не установлен', 'Not installed');
+            const repoUrl = isSafeRepoUrl(comp.repo);
+            const showPrimaryInstall = !comp.installed || outdated;
+            const statusDotClass = !comp.installed
+              ? 'is-warn'
+              : outdated
+                ? 'is-accent'
+                : comp.status === 'latest'
+                  ? 'is-ok'
+                  : 'is-muted';
+
             return (
               <div key={comp.id} class="tachyon_updates-row" data-component-card={comp.id}>
-                <div class="ty-row" style={{ gap: '8px', flexWrap: 'wrap', minWidth: 0 }}>
-                  <span class={`tachyon-status-dot-inline ${dotClass}`} />
-                  <span class="tachyon_updates-page__component__title">{comp.title}</span>
-                  <span class="tachyon_updates-page__component__header-version">
-                    {comp.currentVersion}
-                  </span>
-                  {comp.prerelease && outdated && (
-                    <span class="tachyon-prerelease-pill">
-                      {comp.latestVersion.toLowerCase().includes('rc') ? 'RC' : 'Beta'}
+                {/* Col 1: Identity */}
+                <div class="tachyon_updates-row__identity">
+                  <div class="ty-row" style={{ gap: '8px', flexWrap: 'wrap', minWidth: 0 }}>
+                    <span class="tachyon_updates-page__component__title">{comp.title}</span>
+                    <span class="tachyon_updates-page__component__header-version">
+                      {versionChip}
                     </span>
-                  )}
-                  {repoUrl && (
-                    <a
-                      href={repoUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      class="tachyon-stream-tag"
-                      title={repoUrl}
-                    >
-                      GitHub
-                    </a>
-                  )}
+                    {edBadge && (
+                      <span class="tachyon-edition-badge">{edBadge}</span>
+                    )}
+                  </div>
+                  <div class="tachyon_updates-row__subtitle">
+                    {tr(comp.subtitleRu, comp.subtitleEn)}
+                  </div>
                 </div>
 
-                <div style={{ minWidth: 0 }}>
-                  {outdated && comp.latestVersion ? (
+                {/* Col 2: Status */}
+                <div class="ty-row" style={{ gap: '6px', flexWrap: 'wrap', minWidth: 0 }}>
+                  <span class={`tachyon-status-dot-inline ${statusDotClass}`} />
+                  {!comp.installed ? (
+                    <span class="ty-muted" style={{ fontSize: '12.5px' }}>
+                      {tr('Не установлен', 'Not installed')}
+                    </span>
+                  ) : sameRelease ? (
                     <button
                       type="button"
                       class="tachyon-badge-btn"
                       onClick={() =>
                         openReleaseNotesModal({
                           title: comp.title,
-                          tag: comp.latestVersion,
+                          tag: comp.latestVersion || comp.currentVersion,
                           body: comp.releaseNotes,
                           releaseUrl: comp.releaseUrl,
                         })
                       }
                     >
-                      {sameRelease
-                        ? tr(
-                            `Новая сборка (${comp.currentSha.slice(0, 7)} → ${comp.latestSha.slice(0, 7)})`,
-                            `New build (${comp.currentSha.slice(0, 7)} → ${comp.latestSha.slice(0, 7)})`,
-                          )
-                        : tr(
-                            `Доступна версия ${comp.latestVersion}`,
-                            `Update available: ${comp.latestVersion}`,
-                          )}
+                      {tr('Новая сборка', 'New build')}{' '}
+                      <span class="mono ty-tabnum">
+                        {shortCurSha || '—'} → {shortLatestSha || '—'}
+                      </span>
                     </button>
+                  ) : outdated && comp.latestVersion ? (
+                    <>
+                      <span style={{ fontSize: '12.5px' }}>
+                        {tr('Доступна', 'Available')}{' '}
+                        <button
+                          type="button"
+                          class="tachyon-badge-btn"
+                          onClick={() =>
+                            openReleaseNotesModal({
+                              title: comp.title,
+                              tag: comp.latestVersion,
+                              body: comp.releaseNotes,
+                              releaseUrl: comp.releaseUrl,
+                            })
+                          }
+                        >
+                          {comp.latestVersion}
+                        </button>
+                      </span>
+                      {comp.prerelease && (
+                        <span class="tachyon-prerelease-pill">
+                          {comp.latestVersion.toLowerCase().includes('rc') ? 'RC' : 'Beta'}
+                        </span>
+                      )}
+                    </>
+                  ) : isDevNewer && comp.latestVersion ? (
+                    <span class="ty-muted" style={{ fontSize: '12.5px' }}>
+                      {tr('Новее релиза', 'Newer than release')}{' '}
+                      <button
+                        type="button"
+                        class="tachyon-badge-btn"
+                        onClick={() =>
+                          openReleaseNotesModal({
+                            title: comp.title,
+                            tag: comp.latestVersion,
+                            body: comp.releaseNotes,
+                            releaseUrl: comp.releaseUrl,
+                          })
+                        }
+                      >
+                        {comp.latestVersion}
+                      </button>
+                    </span>
                   ) : (
                     <span class="ty-muted" style={{ fontSize: '12.5px' }}>
                       {comp.status === 'latest'
-                        ? tr('Установлена актуальная версия', 'Up to date')
-                        : comp.latestVersion
-                          ? `${tr('Последняя версия', 'Latest')}: ${comp.latestVersion}`
-                          : tr('Статус не определён', 'Status unknown')}
+                        ? tr('Актуально', 'Up to date')
+                        : tr('Не проверялось', 'Not checked')}
                     </span>
                   )}
                 </div>
 
+                {/* Col 3: Actions */}
                 <div class="ty-row" style={{ gap: '6px', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
-                  {isManaged && (
+                  {showPrimaryInstall && (
                     <button
                       type="button"
-                      class="btn btn-sm"
-                      data-versions-btn={comp.id}
+                      class="btn btn-sm btn-primary"
+                      data-install-btn={comp.id}
                       disabled={busyComp === comp.id}
-                      onClick={() =>
-                        openVersionPickerModal({
-                          component: comp.id,
-                          title: comp.title,
-                          currentVersion: comp.currentVersion,
-                          onInstall: (tag, url) => void handleInstallVersion(comp, tag, url),
-                        })
-                      }
+                      onClick={() => void runAction(comp, 'update')}
                     >
-                      {tr('Версии', 'Versions')}
+                      {!comp.installed ? tr('Установить', 'Install') : tr('Обновить', 'Update')}
                     </button>
                   )}
                   <button
                     type="button"
-                    class={`btn btn-sm ${outdated ? 'btn-primary' : ''}`}
+                    class="btn btn-sm"
+                    data-versions-btn={comp.id}
                     disabled={busyComp === comp.id}
-                    onClick={() => void runAction(comp, 'update')}
+                    onClick={() =>
+                      openVersionPickerModal({
+                        component: comp.id,
+                        title: comp.title,
+                        currentVersion: comp.currentVersion,
+                        channel,
+                        onChannelChange: (nextCh) => {
+                          draftStore.setField('settings', 'component_update_channel', nextCh);
+                          void checkUpdates(false);
+                        },
+                        onInstall: (tag, url) => void handleInstallVersion(comp, tag, url),
+                      })
+                    }
                   >
-                    {tr('Обновить', 'Update')}
+                    {tr('Версии', 'Versions')}
                   </button>
                   <div class="tachyon-updates-menu-wrap">
                     <button
@@ -727,30 +970,6 @@ export default function UpdatesView(_props: ScreenProps) {
                         <button
                           type="button"
                           class="tachyon-updates-menu__item"
-                          onClick={() => void checkUpdates()}
-                        >
-                          {tr('Проверить', 'Check')}
-                        </button>
-                        <button
-                          type="button"
-                          class="tachyon-updates-menu__item"
-                          onClick={() => void runAction(comp, 'reinstall')}
-                        >
-                          {tr('Переустановить', 'Reinstall')}
-                        </button>
-                        <button
-                          type="button"
-                          class="tachyon-updates-menu__item"
-                          disabled={!comp.canRollback}
-                          onClick={() => void runAction(comp, 'rollback')}
-                        >
-                          {comp.backupVersion
-                            ? tr(`Откатить (${comp.backupVersion})`, `Rollback (${comp.backupVersion})`)
-                            : tr('Откатить', 'Rollback')}
-                        </button>
-                        <button
-                          type="button"
-                          class="tachyon-updates-menu__item"
                           onClick={() =>
                             openReleaseNotesModal({
                               title: comp.title,
@@ -760,8 +979,34 @@ export default function UpdatesView(_props: ScreenProps) {
                             })
                           }
                         >
-                          {tr('Описание релиза', 'Release Notes')}
+                          {tr('Что нового', "What's new")}
                         </button>
+                        {comp.installed && (
+                          <button
+                            type="button"
+                            class="tachyon-updates-menu__item"
+                            onClick={() => void runAction(comp, 'check_update')}
+                          >
+                            {tr('Проверить обновление', 'Check update')}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          class="tachyon-updates-menu__item"
+                          onClick={() => void runAction(comp, 'reinstall')}
+                        >
+                          {tr('Переустановить', 'Reinstall')}
+                        </button>
+                        {comp.canRollback && (
+                          <button
+                            type="button"
+                            class="tachyon-updates-menu__item"
+                            onClick={() => void runAction(comp, 'rollback')}
+                          >
+                            {tr(`Откатить (${comp.backupVersion})`, `Rollback (${comp.backupVersion})`)}
+                          </button>
+                        )}
+                        <div class="tachyon-updates-menu__divider" role="separator" />
                         <button
                           type="button"
                           class="tachyon-updates-menu__item"
@@ -769,8 +1014,19 @@ export default function UpdatesView(_props: ScreenProps) {
                             void copyToClipboard(comp.currentVersion, 'Версия скопирована', 'Version copied')
                           }
                         >
-                          {tr('Копировать версию', 'Copy version')}
+                          {tr('Скопировать версию', 'Copy version')}
                         </button>
+                        {repoUrl && (
+                          <a
+                            href={repoUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            class="tachyon-updates-menu__item"
+                            role="menuitem"
+                          >
+                            {tr('Открыть на GitHub', 'Open on GitHub')}
+                          </a>
+                        )}
                       </div>
                     )}
                   </div>
@@ -781,42 +1037,18 @@ export default function UpdatesView(_props: ScreenProps) {
         </div>
       </section>
 
-      {/* 3. Build Edition Bar (bottom block, 1:1 with beta.8) */}
+      {/* 3. Build Edition Bar (verbatim beta.8) */}
       <section
         id="tachyon_updates-edition-card"
         class="tachyon_updates-edition-bar"
         data-edition-card
       >
-        <div class="ty-row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: '10px' }}>
-          <div class="ty-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
-            <span class="tachyon_updates-page__component__title">
-              {tr('Редакция сборки', 'Build Edition')}
+        <div class="tachyon-edition-bar__main">
+          <div class="tachyon-edition-bar__left">
+            <span class="tachyon-edition-bar__label">
+              {tr('Редакция', 'Edition')}
             </span>
-            {coreEdition && (
-              <span class="tachyon-stream-tag">
-                Core: {coreEdition}
-              </span>
-            )}
-            {coreMismatch && (
-              <span class="tachyon-prerelease-pill">
-                {tr('Несовпадение ядра', 'Core mismatch')}
-              </span>
-            )}
-          </div>
-          <div class="ty-row" style={{ gap: '6px' }}>
-            {coreMismatch && (
-              <button
-                type="button"
-                class="btn btn-sm"
-                disabled={editionBusy}
-                onClick={() =>
-                  void handleRequestEditionSwitch(edition === 'light' ? 'light' : 'full', true)
-                }
-              >
-                {tr('Синхронизировать ядро', 'Sync core')}
-              </button>
-            )}
-            <div class="tachyon-mode-switcher" role="group" aria-label={tr('Выбор редакции', 'Edition selector')}>
+            <div class="tachyon-mode-switcher" role="group" aria-label={tr('Редакция сборки', 'Build edition')}>
               <button
                 type="button"
                 data-edition-switch-btn="full"
@@ -840,36 +1072,52 @@ export default function UpdatesView(_props: ScreenProps) {
                 Light
               </button>
             </div>
+            <span class="tachyon-edition-bar__desc">
+              {edition === 'light'
+                ? tr(
+                    'Клиентская: маршруты, подписки, балансировщики и диагностика без серверов',
+                    'Client-only: routing, subscriptions, balancers and diagnostics without servers',
+                  )
+                : tr(
+                    'Полная: маршрутизация, входящие серверы, профили, Telegram-бот и диагностика',
+                    'Full: routing, inbound servers, profiles, Telegram bot and diagnostics',
+                  )}
+            </span>
           </div>
+          {coreMismatch && (
+            <span class="tachyon-edition-badge tachyon-edition-badge--warn">
+              {tr('Ядро', 'Core')}: {coreEditionLabel}
+            </span>
+          )}
         </div>
-        <p class="ty-muted" style={{ margin: 0, fontSize: '12.5px' }}>
-          {edition === 'light'
-            ? tr(
-                'Облегчённая сборка без Telegram-бота, Stream, TV-Skip и родительского контроля.',
-                'Lightweight build without Telegram bot, Stream, TV-Skip, and parental control.',
-              )
-            : tr(
-                'Полная сборка со всеми модулями, Telegram-ботом, Stream и диагностикой.',
-                'Full build with all modules, Telegram bot, Stream, and diagnostics.',
+
+        {coreMismatch && (
+          <div class="tachyon-edition-banner tachyon-edition-banner--warn">
+            <div class="tachyon-edition-banner__text">
+              {tr(
+                'Установлена Light-версия tachyon-core при активных входящих серверах в конфигурации. Для запуска входящих серверов переключите ядро на Full.',
+                'tachyon-core Light is installed while inbound servers are enabled in config. Switch tachyon-core to Full to start inbound servers.',
               )}
-        </p>
-        {preservedCfg && Boolean(preservedCfg.has_preserved) && (
-          <div class="tachyon-stream-tags">
-            {Number(preservedCfg.servers ?? 0) > 0 && (
-              <span class="tachyon-stream-tag">{tr('серверы', 'servers')}: {Number(preservedCfg.servers)}</span>
-            )}
-            {Number(preservedCfg.profiles ?? 0) > 0 && (
-              <span class="tachyon-stream-tag">{tr('профили', 'profiles')}: {Number(preservedCfg.profiles)}</span>
-            )}
-            {Number(preservedCfg.schedules ?? 0) > 0 && (
-              <span class="tachyon-stream-tag">{tr('расписания', 'schedules')}: {Number(preservedCfg.schedules)}</span>
-            )}
-            {Boolean(preservedCfg.guest_mode_enabled) && (
-              <span class="tachyon-stream-tag">{tr('гостевой режим', 'guest mode')}</span>
-            )}
-            {Boolean(preservedCfg.telegram_enabled) && (
-              <span class="tachyon-stream-tag">Telegram</span>
-            )}
+            </div>
+            <button
+              type="button"
+              class="btn btn-sm"
+              disabled={editionBusy}
+              onClick={() => void handleRequestEditionSwitch('full', true)}
+            >
+              {tr('Переключить ядро на Full', 'Switch core to Full')}
+            </button>
+          </div>
+        )}
+
+        {preservedItems.length > 0 && (
+          <div class="tachyon-edition-banner tachyon-edition-banner--info">
+            <div class="tachyon-edition-banner__text">
+              {tr(
+                `Настройки полной редакции сохранены (${preservedItems.join(', ')}) и автоматически восстановятся при переходе на Full.`,
+                `Full-edition configuration is preserved (${preservedItems.join(', ')}) and will restore automatically when switching back to Full.`,
+              )}
+            </div>
           </div>
         )}
       </section>

@@ -3,6 +3,7 @@ import { endpoints } from '../../../api/endpoints';
 import { IconActivity, IconChevronDown, IconPlay, IconRefresh, IconWrench } from '../../../components/Icons';
 import { confirmDialog } from '../../../components/ConfirmDialog';
 import { tr } from '../../../i18n';
+import { appStore } from '../../../store/appStore';
 import { showToast } from '../../../store/toastStore';
 import { asArray, asBool, asNumber, asRecord, asString, extractErrorMessage } from '../helpers';
 import { updateDiagnosticsModalSnapshot, type DiagnosticCheckCardModel } from './diagnosticsModalState';
@@ -87,13 +88,13 @@ export function HealthChecksPanel({ onOpenDoctor }: { onOpenDoctor?: () => void 
   const runChecks = useCallback(async () => {
     setRunning(true);
     updateDiagnosticsModalSnapshot(latestChecksRef.current, true);
-    const [dnsRes, coreRes, inboundsRes, nftRes, proxyRes, fakeipRes, healRes, doctorRes] =
+    const [dnsRes, coreRes, inboundsRes, nftRes, runtimeSecRes, fakeipRes, healRes, doctorRes] =
       await Promise.allSettled([
         endpoints.dns.dnsCheck({ domain: 'www.youtube.com' }),
         endpoints.diagnostics.coreHealth(),
         endpoints.diagnostics.inboundsCheck(),
         endpoints.diagnostics.nftCheck(),
-        endpoints.diagnostics.proxyCheck(),
+        endpoints.runtime.sectionState(),
         endpoints.dns.fakeipCheck(),
         endpoints.diagnostics.selfHealStatus(),
         endpoints.diagnostics.doctor(),
@@ -130,13 +131,21 @@ export function HealthChecksPanel({ onOpenDoctor }: { onOpenDoctor?: () => void 
         label: 'Tachyon Core',
         status: ok ? 'ok' : 'error',
         detail: ok ? tr('Ядро отвечает', 'Core healthy') : asString(rec.error, tr('Сбой ядра', 'Core degraded')),
+        quickFix: ok ? undefined : { id: 'restart_core', label: tr('Перезапустить ядро', 'Restart core'), riskTier: 'safe' },
         items: [
           { key: 'Running', value: asBool(rec.ok, false) ? 'yes' : 'no', state: asBool(rec.ok, false) ? 'ok' : 'error' },
           ...(asString(rec.version) ? [{ key: 'Version', value: asString(rec.version), state: 'info' as const }] : []),
         ],
       });
     } else {
-      nextChecks.push({ id: 'core', label: 'Tachyon Core', status: 'error', detail: extractErrorMessage(coreRes.reason, tr('Ядро недоступно', 'Core unreachable')), items: [] });
+      nextChecks.push({
+        id: 'core',
+        label: 'Tachyon Core',
+        status: 'error',
+        detail: extractErrorMessage(coreRes.reason, tr('Ядро недоступно', 'Core unreachable')),
+        quickFix: { id: 'restart_core', label: tr('Перезапустить ядро', 'Restart core'), riskTier: 'safe' },
+        items: [],
+      });
     }
 
     // 3. Inbounds (shown when enabled or non-empty)
@@ -190,13 +199,15 @@ export function HealthChecksPanel({ onOpenDoctor }: { onOpenDoctor?: () => void 
       const tableExist = asBool(rec.table_exist ?? rec.table_present, false);
       const mangleOk = asBool(rec.rules_mangle_exist, false);
       const proxyOk = asBool(rec.rules_proxy_exist, false);
+      const nftStatus: DiagnosticCheckCardModel['status'] = na ? 'ok' : tableExist ? (mangleOk || proxyOk ? 'ok' : 'warn') : 'error';
       nextChecks.push({
         id: 'nft',
         label: 'Nftables / iptables',
-        status: na ? 'ok' : tableExist ? (mangleOk || proxyOk ? 'ok' : 'warn') : 'error',
+        status: nftStatus,
         detail: na
           ? tr('Не требуется (TUN/SOCKS/eBPF)', 'Not required (TUN/SOCKS/eBPF)')
           : `${asString(rec.table_name, 'TachyonTable')} · ${tableExist ? tr('таблица активна', 'table active') : tr('таблица отсутствует', 'table missing')}`,
+        quickFix: nftStatus === 'error' ? { id: 'restart_core', label: tr('Перезапустить ядро', 'Restart core'), riskTier: 'safe' } : undefined,
         items: na
           ? [{ key: 'Mode', value: 'N/A', state: 'info' }]
           : [
@@ -209,25 +220,121 @@ export function HealthChecksPanel({ onOpenDoctor }: { onOpenDoctor?: () => void 
       nextChecks.push({ id: 'nft', label: 'Nftables / iptables', status: 'warn', detail: extractErrorMessage(nftRes.reason, tr('Недоступно', 'Unavailable')), items: [] });
     }
 
-    // 5. Outbounds / Sections (proxy-check)
-    if (proxyRes.status === 'fulfilled') {
-      const rec = asRecord(proxyRes.value);
-      const ok = asBool(rec.ok, true);
-      const report = asString(rec.report ?? rec.output);
-      const lines = report.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-      nextChecks.push({
-        id: 'outbounds',
-        label: tr('Выходы / Секции', 'Outbounds / Sections'),
-        status: ok ? 'ok' : 'warn',
-        detail: lines[0] || (ok ? tr('Проверка пройдена', 'Passed') : tr('Обнаружены замечания', 'Issues found')),
-        items: lines.slice(0, 8).map((line, idx) => ({
-          key: `#${idx + 1}`,
-          value: line,
-          state: /error|fail/i.test(line) ? 'error' : /warn/i.test(line) ? 'warn' : 'ok',
-        })),
-      });
-    } else {
-      nextChecks.push({ id: 'outbounds', label: tr('Выходы / Секции', 'Outbounds / Sections'), status: 'idle', detail: tr('Нет данных', 'Unavailable'), items: [] });
+    // 5. Outbounds / Sections (per-section status + active node latencies)
+    {
+      const storeSections = asArray(appStore.getState().store?.sections)
+        .map(asRecord)
+        .filter((s) => s.enabled !== false && s.enabled !== '0');
+      const rtState = runtimeSecRes.status === 'fulfilled' ? asRecord(runtimeSecRes.value) : {};
+      const secCache = asRecord(rtState.section_cache);
+      const prioMap = asRecord(rtState.priority);
+      const errMap = asRecord(rtState.errors);
+
+      const outboundItems = await Promise.all(
+        storeSections.map(async (sec): Promise<DiagnosticCheckCardModel['items'][number]> => {
+          const id = asString(sec.id ?? sec['.name']).trim();
+          const label = asString(sec.label ?? sec.name, id).trim() || id;
+          const action = asString(sec.action).trim().toLowerCase();
+          if (action === 'block' || action === 'reject') {
+            return { key: label, value: tr('Активно (Блокировка)', 'Active (Block)'), state: 'ok' };
+          }
+          if (action === 'bypass' || action === 'direct') {
+            return { key: label, value: tr('Активно (Напрямую)', 'Active (Direct)'), state: 'ok' };
+          }
+          if (action === 'dns') {
+            return { key: label, value: tr('Активно (DNS)', 'Active (DNS)'), state: 'ok' };
+          }
+          if (action === 'desync') {
+            return { key: label, value: tr('Активно (DPI)', 'Active (DPI)'), state: 'ok' };
+          }
+          const cacheRec = asRecord(secCache[id]);
+          const prioRec = asRecord(prioMap[id]);
+          const activeNode = asString(
+            prioRec.active_node || prioRec.selected || cacheRec.active_node || cacheRec.selected || sec.selected_node || sec.outbound || id,
+          ).trim();
+          const secErr = asString(errMap[id] ?? cacheRec.error).trim();
+          if (secErr) {
+            return {
+              key: label,
+              value: `${activeNode ? `[${activeNode}] ` : ''}${tr('Ошибка', 'Error')}: ${secErr}`,
+              state: 'error',
+            };
+          }
+          try {
+            const delayRes = asRecord(await endpoints.core.nodeDelay({ tag: activeNode || id }));
+            const ms = asNumber(delayRes.delay_ms ?? delayRes.delay ?? delayRes.latency_ms, 0);
+            if (ms > 0) {
+              return {
+                key: label,
+                value: activeNode && activeNode !== id ? `${activeNode} · ${ms} ms` : `${ms} ms`,
+                state: 'ok',
+              };
+            }
+            const reason = asString(delayRes.reason || delayRes.error || delayRes.message).trim();
+            return {
+              key: label,
+              value: reason
+                ? `${activeNode ? `[${activeNode}] ` : ''}${tr('Нет ответа', 'Not responding')}: ${reason}`
+                : `${activeNode ? `[${activeNode}] ` : ''}${tr('Нет ответа', 'Not responding')}`,
+              state: action === 'vpn' ? 'warn' : 'error',
+            };
+          } catch (err) {
+            return {
+              key: label,
+              value: `${activeNode ? `[${activeNode}] ` : ''}${extractErrorMessage(err, tr('Нет ответа', 'Not responding'))}`,
+              state: 'warn',
+            };
+          }
+        }),
+      );
+
+      if (outboundItems.length > 0) {
+        const allOk = outboundItems.every((it) => it.state === 'ok');
+        const anyOk = outboundItems.some((it) => it.state !== 'error');
+        const outStatus: DiagnosticCheckCardModel['status'] = allOk ? 'ok' : anyOk ? 'warn' : 'error';
+        const okCount = outboundItems.filter((it) => it.state === 'ok').length;
+        nextChecks.push({
+          id: 'outbounds',
+          label: tr('Выходы / Секции', 'Outbounds / Sections'),
+          status: outStatus,
+          detail: tr(`Работают: ${okCount} / ${outboundItems.length}`, `Healthy: ${okCount} / ${outboundItems.length}`),
+          quickFix:
+            outStatus === 'error' || outStatus === 'warn'
+              ? {
+                  id: 'reset_outbound_pool',
+                  label: tr('Сбросить пул узлов', 'Reset node pool'),
+                  riskTier: 'safe',
+                }
+              : undefined,
+          items: outboundItems,
+        });
+      } else {
+        const proxyFallback = await endpoints.diagnostics.proxyCheck().catch(() => null);
+        const rec = asRecord(proxyFallback);
+        const ok = proxyFallback ? asBool(rec.ok, true) : true;
+        const lines = asString(rec.report ?? rec.output)
+          .split(/\r?\n/)
+          .map((l) => l.trim())
+          .filter(Boolean);
+        nextChecks.push({
+          id: 'outbounds',
+          label: tr('Выходы / Секции', 'Outbounds / Sections'),
+          status: ok ? 'ok' : 'warn',
+          detail: lines[0] || (ok ? tr('Активных секций нет', 'No active sections') : tr('Обнаружены замечания', 'Issues found')),
+          quickFix: ok
+            ? undefined
+            : {
+                id: 'reset_outbound_pool',
+                label: tr('Сбросить пул узлов', 'Reset node pool'),
+                riskTier: 'safe',
+              },
+          items: lines.slice(0, 8).map((line, idx) => ({
+            key: `#${idx + 1}`,
+            value: line,
+            state: /error|fail/i.test(line) ? 'error' : /warn/i.test(line) ? 'warn' : 'ok',
+          })),
+        });
+      }
     }
 
     // 6. FakeIP
@@ -335,12 +442,32 @@ export function HealthChecksPanel({ onOpenDoctor }: { onOpenDoctor?: () => void 
           const isOpen = expanded[item.id] ?? item.status === 'error';
           return (
             <div key={item.id} class={statusClass(item.status)}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
-                <div style={{ minWidth: 0 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                <div style={{ minWidth: 0, flex: '1 1 160px' }}>
                   <div style={{ fontSize: '13px', fontWeight: 600 }}>{item.label}</div>
                   <div class="ty-muted" style={{ fontSize: '12px' }}>{item.detail}</div>
                 </div>
-                <span class={badgeClass(item.status)}>{badgeText(item.status)}</span>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                  {item.quickFix && (item.status === 'error' || item.status === 'warn') && (
+                    <button
+                      type="button"
+                      class="btn btn-sm"
+                      data-check-quickfix={item.quickFix.id}
+                      disabled={fixingId === item.quickFix.id}
+                      onClick={() =>
+                        void handleQuickFix(
+                          item.quickFix!.id,
+                          item.quickFix!.label,
+                          item.quickFix!.riskTier ?? 'safe',
+                        ).then(() => runChecks())
+                      }
+                    >
+                      <IconWrench size={12} />
+                      {fixingId === item.quickFix.id ? '...' : item.quickFix.label}
+                    </button>
+                  )}
+                  <span class={badgeClass(item.status)}>{badgeText(item.status)}</span>
+                </div>
               </div>
 
               {item.items.length > 0 && (

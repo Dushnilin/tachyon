@@ -127,6 +127,17 @@ function isKeeneticRuntime(
   return kind.includes('keenetic');
 }
 
+function isEntwareRuntime(
+  meta: { platform?: { is_entware?: boolean; kind?: string } } | null | undefined,
+  bootstrap: { platform?: { is_entware?: boolean; kind?: string } } | null | undefined,
+): boolean {
+  if (meta?.platform?.is_entware === true || bootstrap?.platform?.is_entware === true) {
+    return true;
+  }
+  const kind = String(meta?.platform?.kind ?? bootstrap?.platform?.kind ?? '').toLowerCase();
+  return kind.includes('entware') || kind.includes('keenetic');
+}
+
 function DnsSpeedBindings({
   subTab,
   values,
@@ -135,6 +146,8 @@ function DnsSpeedBindings({
   clashUiUrl,
   isFullAvailable,
   isKeenetic,
+  isEntware,
+  capabilities,
   failClosedSections,
   uiMode,
   renderCustomWidget,
@@ -147,6 +160,8 @@ function DnsSpeedBindings({
   clashUiUrl: string;
   isFullAvailable: boolean;
   isKeenetic: boolean;
+  isEntware: boolean;
+  capabilities: Record<string, unknown>;
   failClosedSections: string[];
   uiMode: string;
   renderCustomWidget: (
@@ -185,6 +200,8 @@ function DnsSpeedBindings({
       clashUiUrl,
       isFullAvailable,
       isKeenetic,
+      isEntware,
+      capabilities,
       failClosedSections,
       dnsType: protocol,
       dnsSpeedEnabled: uiMode === 'advanced' && isDnsSpeedProtocolSupported(protocol),
@@ -196,6 +213,8 @@ function DnsSpeedBindings({
       clashUiUrl,
       isFullAvailable,
       isKeenetic,
+      isEntware,
+      capabilities,
       failClosedSections,
       protocol,
       uiMode,
@@ -291,6 +310,8 @@ export default function SettingsTabView({ navKey }: ScreenProps) {
   );
 
   const isKeenetic = isKeeneticRuntime(appMeta, bootstrap);
+  const isEntware = isEntwareRuntime(appMeta, bootstrap);
+  const capabilities = useAppSelector((s) => s.capabilities);
   const uiMode = useAppSelector((s) => s.uiMode);
 
   const values = normalizeSettingsValues(draftStore.getScopeValues('settings'));
@@ -462,10 +483,12 @@ export default function SettingsTabView({ navKey }: ScreenProps) {
       clashUiUrl,
       isFullAvailable,
       isKeenetic,
+      isEntware,
+      capabilities,
       failClosedSections,
     };
     return buildSettingsFields(ALL_SETTINGS_SCHEMAS[subTab], ctx);
-  }, [subTab, sections, interfaces, clashUiUrl, isFullAvailable, isKeenetic, failClosedSections]);
+  }, [subTab, sections, interfaces, clashUiUrl, isFullAvailable, isKeenetic, isEntware, capabilities, failClosedSections]);
 
   const showFailClosedBanner =
     failClosedSections.length > 0 && (subTab === 'dns' || subTab === 'services');
@@ -499,6 +522,8 @@ export default function SettingsTabView({ navKey }: ScreenProps) {
           clashUiUrl={clashUiUrl}
           isFullAvailable={isFullAvailable}
           isKeenetic={isKeenetic}
+          isEntware={isEntware}
+          capabilities={capabilities}
           failClosedSections={failClosedSections}
           uiMode={uiMode}
           renderCustomWidget={renderCustomWidget}

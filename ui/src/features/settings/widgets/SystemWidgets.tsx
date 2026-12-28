@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
 import { endpoints } from '../../../api/endpoints';
 import { confirmDialog } from '../../../components/ConfirmDialog';
+import { ModalActions } from '../../../components/Modal';
 import { tr } from '../../../i18n';
 import { refreshBootstrap } from '../../../store/appStore';
 import { draftStore } from '../../../store/draftStore';
+import { closeModal, openModal } from '../../../store/modalStore';
 import { showToast } from '../../../store/toastStore';
 
 export function WatchdogWidget() {
@@ -811,30 +813,156 @@ export function ResetSettingsWidget() {
   );
 }
 
+function ListUpdateProgressBody({
+  onDone,
+  onClose,
+}: {
+  onDone: (msg: string, ok: boolean) => void;
+  onClose: () => void;
+}) {
+  const [step, setStep] = useState<0 | 1 | 2>(0);
+  const [done, setDone] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const [message, setMessage] = useState(
+    tr('Подготовка к обновлению списков…', 'Preparing list update…'),
+  );
+
+  useEffect(() => {
+    let active = true;
+    let pollTimer: number | null = null;
+    const runUpdate = async () => {
+      try {
+        setStep(1);
+        setMessage(tr('Загрузка удалённых списков…', 'Downloading remote lists…'));
+        const resp = await endpoints.updates.updateLists({});
+        if (!active) return;
+        const applyMsg = String(
+          resp.message ?? tr('Обновление списков запущено', 'List update started'),
+        );
+        const rawStatus = String(resp.status ?? '').toLowerCase();
+        if (resp.ok === false || rawStatus === 'failed' || rawStatus === 'error') {
+          setFailed(true);
+          setDone(true);
+          setMessage(String(resp.error ?? applyMsg));
+          onDone(String(resp.error ?? applyMsg), false);
+          return;
+        }
+        setStep(2);
+        setMessage(tr('Применение правил…', 'Applying rules…'));
+        const checkStatus = async (attempts: number) => {
+          if (!active) return;
+          try {
+            const st = await endpoints.updates.status();
+            if (!active) return;
+            const stStr = String(st.status ?? '').toLowerCase();
+            if (st.running === false || stStr === 'completed' || stStr === 'done' || stStr === 'ok' || stStr === 'idle' || attempts >= 15) {
+              const isErr = stStr === 'failed' || stStr === 'error';
+              const finalMsg = String(st.error ?? st.message ?? applyMsg);
+              setFailed(isErr);
+              setDone(true);
+              setMessage(finalMsg);
+              onDone(finalMsg, !isErr);
+              return;
+            }
+          } catch {
+            // Fall back to initial response once status polling fails.
+            setDone(true);
+            setMessage(applyMsg);
+            onDone(applyMsg, true);
+            return;
+          }
+          pollTimer = window.setTimeout(() => void checkStatus(attempts + 1), 800);
+        };
+        if (rawStatus === 'running' || resp.running === true) {
+          pollTimer = window.setTimeout(() => void checkStatus(0), 600);
+        } else {
+          setDone(true);
+          setMessage(applyMsg);
+          onDone(applyMsg, true);
+        }
+      } catch (err) {
+        if (!active) return;
+        const msg = err instanceof Error ? err.message : tr('Ошибка обновления списков', 'List update failed');
+        setFailed(true);
+        setDone(true);
+        setMessage(msg);
+        onDone(msg, false);
+      }
+    };
+    void runUpdate();
+    return () => {
+      active = false;
+      if (pollTimer !== null) window.clearTimeout(pollTimer);
+    };
+  }, [onDone]);
+
+  const steps = [
+    tr('Подготовка', 'Preparing'),
+    tr('Загрузка списков', 'Downloading lists'),
+    tr('Применение правил', 'Applying rules'),
+  ];
+
+  return (
+    <div class="ty-stack" data-list-update-progress-modal>
+      <div class="tachyon-update-steps">
+        {steps.map((label, idx) => {
+          const isCurrent = !done && step === idx;
+          const isComplete = done && !failed ? true : idx < step;
+          return (
+            <div
+              key={label}
+              class={`tachyon-update-step${isComplete ? ' is-done' : ''}${isCurrent ? ' is-active' : ''}${done && failed && step === idx ? ' is-error' : ''}`}
+            >
+              <span class="tachyon-update-step__num">{idx + 1}</span>
+              <span>{label}</span>
+            </div>
+          );
+        })}
+      </div>
+      <p style={{ margin: 0, fontSize: '13px', color: failed ? 'var(--bad)' : 'var(--text2)' }}>
+        {message}
+      </p>
+      <ModalActions>
+        <button type="button" class="btn btn-primary" disabled={!done} onClick={onClose}>
+          {tr('Закрыть', 'Close')}
+        </button>
+      </ModalActions>
+    </div>
+  );
+}
+
 export function UpdateListsNowWidget() {
   const [busy, setBusy] = useState(false);
   const [resultText, setResultText] = useState('');
 
-  const run = async () => {
+  const run = () => {
     setBusy(true);
     setResultText('');
-    try {
-      const resp = await endpoints.updates.updateLists({});
-      const msg = String(resp.message ?? tr('Обновление списков запущено', 'List update started'));
-      setResultText(msg);
-      showToast(msg, 'success');
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : tr('Ошибка обновления списков', 'List update failed');
-      setResultText(msg);
-      showToast(msg, 'error');
-    } finally {
-      setBusy(false);
-    }
+    let modalId = '';
+    modalId = openModal({
+      title: tr('Обновление списков правил', 'Updating rule lists'),
+      size: 'md',
+      onClose: () => {
+        setBusy(false);
+      },
+      content: (
+        <ListUpdateProgressBody
+          onDone={(msg, ok) => {
+            setBusy(false);
+            setResultText(msg);
+            showToast(msg, ok ? 'success' : 'error');
+          }}
+          onClose={() => {
+            if (modalId) closeModal(modalId);
+          }}
+        />
+      ),
+    });
   };
 
   return (
     <div class="ty-row" style={{ gap: '10px', flexWrap: 'wrap' }}>
-      <button type="button" class="btn btn-sm btn-primary" disabled={busy} onClick={() => void run()}>
+      <button type="button" class="btn btn-sm btn-primary" disabled={busy} onClick={run}>
         {busy ? tr('Обновление…', 'Updating…') : tr('Обновить списки сейчас', 'Update lists now')}
       </button>
       {resultText && (

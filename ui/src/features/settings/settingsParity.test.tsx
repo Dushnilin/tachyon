@@ -1128,15 +1128,21 @@ describe('Settings 9 tabs (100% parity + widgets + Updates + Telegram)', () => {
     await flushPromises();
     expect(actionSpy).toHaveBeenCalledWith('restart');
 
+    const testInput = root.querySelector('#ty-tg-test-message') as HTMLInputElement;
+    expect(testInput).not.toBeNull();
+    act(() => {
+      testInput.value = 'Ping';
+      testInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
     const testBtn = Array.from(root.querySelectorAll('button')).find((b) =>
-      b.textContent?.includes('Тест'),
+      b.textContent?.includes('Отправить тест'),
     ) as HTMLButtonElement;
     expect(testBtn).toBeDefined();
     act(() => {
       testBtn.click();
     });
     await flushPromises();
-    expect(testSpy).toHaveBeenCalledTimes(1);
+    expect(testSpy).toHaveBeenCalledWith({ message: 'Ping' });
 
     const diagBtn = Array.from(root.querySelectorAll('button')).find((b) =>
       b.textContent?.includes('Диагностика'),
@@ -1396,21 +1402,26 @@ describe('Settings 9 tabs (100% parity + widgets + Updates + Telegram)', () => {
     expect(savedProfile.trigger_mode).toBe('wan_backup');
     expect(savedProfile.kick_connections).toBe('affected');
 
-    // 3. ComponentsVisibilityWidget persists into hidden_tabs (GlobalSettings)
+    // 3. ComponentsVisibilityWidget strictly contains Tachyon & Tachyon Core (fixed: true)
     const compRoot = mount(<ComponentsVisibilityWidget />);
-    const fptnSwitch = Array.from(compRoot.querySelectorAll('label'))
-      .find((l) => l.textContent?.includes('FPTN'))
-      ?.querySelector('[role="switch"], button, input') as HTMLElement;
-    expect(fptnSwitch).toBeDefined();
-    act(() => {
-      fptnSwitch.click();
-    });
-    await flushPromises();
-    expect(draftStore.getField('settings', 'hidden_tabs')).toEqual(['comp:fptn']);
+    const compText = compRoot.textContent ?? '';
+    expect(compText).toContain('Tachyon');
+    expect(compText).toContain('Tachyon Core');
+    expect(compText).not.toContain('FPTN');
+    expect(compText).not.toContain('Direct Bypass');
+    expect(compText).not.toContain('TorrServer Direct');
 
-    // 4. UpdatesView shows preflight errors, core_edition mismatch, and preserved_full_config
+    // 4. UpdatesView strictly renders 2 components, ignores legacy extras, shows preflight warn, core mismatch, and preserved_full_config
     appStore.setState({ edition: 'light', status: { ok: true, core_edition: 'full' } });
-    vi.spyOn(endpoints.updates, 'check').mockResolvedValue({ ok: true, components: [] });
+    vi.spyOn(endpoints.updates, 'check').mockResolvedValue({
+      ok: true,
+      components: [
+        { id: 'tachyon', name: 'Tachyon', version: '2.0.5-beta.8', status: 'latest' },
+        { id: 'fptn', name: 'FPTN', version: 'не установлен', latest: '0.3.2' },
+        { id: 'direct_bypass', name: 'Direct Bypass', version: 'встроен', latest: 'встроен' },
+        { id: 'torrserver_direct', name: 'TorrServer Direct', version: 'выключен', latest: 'встроен' },
+      ],
+    });
     vi.spyOn(endpoints.updates, 'safeUpdateStatus').mockResolvedValue({
       ok: true,
       pending: false,
@@ -1425,7 +1436,13 @@ describe('Settings 9 tabs (100% parity + widgets + Updates + Telegram)', () => {
     vi.spyOn(endpoints.updates, 'editionPreflight').mockResolvedValue({
       success: true,
       current_core_edition: 'full',
-      preserved_full_config: { has_preserved: true, servers: 2, telegram_enabled: true },
+      preserved_full_config: {
+        has_preserved: true,
+        servers: 2,
+        telegram_enabled: true,
+        hosts_lists: 3,
+        warp_auto_sources: 1,
+      },
     });
     vi.spyOn(endpoints.core, 'status').mockResolvedValue({
       ok: true,
@@ -1433,11 +1450,17 @@ describe('Settings 9 tabs (100% parity + widgets + Updates + Telegram)', () => {
     });
     const updRoot = mount(<UpdatesView navKey="updates" />);
     await flushPromises(10);
+    expect(updRoot.querySelectorAll('[data-component-card]').length).toBe(2);
+    expect(updRoot.textContent).not.toContain('FPTN');
+    expect(updRoot.textContent).not.toContain('Direct Bypass');
+    expect(updRoot.textContent).not.toContain('TorrServer Direct');
     expect(updRoot.querySelector('[data-safe-update-errors]')?.textContent).toContain('Insufficient disk space');
     expect(updRoot.querySelector('[data-safe-update-warnings]')?.textContent).toContain('Low RAM');
-    expect(updRoot.textContent).toContain('Core: full');
-    expect(updRoot.textContent).toContain('Несовпадение ядра');
+    expect(updRoot.textContent).toContain('Ядро: Full');
+    expect(updRoot.textContent).toContain('Переключить ядро на Full');
     expect(updRoot.textContent).toContain('Telegram');
+    expect(updRoot.textContent).toContain('списки hosts: 3');
+    expect(updRoot.textContent).toContain('источники WARP Auto: 1');
 
     // 5. KeeneticRciWidget reads has_token
     vi.spyOn(endpoints.keenetic, 'rciTokenStatus').mockResolvedValue({
@@ -1560,5 +1583,71 @@ describe('Settings 9 tabs (100% parity + widgets + Updates + Telegram)', () => {
     expect(tgRoot.querySelector('.tachyon-tg-notify-section')).not.toBeNull();
     expect(tgRoot.textContent).toContain('Уведомления');
     expect(tgRoot.textContent).toContain('переключается на другой сервер');
+  });
+
+  it('Wave 2 parity: VersionPicker channel/custom tag, Telegram bare hours, capability+entware gating, clash_mode combobox, UpdateLists modal', async () => {
+    // 1. clash_mode is a combobox supporting custom slugs
+    const advRoot = mount(<SettingsTabView navKey="settings:advanced" />);
+    await flushPromises();
+    const clashInput = advRoot.querySelector('#ty-field-clash_mode') as HTMLInputElement;
+    expect(clashInput).not.toBeNull();
+    expect(clashInput.tagName).toBe('INPUT');
+    expect(clashInput.getAttribute('list')).toBeTruthy();
+
+    // 2. entware_dns_mode/port hidden on non-Entware OpenWrt
+    appStore.setState({ meta: null, bootstrap: { ok: true, platform: { is_entware: false } } as never });
+    const dnsNonEntware = mount(<SettingsTabView navKey="settings:dns" />);
+    await flushPromises();
+    expect(dnsNonEntware.querySelector('[data-field-key="entware_dns_mode"]')).toBeNull();
+    expect(dnsNonEntware.querySelector('[data-field-key="entware_dns_port"]')).toBeNull();
+
+    // 3. capability gating hides _tachyon_stream_panel when stream=false
+    appStore.setState({
+      edition: 'full',
+      capabilities: { stream: false, tv_skip: true },
+    });
+    const svcRoot = mount(<SettingsTabView navKey="settings:services" />);
+    await flushPromises();
+    expect(svcRoot.querySelector('[data-field-key="_tachyon_stream_panel"]')).toBeNull();
+    expect(svcRoot.querySelector('[data-field-key="_tachyon_tv_skip_panel"]')).not.toBeNull();
+
+    // 4. TelegramView accepts bare hour "23" and "7"
+    vi.spyOn(endpoints.telegram, 'status').mockResolvedValue({ ok: true, running: false, configured: true });
+    draftStore.setField('telegram', 'enabled', true);
+    draftStore.setField('telegram', 'quiet_hours_enabled', true);
+    draftStore.setField('telegram', 'quiet_hours_start', '23');
+    draftStore.setField('telegram', 'quiet_hours_end', '7');
+    const tgRoot = mount(<TelegramView navKey="telegram" />);
+    await flushPromises();
+    expect(tgRoot.querySelector('[data-field-key="quiet_hours_start"] [role="alert"]')).toBeNull();
+    expect(tgRoot.querySelector('[data-field-key="quiet_hours_end"] [role="alert"]')).toBeNull();
+    expect(tgRoot.querySelector('[data-field-key="_test_telegram_connection"]')).not.toBeNull();
+
+    // 5. VersionPickerModal has channel select, custom tag input, and count=5 pagination
+    const releasesSpy = vi.spyOn(endpoints.components, 'releases').mockResolvedValue([
+      { tag: 'v2.0.5-beta.8', version: '2.0.5-beta.8', prerelease: true },
+    ]);
+    vi.spyOn(endpoints.updates, 'check').mockResolvedValue({
+      ok: true,
+      components: [{ id: 'tachyon', version: '2.0.5-beta.8', latest: '2.0.5-beta.8', status: 'latest' }],
+    });
+    vi.spyOn(endpoints.updates, 'safeUpdateStatus').mockResolvedValue({ ok: true, pending: false });
+    vi.spyOn(endpoints.updates, 'editionPreflight').mockResolvedValue({ ok: true });
+    const updRoot = mount(
+      <>
+        <UpdatesView navKey="updates" />
+        <ModalHost />
+        <ToastHost />
+      </>,
+    );
+    await flushPromises(6);
+    // Up-to-date component does not show primary Update button
+    expect(updRoot.querySelector('[data-install-btn="tachyon"]')).toBeNull();
+    const verBtn = updRoot.querySelector('[data-versions-btn="tachyon"]') as HTMLButtonElement;
+    act(() => verBtn.click());
+    await flushPromises(6);
+    expect(releasesSpy).toHaveBeenCalledWith(expect.objectContaining({ component: 'tachyon', count: 5, page: 1 }));
+    expect(document.body.querySelector('[data-version-picker-channel]')).not.toBeNull();
+    expect(document.body.querySelector('[data-version-picker-custom-tag]')).not.toBeNull();
   });
 });
