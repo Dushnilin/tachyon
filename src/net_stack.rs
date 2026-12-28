@@ -8692,7 +8692,6 @@ async fn tun_guard_clear_family(ipv6: bool) {
     }
 }
 
-#[allow(dead_code)]
 async fn tun_guard_clear() {
     tun_guard_clear_family(false).await;
     tun_guard_clear_family(true).await;
@@ -9104,18 +9103,6 @@ pub async fn release_kill_switch(store: &RouterStoreData) {
         None,
     )
     .await;
-}
-
-#[allow(dead_code)]
-pub async fn sync_kill_switch_after_apply(store: &RouterStoreData) {
-    if direct_fallback_veto(store).is_none() {
-        remove_kill_switch().await;
-        return;
-    }
-    if cfg!(target_os = "linux") {
-        let _ = install_kill_switch_ruleset(store).await;
-        release_kill_switch(store).await;
-    }
 }
 
 fn strip_nft_lines_containing(ruleset: &str, needle: &str) -> String {

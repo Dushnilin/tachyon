@@ -121,12 +121,6 @@ impl BotReply {
             prefer_new_message: false,
         }
     }
-
-    #[allow(dead_code)]
-    pub(crate) fn new_msg(mut self) -> Self {
-        self.prefer_new_message = true;
-        self
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -276,14 +270,6 @@ pub(crate) fn resolve_callback_data(raw: &str) -> String {
         }
     }
     raw.to_string()
-}
-
-#[allow(dead_code)]
-pub(crate) fn url_btn(label: &str, url: &str) -> serde_json::Value {
-    json!({
-        "text": label,
-        "url": url,
-    })
 }
 
 pub(crate) fn inline_kb(rows: Vec<Vec<serde_json::Value>>) -> serde_json::Value {
@@ -2044,7 +2030,7 @@ fn dispatch_callback_query<'a>(
     })
 }
 
-#[allow(dead_code)]
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) async fn handle_incoming_text(
     chat_id: i64,
     text: &str,
@@ -2061,7 +2047,7 @@ pub(crate) async fn handle_incoming_text(
     Some(dispatch_text_message(chat_id, text, state, core).await)
 }
 
-#[allow(dead_code)]
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) async fn handle_incoming_callback(
     chat_id: i64,
     raw_data: &str,

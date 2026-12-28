@@ -64,7 +64,6 @@
   border: 1px solid rgba(229, 62, 62, 0.36);
 }
 
-.fkp-server-validation-summary{margin:0 0 12px}
 .fkp-server-info-modal,.fkp-server-info-modal__container,.fkp-server-info-modal__details-col,.fkp-server-info-modal__details-grid,.fkp-server-info-modal__link-section{display:flex;width:100%;max-width:100%;box-sizing:border-box}
 .fkp-server-info-modal{flex-direction:column;gap:16px;overflow-x:hidden}
 .fkp-server-info-modal__container{flex-wrap:wrap;gap:20px;align-items:flex-start}

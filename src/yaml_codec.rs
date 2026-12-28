@@ -1,8 +1,6 @@
 //! Pure-Rust YAML 1.2 parser, canonical emitter, comment-preserving CST patcher,
 //! and `Tachyon Config v1` (`schema: tachyon/v1`) helpers for `tachyon`.
 
-#![allow(dead_code)]
-
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
@@ -60,7 +58,6 @@ impl std::error::Error for YamlError {}
 struct LineInfo<'a> {
     line_no: usize,
     byte_start: usize,
-    byte_end: usize,
     raw: &'a str,
     indent: usize,
     code: &'a str,
@@ -168,7 +165,6 @@ fn scan_lines(src: &str) -> Result<Vec<LineInfo<'_>>, YamlError> {
         out.push(LineInfo {
             line_no,
             byte_start: line_start,
-            byte_end: line_end,
             raw: raw_slice,
             indent,
             code,

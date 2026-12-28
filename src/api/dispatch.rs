@@ -4125,8 +4125,7 @@ pub(super) async fn dispatch_api(
                 Err((status, err_resp)) => send_json(stream, status, &err_resp).await,
             }
         }
-        ("POST", "/api/diagnostics/dns-speed-test")
-        | ("POST", "/api/diagnostics/dns-bench")
+        ("POST", "/api/diagnostics/dns-bench")
         | ("POST", "/api/dns/benchmark") => {
             let res = diagnostics::run_dns_speed_test().await;
             let best = res
@@ -4315,7 +4314,7 @@ pub(super) async fn dispatch_api(
             .await;
             send_json(stream, 200, &rep).await
         }
-        ("POST", "/api/diagnostics/fuzzer") | ("POST", "/api/diagnostics/desync-fuzzer") => {
+        ("POST", "/api/diagnostics/fuzzer") => {
             let val = serde_json::from_slice::<Value>(body).unwrap_or_else(|_| json!({}));
             let target = val
                 .get("target")
@@ -4325,7 +4324,7 @@ pub(super) async fn dispatch_api(
             let res = diagnostics::run_desync_fuzzer(target).await;
             send_json(stream, 200, &fuzzer_response(&res)).await
         }
-        ("POST", "/api/diagnostics/sni-scan") | ("POST", "/api/diagnostics/sni-scanner") => {
+        ("POST", "/api/diagnostics/sni-scan") => {
             let custom = serde_json::from_slice::<Value>(body)
                 .ok()
                 .and_then(|v| {
@@ -4419,7 +4418,7 @@ pub(super) async fn dispatch_api(
             let bundle = Box::pin(diagnostics::build_support_bundle_with_core(state, core)).await;
             send_json(stream, 200, &bundle).await
         }
-        ("GET", "/api/diagnostics/bugreport") | ("GET", "/api/diagnostics/bug-report") => {
+        ("GET", "/api/diagnostics/bugreport") => {
             let yaml = Box::pin(diagnostics::build_bugreport_yaml(state, core)).await;
             send_yaml_attachment(stream, &yaml, "tachyon-bugreport.yaml").await
         }

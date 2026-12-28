@@ -1,8 +1,6 @@
 //! Platform detection, filesystem path layout, firewall backend selection,
 //! storage inspection, and crash-durable file persistence for OpenWrt and Entware targets.
 
-#![allow(dead_code)]
-
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -261,10 +259,6 @@ pub fn is_entware() -> bool {
     detect_platform().is_entware()
 }
 
-pub fn is_openwrt() -> bool {
-    detect_platform().is_openwrt()
-}
-
 pub fn is_keenetic() -> bool {
     detect_platform().is_keenetic()
 }
@@ -479,6 +473,7 @@ fn find_longest_mount<'a>(target: &str, entries: &'a [MountEntry]) -> Option<&'a
     best
 }
 
+#[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
 fn mount_is_tmpfs(target: &str, entries: &[MountEntry]) -> bool {
     find_longest_mount(target, entries)
         .map(|m| m.fs_type.eq_ignore_ascii_case("tmpfs"))
@@ -487,6 +482,7 @@ fn mount_is_tmpfs(target: &str, entries: &[MountEntry]) -> bool {
 
 /// Select a RAM-backed temporary runtime directory from `/proc/mounts` contents.
 /// Never returns any path under `/opt` (USB external storage).
+#[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
 pub fn resolve_ram_tmpfs_dir_from_mounts(mounts_raw: &str) -> PathBuf {
     let entries = parse_proc_mounts(mounts_raw);
     if mount_is_tmpfs("/var/run", &entries) || mount_is_tmpfs("/run", &entries) {
@@ -782,8 +778,10 @@ pub(crate) fn sync_parent_dir(path: &Path) {
 }
 
 /// Upper bound of the fixed low file descriptor sweep in `pre_exec`.
+#[cfg_attr(not(any(unix, test)), allow(dead_code))]
 pub(crate) const PRE_EXEC_LOW_FD_MAX: i32 = 2048;
 
+#[cfg_attr(not(any(unix, test)), allow(dead_code))]
 pub(crate) fn parse_open_high_fds_from_names<I, S>(names: I, min_fd: i32) -> Vec<i32>
 where
     I: IntoIterator<Item = S>,
@@ -806,6 +804,7 @@ where
 /// Read `/proc/self/fd` before `spawn()` and collect open file descriptors `>= min_fd`
 /// (typically `PRE_EXEC_LOW_FD_MAX + 1`) so `pre_exec` can close high descriptors without
 /// allocating or calling `opendir`/`readdir` after `fork()`.
+#[cfg_attr(not(unix), allow(dead_code))]
 pub(crate) fn collect_open_high_fds(min_fd: i32) -> Vec<i32> {
     #[cfg(unix)]
     {

@@ -261,16 +261,6 @@ export function IconGlobe(props: IconProps) {
   );
 }
 
-export function IconHistory(props: IconProps) {
-  return (
-    <SvgIcon {...props}>
-      <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
-      <path d="M3 3v5h5" />
-      <path d="M12 7v5l4 2" />
-    </SvgIcon>
-  );
-}
-
 export function IconInfo(props: IconProps) {
   return (
     <SvgIcon {...props}>
@@ -350,18 +340,6 @@ export function IconNetwork(props: IconProps) {
       <rect x="9" y="2" width="6" height="6" rx="1" />
       <path d="M5 16v-3a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v3" />
       <path d="M12 12V8" />
-    </SvgIcon>
-  );
-}
-
-export function IconPalette(props: IconProps) {
-  return (
-    <SvgIcon {...props}>
-      <circle cx="13.5" cy="6.5" r=".5" fill="currentColor" />
-      <circle cx="17.5" cy="10.5" r=".5" fill="currentColor" />
-      <circle cx="8.5" cy="7.5" r=".5" fill="currentColor" />
-      <circle cx="6.5" cy="12.5" r=".5" fill="currentColor" />
-      <path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2Z" />
     </SvgIcon>
   );
 }
@@ -483,15 +461,6 @@ export function IconShuffle(props: IconProps) {
   );
 }
 
-export function IconSidebar(props: IconProps) {
-  return (
-    <SvgIcon {...props}>
-      <rect width="18" height="18" x="3" y="3" rx="2" />
-      <path d="M9 3v18" />
-    </SvgIcon>
-  );
-}
-
 export function IconSliders(props: IconProps) {
   return (
     <SvgIcon {...props}>
@@ -521,15 +490,6 @@ export function IconSquare(props: IconProps) {
   return (
     <SvgIcon {...props}>
       <rect width="14" height="14" x="5" y="5" rx="2" />
-    </SvgIcon>
-  );
-}
-
-export function IconTerminal(props: IconProps) {
-  return (
-    <SvgIcon {...props}>
-      <polyline points="4 17 10 11 4 5" />
-      <line x1="12" y1="19" x2="20" y2="19" />
     </SvgIcon>
   );
 }

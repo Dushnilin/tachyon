@@ -288,20 +288,6 @@ pub async fn run_server_on_listener(
     }
 }
 
-#[allow(dead_code)]
-pub async fn run_server(state: Arc<AppState>, core: Arc<CoreManager>) -> anyhow::Result<()> {
-    let (listen_addr, port, base_path) = {
-        let d = state.data.read().await;
-        (
-            d.settings.listen_addr.clone(),
-            d.settings.listen_port,
-            d.settings.web_base_path.clone(),
-        )
-    };
-    let (listener, bound_addr) = bind_panel_listener_with_retry(&listen_addr, port).await?;
-    run_server_on_listener(listener, bound_addr, base_path, state, core).await
-}
-
 pub(super) fn discovery_router_name(d: &RouterStoreData) -> Option<String> {
     let custom = d.settings.router_name.trim();
     if !custom.is_empty() {

@@ -1,21 +1,26 @@
 import { render } from 'preact';
+import { useState } from 'preact/hooks';
 import { act } from 'preact/test-utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { apiClient } from '../../api/client';
 import { endpoints } from '../../api/endpoints';
+import { DashboardLayoutEditor } from '../../components/DashboardLayoutEditor';
 import { ModalHost } from '../../components/Modal';
 import { ToastHost } from '../../components/ToastHost';
+import { DASHBOARD_PRESETS } from '../../helpers/dashboardCatalog';
 import { initI18n } from '../../i18n';
 import { appStore } from '../../store/appStore';
 import { closeAllModals } from '../../store/modalStore';
 import { dismissToast, getToasts } from '../../store/toastStore';
-import { openDashboardCustomizeModal } from './DashboardCustomizeModal';
 import { openPriorityDetailsModal, openServerShareQrModal } from './DashboardModals';
 import {
   buildDashboardSections,
   buildInboundSummary,
+  computeAutoFullWidgetIds,
   computePolicySectionOrderWarning,
   createInboundRateTracker,
+  type DashboardPresetId,
+  type DashboardWidgetPlacement,
   decodeSubHeaderValue,
   DEFAULT_SECTION_TYPE_FILTER,
   formatIpv6Badge,
@@ -876,10 +881,9 @@ describe('DashboardView (1-to-1 with v2.0.5-beta.8)', () => {
     expect(root.querySelector('.tachyon-dashboard-layout')).toBeNull();
   });
 
-  it('supports beta.8 preset aliases, auto-full orphan span, all viewModes, and customize modal', async () => {
+  it('supports beta.8 preset aliases, auto-full orphan span, and all viewModes', async () => {
     setupRealBackendMocks();
     setRealStoreState('full');
-    const prefsSpy = vi.spyOn(endpoints.prefs, 'save').mockResolvedValue({ ok: true });
     appStore.setState({
       uiPrefs: {
         dashboard_layout: {
@@ -923,39 +927,12 @@ describe('DashboardView (1-to-1 with v2.0.5-beta.8)', () => {
     expect(root.querySelector('[data-sections-view="protocol_matrix"]')).not.toBeNull();
     expect(root.querySelector('[data-adblock-view="top_domains"]')).not.toBeNull();
 
-    // Customize button is removed from above KPI (beta.8 parity); test modal helper directly
+    // Customize button is removed from above KPI (beta.8 parity)
     expect(root.querySelector('#dashboard-customize-button')).toBeNull();
     const ipv6Info = formatIpv6Badge({}, { ipv6_effective_state: 'tunnel_over_v4', fakeip_inet6_range: '2001:2::/48', ipv6_leak_guard: true });
     expect(ipv6Info.label).toContain('Через IPv4-туннель');
     expect(ipv6Info.label).toContain('FakeIPv6 2001:2::/48');
     expect(ipv6Info.label).toContain('Leak Guard');
-
-    act(() => {
-      openDashboardCustomizeModal(parseDashboardLayout(appStore.getState().uiPrefs));
-    });
-    for (let i = 0; i < 20; i++) {
-      if (document.querySelector('[data-dashboard-customize-modal]')) break;
-      await act(async () => {
-        await new Promise((r) => setTimeout(r, 10));
-      });
-    }
-    const custModal = document.querySelector('[data-dashboard-customize-modal]');
-    expect(custModal).not.toBeNull();
-    act(() => {
-      (custModal!.querySelector('[data-customize-preset="minimal_zen"]') as HTMLButtonElement).click();
-    });
-    const saveBtn = Array.from(document.querySelectorAll('[data-modal-id="dashboard-customize"] button')).find(
-      (b) => b.textContent?.includes('Сохранить'),
-    ) as HTMLButtonElement;
-    await act(async () => {
-      saveBtn.click();
-    });
-    await flushPromises();
-    expect(prefsSpy).toHaveBeenCalledWith(
-      expect.objectContaining({
-        dashboard_layout: expect.objectContaining({ preset: 'minimal_zen' }),
-      }),
-    );
   });
 
   it('pins server_domain_rules as tag=domain, renders custom section icon/domain, and refreshes NodeDetailsModal members', async () => {
@@ -1546,10 +1523,51 @@ describe('DashboardView (1-to-1 with v2.0.5-beta.8)', () => {
     expect(abErr.textContent).toContain('Ожидание');
 
     // Rich 2-column DashboardLayoutEditor preset cards, mini-schematics, width toggle, hidden tray & drag-and-drop
-    act(() => {
-      openDashboardCustomizeModal(parseDashboardLayout({}));
-    });
-    const cust = document.querySelector('[data-dashboard-customize-modal]') as HTMLElement;
+    const initialLayout = parseDashboardLayout({});
+    function LayoutEditorHarness() {
+      const [preset, setPreset] = useState<DashboardPresetId>(initialLayout.preset);
+      const [widgets, setWidgets] = useState<DashboardWidgetPlacement[]>(() =>
+        initialLayout.widgets.map((w) => ({ ...w })),
+      );
+      return (
+        <DashboardLayoutEditor
+          preset={preset}
+          widgets={widgets}
+          autoFullIds={computeAutoFullWidgetIds(widgets)}
+          presetAttr="modal"
+          onPickPreset={(id) => {
+            const def = DASHBOARD_PRESETS.find((p) => p.id === id) ?? DASHBOARD_PRESETS[0];
+            setPreset(def.id);
+            setWidgets(def.widgets.map((w) => ({ ...w })));
+          }}
+          onUpdateWidget={(idx, patch) => {
+            setPreset('custom');
+            setWidgets((prev) => prev.map((w, i) => (i === idx ? { ...w, ...patch } : w)));
+          }}
+          onMoveWidget={(idx, dir) => {
+            const target = idx + dir;
+            if (target < 0 || target >= widgets.length) return;
+            setPreset('custom');
+            setWidgets((prev) => {
+              const next = [...prev];
+              [next[idx], next[target]] = [next[target], next[idx]];
+              return next;
+            });
+          }}
+          onReorderWidget={(fromIdx, toIdx) => {
+            if (fromIdx === toIdx) return;
+            setPreset('custom');
+            setWidgets((prev) => {
+              const next = [...prev];
+              const [moved] = next.splice(fromIdx, 1);
+              next.splice(toIdx, 0, moved);
+              return next;
+            });
+          }}
+        />
+      );
+    }
+    const cust = mount(<LayoutEditorHarness />);
     expect(cust.querySelectorAll('.tachyon-dash-preset-card').length).toBe(5);
     expect(cust.querySelectorAll('.tachyon-dash-preset-card__preview').length).toBe(5);
     expect(cust.querySelectorAll('.tachyon-visual-canvas-grid').length).toBe(1);
@@ -1594,7 +1612,7 @@ describe('DashboardView (1-to-1 with v2.0.5-beta.8)', () => {
     expect(afterIds[2]).toBe(beforeIds[0]);
   });
 
-  it('matches real Rust contracts: schema fields, object findings/regressions, hiddenOutboundTags map, source refresh id, prefixed dedup, balancerSummaries, failed probe ERR, switch-to-auto, and customize revert', async () => {
+  it('matches real Rust contracts: schema fields, object findings/regressions, hiddenOutboundTags map, source refresh id, prefixed dedup, balancerSummaries, failed probe ERR, and switch-to-auto', async () => {
     setupRealBackendMocks();
     const curStore = appStore.getState().store!;
     appStore.setState({
@@ -1844,20 +1862,6 @@ describe('DashboardView (1-to-1 with v2.0.5-beta.8)', () => {
     expect(selSpy).toHaveBeenCalledWith('sec_rust', 'bal-sec_rust-p1');
     expect(pModal.querySelector('dd strong')?.textContent).toBe('🇩🇪 EU DE-1');
     act(() => closeAllModals());
-
-    // 7. DashboardCustomizeModal reverts preview layout on backdrop/closeAllModals without saving
-    const initialPrefs = { dashboard_layout: { preset: 'standard', widgets: [] } };
-    appStore.setState({ uiPrefs: initialPrefs });
-    act(() => {
-      openDashboardCustomizeModal(parseDashboardLayout(initialPrefs));
-    });
-    const custModal = document.querySelector('[data-dashboard-customize-modal]') as HTMLElement;
-    act(() => {
-      (custModal.querySelector('[data-customize-preset="minimal_zen"]') as HTMLButtonElement).click();
-    });
-    expect((appStore.getState().uiPrefs.dashboard_layout as Record<string, unknown>)?.preset).toBe('minimal_zen');
-    act(() => closeAllModals());
-    expect((appStore.getState().uiPrefs.dashboard_layout as Record<string, unknown>)?.preset).toBe('standard');
   });
 
   it('resolves Priority level badges from group.levels and falls back to [#N] when levels are empty', async () => {

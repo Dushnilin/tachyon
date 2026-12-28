@@ -9,7 +9,7 @@ use p256::elliptic_curve::pkcs8::AssociatedOid as _;
 #[cfg(feature = "warp-auto")]
 use p256::elliptic_curve::sec1::ToEncodedPoint as _;
 #[cfg(feature = "warp-auto")]
-use p256::pkcs8::{DecodePrivateKey, EncodePublicKey, LineEnding};
+use p256::pkcs8::{EncodePublicKey, LineEnding};
 #[cfg(feature = "warp-auto")]
 use p256::{NistP256, SecretKey};
 use rand::RngCore;
@@ -497,12 +497,6 @@ fn mask_uuids_and_macs_with_stars(input: &str) -> String {
 /// Redact inline URI credentials, UUIDs, and tokens from free-form text or logs.
 pub fn redact_string(input: &str) -> String {
     redact_string_with_mask(input, "[REDACTED]", "[REDACTED PRIVATE KEY]", false)
-}
-
-/// Redact private URIs, subscriptions, keys, tokens, UUIDs, and MACs using `***` stars.
-#[allow(dead_code)]
-pub fn redact_string_stars(input: &str) -> String {
-    redact_string_with_mask(input, "***", "***", true)
 }
 
 fn redact_string_with_mask(
@@ -1551,16 +1545,6 @@ fn p256_keypair_from_secret(secret: &SecretKey) -> anyhow::Result<EcdsaP256Keypa
     })
 }
 
-/// Validate and normalize an existing P-256 private key (SEC1 DER or PKCS#8 DER).
-#[cfg(feature = "warp-auto")]
-#[allow(dead_code)]
-pub fn parse_ecdsa_p256_der(der: &[u8]) -> anyhow::Result<EcdsaP256Keypair> {
-    let secret = SecretKey::from_sec1_der(der)
-        .or_else(|_| SecretKey::from_pkcs8_der(der))
-        .map_err(|e| anyhow::anyhow!("invalid P-256 DER private key: {e}"))?;
-    p256_keypair_from_secret(&secret)
-}
-
 /// Generate a fresh NIST P-256 (`secp256r1`) keypair via audited `p256` crate for Cloudflare WARP MASQUE.
 #[cfg(feature = "warp-auto")]
 pub fn generate_ecdsa_p256_der() -> EcdsaP256Keypair {
@@ -1620,28 +1604,6 @@ mod tests {
 
     #[test]
     fn test_redact_stars_masks_private_data_and_preserves_safe_diagnostics() {
-        let log = concat!(
-            "dial tcp 203.0.113.99:443 node=vless://11111111-2222-3333-4444-555555555555@vpn.example.com:443?pbk=abc#Test ",
-            "sub=https://panel.secret.example/sub/tok12345 ",
-            "mac=aa:bb:cc:dd:ee:ff uuid=11111111-2222-3333-4444-555555555555 ",
-            "dns=https://cloudflare-dns.com/dns-query lan=192.168.1.1 fakeip=198.18.0.1 ",
-            "PrivateKey = c2VjcmV0a2V5MTIzNDU= bot=123456789:AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBk"
-        );
-        let masked = redact_string_stars(log);
-        assert!(!masked.contains("203.0.113.99"));
-        assert!(!masked.contains("vpn.example.com"));
-        assert!(!masked.contains("panel.secret.example"));
-        assert!(!masked.contains("tok12345"));
-        assert!(!masked.contains("aa:bb:cc:dd:ee:ff"));
-        assert!(!masked.contains("11111111-2222"));
-        assert!(!masked.contains("c2VjcmV0a2V5MTIzNDU="));
-        assert!(!masked.contains("AAECAwQFBgc"));
-        assert!(masked.contains("vless://***"));
-        assert!(masked.contains("https://***"));
-        assert!(masked.contains("https://cloudflare-dns.com/dns-query"));
-        assert!(masked.contains("192.168.1.1"));
-        assert!(masked.contains("198.18.0.1"));
-
         let val = serde_json::json!({
             "subscription_urls": ["https://panel.secret.example/api/sub/xyz"],
             "server": "198.51.100.44",
@@ -2036,7 +1998,7 @@ mod tests {
         // Zero and out-of-range scalars + corrupt DER must be rejected
         assert!(SecretKey::from_slice(&[0u8; 32]).is_err());
         assert!(SecretKey::from_slice(&[0xffu8; 32]).is_err());
-        assert!(parse_ecdsa_p256_der(b"not-a-key").is_err());
+        assert!(SecretKey::from_sec1_der(b"not-a-key").is_err());
 
         // Random generated keypair -> valid SEC1 (121 bytes) + SPKI (91 bytes)
         let kp = generate_ecdsa_p256_der();
@@ -2049,7 +2011,7 @@ mod tests {
                 .starts_with("MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE")
         );
         assert!(kp.public_key_pem.contains("-----BEGIN PUBLIC KEY-----"));
-        assert!(parse_ecdsa_p256_der(&priv_bytes).is_ok());
+        assert!(SecretKey::from_sec1_der(&priv_bytes).is_ok());
 
         // Cross-check with system OpenSSL if installed on host
         if let Ok(openssl_check) = std::process::Command::new("openssl")

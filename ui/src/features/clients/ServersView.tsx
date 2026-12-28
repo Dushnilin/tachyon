@@ -57,7 +57,7 @@ const STREAM_TRANSPORT_PROTOS = new Set([
   'mixed',
 ]);
 type SrvTpl = readonly [string, string, string, string, 'zap' | 'rocket' | 'lock' | 'shield' | 'sparkles' | 'radio' | 'globe' | 'compass' | 'file', JsonRecord];
-export const SERVER_QUICK_TEMPLATES: readonly SrvTpl[] = [
+const SERVER_QUICK_TEMPLATES: readonly SrvTpl[] = [
   ['vless_reality', 'VLESS + REALITY (TCP / XHTTP / gRPC)', 'TLS 1.3 REALITY без домена', 'TLS 1.3 REALITY without domain', 'zap', { enabled: true, protocol: 'vless', security: 'reality', transport: 'tcp', listen_port: 443 }],
   ['hysteria2', 'Hysteria2 (QUIC / UDP)', 'QUIC для сетей с потерями', 'QUIC for lossy networks', 'rocket', { enabled: true, protocol: 'hysteria2', security: 'tls', listen_port: 8443 }],
   ['awg_31', 'AmneziaWG 3.1 (VPN)', 'Защита заголовков и паддинг', 'Header protection & padding', 'lock', { enabled: true, protocol: 'awg', listen_port: 51820, awg_version: '3.1', awg_content_padding_addition: '38-104', awg_rekey_after_time: '120', awg_rekey_timeout: '5', awg_reject_after_time: '180', awg_keepalive_timeout: '10', awg_max_handshake_attempts: '10' }],

@@ -562,18 +562,6 @@ fn compute_store_diff_detailed(
     acc
 }
 
-/// Compute structural diff across `RouterStoreData`, masking secrets and ignoring runtime telemetry.
-#[allow(dead_code)]
-#[inline(never)]
-pub fn compute_store_diff(
-    before: &RouterStoreData,
-    after: &RouterStoreData,
-) -> (Vec<ConfigDiffEntry>, usize) {
-    let acc = compute_store_diff_detailed(before, after);
-    let truncated = acc.truncated();
-    (acc.entries, truncated)
-}
-
 fn read_revision_file(path: &Path) -> anyhow::Result<Box<ConfigRevisionFile>> {
     let raw = std::fs::read_to_string(path)?;
     let parsed: Box<ConfigRevisionFile> = crate::store::from_json_str_via_value(&raw)?;
@@ -864,24 +852,6 @@ pub fn load_revision_store(
     load_revision_store_in(&history_dir(), id, mode, current_store)
 }
 
-#[allow(dead_code)]
-#[inline(never)]
-pub fn load_revision_before_store_in(
-    dir: &Path,
-    id: &str,
-    current_store: Option<&RouterStoreData>,
-) -> anyhow::Result<Box<RouterStoreData>> {
-    load_revision_store_in(dir, id, "before", current_store)
-}
-
-#[allow(dead_code)]
-pub fn load_revision_before_store(
-    id: &str,
-    current_store: Option<&RouterStoreData>,
-) -> anyhow::Result<Box<RouterStoreData>> {
-    load_revision_before_store_in(&history_dir(), id, current_store)
-}
-
 /// Load the newest revision marked `"working"` along with its `after_store` snapshot.
 #[inline(never)]
 pub fn load_last_working_store_in(
@@ -903,13 +873,6 @@ pub fn load_last_working_store_in(
         }
     }
     None
-}
-
-#[allow(dead_code)]
-pub fn load_last_working_store(
-    current_store: Option<&RouterStoreData>,
-) -> Option<(String, Box<RouterStoreData>)> {
-    load_last_working_store_in(&history_dir(), current_store)
 }
 
 #[cfg(test)]
@@ -965,7 +928,9 @@ mod tests {
             ..Default::default()
         });
 
-        let (entries, truncated) = compute_store_diff(&before, &after);
+        let acc = compute_store_diff_detailed(&before, &after);
+        let truncated = acc.truncated();
+        let entries = acc.entries;
         assert_eq!(truncated, 0);
         let serialized = serde_json::to_string(&entries).unwrap();
         assert!(!serialized.contains("secret-old"));
@@ -1051,7 +1016,7 @@ mod tests {
         assert_eq!(list.len(), 1);
 
         // Rolling back to rev2 restores s0 cleanly and adds a distinct 'rollback' revision
-        let restored = load_revision_before_store_in(&dir, &rev2.id, Some(&s2)).unwrap();
+        let restored = load_revision_store_in(&dir, &rev2.id, "before", Some(&s2)).unwrap();
         assert_eq!(restored.settings.tun_mtu, s0.settings.tun_mtu);
         let rb_rev = record_commit_revision_in(&dir, &s2, &restored, "rollback")
             .expect("rollback revision recorded separately");
@@ -1084,8 +1049,8 @@ mod tests {
         let listed = list_revisions_in(&dir);
         assert_eq!(listed.len(), MAX_CONFIG_HISTORY_ENTRIES);
 
-        assert!(load_revision_before_store_in(&dir, "../etc/passwd", None).is_err());
-        assert!(load_revision_before_store_in(&dir, "bad/id", None).is_err());
+        assert!(load_revision_store_in(&dir, "../etc/passwd", "before", None).is_err());
+        assert!(load_revision_store_in(&dir, "bad/id", "before", None).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

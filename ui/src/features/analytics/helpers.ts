@@ -65,12 +65,6 @@ export interface ParsedDnsBlockStats {
   recentEvents: DnsBlockEventItem[];
 }
 
-export interface PrometheusMetricRow {
-  name: string;
-  value: string;
-  help: string;
-}
-
 export function asArray(val: unknown): unknown[] {
   return Array.isArray(val) ? val : [];
 }
@@ -119,7 +113,7 @@ export function formatDurationSince(startTsMs: number): string {
   return formatUptime((Date.now() - startTsMs) / 1000);
 }
 
-export function isPrivacyModeEnabled(): boolean {
+function isPrivacyModeEnabled(): boolean {
   try {
     if (typeof localStorage === 'undefined') return false;
     return localStorage.getItem('tachyon_privacy_mode') === '1';
@@ -195,34 +189,6 @@ export async function downloadBugReportYaml(): Promise<void> {
     throw new Error(tr('Сервер вернул пустой баг-репорт', 'Server returned empty bug report'));
   }
   downloadBlobFile(yaml, 'tachyon-bugreport.yaml', 'text/yaml;charset=utf-8');
-}
-
-export function parsePrometheusMetrics(raw: string): PrometheusMetricRow[] {
-  const helpMap = new Map<string, string>();
-  const rows: PrometheusMetricRow[] = [];
-  for (const rawLine of raw.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (!line) continue;
-    if (line.startsWith('# HELP ')) {
-      const rest = line.slice(7).trim();
-      const sp = rest.indexOf(' ');
-      if (sp > 0) {
-        helpMap.set(rest.slice(0, sp), rest.slice(sp + 1).trim());
-      }
-      continue;
-    }
-    if (line.startsWith('#')) continue;
-    const match = line.match(/^([a-zA-Z_:][a-zA-Z0-9_:]*(?:\{[^}]*\})?)\s+(.+)$/);
-    if (!match) continue;
-    const fullName = match[1];
-    const baseName = fullName.split('{')[0];
-    rows.push({
-      name: fullName,
-      value: match[2].trim(),
-      help: helpMap.get(baseName) ?? '',
-    });
-  }
-  return rows;
 }
 
 function parseStartTimestamp(raw: unknown): number {

@@ -1739,11 +1739,6 @@ impl FleetMonitor {
         self.last_poll_unix = 0;
     }
 
-    #[allow(dead_code)]
-    pub(crate) fn track_for(&self, router_id: &str) -> Option<&RouterHealthTrack> {
-        self.tracks.get(router_id)
-    }
-
     fn persist_cache_if_changed(&self) {
         let mut items: Vec<&RouterHealthTrack> = self.tracks.values().collect();
         items.sort_by(|a, b| a.id.cmp(&b.id));

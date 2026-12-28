@@ -12253,8 +12253,7 @@ proxies:
         let sec = &store.sections[0];
         let allowed_prepared =
             resolve_section_allowed_member_tags_with_prepared(&store, sec, &prepared);
-        let allowed_pub = resolve_section_allowed_member_tags(&store, sec);
-        assert_eq!(allowed_prepared, allowed_pub);
+        assert!(allowed_prepared.is_some());
 
         let mut direct_tags = Vec::new();
         collect_section_direct_candidate_tags(
@@ -13606,8 +13605,13 @@ mod reserved_outbound_tag_tests {
         store.sections[0].dashboard_include_countries.clear();
         store.sections[0].section_filter_mode = "include".to_string();
         store.sections[0].section_include_countries = vec!["FI".to_string()];
-        let allowed_sec = resolve_section_allowed_member_tags(&store, &store.sections[0])
-            .expect("section filter");
+        let prepared = PreparedSources::build(&store);
+        let allowed_sec = resolve_section_allowed_member_tags_with_prepared(
+            &store,
+            &store.sections[0],
+            &prepared,
+        )
+        .expect("section filter");
         assert_eq!(allowed_sec.len(), 1);
         assert!(allowed_sec.contains("FI-Helsinki"));
     }

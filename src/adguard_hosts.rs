@@ -2214,23 +2214,6 @@ fn push_event_into_store(store: &mut DnsBlockStatsStore, mut event: DnsBlockEven
     }
 }
 
-/// Record a single DNS block event into tmpfs (`rt_dir/dns-block-stats.json`) with bounded retention.
-#[allow(dead_code)]
-pub fn ingest_dns_block_event_in(rt_dir: &Path, event: DnsBlockEvent) -> anyhow::Result<bool> {
-    let _guard = stats_lock()
-        .lock()
-        .map_err(|_| anyhow::anyhow!("stats lock poisoned"))?;
-    let mut store = load_stats_store_locked(rt_dir);
-    push_event_into_store(&mut store, event);
-    save_stats_store_locked(rt_dir, &store)
-}
-
-/// Record a DNS block event into the active runtime tmpfs store (`runtime_state_dir()`).
-#[allow(dead_code)]
-pub fn ingest_dns_block_event(event: DnsBlockEvent) -> anyhow::Result<bool> {
-    ingest_dns_block_event_in(&runtime_state_dir(), event)
-}
-
 /// Record a batch of DNS block events under a single lock/write cycle.
 pub fn ingest_dns_block_events_in(
     rt_dir: &Path,
@@ -2275,15 +2258,9 @@ pub fn clear_dns_block_stats_at_in(rt_dir: &Path, clear_unix: i64) -> anyhow::Re
     Ok(())
 }
 
-/// Clear persisted block statistics in `rt_dir` at the current timestamp.
-#[allow(dead_code)]
-pub fn clear_dns_block_stats_in(rt_dir: &Path) -> anyhow::Result<()> {
-    clear_dns_block_stats_at_in(rt_dir, unix_now_secs())
-}
-
 /// Clear persisted block statistics in the active runtime tmpfs directory.
 pub fn clear_dns_block_stats() -> anyhow::Result<()> {
-    clear_dns_block_stats_in(&runtime_state_dir())
+    clear_dns_block_stats_at_in(&runtime_state_dir(), unix_now_secs())
 }
 
 fn period_cutoff(period: &str, now_unix: i64) -> anyhow::Result<(&'static str, i64)> {
@@ -2691,16 +2668,6 @@ pub fn query_dns_block_stats_in(
         top_lists,
         recent_events: filtered,
     })
-}
-
-#[allow(dead_code)]
-pub fn query_dns_block_stats(period: &str) -> anyhow::Result<DnsBlockStatsResponse> {
-    query_dns_block_stats_in(
-        &runtime_state_dir(),
-        period,
-        unix_now_secs(),
-        &HashMap::new(),
-    )
 }
 
 struct BatchDedupTracker<'a> {

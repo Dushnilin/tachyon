@@ -1545,12 +1545,6 @@ pub fn format_native_scan_report_json(report: &NativeScanReport) -> serde_json::
     })
 }
 
-/// Verify an IPv4 CIDR token helper sanity check (unused helper avoided).
-#[allow(dead_code)]
-fn _parse_v4(raw: &str) -> Option<Ipv4Addr> {
-    raw.parse::<Ipv4Addr>().ok()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

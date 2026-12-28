@@ -1352,13 +1352,6 @@ pub fn risk_tier_str(fix_id: &str) -> &'static str {
     tier.as_str()
 }
 
-#[allow(dead_code)]
-pub fn causal_priority_of(fix_id: &str) -> u8 {
-    lookup_fix(fix_id)
-        .map(|(s, _)| s.causal_priority)
-        .unwrap_or(100)
-}
-
 pub fn settle_ms_of(fix_id: &str) -> u64 {
     if fix_id.contains(',') {
         return fix_id

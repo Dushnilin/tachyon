@@ -1,7 +1,5 @@
 //! Pure-Rust Tokio HTTP/1.1 client and JSON parsers for Keenetic NDMS RCI (`127.0.0.1:79`).
 
-#![allow(dead_code)]
-
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -20,7 +18,6 @@ const RCI_AUTH_BACKOFF: Duration = Duration::from_secs(30);
 const RCI_MAX_HEADER_BYTES: usize = 16 * 1024;
 const RCI_MAX_BODY_BYTES: usize = 512 * 1024;
 const RCI_MAX_HOTSPOT_ENTRIES: usize = 4096;
-const RCI_MAX_INTERFACES: usize = 512;
 
 /// Firmware and hardware metadata returned by Keenetic `/rci/show/version`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -167,42 +164,6 @@ pub fn parse_rci_hotspot_json(raw: &str) -> Vec<KeeneticHostEntry> {
         if let Some(entry) = parse_single_host_entry(item) {
             out.push(entry);
         }
-    }
-    out
-}
-
-/// Parse `/rci/show/interface` JSON payload into sorted, deduplicated interface identifiers.
-pub fn parse_rci_interfaces_json(raw: &str) -> Vec<String> {
-    let Ok(parsed) = serde_json::from_str::<Value>(raw) else {
-        return Vec::new();
-    };
-
-    let mut out = Vec::new();
-    match &parsed {
-        Value::Object(map) => {
-            for (key, val) in map.iter().take(RCI_MAX_INTERFACES) {
-                let candidate = non_empty_str(val, "id").unwrap_or_else(|| key.trim());
-                if !candidate.is_empty() && !out.iter().any(|existing| existing == candidate) {
-                    out.push(candidate.to_string());
-                }
-            }
-        }
-        Value::Array(arr) => {
-            for item in arr.iter().take(RCI_MAX_INTERFACES) {
-                let candidate = match item {
-                    Value::String(s) => s.trim(),
-                    Value::Object(_) => non_empty_str(item, "id")
-                        .or_else(|| non_empty_str(item, "interface-name"))
-                        .or_else(|| non_empty_str(item, "name"))
-                        .unwrap_or(""),
-                    _ => "",
-                };
-                if !candidate.is_empty() && !out.iter().any(|existing| existing == candidate) {
-                    out.push(candidate.to_string());
-                }
-            }
-        }
-        _ => {}
     }
     out
 }
@@ -721,13 +682,6 @@ pub async fn fetch_rci_hotspot_devices() -> Vec<KeeneticHostEntry> {
         .unwrap_or_default()
 }
 
-pub async fn fetch_rci_interfaces() -> Vec<String> {
-    get("/rci/show/interface", false)
-        .await
-        .map(|s| parse_rci_interfaces_json(&s))
-        .unwrap_or_default()
-}
-
 impl RciError {
     /// Stable machine-readable code for API responses (`/api/keenetic/*`).
     pub fn as_code(self) -> &'static str {
@@ -809,6 +763,7 @@ pub async fn rci_token_status() -> RciTokenStatus {
     RciTokenStatus { present, valid }
 }
 
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn generated_token(stdout: &str) -> Option<&str> {
     let mut lines = stdout.lines().map(str::trim).filter(|l| !l.is_empty());
     let value = lines.find_map(|l| l.strip_prefix("value:"))?.trim();
@@ -1168,33 +1123,6 @@ mod tests {
         assert_eq!(hosts_arr[0].name, "Phone");
     }
 
-    #[test]
-    fn test_parse_rci_interfaces_json_map_and_array() {
-        let raw_map = r#"{
-            "Bridge0": {
-                "id": "Bridge0",
-                "interface-name": "Home",
-                "type": "Bridge",
-                "state": "up"
-            },
-            "ISP": {
-                "id": "ISP",
-                "type": "Ethernet",
-                "state": "up"
-            },
-            "Wireguard0": {
-                "type": "Wireguard",
-                "state": "up"
-            }
-        }"#;
-        let ifaces = parse_rci_interfaces_json(raw_map);
-        assert_eq!(ifaces, vec!["Bridge0", "ISP", "Wireguard0"]);
-
-        let raw_arr = r#"[{"id":"Bridge0"},{"interface-name":"Guest"},"ISP"]"#;
-        let ifaces_arr = parse_rci_interfaces_json(raw_arr);
-        assert_eq!(ifaces_arr, vec!["Bridge0", "Guest", "ISP"]);
-    }
-
     #[tokio::test]
     async fn test_fetch_rci_http_client_content_length_chunked_and_limit() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1256,7 +1184,7 @@ mod tests {
         let raw2 = fetch_rci_get_from(addr, "/rci/show/interface", None)
             .await
             .expect("chunked response");
-        assert_eq!(parse_rci_interfaces_json(&raw2), vec!["Bridge0"]);
+        assert!(raw2.contains("\"Bridge0\""));
 
         let raw3 = fetch_rci_get_from(addr, POLICY_PATH, None).await;
         assert!(raw3.is_err());

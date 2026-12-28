@@ -6001,22 +6001,6 @@ pub(crate) fn resolve_section_allowed_member_tags_with_prepared(
     Some(candidate_tags.into_iter().collect())
 }
 
-#[allow(dead_code)]
-pub fn resolve_section_allowed_member_tags(
-    store: &RouterStoreData,
-    sec: &RoutingSection,
-) -> Option<std::collections::HashSet<String>> {
-    if sec.outbound_group_ref.trim().is_empty()
-        && sec.outbound_group_refs.is_empty()
-        && resolve_section_filter_spec(sec).is_none()
-        && resolve_section_dashboard_filter_spec(sec).is_none()
-    {
-        return None;
-    }
-    let prepared = PreparedSources::build(store);
-    resolve_section_allowed_member_tags_with_prepared(store, sec, &prepared)
-}
-
 pub fn compile_core_config(store: &RouterStoreData) -> anyhow::Result<Value> {
     compile_core_config_with_wan6(store, crate::store::detect_wan6_runtime_available())
 }

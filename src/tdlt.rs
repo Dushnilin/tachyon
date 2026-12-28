@@ -653,8 +653,6 @@ fn decode_reversed_domain(rev_key: &[u8]) -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
-#[allow(dead_code)]
-pub fn prefix_be_u32_unused_guard() {}
 #[inline]
 fn prefix_be_u32(rev_key: &[u8]) -> u32 {
     let mut buf = [0u8; 4];

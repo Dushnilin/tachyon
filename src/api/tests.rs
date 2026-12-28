@@ -743,15 +743,16 @@ fn test_dns_block_stats_endpoint_requires_auth_and_filters_period() {
                 let core = CoreManager::new(Arc::clone(&state));
 
                 let client_ip = format!("10.99.88.{}", std::process::id() % 200 + 10);
-                crate::adguard_hosts::ingest_dns_block_event(
-                    crate::adguard_hosts::DnsBlockEvent {
+                crate::adguard_hosts::ingest_dns_block_events_in(
+                    &crate::store::runtime_state_dir(),
+                    vec![crate::adguard_hosts::DnsBlockEvent {
                         timestamp_unix: crate::store::unix_now_secs(),
                         client_ip: client_ip.clone(),
                         client_name: "test-pc".to_string(),
                         domain: "ads.example.org".to_string(),
                         matched_rule: "||ads.example.org^".to_string(),
                         list_source: "https://example.org/adguard.txt".to_string(),
-                    },
+                    }],
                 )
                 .unwrap();
 
