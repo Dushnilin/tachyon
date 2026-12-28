@@ -36,7 +36,7 @@ pub fn get_speedtest_status() -> Value {
         .lock()
         .map(|g| g.clone())
         .unwrap_or_default();
-    serde_json::to_value(snap).unwrap_or_else(|_| json!({}))
+    crate::store::to_json_value_via_compact(&snap).unwrap_or_else(|_| json!({}))
 }
 
 pub fn cancel_speedtest_job() -> Value {

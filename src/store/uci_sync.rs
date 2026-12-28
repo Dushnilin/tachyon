@@ -1770,7 +1770,10 @@ impl RouterStoreData {
                         amnezia_xray_uuid: b.opt("amnezia_xray_uuid").unwrap_or("").to_string(),
                         amnezia_premium_meta: b
                             .opt("amnezia_premium_meta")
-                            .and_then(|raw| serde_json::from_str::<AmneziaPremiumMeta>(raw).ok())
+                            .and_then(|raw| {
+                                crate::store::from_json_str_via_value::<AmneziaPremiumMeta>(raw)
+                                    .ok()
+                            })
                             .map(Box::new),
                         awg_version: b.opt("awg_version").unwrap_or("").to_string(),
                         awg_keepalive: b.opt("awg_keepalive").unwrap_or("").to_string(),
@@ -3163,9 +3166,9 @@ impl RouterStoreData {
                     let flow = b.opt("vless_flow").unwrap_or("none").to_string();
                     let clients_managed = b.opt("clients_managed").is_some_and(parse_bool);
 
-                    let parsed_from_json = b
-                        .opt("clients_json")
-                        .and_then(|raw_c| serde_json::from_str::<Vec<InboundClient>>(raw_c).ok());
+                    let parsed_from_json = b.opt("clients_json").and_then(|raw_c| {
+                        crate::store::from_json_str_via_value::<Vec<InboundClient>>(raw_c).ok()
+                    });
                     let parsed_clients: Vec<InboundClient> = match parsed_from_json {
                         Some(v) if clients_managed || !v.is_empty() => v,
                         _ if clients_managed => Vec::new(),
@@ -4887,7 +4890,7 @@ pub(super) fn struct_to_json_section<T: Serialize>(
         owned_keys.insert(k.to_string());
     }
 
-    if let Ok(Value::Object(raw_map)) = serde_json::to_value(item) {
+    if let Ok(Value::Object(raw_map)) = crate::store::to_json_value_via_compact(item) {
         for (k, v) in raw_map {
             owned_keys.insert(k.clone());
             if k == "id" || skip_keys.contains(&k.as_str()) {

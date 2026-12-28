@@ -112,12 +112,22 @@ pub(super) fn parse_header<'a>(head: &'a str, name: &str) -> Option<&'a str> {
     None
 }
 
+#[inline(never)]
 pub(super) async fn send_json(
     stream: &mut TcpStream,
     status: u16,
     val: &Value,
 ) -> anyhow::Result<()> {
     let body = serde_json::to_vec(val)?;
+    send_json_bytes(stream, status, &body).await
+}
+
+#[inline(never)]
+pub(super) async fn send_json_bytes(
+    stream: &mut TcpStream,
+    status: u16,
+    body: &[u8],
+) -> anyhow::Result<()> {
     let reason = match status {
         200 => "OK",
         400 => "Bad Request",
@@ -132,8 +142,36 @@ pub(super) async fn send_json(
         body.len()
     );
     stream.write_all(head.as_bytes()).await?;
-    stream.write_all(&body).await?;
+    stream.write_all(body).await?;
     Ok(())
+}
+
+#[inline(never)]
+pub(super) async fn send_ok(stream: &mut TcpStream) -> anyhow::Result<()> {
+    send_json_bytes(stream, 200, br#"{"ok":true}"#).await
+}
+
+#[inline(never)]
+pub(super) async fn send_err(stream: &mut TcpStream, status: u16, msg: &str) -> anyhow::Result<()> {
+    send_json(stream, status, &json!({ "ok": false, "error": msg })).await
+}
+
+#[inline(never)]
+pub(super) async fn send_only_err(
+    stream: &mut TcpStream,
+    status: u16,
+    msg: &str,
+) -> anyhow::Result<()> {
+    send_json(stream, status, &json!({ "error": msg })).await
+}
+
+#[inline(never)]
+pub(super) async fn send_plan_ok(
+    stream: &mut TcpStream,
+    plan: &transaction::ConfigPlanReport,
+) -> anyhow::Result<()> {
+    let plan_val = crate::store::to_json_value_via_compact(plan).unwrap_or_else(|_| json!({}));
+    send_json(stream, 200, &json!({ "ok": true, "plan": plan_val })).await
 }
 
 #[cfg(feature = "parental")]

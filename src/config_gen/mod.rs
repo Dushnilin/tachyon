@@ -94,6 +94,16 @@ pub use server_inbounds::{
     server_requires_tls, server_tls_cert_key_paths,
 };
 
+pub(super) use crate::store::JsonMapExt;
+
+#[inline(never)]
+pub(super) fn json_obj_typed(ty: &str, tag: &str) -> Map<String, Value> {
+    let mut m = Map::new();
+    m.set_str("type", ty);
+    m.set_str("tag", tag);
+    m
+}
+
 pub fn server_safe_cert_name(raw: &str) -> String {
     let sanitized: String = raw
         .chars()
@@ -224,23 +234,21 @@ pub(crate) fn parse_fptn_token_nodes(uri: &str) -> Vec<ParsedProxyNode> {
                 .unwrap_or(host);
             let tag = format!("fptn-{srv_name}");
             let country = detect_country_code(&tag);
-            let mut obj = Map::new();
-            obj.insert("type".into(), json!("fptn"));
-            obj.insert("tag".into(), json!(tag));
-            obj.insert("server".into(), json!(host));
-            obj.insert("server_port".into(), json!(port));
+            let mut obj = json_obj_typed("fptn", &tag);
+            obj.set_val("server", json!(host));
+            obj.set_val("server_port", json!(port));
             if let Some(u) = decoded.get("username").and_then(Value::as_str) {
-                obj.insert("username".into(), json!(u));
+                obj.set_val("username", json!(u));
             }
             if let Some(p) = decoded.get("password").and_then(Value::as_str) {
-                obj.insert("password".into(), json!(p));
+                obj.set_val("password", json!(p));
             }
             if let Some(fp) = srv
                 .get("md5_fingerprint")
                 .and_then(Value::as_str)
                 .filter(|s| !s.is_empty())
             {
-                obj.insert("md5_fingerprint".into(), json!(fp));
+                obj.set_val("md5_fingerprint", json!(fp));
             }
             out.push(ParsedProxyNode {
                 tag,
@@ -614,11 +622,9 @@ fn build_masque_outbound_from_json_map(
         .filter(|s| !s.is_empty())
         .unwrap_or(fallback_tag);
 
-    let mut out = Map::new();
-    out.insert("type".into(), json!("masque"));
-    out.insert("tag".into(), json!(tag));
-    out.insert("server".into(), json!(server.trim()));
-    out.insert("server_port".into(), json!(port));
+    let mut out = json_obj_typed("masque", tag);
+    out.set_val("server", json!(server.trim()));
+    out.set_val("server_port", json!(port));
     out.insert(
         "profile".into(),
         json!(
@@ -630,10 +636,10 @@ fn build_masque_outbound_from_json_map(
         ),
     );
     if !priv_key.is_empty() {
-        out.insert("private_key".into(), json!(priv_key));
+        out.set_val("private_key", json!(priv_key));
     }
     if !pub_key.is_empty() {
-        out.insert("public_key".into(), json!(pub_key));
+        out.set_val("public_key", json!(pub_key));
     }
     if let Some(ipv4) = obj
         .get("ipv4")
@@ -647,7 +653,7 @@ fn build_masque_outbound_from_json_map(
         } else {
             format!("{ipv4}/32")
         };
-        out.insert("ip".into(), json!(cidr));
+        out.set_val("ip", json!(cidr));
     }
     if let Some(ipv6) = obj
         .get("ipv6")
@@ -660,7 +666,7 @@ fn build_masque_outbound_from_json_map(
         } else {
             format!("{ipv6}/128")
         };
-        out.insert("ipv6".into(), json!(cidr));
+        out.set_val("ipv6", json!(cidr));
     }
     if let Some(uri) = obj
         .get("uri")
@@ -668,7 +674,7 @@ fn build_masque_outbound_from_json_map(
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        out.insert("uri".into(), json!(uri));
+        out.set_val("uri", json!(uri));
     }
     let mtu = obj
         .get("mtu")
@@ -679,13 +685,13 @@ fn build_masque_outbound_from_json_map(
         })
         .filter(|&n| n > 0)
         .unwrap_or(1280);
-    out.insert("mtu".into(), json!(mtu));
+    out.set_val("mtu", json!(mtu));
     if let Some(vhttp) = obj
         .get("vhttp")
         .and_then(Value::as_str)
         .and_then(|s| normalize_masque_vhttp(s, false))
     {
-        out.insert("vhttp".into(), json!(vhttp));
+        out.set_val("vhttp", json!(vhttp));
     }
     if let Some(auth_token) = obj
         .get("auth_token")
@@ -693,7 +699,7 @@ fn build_masque_outbound_from_json_map(
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        out.insert("auth_token".into(), json!(auth_token));
+        out.set_val("auth_token", json!(auth_token));
     }
     let sni = obj
         .get("sni")
@@ -711,10 +717,10 @@ fn build_masque_outbound_from_json_map(
     if sni.is_some() || insecure {
         let mut tls = json!({ "enabled": true });
         if let Some(s) = sni {
-            tls["server_name"] = json!(s);
+            tls.set_val("server_name", json!(s));
         }
         if insecure {
-            tls["insecure"] = json!(true);
+            tls.set_bool("insecure", true);
         }
         out.insert("tls".into(), tls);
     }
@@ -758,7 +764,7 @@ fn build_masque_config_entry_outbound(
     if src.prefix_nodes && !pfx.is_empty() && !base_tag.starts_with(pfx) {
         base_tag = format!("{pfx} {base_tag}");
         if let Some(m) = built.as_object_mut() {
-            m.insert("tag".into(), json!(base_tag));
+            m.set_val("tag", json!(base_tag));
         }
     }
     if let Err(reason) = validate_masque_config_entry_outbound(&built) {
@@ -807,7 +813,7 @@ pub(crate) fn assign_unique_node_tag(node: &mut ParsedProxyNode, taken: &mut Has
     if unique != node.tag {
         node.tag = unique.clone();
         if let Some(obj) = node.outbound_json.as_object_mut() {
-            obj.insert("tag".into(), json!(unique));
+            obj.set_val("tag", json!(unique));
         }
     }
 }
@@ -899,12 +905,12 @@ fn xray_tls_from_stream(stream: &Value, network: &str) -> Option<Value> {
     }
 
     let mut tls = Map::new();
-    tls.insert("enabled".into(), json!(true));
+    tls.set_bool("enabled", true);
     if let Some(sni) = json_str_at(settings, &["serverName", "server_name", "sni"]) {
-        tls.insert("server_name".into(), json!(sni));
+        tls.set_val("server_name", json!(sni));
     }
     if json_bool_at(settings, &["allowInsecure", "insecure"]) {
-        tls.insert("insecure".into(), json!(true));
+        tls.set_bool("insecure", true);
     }
     let mut alpn: Vec<String> = match settings.get("alpn") {
         Some(Value::Array(arr)) => arr
@@ -934,33 +940,33 @@ fn xray_tls_from_stream(stream: &Value, network: &str) -> Option<Value> {
         }
     }
     if !alpn.is_empty() {
-        tls.insert("alpn".into(), json!(alpn));
+        tls.set_val("alpn", json!(alpn));
     }
     if let Some(raw_fp) = json_str_at(settings, &["fingerprint", "fp"]) {
         let fp = normalize_utls_fingerprint(raw_fp);
         if !fp.is_empty() {
-            tls.insert("utls".into(), json!({ "enabled": true, "fingerprint": fp }));
+            tls.set_val("utls", json!({ "enabled": true, "fingerprint": fp }));
         }
     }
     if let Some(pin) = json_str_at(
         settings,
         &["pinnedPeerCertSha256", "pinned_peer_cert_sha256"],
     ) {
-        tls.insert("certificate_sha256".into(), json!([pin]));
+        tls.set_val("certificate_sha256", json!([pin]));
     }
     let has_reality = reality.as_object().is_some_and(|m| !m.is_empty());
     if security == "reality" || has_reality {
         let mut r_obj = Map::new();
-        r_obj.insert("enabled".into(), json!(true));
+        r_obj.set_bool("enabled", true);
         if let Some(pk) = json_str_at(reality, &["publicKey", "public_key"])
             .or_else(|| json_str_at(settings, &["publicKey", "public_key"]))
         {
-            r_obj.insert("public_key".into(), json!(pk));
+            r_obj.set_val("public_key", json!(pk));
         }
         if let Some(sid) = json_str_at(reality, &["shortId", "short_id"])
             .or_else(|| json_str_at(settings, &["shortId", "short_id"]))
         {
-            r_obj.insert("short_id".into(), json!(sid));
+            r_obj.set_val("short_id", json!(sid));
         }
         if let Some(mlkem) = json_opt_bool_at(
             reality,
@@ -980,12 +986,12 @@ fn xray_tls_from_stream(stream: &Value, network: &str) -> Option<Value> {
                 ],
             )
         }) {
-            r_obj.insert("support_x25519mlkem768".into(), json!(mlkem));
+            r_obj.set_val("support_x25519mlkem768", json!(mlkem));
         } else if json_str_at(reality, &["mldsa65Verify", "pqv"])
             .or_else(|| json_str_at(settings, &["mldsa65Verify", "pqv"]))
             .is_some()
         {
-            r_obj.insert("support_x25519mlkem768".into(), json!(true));
+            r_obj.set_bool("support_x25519mlkem768", true);
         }
         tls.insert("reality".into(), Value::Object(r_obj));
         if !tls.contains_key("utls") {
@@ -1005,7 +1011,7 @@ fn xray_tls_from_stream(stream: &Value, network: &str) -> Option<Value> {
             })
         });
     if json_bool_at(settings, &["fragment", "tls_fragment"]) || has_tcp_frag {
-        tls.insert("fragment".into(), json!(true));
+        tls.set_bool("fragment", true);
     }
     Some(Value::Object(tls))
 }
@@ -1019,7 +1025,7 @@ fn xray_transport_from_stream(stream: &Value) -> Option<Value> {
         "ws" => {
             let s = stream.get("wsSettings").unwrap_or(&Value::Null);
             let mut tr = Map::new();
-            tr.insert("type".into(), json!("ws"));
+            tr.set_str("type", "ws");
             tr.insert(
                 "path".into(),
                 json!(json_str_at(s, &["path"]).unwrap_or("/")),
@@ -1029,30 +1035,30 @@ fn xray_transport_from_stream(stream: &Value) -> Option<Value> {
                 .and_then(|h| json_str_at(h, &["Host", "host"]))
                 .or_else(|| json_str_at(s, &["host"]))
             {
-                tr.insert("headers".into(), json!({ "Host": host }));
+                tr.set_val("headers", json!({ "Host": host }));
             }
             Some(Value::Object(tr))
         }
         "grpc" => {
             let s = stream.get("grpcSettings").unwrap_or(&Value::Null);
             let mut tr = Map::new();
-            tr.insert("type".into(), json!("grpc"));
+            tr.set_str("type", "grpc");
             if let Some(sn) = json_str_at(s, &["serviceName", "service_name"]) {
-                tr.insert("service_name".into(), json!(sn));
+                tr.set_val("service_name", json!(sn));
             }
             Some(Value::Object(tr))
         }
         "http" | "h2" => {
             let s = stream.get("httpSettings").unwrap_or(&Value::Null);
             let mut tr = Map::new();
-            tr.insert("type".into(), json!("http"));
+            tr.set_str("type", "http");
             if let Some(path) = s.get("path").and_then(|p| {
                 p.as_array()
                     .and_then(|a| a.first())
                     .and_then(Value::as_str)
                     .or_else(|| p.as_str())
             }) {
-                tr.insert("path".into(), json!(path));
+                tr.set_val("path", json!(path));
             }
             if let Some(host) = s.get("host") {
                 if let Some(arr) = host.as_array() {
@@ -1065,7 +1071,7 @@ fn xray_transport_from_stream(stream: &Value) -> Option<Value> {
                         .map(str::trim)
                         .filter(|v| !v.is_empty())
                         .collect();
-                    tr.insert("host".into(), json!(hosts));
+                    tr.set_val("host", json!(hosts));
                 }
             }
             Some(Value::Object(tr))
@@ -1073,12 +1079,12 @@ fn xray_transport_from_stream(stream: &Value) -> Option<Value> {
         "httpupgrade" => {
             let s = stream.get("httpupgradeSettings").unwrap_or(&Value::Null);
             let mut tr = Map::new();
-            tr.insert("type".into(), json!("httpupgrade"));
+            tr.set_str("type", "httpupgrade");
             if let Some(path) = json_str_at(s, &["path"]) {
-                tr.insert("path".into(), json!(path));
+                tr.set_val("path", json!(path));
             }
             if let Some(host) = json_str_at(s, &["host"]) {
-                tr.insert("host".into(), json!(host));
+                tr.set_val("host", json!(host));
             }
             Some(Value::Object(tr))
         }
@@ -1094,12 +1100,12 @@ fn xray_transport_from_stream(stream: &Value) -> Option<Value> {
         "kcp" | "mkcp" => {
             let s = stream.get("kcpSettings").unwrap_or(&Value::Null);
             let mut tr = Map::new();
-            tr.insert("type".into(), json!("kcp"));
+            tr.set_str("type", "kcp");
             if let Some(mtu) = s.get("mtu").and_then(Value::as_u64).filter(|&v| v > 0) {
-                tr.insert("mtu".into(), json!(mtu));
+                tr.set_val("mtu", json!(mtu));
             }
             if let Some(tti) = s.get("tti").and_then(Value::as_u64).filter(|&v| v > 0) {
-                tr.insert("tti".into(), json!(tti));
+                tr.set_val("tti", json!(tti));
             }
             if let Some(up) = s
                 .get("uplinkCapacity")
@@ -1107,7 +1113,7 @@ fn xray_transport_from_stream(stream: &Value) -> Option<Value> {
                 .and_then(Value::as_u64)
                 .filter(|&v| v > 0)
             {
-                tr.insert("uplink_capacity".into(), json!(up));
+                tr.set_val("uplink_capacity", json!(up));
             }
             if let Some(down) = s
                 .get("downlinkCapacity")
@@ -1115,10 +1121,10 @@ fn xray_transport_from_stream(stream: &Value) -> Option<Value> {
                 .and_then(Value::as_u64)
                 .filter(|&v| v > 0)
             {
-                tr.insert("downlink_capacity".into(), json!(down));
+                tr.set_val("downlink_capacity", json!(down));
             }
             if s.get("congestion").and_then(Value::as_bool) == Some(true) {
-                tr.insert("congestion".into(), json!(true));
+                tr.set_bool("congestion", true);
             }
             if let Some(rb) = s
                 .get("readBufferSize")
@@ -1126,7 +1132,7 @@ fn xray_transport_from_stream(stream: &Value) -> Option<Value> {
                 .and_then(Value::as_u64)
                 .filter(|&v| v > 0)
             {
-                tr.insert("read_buffer_size".into(), json!(rb));
+                tr.set_val("read_buffer_size", json!(rb));
             }
             if let Some(wb) = s
                 .get("writeBufferSize")
@@ -1134,26 +1140,26 @@ fn xray_transport_from_stream(stream: &Value) -> Option<Value> {
                 .and_then(Value::as_u64)
                 .filter(|&v| v > 0)
             {
-                tr.insert("write_buffer_size".into(), json!(wb));
+                tr.set_val("write_buffer_size", json!(wb));
             }
             if let Some(seed) = json_str_at(s, &["seed"])
                 && !seed.trim().is_empty()
             {
-                tr.insert("seed".into(), json!(seed.trim()));
+                tr.set_val("seed", json!(seed.trim()));
             }
             if let Some(ht) = s
                 .get("header")
                 .and_then(|h| json_str_at(h, &["type"]))
                 .filter(|v| !v.trim().is_empty() && !v.eq_ignore_ascii_case("none"))
             {
-                tr.insert("header_type".into(), json!(ht.trim()));
+                tr.set_val("header_type", json!(ht.trim()));
             }
             if let Some(dom) = s
                 .get("header")
                 .and_then(|h| json_str_at(h, &["domain"]))
                 .filter(|v| !v.trim().is_empty())
             {
-                tr.insert("domain".into(), json!(dom.trim()));
+                tr.set_val("domain", json!(dom.trim()));
             }
             // Xray v26+ finalmask.udp mkcp-legacy settings
             if let Some(masks) = stream
@@ -1172,7 +1178,7 @@ fn xray_transport_from_stream(stream: &Value) -> Option<Value> {
                             && !val.trim().is_empty()
                             && !tr.contains_key("seed")
                         {
-                            tr.insert("seed".into(), json!(val.trim()));
+                            tr.set_val("seed", json!(val.trim()));
                         }
                         if let Some(hdr) = json_str_at(st, &["header"])
                             && !hdr.trim().is_empty()
@@ -1184,13 +1190,13 @@ fn xray_transport_from_stream(stream: &Value) -> Option<Value> {
                             } else {
                                 hdr.trim()
                             };
-                            tr.insert("header_type".into(), json!(mapped));
+                            tr.set_val("header_type", json!(mapped));
                         }
                         if let Some(dom) = json_str_at(st, &["domain"])
                             && !dom.trim().is_empty()
                             && !tr.contains_key("domain")
                         {
-                            tr.insert("domain".into(), json!(dom.trim()));
+                            tr.set_val("domain", json!(dom.trim()));
                         }
                     }
                 }
@@ -1211,7 +1217,7 @@ fn convert_xray_outbound_to_singbox(outbound: &Value, tag: &str) -> Option<Value
         .to_ascii_lowercase();
 
     let mut obj = Map::new();
-    obj.insert("tag".into(), json!(tag));
+    obj.set_val("tag", json!(tag));
 
     match proto.as_str() {
         "vless" => {
@@ -1237,15 +1243,15 @@ fn convert_xray_outbound_to_singbox(outbound: &Value, tag: &str) -> Option<Value
             let uuid = json_str_at(user, &["id"])
                 .or_else(|| json_str_at(outbound, &["uuid", "id"]))
                 .or_else(|| json_str_at(settings, &["id"]))?;
-            obj.insert("type".into(), json!("vless"));
-            obj.insert("server".into(), json!(server));
-            obj.insert("server_port".into(), json!(port));
-            obj.insert("uuid".into(), json!(uuid));
+            obj.set_str("type", "vless");
+            obj.set_val("server", json!(server));
+            obj.set_val("server_port", json!(port));
+            obj.set_val("uuid", json!(uuid));
             if let Some(flow) = json_str_at(user, &["flow"])
                 .or_else(|| json_str_at(outbound, &["flow"]))
                 .or_else(|| json_str_at(settings, &["flow"]))
             {
-                obj.insert("flow".into(), json!(flow));
+                obj.set_val("flow", json!(flow));
             }
             if let Some(tls) = xray_tls_from_stream(stream, &network) {
                 obj.insert("tls".into(), tls);
@@ -1286,13 +1292,13 @@ fn convert_xray_outbound_to_singbox(outbound: &Value, tag: &str) -> Option<Value
             let sec = json_str_at(user, &["security"])
                 .or_else(|| json_str_at(outbound, &["security"]))
                 .unwrap_or("auto");
-            obj.insert("type".into(), json!("vmess"));
-            obj.insert("server".into(), json!(server));
-            obj.insert("server_port".into(), json!(port));
-            obj.insert("uuid".into(), json!(uuid));
-            obj.insert("security".into(), json!(sec));
+            obj.set_str("type", "vmess");
+            obj.set_val("server", json!(server));
+            obj.set_val("server_port", json!(port));
+            obj.set_val("uuid", json!(uuid));
+            obj.set_val("security", json!(sec));
             if let Some(aid) = user.get("alterId").and_then(Value::as_u64) {
-                obj.insert("alter_id".into(), json!(aid));
+                obj.set_val("alter_id", json!(aid));
             }
             if let Some(tls) = xray_tls_from_stream(stream, &network) {
                 obj.insert("tls".into(), tls);
@@ -1325,10 +1331,10 @@ fn convert_xray_outbound_to_singbox(outbound: &Value, tag: &str) -> Option<Value
             let password = json_str_at(srv, &["password"])
                 .or_else(|| json_str_at(outbound, &["password"]))
                 .or_else(|| json_str_at(settings, &["password"]))?;
-            obj.insert("type".into(), json!("trojan"));
-            obj.insert("server".into(), json!(server));
-            obj.insert("server_port".into(), json!(port));
-            obj.insert("password".into(), json!(password));
+            obj.set_str("type", "trojan");
+            obj.set_val("server", json!(server));
+            obj.set_val("server_port", json!(port));
+            obj.set_val("password", json!(password));
             if let Some(tls) = xray_tls_from_stream(stream, &network) {
                 obj.insert("tls".into(), tls);
             }
@@ -1363,24 +1369,24 @@ fn convert_xray_outbound_to_singbox(outbound: &Value, tag: &str) -> Option<Value
             let password = json_str_at(srv, &["password"])
                 .or_else(|| json_str_at(outbound, &["password"]))
                 .or_else(|| json_str_at(settings, &["password"]))?;
-            obj.insert("type".into(), json!("shadowsocks"));
-            obj.insert("server".into(), json!(server));
-            obj.insert("server_port".into(), json!(port));
-            obj.insert("method".into(), json!(method));
-            obj.insert("password".into(), json!(password));
+            obj.set_str("type", "shadowsocks");
+            obj.set_val("server", json!(server));
+            obj.set_val("server_port", json!(port));
+            obj.set_val("method", json!(method));
+            obj.set_val("password", json!(password));
             if let Some(plugin) = json_str_at(srv, &["plugin"])
                 .or_else(|| json_str_at(outbound, &["plugin"]))
                 .or_else(|| json_str_at(settings, &["plugin"]))
                 .filter(|s| !s.trim().is_empty())
             {
-                obj.insert("plugin".into(), json!(plugin.trim()));
+                obj.set_val("plugin", json!(plugin.trim()));
             }
             if let Some(plugin_opts) = json_str_at(srv, &["plugin_opts", "pluginOpts"])
                 .or_else(|| json_str_at(outbound, &["plugin_opts", "pluginOpts"]))
                 .or_else(|| json_str_at(settings, &["plugin_opts", "pluginOpts"]))
                 .filter(|s| !s.trim().is_empty())
             {
-                obj.insert("plugin_opts".into(), json!(plugin_opts.trim()));
+                obj.set_val("plugin_opts", json!(plugin_opts.trim()));
             }
             if !obj.contains_key("plugin")
                 && let Some(tr) = xray_transport_from_stream(stream)
@@ -1417,14 +1423,14 @@ fn convert_xray_outbound_to_singbox(outbound: &Value, tag: &str) -> Option<Value
             } else {
                 proto.as_str()
             };
-            obj.insert("type".into(), json!(mapped_proto));
-            obj.insert("server".into(), json!(server));
-            obj.insert("server_port".into(), json!(port));
+            obj.set_val("type", json!(mapped_proto));
+            obj.set_val("server", json!(server));
+            obj.set_val("server_port", json!(port));
             if let Some(u) = json_str_at(user, &["user", "username"]) {
-                obj.insert("username".into(), json!(u));
+                obj.set_val("username", json!(u));
             }
             if let Some(pw) = json_str_at(user, &["pass", "password"]) {
-                obj.insert("password".into(), json!(pw));
+                obj.set_val("password", json!(pw));
             }
             if proto == "http"
                 && let Some(tls) = xray_tls_from_stream(stream, &network)
@@ -1456,19 +1462,19 @@ fn convert_xray_outbound_to_singbox(outbound: &Value, tag: &str) -> Option<Value
             let password = json_str_at(hy_set, &["auth"])
                 .or_else(|| json_str_at(settings, &["auth", "password"]))
                 .or_else(|| json_str_at(outbound, &["password"]))?;
-            obj.insert("type".into(), json!("hysteria2"));
-            obj.insert("server".into(), json!(server));
-            obj.insert("server_port".into(), json!(port));
-            obj.insert("password".into(), json!(password));
+            obj.set_str("type", "hysteria2");
+            obj.set_val("server", json!(server));
+            obj.set_val("server_port", json!(port));
+            obj.set_val("password", json!(password));
 
             let tls_s = stream.get("tlsSettings").unwrap_or(&Value::Null);
             let mut tls = Map::new();
-            tls.insert("enabled".into(), json!(true));
+            tls.set_bool("enabled", true);
             if let Some(sni) = json_str_at(tls_s, &["serverName", "server_name", "sni"]) {
-                tls.insert("server_name".into(), json!(sni));
+                tls.set_val("server_name", json!(sni));
             }
             if json_bool_at(tls_s, &["allowInsecure", "insecure"]) {
-                tls.insert("insecure".into(), json!(true));
+                tls.set_bool("insecure", true);
             }
             if let Some(Value::Array(arr)) = tls_s.get("alpn")
                 && !arr.is_empty()
@@ -1536,12 +1542,12 @@ fn convert_xray_outbound_to_singbox(outbound: &Value, tag: &str) -> Option<Value
                     "type".into(),
                     json!(if is_gecko { "gecko" } else { "salamander" }),
                 );
-                obfs.insert("password".into(), json!(obfs_pw));
+                obfs.set_val("password", json!(obfs_pw));
                 if is_gecko && min_ps > 0 {
-                    obfs.insert("min_packet_size".into(), json!(min_ps));
+                    obfs.set_val("min_packet_size", json!(min_ps));
                 }
                 if is_gecko && max_ps > 0 {
-                    obfs.insert("max_packet_size".into(), json!(max_ps));
+                    obfs.set_val("max_packet_size", json!(max_ps));
                 }
                 obj.insert("obfs".into(), Value::Object(obfs));
             }
@@ -1569,21 +1575,21 @@ fn convert_xray_outbound_to_singbox(outbound: &Value, tag: &str) -> Option<Value
                 })
                 .filter(|v: &Vec<String>| !v.is_empty())
                 .unwrap_or_else(|| vec!["10.0.0.2/32".to_string()]);
-            obj.insert("type".into(), json!("wireguard"));
-            obj.insert("server".into(), json!(server));
-            obj.insert("server_port".into(), json!(port));
-            obj.insert("private_key".into(), json!(priv_key));
-            obj.insert("peer_public_key".into(), json!(pub_key));
-            obj.insert("local_address".into(), json!(addrs));
+            obj.set_str("type", "wireguard");
+            obj.set_val("server", json!(server));
+            obj.set_val("server_port", json!(port));
+            obj.set_val("private_key", json!(priv_key));
+            obj.set_val("peer_public_key", json!(pub_key));
+            obj.set_val("local_address", json!(addrs));
             if let Some(mtu) = settings
                 .get("mtu")
                 .and_then(Value::as_u64)
                 .filter(|&m| m >= 576)
             {
-                obj.insert("mtu".into(), json!(mtu));
+                obj.set_val("mtu", json!(mtu));
             }
             if let Some(psk) = json_str_at(peer, &["preSharedKey", "pre_shared_key"]) {
-                obj.insert("pre_shared_key".into(), json!(psk));
+                obj.set_val("pre_shared_key", json!(psk));
             }
             if let Some(res) = settings.get("reserved") {
                 obj.insert("reserved".into(), res.clone());
@@ -1773,10 +1779,10 @@ fn normalize_xray_json_configs(configs: &[Value]) -> Vec<ParsedProxyNode> {
                     });
                     if let Some(m) = ut_obj.as_object_mut() {
                         if let Some(ref url) = xray_ut_url {
-                            m.insert("url".into(), json!(url));
+                            m.set_val("url", json!(url));
                         }
                         if let Some(ref interval) = xray_ut_interval {
-                            m.insert("interval".into(), json!(interval));
+                            m.set_val("interval", json!(interval));
                         }
                     }
                     nodes.push(ParsedProxyNode {
@@ -1802,7 +1808,7 @@ fn normalize_xray_json_configs(configs: &[Value]) -> Vec<ParsedProxyNode> {
                     if let Some(d) = item.detour_orig.as_deref().and_then(|k| tag_map.get(k))
                         && let Some(m) = ob_val.as_object_mut()
                     {
-                        m.insert("detour".into(), json!(d));
+                        m.set_val("detour", json!(d));
                     }
                     let otype = ob_val
                         .get("type")
@@ -1863,7 +1869,7 @@ fn normalize_xray_json_configs(configs: &[Value]) -> Vec<ParsedProxyNode> {
                     if let Some(d) = item.detour_orig.as_deref().and_then(|k| tag_map.get(k))
                         && let Some(m) = ob_val.as_object_mut()
                     {
-                        m.insert("detour".into(), json!(d));
+                        m.set_val("detour", json!(d));
                     }
                     let otype = ob_val
                         .get("type")
@@ -3419,18 +3425,18 @@ fn build_excluded_domain_subrules(excluded: &[String]) -> Vec<Value> {
         }
     }
     let mut sub = Map::new();
-    sub.insert("invert".into(), json!(true));
+    sub.set_bool("invert", true);
     if !exact.is_empty() {
-        sub.insert("domain".into(), json!(exact));
+        sub.set_val("domain", json!(exact));
     }
     if !suffix.is_empty() {
-        sub.insert("domain_suffix".into(), json!(suffix));
+        sub.set_val("domain_suffix", json!(suffix));
     }
     if !keyword.is_empty() {
-        sub.insert("domain_keyword".into(), json!(keyword));
+        sub.set_val("domain_keyword", json!(keyword));
     }
     if !regex.is_empty() {
-        sub.insert("domain_regex".into(), json!(regex));
+        sub.set_val("domain_regex", json!(regex));
     }
     if sub.len() > 1 {
         vec![Value::Object(sub)]
@@ -3484,7 +3490,7 @@ fn build_excluded_port_subrules(excluded: &[String]) -> Vec<Value> {
     if pr.is_empty() {
         Vec::new()
     } else {
-        pr.insert("invert".into(), json!(true));
+        pr.set_bool("invert", true);
         vec![Value::Object(pr)]
     }
 }
@@ -3516,7 +3522,7 @@ fn extract_fail_closed_subrules_from_rule(rule: Value, out: &mut Vec<Value>) {
     obj.remove("outbound");
     obj.remove("action");
     if obj.get("type").and_then(Value::as_str) == Some("logical") {
-        obj.insert("invert".into(), json!(true));
+        obj.set_bool("invert", true);
         if obj.len() > 1 {
             out.push(Value::Object(obj));
         }
@@ -3546,7 +3552,7 @@ fn extract_fail_closed_subrules_from_rule(rule: Value, out: &mut Vec<Value>) {
     }
     let push_class = |out: &mut Vec<Value>, extra: Map<String, Value>| {
         let mut sub = Map::new();
-        sub.insert("invert".into(), json!(true));
+        sub.set_bool("invert", true);
         for (k, v) in &qualifiers {
             sub.insert(k.clone(), v.clone());
         }
@@ -3735,8 +3741,8 @@ fn wrap_rule_with_inverted_subrules(
         }
     }
     let mut wrapper = Map::new();
-    wrapper.insert("type".into(), json!("logical"));
-    wrapper.insert("mode".into(), json!("and"));
+    wrapper.set_str("type", "logical");
+    wrapper.set_str("mode", "and");
     wrapper.insert("rules".into(), Value::Array(sub_rules));
     for (k, v) in saved_actions {
         wrapper.insert(k.to_string(), v);
@@ -3807,13 +3813,13 @@ fn apply_settings_tcp_profile(outbounds: &mut [Value], endpoints: &mut [Value], 
         ) {
             continue;
         }
-        map.insert("tcp_profile".into(), json!(prof));
+        map.set_val("tcp_profile", json!(prof));
     }
     for ep in endpoints.iter_mut() {
         if let Some(map) = ep.as_object_mut()
             && !map.contains_key("tcp_profile")
         {
-            map.insert("tcp_profile".into(), json!(prof));
+            map.set_val("tcp_profile", json!(prof));
         }
     }
 }
@@ -4128,7 +4134,7 @@ fn strip_removed_tags_from_groups_and_rules(
             }
             if map.get("default").and_then(Value::as_str) == Some(cur_tag.as_str()) {
                 if let Some(first) = first_remaining.clone() {
-                    map.insert("default".into(), json!(first));
+                    map.set_val("default", json!(first));
                 } else {
                     map.remove("default");
                 }
@@ -4241,15 +4247,15 @@ fn sanitize_mtproto_outbound_obj(obj: &mut Map<String, Value>) -> bool {
                     {
                         faketls_sni = Some(dom);
                     }
-                    obj.insert("secret".into(), json!(&norm[2..34]));
+                    obj.set_val("secret", json!(&norm[2..34]));
                 } else {
                     if norm.len() != 32 || !norm.bytes().all(|b| b.is_ascii_hexdigit()) {
                         return false;
                     }
-                    obj.insert("secret".into(), json!(norm));
+                    obj.set_val("secret", json!(norm));
                 }
             } else {
-                obj.insert("secret".into(), json!(""));
+                obj.set_str("secret", "");
             }
         }
         Some(_) => return false,
@@ -4277,47 +4283,47 @@ fn sanitize_mtproto_outbound_obj(obj: &mut Map<String, Value>) -> bool {
                 | "padded_intermediate"
                 | "padded-intermediate"
                 | "full" => {
-                    obj.insert("transport".into(), json!(tr));
+                    obj.set_val("transport", json!(tr));
                 }
                 "dd" | "padded" => {
-                    obj.insert("transport".into(), json!("padded_intermediate"));
+                    obj.set_str("transport", "padded_intermediate");
                 }
                 "faketls" | "fake_tls" | "fake-tls" | "ee" | "tls" => {
                     wants_tls = true;
                     if padded_prefix {
-                        obj.insert("transport".into(), json!("padded_intermediate"));
+                        obj.set_str("transport", "padded_intermediate");
                     }
                 }
                 _ => {
                     if padded_prefix {
-                        obj.insert("transport".into(), json!("padded_intermediate"));
+                        obj.set_str("transport", "padded_intermediate");
                     }
                 }
             }
         } else if padded_prefix {
-            obj.insert("transport".into(), json!("padded_intermediate"));
+            obj.set_str("transport", "padded_intermediate");
         }
     } else if padded_prefix {
-        obj.insert("transport".into(), json!("padded_intermediate"));
+        obj.set_str("transport", "padded_intermediate");
     }
 
     if wants_tls || faketls_sni.is_some() {
         match obj.get_mut("tls") {
             Some(Value::Object(tls_map)) => {
-                tls_map.insert("enabled".into(), json!(true));
+                tls_map.set_bool("enabled", true);
                 let has_sni = tls_map
                     .get("server_name")
                     .and_then(Value::as_str)
                     .is_some_and(|s| !s.trim().is_empty());
                 if !has_sni && let Some(ref dom) = faketls_sni {
-                    tls_map.insert("server_name".into(), json!(dom));
+                    tls_map.set_val("server_name", json!(dom));
                 }
             }
             _ => {
                 let mut tls_map = Map::new();
-                tls_map.insert("enabled".into(), json!(true));
+                tls_map.set_bool("enabled", true);
                 if let Some(ref dom) = faketls_sni {
-                    tls_map.insert("server_name".into(), json!(dom));
+                    tls_map.set_val("server_name", json!(dom));
                 }
                 obj.insert("tls".into(), Value::Object(tls_map));
             }
@@ -4330,13 +4336,13 @@ fn sanitize_mtproto_outbound_obj(obj: &mut Map<String, Value>) -> bool {
         let mode = raw_mode.trim().to_ascii_lowercase();
         match mode.as_str() {
             "" | "mtproto" | "mtproxy" | "telegram-ws" | "kws" => {
-                obj.insert("mode".into(), json!(mode));
+                obj.set_val("mode", json!(mode));
             }
             "direct" | "standard" => {
-                obj.insert("mode".into(), json!("mtproto"));
+                obj.set_str("mode", "mtproto");
             }
             "fast" => {
-                obj.insert("mode".into(), json!("mtproxy"));
+                obj.set_str("mode", "mtproxy");
             }
             _ => {}
         }
@@ -4457,10 +4463,10 @@ fn sanitize_outbound_packet_encoding(outbounds: &mut [Value]) {
         let normalized = raw.as_str().map(|s| s.trim().to_ascii_lowercase());
         match normalized.as_deref() {
             Some("xudp") => {
-                obj.insert("packet_encoding".into(), json!("xudp"));
+                obj.set_str("packet_encoding", "xudp");
             }
             Some("packetaddr") => {
-                obj.insert("packet_encoding".into(), json!("packetaddr"));
+                obj.set_str("packet_encoding", "packetaddr");
             }
             _ => {
                 obj.remove("packet_encoding");
@@ -4655,7 +4661,7 @@ fn sanitize_dialer_fragment_map(frag: &mut Map<String, Value>) {
             Value::Number(n) => {
                 if n.as_u64() == Some(0) {
                     frag.remove("packets");
-                    frag.insert("enabled".into(), json!(false));
+                    frag.set_bool("enabled", false);
                 } else if n.as_u64().is_none() {
                     frag.remove("packets");
                 }
@@ -4666,10 +4672,10 @@ fn sanitize_dialer_fragment_map(frag: &mut Map<String, Value>) {
                 if s.is_empty() {
                     frag.remove("packets");
                 } else if lc == "tlshello" || lc == "tls_hello" {
-                    frag.insert("packets".into(), json!("tlshello"));
+                    frag.set_str("packets", "tlshello");
                 } else if s == "0" || s == "0-0" {
                     frag.remove("packets");
-                    frag.insert("enabled".into(), json!(false));
+                    frag.set_bool("enabled", false);
                 } else if let Some(norm) =
                     sanitize_fragment_u64_range(&Value::String(s.to_string()), 1)
                 {
@@ -4759,14 +4765,14 @@ fn sanitize_tewfai_outbounds(outbounds: &mut [Value]) {
         }
         match obj.get_mut("transport") {
             None | Some(Value::Null) => {
-                obj.insert("transport".into(), json!(["quic", "tcp"]));
+                obj.set_val("transport", json!(["quic", "tcp"]));
             }
             Some(Value::String(s)) => {
                 let cur = s.trim().to_string();
                 if cur.is_empty() {
-                    obj.insert("transport".into(), json!(["quic", "tcp"]));
+                    obj.set_val("transport", json!(["quic", "tcp"]));
                 } else if !cur.eq_ignore_ascii_case("quic") {
-                    obj.insert("transport".into(), json!([cur, "quic"]));
+                    obj.set_val("transport", json!([cur, "quic"]));
                 }
             }
             Some(Value::Array(arr)) => {
@@ -5314,7 +5320,7 @@ fn parse_ovpn_config_to_endpoint(raw: &str, tag: &str) -> Option<Map<String, Val
     if is_static_only {
         out.insert("mode".to_string(), Value::String("static_key".to_string()));
         if addresses.is_empty() {
-            out.insert("address".to_string(), json!(["10.8.0.2/32"]));
+            out.set_val("address", json!(["10.8.0.2/32"]));
             out.insert(
                 "peer_address".to_string(),
                 Value::String("10.8.0.1".to_string()),
@@ -5435,7 +5441,7 @@ fn normalize_openvpn_client_endpoint(val: &mut Value) {
     let Some(obj) = val.as_object_mut() else {
         return;
     };
-    obj.insert("type".to_string(), json!("openvpn-client"));
+    obj.set_str("type", "openvpn-client");
 
     if let Some(net_raw) = obj
         .get("network")
@@ -5443,7 +5449,7 @@ fn normalize_openvpn_client_endpoint(val: &mut Value) {
         .map(str::to_string)
         && let Some(norm) = normalize_ovpn_proto(&net_raw)
     {
-        obj.insert("network".to_string(), json!(norm));
+        obj.set_val("network", json!(norm));
     }
     if obj
         .get("servers")
@@ -5479,7 +5485,7 @@ fn normalize_openvpn_client_endpoint(val: &mut Value) {
             if norm.is_empty() {
                 obj.remove("cipher");
             } else {
-                obj.insert("cipher".to_string(), json!(norm));
+                obj.set_val("cipher", json!(norm));
             }
         }
         if let Some(kd_raw) = obj
@@ -5488,7 +5494,7 @@ fn normalize_openvpn_client_endpoint(val: &mut Value) {
             .map(str::to_string)
         {
             if let Some(kd) = normalize_ovpn_key_direction(&kd_raw) {
-                obj.insert("key_direction".to_string(), json!(kd));
+                obj.set_val("key_direction", json!(kd));
             } else {
                 obj.remove("key_direction");
             }
@@ -5513,7 +5519,7 @@ fn normalize_openvpn_client_endpoint(val: &mut Value) {
                 );
             }
             if items.len() == 1 && !obj.contains_key("data_ciphers_fallback") {
-                obj.insert("data_ciphers_fallback".to_string(), json!(items[0]));
+                obj.set_val("data_ciphers_fallback", json!(items[0]));
             }
         }
     }
@@ -5556,7 +5562,7 @@ fn normalize_openvpn_client_endpoint(val: &mut Value) {
         if norm.is_empty() {
             obj.remove("data_ciphers_fallback");
         } else {
-            obj.insert("data_ciphers_fallback".to_string(), json!(norm));
+            obj.set_val("data_ciphers_fallback", json!(norm));
         }
     }
     if let Some(auth_raw) = obj.get("auth").and_then(Value::as_str).map(str::to_string) {
@@ -5564,7 +5570,7 @@ fn normalize_openvpn_client_endpoint(val: &mut Value) {
         if norm.is_empty() {
             obj.remove("auth");
         } else {
-            obj.insert("auth".to_string(), json!(norm));
+            obj.set_val("auth", json!(norm));
         }
     }
 
@@ -5593,7 +5599,7 @@ fn normalize_openvpn_client_endpoint(val: &mut Value) {
                 other => other,
             }
             .to_string();
-            cw.insert("type".to_string(), json!(norm_ty));
+            cw.set_val("type", json!(norm_ty));
         }
         let is_tls_auth = cw.get("type").and_then(Value::as_str) == Some("tls_auth");
         if is_tls_auth {
@@ -5603,7 +5609,7 @@ fn normalize_openvpn_client_endpoint(val: &mut Value) {
                 .and_then(normalize_ovpn_key_direction)
                 .or(top_kd);
             if let Some(d) = dir {
-                cw.insert("direction".to_string(), json!(d));
+                cw.set_val("direction", json!(d));
             } else {
                 cw.remove("direction");
             }
@@ -5612,7 +5618,7 @@ fn normalize_openvpn_client_endpoint(val: &mut Value) {
         }
     }
     if tls_map.is_empty() {
-        tls_map.insert("remote_certificate_tls".to_string(), json!("server"));
+        tls_map.set_str("remote_certificate_tls", "server");
     }
     obj.insert("tls".to_string(), Value::Object(tls_map));
 }
@@ -5621,17 +5627,10 @@ fn normalize_openvpn_client_endpoint(val: &mut Value) {
 fn build_openvpn_client_endpoint(src: &OutboundSource) -> Option<(String, Value)> {
     let tag = format!("{}-{}", src.source_type, src.id);
     let mut obj = if !src.openvpn_config.trim().is_empty() {
-        parse_ovpn_config_to_endpoint(&src.openvpn_config, &tag).unwrap_or_else(|| {
-            let mut m = Map::new();
-            m.insert("type".to_string(), json!("openvpn-client"));
-            m.insert("tag".to_string(), json!(tag));
-            m
-        })
+        parse_ovpn_config_to_endpoint(&src.openvpn_config, &tag)
+            .unwrap_or_else(|| json_obj_typed("openvpn-client", &tag))
     } else {
-        let mut m = Map::new();
-        m.insert("type".to_string(), json!("openvpn-client"));
-        m.insert("tag".to_string(), json!(tag));
-        m
+        json_obj_typed("openvpn-client", &tag)
     };
 
     let has_servers = obj
@@ -5648,7 +5647,7 @@ fn build_openvpn_client_endpoint(src: &OutboundSource) -> Option<(String, Value)
             if srv.is_empty() {
                 return None;
             }
-            obj.insert("server".to_string(), json!(srv));
+            obj.set_val("server", json!(srv));
         }
         if !obj.contains_key("server_port") {
             let port = if src.server_port > 0 {
@@ -5656,11 +5655,11 @@ fn build_openvpn_client_endpoint(src: &OutboundSource) -> Option<(String, Value)
             } else {
                 1194
             };
-            obj.insert("server_port".to_string(), json!(port));
+            obj.set_val("server_port", json!(port));
         }
         if !obj.contains_key("network") {
             let proto = normalize_ovpn_proto(&src.openvpn_proto).unwrap_or("udp");
-            obj.insert("network".to_string(), json!(proto));
+            obj.set_val("network", json!(proto));
         }
     }
 
@@ -5669,20 +5668,20 @@ fn build_openvpn_client_endpoint(src: &OutboundSource) -> Option<(String, Value)
         if !obj.contains_key("cipher") && !src.openvpn_cipher.trim().is_empty() {
             let norm = normalize_ovpn_cipher(&src.openvpn_cipher);
             if !norm.is_empty() {
-                obj.insert("cipher".to_string(), json!(norm));
+                obj.set_val("cipher", json!(norm));
             }
         }
         if !obj.contains_key("key_direction")
             && let Some(kd) = normalize_ovpn_key_direction(&src.openvpn_key_direction)
         {
-            obj.insert("key_direction".to_string(), json!(kd));
+            obj.set_val("key_direction", json!(kd));
         }
     } else {
         if !src.username.is_empty() && !obj.contains_key("username") {
-            obj.insert("username".to_string(), json!(src.username));
+            obj.set_val("username", json!(src.username));
         }
         if !src.password.is_empty() && !obj.contains_key("password") {
-            obj.insert("password".to_string(), json!(src.password));
+            obj.set_val("password", json!(src.password));
         }
         if !src.openvpn_cipher.trim().is_empty() {
             let items: Vec<String> = src
@@ -5698,9 +5697,9 @@ fn build_openvpn_client_endpoint(src: &OutboundSource) -> Option<(String, Value)
                 );
             } else if let Some(single) = items.first() {
                 if !obj.contains_key("data_ciphers") {
-                    obj.insert("data_ciphers".to_string(), json!([single]));
+                    obj.set_val("data_ciphers", json!([single]));
                     if !obj.contains_key("data_ciphers_fallback") {
-                        obj.insert("data_ciphers_fallback".to_string(), json!(single));
+                        obj.set_val("data_ciphers_fallback", json!(single));
                     }
                 } else if let Some(Value::Array(existing)) = obj.get_mut("data_ciphers")
                     && !existing
@@ -5708,18 +5707,18 @@ fn build_openvpn_client_endpoint(src: &OutboundSource) -> Option<(String, Value)
                         .any(|v| v.as_str().is_some_and(|s| s.eq_ignore_ascii_case(single)))
                 {
                     existing.insert(0, Value::String(single.clone()));
-                    obj.insert("data_ciphers_fallback".to_string(), json!(single));
+                    obj.set_val("data_ciphers_fallback", json!(single));
                 }
             }
         }
         if !obj.contains_key("auth") && !src.openvpn_auth.trim().is_empty() {
             let norm = normalize_ovpn_auth(&src.openvpn_auth);
             if !norm.is_empty() {
-                obj.insert("auth".to_string(), json!(norm));
+                obj.set_val("auth", json!(norm));
             }
         }
         if src.openvpn_mtu > 0 && !obj.contains_key("mtu") {
-            obj.insert("mtu".to_string(), json!(src.openvpn_mtu));
+            obj.set_val("mtu", json!(src.openvpn_mtu));
         }
         let mut tls_map = match obj.remove("tls") {
             Some(Value::Object(m)) => m,
@@ -5733,10 +5732,10 @@ fn build_openvpn_client_endpoint(src: &OutboundSource) -> Option<(String, Value)
             ""
         };
         if !sni.is_empty() && !tls_map.contains_key("server_name") {
-            tls_map.insert("server_name".to_string(), json!(sni));
+            tls_map.set_val("server_name", json!(sni));
         }
         if !src.openvpn_ca.trim().is_empty() && !tls_map.contains_key("certificate") {
-            tls_map.insert("certificate".to_string(), json!(src.openvpn_ca.trim()));
+            tls_map.set_val("certificate", json!(src.openvpn_ca.trim()));
         }
         if !src.openvpn_cert.trim().is_empty() && !tls_map.contains_key("client_certificate") {
             tls_map.insert(
@@ -5745,7 +5744,7 @@ fn build_openvpn_client_endpoint(src: &OutboundSource) -> Option<(String, Value)
             );
         }
         if !src.openvpn_key.trim().is_empty() && !tls_map.contains_key("client_key") {
-            tls_map.insert("client_key".to_string(), json!(src.openvpn_key.trim()));
+            tls_map.set_val("client_key", json!(src.openvpn_key.trim()));
         }
         if !tls_map.contains_key("control_wrap") {
             if !src.openvpn_tls_crypt.trim().is_empty() {
@@ -5761,10 +5760,10 @@ fn build_openvpn_client_endpoint(src: &OutboundSource) -> Option<(String, Value)
                 );
             } else if !src.openvpn_tls_auth.trim().is_empty() {
                 let mut cw = Map::new();
-                cw.insert("type".to_string(), json!("tls_auth"));
-                cw.insert("key".to_string(), json!(src.openvpn_tls_auth.trim()));
+                cw.set_str("type", "tls_auth");
+                cw.set_val("key", json!(src.openvpn_tls_auth.trim()));
                 if let Some(kd) = normalize_ovpn_key_direction(&src.openvpn_key_direction) {
-                    cw.insert("direction".to_string(), json!(kd));
+                    cw.set_val("direction", json!(kd));
                 }
                 tls_map.insert("control_wrap".to_string(), Value::Object(cw));
             }
@@ -6431,7 +6430,7 @@ fn emit_scoped_ip_resolve_rule(
             "action": "resolve"
         });
         if let Some(srv) = resolve_dns_server {
-            res_rule["server"] = json!(srv);
+            res_rule.set_val("server", json!(srv));
         }
         if let Some(src) = src_scope {
             res_rule["source_ip_cidr"] = src;
@@ -6553,7 +6552,7 @@ fn compile_core_config_with_rt_dir(
                 "stack": store.settings.tun_stack
             });
             if !store.settings.tun_udp_timeout.trim().is_empty() {
-                tun_obj["udp_timeout"] = json!(store.settings.tun_udp_timeout.trim());
+                tun_obj.set_val("udp_timeout", json!(store.settings.tun_udp_timeout.trim()));
             }
             if !store.settings.excluded_ips.is_empty() {
                 let mut excl: Vec<String> = Vec::new();
@@ -6566,7 +6565,7 @@ fn compile_core_config_with_rt_dir(
                     }
                 }
                 if !excl.is_empty() {
-                    tun_obj["route_exclude_address"] = json!(excl);
+                    tun_obj.set_val("route_exclude_address", json!(excl));
                 }
             }
             inbounds.push(tun_obj);
@@ -6609,7 +6608,7 @@ fn compile_core_config_with_rt_dir(
                 ebpf_obj["default_dscp"] = dscp.clone();
             }
             if is_tachyon_core && store.settings.tun_endpoint_independent_nat {
-                ebpf_obj["fullcone"] = json!(true);
+                ebpf_obj.set_bool("fullcone", true);
             }
             inbounds.push(ebpf_obj);
         }
@@ -6623,7 +6622,7 @@ fn compile_core_config_with_rt_dir(
                 "udp_fragment": true
             });
             if is_tachyon_core && store.settings.tun_endpoint_independent_nat {
-                tproxy_obj["fullcone"] = json!(true);
+                tproxy_obj.set_bool("fullcone", true);
             }
             inbounds.push(tproxy_obj);
         }
@@ -7042,12 +7041,12 @@ fn compile_core_config_with_rt_dir(
                 continue;
             }
             let mut r = Map::new();
-            r.insert("time_window".into(), json!(tw));
+            r.set_val("time_window", json!(tw));
             if !ips.is_empty() {
-                r.insert("source_ip_cidr".into(), json!(ips));
+                r.set_val("source_ip_cidr", json!(ips));
             }
             if !sched_doms.is_empty() {
-                r.insert("domain_suffix".into(), json!(sched_doms));
+                r.set_val("domain_suffix", json!(sched_doms));
             }
             r.insert(
                 "outbound".into(),
@@ -7179,13 +7178,13 @@ fn compile_core_config_with_rt_dir(
                 for (net, plist) in [("tcp", tcp_ports), ("udp", udp_ports)] {
                     if !plist.is_empty() {
                         let mut m = Map::new();
-                        m.insert("network".into(), json!(net));
+                        m.set_val("network", json!(net));
                         insert_port_matchers(&mut m, &plist, "port", "port_range");
                         if m.contains_key("port") || m.contains_key("port_range") {
                             if bt_out == "block" {
-                                m.insert("action".into(), json!("reject"));
+                                m.set_str("action", "reject");
                             } else {
-                                m.insert("outbound".into(), json!("direct"));
+                                m.set_str("outbound", "direct");
                             }
                             rules.push(Value::Object(m));
                         }
@@ -7397,13 +7396,13 @@ fn compile_core_config_with_rt_dir(
                     }
                     let mut rule = serde_json::Map::new();
                     if !exact_domains.is_empty() {
-                        rule.insert("domain".into(), json!(exact_domains));
+                        rule.set_val("domain", json!(exact_domains));
                     }
                     if !suffix_domains.is_empty() {
-                        rule.insert("domain_suffix".into(), json!(suffix_domains));
+                        rule.set_val("domain_suffix", json!(suffix_domains));
                     }
                     if !rule.is_empty() {
-                        rule.insert("outbound".into(), json!("direct"));
+                        rule.set_str("outbound", "direct");
                         let fc_subs = build_fail_closed_dns_exclusion_subrules(
                             store,
                             &sec.id,
@@ -7795,16 +7794,16 @@ fn compile_core_config_with_rt_dir(
                         client_scope_ok = false;
                     } else {
                         if !cidrs.is_empty() {
-                            direct_rule.insert("source_ip_cidr".into(), json!(cidrs));
+                            direct_rule.set_val("source_ip_cidr", json!(cidrs));
                         }
                         if !macs.is_empty() {
-                            direct_rule.insert("source_mac_address".into(), json!(macs));
+                            direct_rule.set_val("source_mac_address", json!(macs));
                         }
                     }
                 }
                 if client_scope_ok {
-                    direct_rule.insert("rule_set".into(), json!(direct_geo_tags));
-                    direct_rule.insert("outbound".into(), json!("direct"));
+                    direct_rule.set_val("rule_set", json!(direct_geo_tags));
+                    direct_rule.set_str("outbound", "direct");
                     let wrapped = wrap_rule_with_inverted_subrules(
                         Value::Object(direct_rule),
                         &sec_exc_dom_and_src_subs,
@@ -7857,7 +7856,7 @@ fn compile_core_config_with_rt_dir(
                 )
             {
                 if let Some(obj) = expr_rule.as_object_mut() {
-                    obj.insert("outbound".to_string(), json!(target_outbound_tag));
+                    obj.set_val("outbound", json!(target_outbound_tag));
                 }
                 let wrapped = wrap_rule_with_inverted_subrules(
                     expr_rule,
@@ -8562,10 +8561,10 @@ fn compile_core_config_with_rt_dir(
                             "server": "dns-remote",
                         });
                         if is_tachyon_core {
-                            resolve_rule["reject_unresolved_direct"] = json!(true);
+                            resolve_rule.set_bool("reject_unresolved_direct", true);
                         }
                         if !auth_users.is_empty() {
-                            resolve_rule["auth_user"] = json!(auth_users);
+                            resolve_rule.set_val("auth_user", json!(auth_users));
                         }
                         server_isolate_rules.push(resolve_rule);
 
@@ -8576,7 +8575,7 @@ fn compile_core_config_with_rt_dir(
                             "domain_suffix": iso_domain_suffixes,
                         });
                         if !auth_users.is_empty() {
-                            domain_rule["auth_user"] = json!(auth_users);
+                            domain_rule.set_val("auth_user", json!(auth_users));
                         }
                         server_isolate_rules.push(domain_rule);
 
@@ -8587,7 +8586,7 @@ fn compile_core_config_with_rt_dir(
                                 "ip_is_local": true,
                             });
                             if !auth_users.is_empty() {
-                                local_rule["auth_user"] = json!(auth_users);
+                                local_rule.set_val("auth_user", json!(auth_users));
                             }
                             server_isolate_rules.push(local_rule);
                         }
@@ -8599,7 +8598,7 @@ fn compile_core_config_with_rt_dir(
                                 "ip_is_private": true,
                             });
                             if !auth_users.is_empty() {
-                                priv_rule["auth_user"] = json!(auth_users);
+                                priv_rule.set_val("auth_user", json!(auth_users));
                             }
                             server_isolate_rules.push(priv_rule);
 
@@ -8631,7 +8630,7 @@ fn compile_core_config_with_rt_dir(
                                 "ip_cidr": all_private_cidrs,
                             });
                             if !auth_users.is_empty() {
-                                cidr_rule["auth_user"] = json!(auth_users);
+                                cidr_rule.set_val("auth_user", json!(auth_users));
                             }
                             server_isolate_rules.push(cidr_rule);
                         } else {
@@ -8641,7 +8640,7 @@ fn compile_core_config_with_rt_dir(
                                 "ip_cidr": sub_cidrs,
                             });
                             if !auth_users.is_empty() {
-                                cidr_rule["auth_user"] = json!(auth_users);
+                                cidr_rule.set_val("auth_user", json!(auth_users));
                             }
                             server_isolate_rules.push(cidr_rule);
                         }
@@ -9029,7 +9028,7 @@ fn compile_core_config_with_rt_dir(
                 && let Some(det) = obj.get("detour").and_then(Value::as_str).map(str::trim)
                 && let Some(resolved_tag) = section_outbound_tags.get(det)
             {
-                obj.insert("detour".into(), json!(resolved_tag));
+                obj.set_val("detour", json!(resolved_tag));
             }
         }
         break_outbound_detour_cycles(outbounds, endpoints);
@@ -9127,13 +9126,13 @@ fn compile_core_config_with_rt_dir(
             let mut t = json!({ "enabled": true });
             if is_ip {
                 if let Some(sni) = lookup_known_dns_server_name(host) {
-                    t["server_name"] = json!(sni);
+                    t.set_val("server_name", json!(sni));
                 }
             } else {
-                t["server_name"] = json!(host);
+                t.set_val("server_name", json!(host));
             }
             if doq_ech {
-                t["ech"] = json!({ "enabled": true });
+                t.set_val("ech", json!({ "enabled": true }));
             }
             t
         };
@@ -9156,7 +9155,10 @@ fn compile_core_config_with_rt_dir(
                     "tls": build_tls_obj_for_host(boot_host, boot_is_ip, false)
                 });
                 let path = extract_url_path(boot_dns).unwrap_or_else(|| "/dns-query".to_string());
-                o["path"] = json!(if path == "/" { "/dns-query" } else { &path });
+                o.set_val(
+                    "path",
+                    json!(if path == "/" { "/dns-query" } else { &path }),
+                );
                 o
             } else if boot_scheme.starts_with("quic://") || boot_scheme.starts_with("doq://") {
                 let boot_port = extract_url_port(boot_dns, 784);
@@ -9224,7 +9226,7 @@ fn compile_core_config_with_rt_dir(
                 "tag": "dns-dhcp"
             });
             if bind_default_iface_pre {
-                dhcp_srv["interface"] = json!(out_iface_pre);
+                dhcp_srv.set_val("interface", json!(out_iface_pre));
             }
             dns_servers_vec.push(dhcp_srv);
         }
@@ -9240,7 +9242,7 @@ fn compile_core_config_with_rt_dir(
                 "tag": "dns-bootstrap"
             });
             if bind_default_iface_pre {
-                boot_dhcp["interface"] = json!(out_iface_pre);
+                boot_dhcp.set_val("interface", json!(out_iface_pre));
             }
             dns_servers_vec.push(boot_dhcp);
         } else if boot_list.len() == 1 && !boot_needs_dhcp_member {
@@ -9268,9 +9270,9 @@ fn compile_core_config_with_rt_dir(
                 let host = extract_host_only(boot_dns);
                 if !host.is_empty() && !crate::store::valid_ip_with_zone(&host) {
                     if let Some(ref ip_tag) = first_ip_tag {
-                        entry["domain_resolver"] = json!(ip_tag);
+                        entry.set_val("domain_resolver", json!(ip_tag));
                     } else if boot_needs_dhcp_member {
-                        entry["domain_resolver"] = json!("dns-dhcp");
+                        entry.set_str("domain_resolver", "dns-dhcp");
                     }
                 }
                 if entry.get("type").and_then(Value::as_str) == Some("udp")
@@ -9429,16 +9431,16 @@ fn compile_core_config_with_rt_dir(
                 })
             };
             if let Some(det) = primary_detour {
-                obj["detour"] = json!(det);
+                obj.set_val("detour", json!(det));
             } else if matches!(
                 obj.get("type").and_then(Value::as_str),
                 Some("https" | "tls" | "quic")
             ) && let Some(desync_det) = desync_dns_detour
             {
-                obj["detour"] = json!(desync_det);
+                obj.set_val("detour", json!(desync_det));
             }
             if !main_is_ip {
-                obj["domain_resolver"] = json!("dns-bootstrap");
+                obj.set_str("domain_resolver", "dns-bootstrap");
             }
             if obj.get("type").and_then(Value::as_str) == Some("udp")
                 && let (Some(srv), Some(port)) = (
@@ -9524,7 +9526,7 @@ fn compile_core_config_with_rt_dir(
                         if store.settings.dns_doq_ech
                             && let Some(tls_obj) = obj.get_mut("tls").and_then(Value::as_object_mut)
                         {
-                            tls_obj.insert("ech".into(), json!({ "enabled": true }));
+                            tls_obj.set_val("ech", json!({ "enabled": true }));
                         }
                         obj
                     };
@@ -9588,7 +9590,7 @@ fn compile_core_config_with_rt_dir(
                         "server_port": fb_port
                     });
                     if !crate::store::valid_ip_with_zone(fb_host) {
-                        fb_obj["domain_resolver"] = json!("dns-bootstrap");
+                        fb_obj.set_str("domain_resolver", "dns-bootstrap");
                     }
                     dns_servers_vec.push(fb_obj);
                     remote_group_members.push(fb_tag);
@@ -9633,7 +9635,7 @@ fn compile_core_config_with_rt_dir(
                 "inet4_range": fakeip_v4
             });
             if ipv6_active {
-                fakeip_srv["inet6_range"] = json!(fakeip_v6);
+                fakeip_srv.set_val("inet6_range", json!(fakeip_v6));
             }
             dns_servers_vec.push(fakeip_srv);
         }
@@ -9650,7 +9652,7 @@ fn compile_core_config_with_rt_dir(
                 "server": "dns-bootstrap"
             });
             if !ipv6_active {
-                ep_rule["query_type"] = json!(["A"]);
+                ep_rule.set_val("query_type", json!(["A"]));
             }
             dns_rules_vec.push(ep_rule);
         }
@@ -9942,14 +9944,14 @@ fn compile_core_config_with_rt_dir(
                         let base_tag = format!("dns-routed-{}", sec.id);
                         let target_server_tag = if entries.len() == 1 {
                             let mut entry = entries.remove(0);
-                            entry["tag"] = json!(base_tag);
+                            entry.set_val("tag", json!(base_tag));
                             dns_servers_vec.push(entry);
                             base_tag
                         } else {
                             let mut server_tags = Vec::with_capacity(entries.len());
                             for (i, mut entry) in entries.into_iter().enumerate() {
                                 let tag_name = format!("{base_tag}-{}", i + 1);
-                                entry["tag"] = json!(tag_name);
+                                entry.set_val("tag", json!(tag_name));
                                 dns_servers_vec.push(entry);
                                 server_tags.push(tag_name);
                             }
@@ -10325,8 +10327,8 @@ fn compile_core_config_with_rt_dir(
         let mut dns_map = Map::new();
         dns_map.insert("servers".into(), Value::Array(dns_servers_vec));
         dns_map.insert("rules".into(), Value::Array(dns_rules_vec));
-        dns_map.insert("final".into(), json!("dns-remote"));
-        dns_map.insert("strategy".into(), json!(eff_dns_strategy));
+        dns_map.set_str("final", "dns-remote");
+        dns_map.set_val("strategy", json!(eff_dns_strategy));
         dns_map.insert(
             "reverse_mapping".into(),
             json!(store.settings.dns_reverse_mapping),
@@ -10345,7 +10347,7 @@ fn compile_core_config_with_rt_dir(
         if store.settings.dns_optimistic {
             let tm = store.settings.dns_optimistic_timeout.trim();
             if tm.is_empty() {
-                dns_map.insert("optimistic".into(), json!(true));
+                dns_map.set_bool("optimistic", true);
             } else {
                 dns_map.insert(
                     "optimistic".into(),
@@ -10356,7 +10358,7 @@ fn compile_core_config_with_rt_dir(
         if store.settings.dns_serve_stale {
             let tm = store.settings.dns_serve_stale_timeout.trim();
             if tm.is_empty() {
-                dns_map.insert("serve_stale".into(), json!(true));
+                dns_map.set_bool("serve_stale", true);
             } else {
                 dns_map.insert(
                     "serve_stale".into(),
@@ -10434,17 +10436,20 @@ fn compile_core_config_with_rt_dir(
         "default_domain_resolver": "dns-remote"
     });
     if is_tachyon_core && store.settings.tun_endpoint_independent_nat {
-        route_obj["fullcone"] = json!(true);
+        route_obj.set_bool("fullcone", true);
     }
     if uses_neighbor_matcher {
-        route_obj["find_neighbor"] = json!(true);
-        route_obj["dhcp_lease_files"] = json!(["/tmp/dhcp.leases"]);
+        route_obj.set_bool("find_neighbor", true);
+        route_obj.set_val("dhcp_lease_files", json!(["/tmp/dhcp.leases"]));
     }
     if bind_default_iface {
-        route_obj["default_interface"] = json!(out_iface);
+        route_obj.set_val("default_interface", json!(out_iface));
     }
     if has_remote_rule_set {
-        route_obj["default_http_client"] = json!(DIRECT_DOWNLOAD_HTTP_CLIENT_TAG);
+        route_obj.set_val(
+            "default_http_client",
+            json!(DIRECT_DOWNLOAD_HTTP_CLIENT_TAG),
+        );
     }
 
     let mut root_cfg = json!({
@@ -10762,7 +10767,7 @@ fn emit_custom_dns_plan(
                 "tag": base_tag
             });
             if ctx.bind_default_iface_pre {
-                dhcp_entry["interface"] = json!(ctx.out_iface_pre);
+                dhcp_entry.set_val("interface", json!(ctx.out_iface_pre));
             }
             ctx.dns_servers_vec.push(dhcp_entry);
             base_tag
@@ -10952,7 +10957,7 @@ fn apply_bootstrap_domain_resolver_to_transports(outbounds: &mut [Value], endpoi
         }) {
             return;
         }
-        obj.insert("domain_resolver".into(), json!("dns-bootstrap"));
+        obj.set_str("domain_resolver", "dns-bootstrap");
     };
 
     for item in outbounds {
@@ -11003,10 +11008,10 @@ fn build_clash_api_object(store: &RouterStoreData, ipv6_active: bool) -> Map<Str
         store.settings.clash_api_secret.clone()
     };
     let mut clash_api_obj = Map::new();
-    clash_api_obj.insert("external_controller".into(), json!(clash_controller));
-    clash_api_obj.insert("secret".into(), json!(clash_secret));
+    clash_api_obj.set_val("external_controller", json!(clash_controller));
+    clash_api_obj.set_val("secret", json!(clash_secret));
     if store.settings.enable_yacd {
-        clash_api_obj.insert("external_ui".into(), json!("ui"));
+        clash_api_obj.set_str("external_ui", "ui");
     }
     let active_profile =
         crate::store::normalize_profile_slug(&store.settings.active_routing_profile);
@@ -11019,7 +11024,7 @@ fn build_clash_api_object(store: &RouterStoreData, ipv6_active: bool) -> Map<Str
     } else {
         default_mode
     };
-    clash_api_obj.insert("default_mode".into(), json!(default_mode));
+    clash_api_obj.set_val("default_mode", json!(default_mode));
     clash_api_obj
 }
 
@@ -11184,7 +11189,7 @@ pub fn compile_safe_minimal_core_config_with_wan6(
         if store.settings.dns_doq_ech
             && let Some(tls_obj) = entry.get_mut("tls").and_then(Value::as_object_mut)
         {
-            tls_obj.insert("ech".into(), json!({ "enabled": true }));
+            tls_obj.set_val("ech", json!({ "enabled": true }));
         }
         if !crate::store::valid_ip_with_zone(&host)
             && !configured_enc_hosts
@@ -11247,7 +11252,7 @@ pub fn compile_safe_minimal_core_config_with_wan6(
             "server": "dns-bootstrap"
         });
         if !ipv6_active {
-            boot_rule["query_type"] = json!(["A"]);
+            boot_rule.set_val("query_type", json!(["A"]));
         }
         dns_rules_vec.push(boot_rule);
     }
@@ -11475,11 +11480,11 @@ fn build_fakeip_exclude_dns_rules_with_ttl(
             continue;
         }
         let mut obj = Map::new();
-        obj.insert("action".into(), json!("route"));
+        obj.set_str("action", "route");
         obj.insert(key.into(), json!(vals));
-        obj.insert("server".into(), json!("dns-remote"));
+        obj.set_str("server", "dns-remote");
         if let Some(ttl) = rewrite_ttl {
-            obj.insert("rewrite_ttl".into(), json!(ttl));
+            obj.set_val("rewrite_ttl", json!(ttl));
         }
         rules.push(Value::Object(obj));
     }
@@ -11528,12 +11533,12 @@ fn push_adguard_rules_for_tier(
     let emit_rule_obj = |mut obj: Map<String, Value>, out: &mut Vec<Value>| {
         match kind {
             crate::adguard_hosts::RuleKind::Allow => {
-                obj.insert("action".into(), json!("route"));
-                obj.insert("server".into(), json!("dns-remote"));
+                obj.set_str("action", "route");
+                obj.set_str("server", "dns-remote");
             }
             crate::adguard_hosts::RuleKind::Block => {
-                obj.insert("action".into(), json!("predefined"));
-                obj.insert("rcode".into(), json!("NXDOMAIN"));
+                obj.set_str("action", "predefined");
+                obj.set_str("rcode", "NXDOMAIN");
             }
         }
         out.push(Value::Object(obj));
@@ -11542,10 +11547,10 @@ fn push_adguard_rules_for_tier(
     if !exact_uncond.is_empty() || !suffix_uncond.is_empty() {
         let mut obj = Map::new();
         if !exact_uncond.is_empty() {
-            obj.insert("domain".into(), json!(exact_uncond));
+            obj.set_val("domain", json!(exact_uncond));
         }
         if !suffix_uncond.is_empty() {
-            obj.insert("domain_suffix".into(), json!(suffix_uncond));
+            obj.set_val("domain_suffix", json!(suffix_uncond));
         }
         emit_rule_obj(obj, dns_rules_vec);
     }
@@ -11553,16 +11558,16 @@ fn push_adguard_rules_for_tier(
     for ((qtypes, clients), (exact, suffix)) in grouped_mods {
         let mut obj = Map::new();
         if !qtypes.is_empty() {
-            obj.insert("query_type".into(), json!(qtypes));
+            obj.set_val("query_type", json!(qtypes));
         }
         if !clients.is_empty() {
-            obj.insert("source_ip_cidr".into(), json!(clients));
+            obj.set_val("source_ip_cidr", json!(clients));
         }
         if !exact.is_empty() {
-            obj.insert("domain".into(), json!(exact));
+            obj.set_val("domain", json!(exact));
         }
         if !suffix.is_empty() {
-            obj.insert("domain_suffix".into(), json!(suffix));
+            obj.set_val("domain_suffix", json!(suffix));
         }
         emit_rule_obj(obj, dns_rules_vec);
     }
@@ -12012,7 +12017,7 @@ fn collect_condition_aaaa_dns_rules(
                 "rules": stripped_children,
             });
             if ctype == "not" || cond.invert {
-                logical["invert"] = json!(true);
+                logical.set_bool("invert", true);
             }
             let mut and_rules = vec![json!({ "query_type": ["AAAA"] }), logical];
             if let Some(psrc) = parent_src {
@@ -12056,13 +12061,13 @@ fn collect_condition_aaaa_dns_rules(
             }
         }
         if let Some(rs) = extract_dns_domain_rule_sets(branch, rule_sets) {
-            r.insert("rule_set".into(), json!(rs));
+            r.set_val("rule_set", json!(rs));
         }
         if r.is_empty() {
             continue;
         }
         if cond.invert {
-            r.insert("invert".into(), json!(true));
+            r.set_bool("invert", true);
             let mut and_rules = vec![json!({ "query_type": ["AAAA"] }), Value::Object(r)];
             if let Some(ref src) = src_cidr {
                 and_rules.push(json!({ "source_ip_cidr": src.clone() }));
@@ -12084,9 +12089,9 @@ fn collect_condition_aaaa_dns_rules(
             if let Some(ref mac) = src_mac {
                 r.insert("source_mac_address".into(), mac.clone());
             }
-            r.insert("query_type".into(), json!(["AAAA"]));
-            r.insert("action".into(), json!("predefined"));
-            r.insert("rcode".into(), json!("NOERROR"));
+            r.set_val("query_type", json!(["AAAA"]));
+            r.set_str("action", "predefined");
+            r.set_str("rcode", "NOERROR");
             out.push(Value::Object(r));
         }
         emitted_branch = true;
@@ -12101,7 +12106,7 @@ fn collect_condition_aaaa_dns_rules(
             if let Some(mac) = src_mac {
                 scope_match.insert("source_mac_address".into(), mac);
             }
-            scope_match.insert("invert".into(), json!(true));
+            scope_match.set_bool("invert", true);
             out.push(json!({
                 "type": "logical",
                 "mode": "and",
@@ -12120,9 +12125,9 @@ fn collect_condition_aaaa_dns_rules(
             if let Some(mac) = src_mac {
                 rule.insert("source_mac_address".into(), mac);
             }
-            rule.insert("query_type".into(), json!(["AAAA"]));
-            rule.insert("action".into(), json!("predefined"));
-            rule.insert("rcode".into(), json!("NOERROR"));
+            rule.set_val("query_type", json!(["AAAA"]));
+            rule.set_str("action", "predefined");
+            rule.set_str("rcode", "NOERROR");
             out.push(Value::Object(rule));
         }
     }
@@ -12449,14 +12454,14 @@ fn collect_unique_trimmed(items: &[String]) -> Vec<String> {
 
 fn build_sniff_route_rule(settings: &crate::store::GlobalSettings) -> Value {
     let mut rule = Map::new();
-    rule.insert("action".into(), json!("sniff"));
+    rule.set_str("action", "sniff");
     let ips_excluded = collect_unique_trimmed(&settings.sniff_ips_excluded);
     if !ips_excluded.is_empty() {
-        rule.insert("ips_excluded".into(), json!(ips_excluded));
+        rule.set_val("ips_excluded", json!(ips_excluded));
     }
     let domains_excluded = collect_unique_trimmed(&settings.sniff_domains_excluded);
     if !domains_excluded.is_empty() {
-        rule.insert("domains_excluded".into(), json!(domains_excluded));
+        rule.set_val("domains_excluded", json!(domains_excluded));
     }
     Value::Object(rule)
 }
@@ -12643,7 +12648,7 @@ fn wrap_dns_rules_with_match_response(
             continue;
         }
         let is_logical = eval_obj.get("type").and_then(Value::as_str) == Some("logical");
-        eval_obj.insert("action".into(), json!("evaluate"));
+        eval_obj.set_str("action", "evaluate");
 
         let mut base_matchers = eval_obj.clone();
         base_matchers.remove("action");
@@ -12657,7 +12662,7 @@ fn wrap_dns_rules_with_match_response(
         let make_guarded_fallback = |matcher_field: &str, matcher_val: Value| -> Value {
             if is_logical {
                 let mut inner_cond = Map::new();
-                inner_cond.insert("match_response".into(), json!(true));
+                inner_cond.set_bool("match_response", true);
                 inner_cond.insert(matcher_field.into(), matcher_val);
                 json!({
                     "type": "logical",
@@ -12669,10 +12674,10 @@ fn wrap_dns_rules_with_match_response(
                 })
             } else {
                 let mut obj = base_matchers.clone();
-                obj.insert("match_response".into(), json!(true));
+                obj.set_bool("match_response", true);
                 obj.insert(matcher_field.into(), matcher_val);
-                obj.insert("action".into(), json!("route"));
-                obj.insert("server".into(), json!("dns-remote"));
+                obj.set_str("action", "route");
+                obj.set_str("server", "dns-remote");
                 Value::Object(obj)
             }
         };
@@ -12685,8 +12690,8 @@ fn wrap_dns_rules_with_match_response(
         }
 
         let mut respond_obj = base_matchers;
-        respond_obj.insert("match_response".into(), json!(true));
-        respond_obj.insert("action".into(), json!("respond"));
+        respond_obj.set_bool("match_response", true);
+        respond_obj.set_str("action", "respond");
         dns_rules_vec.push(Value::Object(respond_obj));
     }
 }
@@ -12754,14 +12759,14 @@ fn apply_route_overrides_to_rule(
     }
     let addr = override_address.trim();
     if !addr.is_empty() && !obj.contains_key("override_address") {
-        obj.insert("override_address".into(), json!(addr));
+        obj.set_val("override_address", json!(addr));
     }
     if override_port > 0 && !obj.contains_key("override_port") {
-        obj.insert("override_port".into(), json!(override_port));
+        obj.set_val("override_port", json!(override_port));
     }
     let ut = udp_timeout.trim();
     if !ut.is_empty() && !obj.contains_key("udp_timeout") {
-        obj.insert("udp_timeout".into(), json!(ut));
+        obj.set_val("udp_timeout", json!(ut));
     }
 }
 
@@ -12973,7 +12978,7 @@ fn apply_section_rule_augmentations(
             }
             if !src_cidrs.is_empty() {
                 if !obj.contains_key("source_ip_cidr") {
-                    obj.insert("source_ip_cidr".into(), json!(src_cidrs));
+                    obj.set_val("source_ip_cidr", json!(src_cidrs));
                 } else {
                     // Rule already has a different `source_ip_cidr` (e.g. from a condition);
                     // intersect via logical AND instead of widening by union.
@@ -12985,11 +12990,11 @@ fn apply_section_rule_augmentations(
                     let udp_timeout = obj.remove("udp_timeout");
                     let inner = Value::Object(std::mem::take(obj));
                     let mut extra = Map::new();
-                    extra.insert("source_ip_cidr".into(), json!(src_cidrs));
+                    extra.set_val("source_ip_cidr", json!(src_cidrs));
                     let mut outer = Map::new();
-                    outer.insert("type".into(), json!("logical"));
-                    outer.insert("mode".into(), json!("and"));
-                    outer.insert("rules".into(), json!([inner, Value::Object(extra)]));
+                    outer.set_str("type", "logical");
+                    outer.set_str("mode", "and");
+                    outer.set_val("rules", json!([inner, Value::Object(extra)]));
                     if let Some(v) = outbound {
                         outer.insert("outbound".into(), v);
                     }
@@ -13017,16 +13022,16 @@ fn apply_section_rule_augmentations(
         {
             let mut extra = Map::new();
             if !src_cidrs.is_empty() {
-                extra.insert("source_ip_cidr".into(), json!(src_cidrs));
+                extra.set_val("source_ip_cidr", json!(src_cidrs));
             }
             if !macs.is_empty() {
-                extra.insert("source_mac_address".into(), json!(macs));
+                extra.set_val("source_mac_address", json!(macs));
             }
             if !hostnames.is_empty() {
-                extra.insert("source_hostname".into(), json!(hostnames));
+                extra.set_val("source_hostname", json!(hostnames));
             }
             if !clash_modes.is_empty() {
-                extra.insert("clash_mode".into(), json!(clash_modes));
+                extra.set_val("clash_mode", json!(clash_modes));
             }
             if !extra.is_empty() {
                 sub_arr.push(Value::Object(extra));
@@ -13034,16 +13039,16 @@ fn apply_section_rule_augmentations(
         } else {
             let mut extra = Map::new();
             if !src_cidrs.is_empty() {
-                extra.insert("source_ip_cidr".into(), json!(src_cidrs));
+                extra.set_val("source_ip_cidr", json!(src_cidrs));
             }
             if !macs.is_empty() {
-                extra.insert("source_mac_address".into(), json!(macs));
+                extra.set_val("source_mac_address", json!(macs));
             }
             if !hostnames.is_empty() {
-                extra.insert("source_hostname".into(), json!(hostnames));
+                extra.set_val("source_hostname", json!(hostnames));
             }
             if !clash_modes.is_empty() {
-                extra.insert("clash_mode".into(), json!(clash_modes));
+                extra.set_val("clash_mode", json!(clash_modes));
             }
             if !extra.is_empty() {
                 let outbound = obj.remove("outbound");
@@ -13054,9 +13059,9 @@ fn apply_section_rule_augmentations(
                 let udp_timeout = obj.remove("udp_timeout");
                 let inner = Value::Object(std::mem::take(obj));
                 let mut outer = Map::new();
-                outer.insert("type".into(), json!("logical"));
-                outer.insert("mode".into(), json!("and"));
-                outer.insert("rules".into(), json!([inner, Value::Object(extra)]));
+                outer.set_str("type", "logical");
+                outer.set_str("mode", "and");
+                outer.set_val("rules", json!([inner, Value::Object(extra)]));
                 if let Some(v) = outbound {
                     outer.insert("outbound".into(), v);
                 }
@@ -13147,7 +13152,7 @@ fn rewrite_clash_mode_on_rule(rule: &mut Value, target_modes: &[String]) {
     let is_logical = obj.get("type").and_then(Value::as_str) == Some("logical");
     if !is_logical {
         if !target_modes.is_empty() {
-            obj.insert("clash_mode".into(), json!(target_modes));
+            obj.set_val("clash_mode", json!(target_modes));
         }
         return;
     }
@@ -13176,8 +13181,8 @@ fn rewrite_clash_mode_on_rule(rule: &mut Value, target_modes: &[String]) {
             .collect();
         let inner = Value::Object(std::mem::take(obj));
         let mut outer = Map::new();
-        outer.insert("type".into(), json!("logical"));
-        outer.insert("mode".into(), json!("and"));
+        outer.set_str("type", "logical");
+        outer.set_str("mode", "and");
         outer.insert(
             "rules".into(),
             json!([inner, { "clash_mode": target_modes }]),
@@ -13198,12 +13203,12 @@ fn rewrite_route_target_on_rule(rule: &mut Value, target_outbound: &str) {
     }
     if target_outbound == "block" {
         obj.remove("outbound");
-        obj.insert("action".into(), json!("reject"));
+        obj.set_str("action", "reject");
     } else {
         if obj.get("action").and_then(Value::as_str) == Some("reject") {
             obj.remove("action");
         }
-        obj.insert("outbound".into(), json!(target_outbound));
+        obj.set_val("outbound", json!(target_outbound));
     }
 }
 
@@ -13500,7 +13505,7 @@ fn build_section_routed_dns_entries(
             )
             && let Some(tls_obj) = obj.get_mut("tls").and_then(Value::as_object_mut)
         {
-            tls_obj.insert("ech".into(), json!({ "enabled": true }));
+            tls_obj.set_val("ech", json!({ "enabled": true }));
         }
         let key = format!(
             "{}|{}|{}|{}|{}",
@@ -13711,10 +13716,10 @@ fn parse_tdns_dns_server_entry(tag: &str, raw: &str, detour: Option<&str>) -> Op
         }
     });
     if let Some(p) = pin {
-        tls_obj["certificate_sha256"] = json!(p);
+        tls_obj.set_val("certificate_sha256", json!(p));
     }
     if insecure {
-        tls_obj["insecure"] = json!(true);
+        tls_obj.set_bool("insecure", true);
     }
 
     let mut obj = json!({
@@ -13732,12 +13737,12 @@ fn parse_tdns_dns_server_entry(tag: &str, raw: &str, detour: Option<&str>) -> Op
         "tls": tls_obj
     });
     if !crate::store::valid_ip_with_zone(host) {
-        obj["domain_resolver"] = json!("dns-bootstrap");
+        obj.set_str("domain_resolver", "dns-bootstrap");
     }
     if let Some(det) = detour
         && !det.trim().is_empty()
     {
-        obj["detour"] = json!(det.trim());
+        obj.set_val("detour", json!(det.trim()));
     }
     Some(obj)
 }
@@ -13869,10 +13874,10 @@ fn build_dns_server_entry(
         let mut t = json!({ "enabled": true });
         if is_ip {
             if let Some(sni) = known_sni {
-                t["server_name"] = json!(sni);
+                t.set_val("server_name", json!(sni));
             }
         } else {
-            t["server_name"] = json!(host);
+            t.set_val("server_name", json!(host));
         }
         t
     };
@@ -13902,7 +13907,10 @@ fn build_dns_server_entry(
                 "tls": make_tls(),
             });
             let path = extract_url_path(raw_server).unwrap_or_else(|| "/dns-query".to_string());
-            o["path"] = json!(if path == "/" { "/dns-query" } else { &path });
+            o.set_val(
+                "path",
+                json!(if path == "/" { "/dns-query" } else { &path }),
+            );
             o
         }
         "dot" | "tls" => json!({
@@ -13935,10 +13943,10 @@ fn build_dns_server_entry(
     if let Some(det) = detour
         && !det.trim().is_empty()
     {
-        obj["detour"] = json!(det.trim());
+        obj.set_val("detour", json!(det.trim()));
     }
     if !is_ip {
-        obj["domain_resolver"] = json!("dns-bootstrap");
+        obj.set_str("domain_resolver", "dns-bootstrap");
     }
     obj
 }
@@ -14136,10 +14144,10 @@ fn collect_custom_dns_section_rules(
             if obj.get("rcode").is_some() {
                 obj.remove("rcode");
             }
-            obj.insert("action".into(), json!("route"));
-            obj.insert("server".into(), json!(server_tag));
+            obj.set_str("action", "route");
+            obj.set_val("server", json!(server_tag));
             if rewrite_ttl > 0 {
-                obj.insert("rewrite_ttl".into(), json!(rewrite_ttl));
+                obj.set_val("rewrite_ttl", json!(rewrite_ttl));
             }
         }
     }
@@ -14179,7 +14187,7 @@ fn collect_custom_dns_section_rules(
             "server": server_tag
         });
         if rewrite_ttl > 0 {
-            fallback["rewrite_ttl"] = json!(rewrite_ttl);
+            fallback.set_val("rewrite_ttl", json!(rewrite_ttl));
         }
         let mut wrapped =
             wrap_rule_with_inverted_subrules(fallback, &sec_exc_dom_and_src_subs, &[]);
@@ -15561,15 +15569,13 @@ fn resolve_section_outbound(
             let tag = format!("fptn-sec-{}", sec.id);
             let tok = normalize_fptn_token_input(&sec.fptn_access_token)
                 .unwrap_or_else(|| sec.fptn_access_token.trim().to_string());
-            let mut obj = Map::new();
-            obj.insert("type".into(), json!("fptn"));
-            obj.insert("tag".into(), json!(tag));
-            obj.insert("token".into(), json!(tok));
+            let mut obj = json_obj_typed("fptn", &tag);
+            obj.set_val("token", json!(tok));
             if !sec.fptn_sni.trim().is_empty() {
-                obj.insert("sni".into(), json!(sec.fptn_sni.trim()));
+                obj.set_val("sni", json!(sec.fptn_sni.trim()));
             }
             if !sec.fptn_bypass_method.trim().is_empty() {
-                obj.insert("bypass_method".into(), json!(sec.fptn_bypass_method.trim()));
+                obj.set_val("bypass_method", json!(sec.fptn_bypass_method.trim()));
             }
             if !seen_outbound_tags.contains_key(&tag) {
                 seen_outbound_tags.insert(tag.clone(), true);
@@ -15605,7 +15611,7 @@ fn resolve_section_outbound(
             let built_val = if sec.csqtt_server.trim().is_empty() && !uri.is_empty() {
                 parse_proxy_uri(uri, 0).map(|mut node| {
                     if let Some(obj) = node.outbound_json.as_object_mut() {
-                        obj.insert("tag".into(), json!(sec_tag));
+                        obj.set_val("tag", json!(sec_tag));
                         apply_wdtt_uri_overrides(
                             obj,
                             &WdttUriOverrides {
@@ -16226,13 +16232,11 @@ fn build_balancer_outbound(
         }
     }
     if bal.balancer_type.eq_ignore_ascii_case("selector") {
-        let mut obj = Map::new();
-        obj.insert("type".into(), json!("selector"));
-        obj.insert("tag".into(), json!(bal_tag));
+        let mut obj = json_obj_typed("selector", bal_tag);
         if let Some(def) = default_tag.and_then(|d| find_matching_outbound_tag(&tags, d)) {
-            obj.insert("default".into(), json!(def));
+            obj.set_val("default", json!(def));
         }
-        obj.insert("outbounds".into(), json!(tags));
+        obj.set_val("outbounds", json!(tags));
         obj.insert(
             "interrupt_exist_connections".into(),
             json!(bal.interrupt_exist_connections),
@@ -16306,12 +16310,10 @@ fn build_balancer_outbound(
             }
         }
     };
-    let mut obj = Map::new();
-    obj.insert("type".into(), json!("urltest"));
-    obj.insert("tag".into(), json!(bal_tag));
-    obj.insert("outbounds".into(), json!(tags));
-    obj.insert("mode".into(), json!(effective_mode));
-    obj.insert("url".into(), json!(testing_url));
+    let mut obj = json_obj_typed("urltest", bal_tag);
+    obj.set_val("outbounds", json!(tags));
+    obj.set_val("mode", json!(effective_mode));
+    obj.set_val("url", json!(testing_url));
     let mut extra_urls: Vec<String> = Vec::new();
     for raw_extra in bal.testing_urls.iter().chain(bal.health_urls.iter()) {
         let u = raw_extra.trim();
@@ -16323,7 +16325,7 @@ fn build_balancer_outbound(
         }
     }
     if !extra_urls.is_empty() {
-        obj.insert("urls".into(), json!(extra_urls));
+        obj.set_val("urls", json!(extra_urls));
         let strat_raw = bal.multi_url_strategy.trim().to_ascii_lowercase();
         let eff_strat = match strat_raw.as_str() {
             "best_case" => "best_case",
@@ -16331,7 +16333,7 @@ fn build_balancer_outbound(
             "average" => "average",
             _ => "worst_case",
         };
-        obj.insert("multi_url_strategy".into(), json!(eff_strat));
+        obj.set_val("multi_url_strategy", json!(eff_strat));
     }
     if !bal.expected_status_by_url.is_empty() {
         let mut expected_obj = Map::new();
@@ -16372,13 +16374,13 @@ fn build_balancer_outbound(
         if let Some((active_ms, formatted_active)) = parse_duration_str_ms(active_raw)
             && active_ms >= 50
         {
-            obj.insert("active_check_interval".into(), json!(formatted_active));
+            obj.set_val("active_check_interval", json!(formatted_active));
         }
     } else if let Some(formatted_active) = format_urltest_active_check_interval(
         &bal.urltest_active_check_interval,
         effective_interval_secs,
     ) {
-        obj.insert("active_check_interval".into(), json!(formatted_active));
+        obj.set_val("active_check_interval", json!(formatted_active));
     }
     obj.insert(
         "tolerance".into(),
@@ -16388,7 +16390,7 @@ fn build_balancer_outbound(
         "interrupt_exist_connections".into(),
         json!(bal.interrupt_exist_connections),
     );
-    obj.insert("idle_timeout".into(), json!(idle_timeout_str));
+    obj.set_val("idle_timeout", json!(idle_timeout_str));
     let mut balancer_opts = Map::new();
     if effective_mode == "sticky" {
         balancer_opts.insert(
@@ -16401,10 +16403,10 @@ fn build_balancer_outbound(
         );
     }
     if effective_mode == "quota" && bal.quota_mib > 0 {
-        balancer_opts.insert("quota_mib".into(), json!(bal.quota_mib));
+        balancer_opts.set_val("quota_mib", json!(bal.quota_mib));
     }
     if is_priority && !tiers.is_empty() {
-        balancer_opts.insert("tiers".into(), json!(tiers));
+        balancer_opts.set_val("tiers", json!(tiers));
     }
     let supports_full_balancer_block = matches!(
         effective_mode,
@@ -16428,13 +16430,13 @@ fn build_balancer_outbound(
         };
         let early_abort_active = bal.passive_check && bal.early_abort != Some(false);
         if !bal.passive_check {
-            target_map.insert("passive_check".into(), json!(false));
+            target_map.set_bool("passive_check", false);
             if bal.early_abort.is_none() {
-                target_map.insert("early_abort".into(), json!(false));
+                target_map.set_bool("early_abort", false);
             }
         }
         if let Some(ea) = bal.early_abort {
-            target_map.insert("early_abort".into(), json!(ea));
+            target_map.set_val("early_abort", json!(ea));
         }
         if bal.early_abort_threshold > 0 {
             target_map.insert(
@@ -16442,7 +16444,7 @@ fn build_balancer_outbound(
                 json!(bal.early_abort_threshold),
             );
         } else if early_abort_active {
-            target_map.insert("early_abort_threshold".into(), json!(6));
+            target_map.set_val("early_abort_threshold", json!(6));
         }
         let ea_quarantine_raw = bal.early_abort_quarantine.trim();
         let normalized_ea_quarantine = if ea_quarantine_raw.is_empty() {
@@ -16460,7 +16462,7 @@ fn build_balancer_outbound(
         if let Some(dur) =
             normalized_ea_quarantine.or_else(|| early_abort_active.then(|| "300s".to_string()))
         {
-            target_map.insert("early_abort_quarantine".into(), json!(dur));
+            target_map.set_val("early_abort_quarantine", json!(dur));
         }
     }
     if !balancer_opts.is_empty() {
@@ -17029,7 +17031,7 @@ fn enable_desync_udp_fake(outbounds: &mut [Value], outbound_tag: &str) {
             && ob.get("udp_fake").and_then(|v| v.as_bool()) != Some(false)
             && let Some(map) = ob.as_object_mut()
         {
-            map.insert("udp_fake".into(), json!(true));
+            map.set_bool("udp_fake", true);
         }
     }
 }
@@ -17343,13 +17345,13 @@ fn collect_atomic_condition_parts_with_tables(
                 has_unresolved_ruleset: false,
             };
         }
-        scope.insert("source_ip_cidr".into(), json!(cidrs));
+        scope.set_val("source_ip_cidr", json!(cidrs));
     }
     if !mac_targets.is_empty() {
-        scope.insert("source_mac_address".into(), json!(mac_targets));
+        scope.set_val("source_mac_address", json!(mac_targets));
     }
     if !hostnames.is_empty() {
-        scope.insert("source_hostname".into(), json!(hostnames));
+        scope.set_val("source_hostname", json!(hostnames));
     }
     let clash_modes: Vec<String> = cond
         .clash_modes
@@ -17358,7 +17360,7 @@ fn collect_atomic_condition_parts_with_tables(
         .filter(|s| !s.is_empty())
         .collect();
     if !clash_modes.is_empty() {
-        scope.insert("clash_mode".into(), json!(clash_modes));
+        scope.set_val("clash_mode", json!(clash_modes));
     }
 
     if !cond.source_inbounds.is_empty() {
@@ -17370,7 +17372,7 @@ fn collect_atomic_condition_parts_with_tables(
             .map(normalize_source_inbound_tag)
             .collect();
         if !in_tags.is_empty() {
-            scope.insert("inbound".into(), json!(in_tags));
+            scope.set_val("inbound", json!(in_tags));
         }
     }
 
@@ -17392,9 +17394,9 @@ fn collect_atomic_condition_parts_with_tables(
     }
     let l4 = cond.l4_proto.trim().to_ascii_lowercase();
     if !l4.is_empty() && !matches!(l4.as_str(), "all" | "both") {
-        scope.insert("network".into(), json!(l4));
+        scope.set_val("network", json!(l4));
     } else if l4_from_protocol.len() == 1 {
-        scope.insert("network".into(), json!(l4_from_protocol[0]));
+        scope.set_val("network", json!(l4_from_protocol[0]));
     }
     if !cond.source_ports.is_empty() {
         insert_port_matchers(
@@ -17405,15 +17407,15 @@ fn collect_atomic_condition_parts_with_tables(
         );
     }
     if !l7_protocols.is_empty() {
-        scope.insert("protocol".into(), json!(l7_protocols));
+        scope.set_val("protocol", json!(l7_protocols));
     }
     if !cond.dscp.is_empty() {
-        scope.insert("dscp".into(), json!(cond.dscp));
+        scope.set_val("dscp", json!(cond.dscp));
     }
     if !cond.time_window.trim().is_empty() {
         match normalize_and_validate_time_window(&cond.time_window) {
             Ok(norm_tw) => {
-                scope.insert("time_window".into(), json!(norm_tw));
+                scope.set_val("time_window", json!(norm_tw));
             }
             Err(err) => {
                 eprintln!(
@@ -17659,16 +17661,16 @@ fn collect_atomic_condition_parts_with_tables(
         {
             let mut dr = Map::new();
             if !exact_domains.is_empty() {
-                dr.insert("domain".into(), json!(exact_domains));
+                dr.set_val("domain", json!(exact_domains));
             }
             if !suffix_domains.is_empty() {
-                dr.insert("domain_suffix".into(), json!(suffix_domains));
+                dr.set_val("domain_suffix", json!(suffix_domains));
             }
             if !keyword_domains.is_empty() {
-                dr.insert("domain_keyword".into(), json!(keyword_domains));
+                dr.set_val("domain_keyword", json!(keyword_domains));
             }
             if !regex_domains.is_empty() {
-                dr.insert("domain_regex".into(), json!(regex_domains));
+                dr.set_val("domain_regex", json!(regex_domains));
             }
             inline_rules.push(Value::Object(dr));
         }
@@ -17701,16 +17703,16 @@ fn collect_atomic_condition_parts_with_tables(
         {
             let mut b = Map::new();
             if !exact_domains.is_empty() {
-                b.insert("domain".into(), json!(exact_domains));
+                b.set_val("domain", json!(exact_domains));
             }
             if !suffix_domains.is_empty() {
-                b.insert("domain_suffix".into(), json!(suffix_domains));
+                b.set_val("domain_suffix", json!(suffix_domains));
             }
             if !keyword_domains.is_empty() {
-                b.insert("domain_keyword".into(), json!(keyword_domains));
+                b.set_val("domain_keyword", json!(keyword_domains));
             }
             if !regex_domains.is_empty() {
-                b.insert("domain_regex".into(), json!(regex_domains));
+                b.set_val("domain_regex", json!(regex_domains));
             }
             branches.push(b);
         }
@@ -17719,12 +17721,12 @@ fn collect_atomic_condition_parts_with_tables(
 
     if !ru_domain_tags.is_empty() {
         let mut b = Map::new();
-        b.insert("rule_set".into(), json!(ru_domain_tags));
+        b.set_val("rule_set", json!(ru_domain_tags));
         branches.push(b);
     }
     if !rs_tags.is_empty() {
         let mut b = Map::new();
-        b.insert("rule_set".into(), json!(rs_tags));
+        b.set_val("rule_set", json!(rs_tags));
         branches.push(b);
     }
 
@@ -17744,7 +17746,7 @@ fn collect_atomic_condition_parts_with_tables(
     }
     if !ip_cidrs.is_empty() {
         let mut b = Map::new();
-        b.insert("ip_cidr".into(), json!(ip_cidrs));
+        b.set_val("ip_cidr", json!(ip_cidrs));
         branches.push(b);
     }
 
@@ -17760,9 +17762,9 @@ fn collect_atomic_condition_parts_with_tables(
         }
         if l4.is_empty() || l4 == "all" || l4 == "both" || l4 == "udp" {
             let mut b = Map::new();
-            b.insert("network".into(), json!("udp"));
-            b.insert("port_range".into(), json!(DISCORD_VOICE_PORT_RANGES));
-            b.insert("ip_cidr".into(), json!(voice_cidrs));
+            b.set_str("network", "udp");
+            b.set_val("port_range", json!(DISCORD_VOICE_PORT_RANGES));
+            b.set_val("ip_cidr", json!(voice_cidrs));
             branches.push(b);
             discord_udp_voice_fired = true;
         }
@@ -17798,12 +17800,12 @@ fn build_atomic_single_rule(
         let excluded_geoip = std::mem::take(&mut parts.excluded_geoip_rule_sets);
         if parts.branches.is_empty() && parts.scope.is_empty() {
             let mut geo_obj = Map::new();
-            geo_obj.insert("rule_set".into(), json!(excluded_geoip));
+            geo_obj.set_val("rule_set", json!(excluded_geoip));
             if !invert {
-                geo_obj.insert("invert".into(), json!(true));
+                geo_obj.set_bool("invert", true);
             }
             if let Some(tag) = outbound_tag {
-                geo_obj.insert("outbound".into(), json!(tag));
+                geo_obj.set_val("outbound", json!(tag));
             }
             return Some(Value::Object(geo_obj));
         }
@@ -17825,25 +17827,25 @@ fn build_atomic_single_rule(
             m
         } else {
             let mut and_obj = Map::new();
-            and_obj.insert("type".into(), json!("logical"));
-            and_obj.insert("mode".into(), json!("and"));
-            and_obj.insert("rules".into(), json!([base_val, geo_sub]));
+            and_obj.set_str("type", "logical");
+            and_obj.set_str("mode", "and");
+            and_obj.set_val("rules", json!([base_val, geo_sub]));
             and_obj
         };
         if invert {
-            combined.insert("invert".into(), json!(true));
+            combined.set_bool("invert", true);
         }
         if let Some(tag) = outbound_tag {
-            combined.insert("outbound".into(), json!(tag));
+            combined.set_val("outbound", json!(tag));
         }
         return Some(Value::Object(combined));
     }
     if parts.branches.is_empty() {
         if invert {
-            parts.scope.insert("invert".into(), json!(true));
+            parts.scope.set_bool("invert", true);
         }
         if let Some(tag) = outbound_tag {
-            parts.scope.insert("outbound".into(), json!(tag));
+            parts.scope.set_val("outbound", json!(tag));
         }
         return Some(Value::Object(parts.scope));
     }
@@ -17855,51 +17857,51 @@ fn build_atomic_single_rule(
                 r.insert(k, v);
             }
             if invert {
-                r.insert("invert".into(), json!(true));
+                r.set_bool("invert", true);
             }
             if let Some(tag) = outbound_tag {
-                r.insert("outbound".into(), json!(tag));
+                r.set_val("outbound", json!(tag));
             }
             return Some(Value::Object(r));
         }
-        branch.insert("invert".into(), json!(true));
+        branch.set_bool("invert", true);
         let mut and_obj = Map::new();
-        and_obj.insert("type".into(), json!("logical"));
-        and_obj.insert("mode".into(), json!("and"));
+        and_obj.set_str("type", "logical");
+        and_obj.set_str("mode", "and");
         and_obj.insert(
             "rules".into(),
             json!([Value::Object(parts.scope), Value::Object(branch)]),
         );
         if let Some(tag) = outbound_tag {
-            and_obj.insert("outbound".into(), json!(tag));
+            and_obj.set_val("outbound", json!(tag));
         }
         return Some(Value::Object(and_obj));
     }
 
     let branch_vals: Vec<Value> = parts.branches.into_iter().map(Value::Object).collect();
     let mut or_obj = Map::new();
-    or_obj.insert("type".into(), json!("logical"));
-    or_obj.insert("mode".into(), json!("or"));
+    or_obj.set_str("type", "logical");
+    or_obj.set_str("mode", "or");
     or_obj.insert("rules".into(), Value::Array(branch_vals));
     if invert {
-        or_obj.insert("invert".into(), json!(true));
+        or_obj.set_bool("invert", true);
     }
     if parts.scope.is_empty() {
         if let Some(tag) = outbound_tag {
-            or_obj.insert("outbound".into(), json!(tag));
+            or_obj.set_val("outbound", json!(tag));
         }
         return Some(Value::Object(or_obj));
     }
 
     let mut and_obj = Map::new();
-    and_obj.insert("type".into(), json!("logical"));
-    and_obj.insert("mode".into(), json!("and"));
+    and_obj.set_str("type", "logical");
+    and_obj.set_str("mode", "and");
     and_obj.insert(
         "rules".into(),
         json!([Value::Object(parts.scope), Value::Object(or_obj)]),
     );
     if let Some(tag) = outbound_tag {
-        and_obj.insert("outbound".into(), json!(tag));
+        and_obj.set_val("outbound", json!(tag));
     }
     Some(Value::Object(and_obj))
 }
@@ -18011,7 +18013,7 @@ fn build_condition_rule(
                 return None;
             }
             let mut log_obj = Map::new();
-            log_obj.insert("type".into(), json!("logical"));
+            log_obj.set_str("type", "logical");
             log_obj.insert(
                 "mode".into(),
                 json!(if matches!(ctype.as_str(), "any" | "or") {
@@ -18022,17 +18024,17 @@ fn build_condition_rule(
             );
             log_obj.insert("rules".into(), Value::Array(sub_rules));
             if ctype == "not" || cond.invert {
-                log_obj.insert("invert".into(), json!(true));
+                log_obj.set_bool("invert", true);
             }
             if !parent_parts.branches.is_empty()
                 || !parent_parts.excluded_geoip_rule_sets.is_empty()
             {
                 let parent_rule = build_atomic_single_rule(parent_parts, false, None)?;
                 let mut and_obj = Map::new();
-                and_obj.insert("type".into(), json!("logical"));
-                and_obj.insert("mode".into(), json!("and"));
-                and_obj.insert("rules".into(), json!([parent_rule, Value::Object(log_obj)]));
-                and_obj.insert("outbound".into(), json!(outbound_tag));
+                and_obj.set_str("type", "logical");
+                and_obj.set_str("mode", "and");
+                and_obj.set_val("rules", json!([parent_rule, Value::Object(log_obj)]));
+                and_obj.set_val("outbound", json!(outbound_tag));
                 let mut val = Value::Object(and_obj);
                 apply_route_overrides_to_rule(
                     &mut val,
@@ -18044,13 +18046,13 @@ fn build_condition_rule(
             }
             if !parent_parts.scope.is_empty() {
                 let mut and_obj = Map::new();
-                and_obj.insert("type".into(), json!("logical"));
-                and_obj.insert("mode".into(), json!("and"));
+                and_obj.set_str("type", "logical");
+                and_obj.set_str("mode", "and");
                 and_obj.insert(
                     "rules".into(),
                     json!([Value::Object(parent_parts.scope), Value::Object(log_obj)]),
                 );
-                and_obj.insert("outbound".into(), json!(outbound_tag));
+                and_obj.set_val("outbound", json!(outbound_tag));
                 let mut val = Value::Object(and_obj);
                 apply_route_overrides_to_rule(
                     &mut val,
@@ -18060,7 +18062,7 @@ fn build_condition_rule(
                 );
                 return Some(val);
             }
-            log_obj.insert("outbound".into(), json!(outbound_tag));
+            log_obj.set_val("outbound", json!(outbound_tag));
             let mut val = Value::Object(log_obj);
             apply_route_overrides_to_rule(
                 &mut val,
@@ -18405,9 +18407,9 @@ fn build_condition_rules(
                 }
                 resolve_rule.insert(k.clone(), v.clone());
             }
-            resolve_rule.insert("action".into(), json!("resolve"));
+            resolve_rule.set_str("action", "resolve");
             if let Some(srv) = resolve_dns_server {
-                resolve_rule.insert("server".into(), json!(srv));
+                resolve_rule.set_val("server", json!(srv));
             }
             out_rules.push(wrap_rule_with_inverted_subrules(
                 Value::Object(resolve_rule),
@@ -18420,7 +18422,7 @@ fn build_condition_rules(
         for (k, v) in branch {
             route_rule.insert(k, v);
         }
-        route_rule.insert("outbound".into(), json!(outbound_tag));
+        route_rule.set_val("outbound", json!(outbound_tag));
         let mut wrapped = wrap_rule_with_inverted_subrules(
             Value::Object(route_rule),
             &cond_exc_dom_subs,

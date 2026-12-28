@@ -30,7 +30,7 @@ pub(super) async fn dispatch_api(
             };
             let live = {
                 let live = state.live.read().await;
-                json!(&*live)
+                crate::store::to_json_value_via_compact(&*live).unwrap_or_else(|_| json!({}))
             };
             let (sys_res, doctor, updates) = tokio::join!(
                 tokio::task::spawn_blocking(sys_info::collect_host_info),
@@ -161,8 +161,7 @@ pub(super) async fn dispatch_api(
                 let (token, token_present) = match val.get("token") {
                     Some(Value::String(s)) => (s.clone(), true),
                     Some(_) => {
-                        return send_json(stream, 200, &json!({"ok": false, "error": "malformed"}))
-                            .await;
+                        return send_err(stream, 200, "malformed").await;
                     }
                     None => (String::new(), false),
                 };
@@ -190,32 +189,32 @@ pub(super) async fn dispatch_api(
                         .await
                     }
                     Err(e) => {
-                        send_json(stream, 200, &json!({"ok": false, "error": e.as_code()})).await
+                        send_err(stream, 200, e.as_code()).await
                     }
                 }
             }
         }
         ("POST", "/api/core/start") => match core.start().await {
-            Ok(()) => send_json(stream, 200, &json!({"ok": true})).await,
-            Err(e) => send_json(stream, 500, &json!({"ok": false, "error": e.to_string()})).await,
+            Ok(()) => send_ok(stream).await,
+            Err(e) => send_err(stream, 500, &e.to_string()).await,
         },
         ("POST", "/api/core/stop") => match core.stop().await {
-            Ok(()) => send_json(stream, 200, &json!({"ok": true})).await,
-            Err(e) => send_json(stream, 500, &json!({"ok": false, "error": e.to_string()})).await,
+            Ok(()) => send_ok(stream).await,
+            Err(e) => send_err(stream, 500, &e.to_string()).await,
         },
         ("POST", "/api/core/reload") | ("POST", "/api/agent/v1/reload") => {
             match core.apply_or_reload().await {
-                Ok(()) => send_json(stream, 200, &json!({"ok": true})).await,
+                Ok(()) => send_ok(stream).await,
                 Err(e) => {
-                    send_json(stream, 500, &json!({"ok": false, "error": e.to_string()})).await
+                    send_err(stream, 500, &e.to_string()).await
                 }
             }
         }
         ("POST", "/api/core/restart") | ("POST", "/api/agent/v1/restart") => {
             match core.restart().await {
-                Ok(()) => send_json(stream, 200, &json!({"ok": true})).await,
+                Ok(()) => send_ok(stream).await,
                 Err(e) => {
-                    send_json(stream, 500, &json!({"ok": false, "error": e.to_string()})).await
+                    send_err(stream, 500, &e.to_string()).await
                 }
             }
         }
@@ -247,7 +246,7 @@ pub(super) async fn dispatch_api(
             match core.clash_request("GET", "/tachyon/ebpf/stats", None).await {
                 Ok(v) => send_json(stream, 200, &v).await,
                 Err(e) => {
-                    send_json(stream, 503, &json!({"ok": false, "error": e.to_string()})).await
+                    send_err(stream, 503, &e.to_string()).await
                 }
             }
         }
@@ -258,7 +257,7 @@ pub(super) async fn dispatch_api(
             {
                 Ok(v) => send_json(stream, 200, &v).await,
                 Err(e) => {
-                    send_json(stream, 503, &json!({"ok": false, "error": e.to_string()})).await
+                    send_err(stream, 503, &e.to_string()).await
                 }
             }
         }
@@ -269,7 +268,7 @@ pub(super) async fn dispatch_api(
             {
                 Ok(v) => send_json(stream, 200, &v).await,
                 Err(e) => {
-                    send_json(stream, 503, &json!({"ok": false, "error": e.to_string()})).await
+                    send_err(stream, 503, &e.to_string()).await
                 }
             }
         }
@@ -281,7 +280,7 @@ pub(super) async fn dispatch_api(
             {
                 Ok(v) => send_json(stream, 200, &v).await,
                 Err(e) => {
-                    send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                    send_err(stream, 400, &e.to_string()).await
                 }
             }
         }
@@ -289,7 +288,7 @@ pub(super) async fn dispatch_api(
             match core.clash_request("GET", "/tachyon/ebpf/dscp", None).await {
                 Ok(v) => send_json(stream, 200, &v).await,
                 Err(e) => {
-                    send_json(stream, 503, &json!({"ok": false, "error": e.to_string()})).await
+                    send_err(stream, 503, &e.to_string()).await
                 }
             }
         }
@@ -301,7 +300,7 @@ pub(super) async fn dispatch_api(
             {
                 Ok(v) => send_json(stream, 200, &v).await,
                 Err(e) => {
-                    send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                    send_err(stream, 400, &e.to_string()).await
                 }
             }
         }
@@ -311,7 +310,7 @@ pub(super) async fn dispatch_api(
             match core.set_clash_mode(mode).await {
                 Ok(res) => send_json(stream, 200, &res).await,
                 Err(e) => {
-                    send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                    send_err(stream, 400, &e.to_string()).await
                 }
             }
         }
@@ -366,8 +365,7 @@ pub(super) async fn dispatch_api(
         }
         ("POST", "/api/webrtc/stun-exceptions") => {
             let Ok(val) = serde_json::from_slice::<Value>(body) else {
-                return send_json(stream, 400, &json!({"ok": false, "error": "invalid json"}))
-                    .await;
+                return send_err(stream, 400, "invalid json").await;
             };
             let raw_list = if val.is_array() {
                 val
@@ -427,7 +425,7 @@ pub(super) async fn dispatch_api(
                     .await
                 }
                 Err(e) => {
-                    send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                    send_err(stream, 400, &e.to_string()).await
                 }
             }
         }
@@ -501,7 +499,7 @@ pub(super) async fn dispatch_api(
         ("POST", "/api/routing-profiles/save") => {
             match crate::routing_profiles::save_routing_profiles_payload(core, body).await {
                 Ok(res) => send_json(stream, 200, &res).await,
-                Err(e) => send_json(stream, 400, &json!({"ok": false, "error": e})).await,
+                Err(e) => send_err(stream, 400, &e.to_string()).await,
             }
         }
         ("POST", "/api/routing-profiles/activate") => {
@@ -548,7 +546,7 @@ pub(super) async fn dispatch_api(
                         send_json(stream, 200, &overview).await
                     }
                     Err(e) => {
-                        send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                        send_err(stream, 400, &e.to_string()).await
                     }
                 }
             }
@@ -568,7 +566,7 @@ pub(super) async fn dispatch_api(
                     send_json(stream, 200, &overview).await
                 }
                 Err(e) => {
-                    send_json(stream, 500, &json!({"ok": false, "error": e.to_string()})).await
+                    send_err(stream, 500, &e.to_string()).await
                 }
             }
         }
@@ -599,7 +597,7 @@ pub(super) async fn dispatch_api(
                 )
                 .await
             }
-            Err(e) => send_json(stream, 503, &json!({"ok": false, "error": e.to_string()})).await,
+            Err(e) => send_err(stream, 503, &e.to_string()).await,
         },
         ("GET", "/api/proxies/link") => {
             let name = query
@@ -621,7 +619,7 @@ pub(super) async fn dispatch_api(
                     send_json(stream, 200, &val).await
                 }
                 Err(e) => {
-                    send_json(stream, 404, &json!({"ok": false, "error": e.to_string()})).await
+                    send_err(stream, 404, &e.to_string()).await
                 }
             }
         }
@@ -629,7 +627,7 @@ pub(super) async fn dispatch_api(
             let _ = core
                 .clash_request("POST", "/tachyon/memory/trim", Some("{}"))
                 .await;
-            send_json(stream, 200, &json!({"ok": true})).await
+            send_ok(stream).await
         }
         ("GET", "/api/core/connections")
         | ("GET", "/api/diagnostics/connections")
@@ -728,12 +726,12 @@ pub(super) async fn dispatch_api(
             let target = if trimmed.is_empty() {
                 "/connections".to_string()
             } else if !is_safe_clash_connection_id(trimmed) {
-                return send_json(stream, 400, &json!({"error": "invalid connection id"})).await;
+                return send_only_err(stream, 400, "invalid connection id").await;
             } else {
                 format!("/connections/{trimmed}")
             };
             let _ = core.clash_request("DELETE", &target, None).await;
-            send_json(stream, 200, &json!({"ok": true})).await
+            send_ok(stream).await
         }
         ("POST", "/api/core/connections/close-filtered") => {
             let val = serde_json::from_slice::<Value>(body).unwrap_or_else(|_| json!({}));
@@ -1075,7 +1073,7 @@ pub(super) async fn dispatch_api(
                             || (!name_lower.is_empty() && txt.contains(&name_lower))
                     })
                     .take(20)
-                    .filter_map(|ev| serde_json::to_value(ev).ok())
+                    .filter_map(|ev| crate::store::to_json_value_via_compact(ev).ok())
                     .collect();
                 if matched_ev.is_empty() {
                     matched_ev = live
@@ -1083,7 +1081,7 @@ pub(super) async fn dispatch_api(
                         .iter()
                         .rev()
                         .take(10)
-                        .filter_map(|ev| serde_json::to_value(ev).ok())
+                        .filter_map(|ev| crate::store::to_json_value_via_compact(ev).ok())
                         .collect();
                 }
                 matched_ev
@@ -1143,7 +1141,7 @@ pub(super) async fn dispatch_api(
                 let validated = match validate_recovery_save_path(&raw_save) {
                     Ok(p) => p,
                     Err(e) => {
-                        return send_json(stream, 400, &json!({"ok": false, "error": e})).await;
+                        return send_err(stream, 400, &e.to_string()).await;
                     }
                 };
                 if let Some(parent) = validated.parent()
@@ -1190,15 +1188,14 @@ pub(super) async fn dispatch_api(
         }
         ("POST", "/api/recovery/verify") => {
             let Ok(val) = serde_json::from_slice::<Value>(body) else {
-                return send_json(stream, 400, &json!({"ok": false, "error": "invalid json"}))
-                    .await;
+                return send_err(stream, 400, "invalid json").await;
             };
             let res = verify_recovery_bundle_payload(&val);
             send_json(stream, 200, &res).await
         }
         ("POST", "/api/core/route-domain") | ("POST", "/api/agent/v1/domain/add") => {
             let Ok(val) = serde_json::from_slice::<Value>(body) else {
-                return send_json(stream, 400, &json!({"error": "invalid json"})).await;
+                return send_only_err(stream, 400, "invalid json").await;
             };
             let domain = val
                 .get("domain")
@@ -1211,7 +1208,7 @@ pub(super) async fn dispatch_api(
                 .and_then(Value::as_str)
                 .unwrap_or("block");
             if domain.is_empty() {
-                return send_json(stream, 400, &json!({"error": "domain is required"})).await;
+                return send_only_err(stream, 400, "domain is required").await;
             }
             let mut candidate = state.data.read().await.clone();
             if let Some(sec) = candidate.sections.iter_mut().find(|s| s.id == section_id) {
@@ -1246,7 +1243,7 @@ pub(super) async fn dispatch_api(
                     .await
                 }
                 Err(e) => {
-                    send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                    send_err(stream, 400, &e.to_string()).await
                 }
             }
         }
@@ -1289,12 +1286,12 @@ pub(super) async fn dispatch_api(
                             crate::core_mgr::CoreManager::run_core_check_on_yaml_value(&bin, &ir)
                                 .await
                     {
-                        return send_json(stream, 400, &json!({"ok": false, "error": err})).await;
+                        return send_err(stream, 400, &err.to_string()).await;
                     }
-                    send_json(stream, 200, &json!({"ok": true})).await
+                    send_ok(stream).await
                 }
                 Err(e) => {
-                    send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                    send_err(stream, 400, &e.to_string()).await
                 }
             }
         }
@@ -1310,8 +1307,7 @@ pub(super) async fn dispatch_api(
             let (mut candidate, _) = match crate::store::parse_store_from_str_tolerant(&raw_yaml) {
                 Ok(res) => res,
                 Err(e) => {
-                    return send_json(stream, 400, &json!({"ok": false, "error": e.to_string()}))
-                        .await;
+                    return send_err(stream, 400, &e.to_string()).await;
                 }
             };
             let _ =
@@ -1322,7 +1318,7 @@ pub(super) async fn dispatch_api(
                 && let Err(err) =
                     crate::core_mgr::CoreManager::run_core_check_on_yaml_value(&bin, &ir).await
             {
-                return send_json(stream, 400, &json!({"ok": false, "error": err})).await;
+                return send_err(stream, 400, &err.to_string()).await;
             }
             if crate::store::is_yaml_store_path(&state.path) {
                 // Preserve comments written directly into the submitted YAML
@@ -1335,16 +1331,16 @@ pub(super) async fn dispatch_api(
             match commit_and_sync(state, candidate).await {
                 Ok(plan) => {
                     let _ = core.apply_or_reload().await;
-                    send_json(stream, 200, &json!({"ok": true, "plan": plan})).await
+                    send_plan_ok(stream, &plan).await
                 }
                 Err(e) => {
-                    send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                    send_err(stream, 400, &e.to_string()).await
                 }
             }
         }
         ("PUT", "/api/store") | ("POST", "/api/wizard/apply") => {
-            let Ok(mut candidate) = serde_json::from_slice::<RouterStoreData>(body) else {
-                return send_json(stream, 400, &json!({"error": "invalid store schema"})).await;
+            let Ok(mut candidate) = crate::store::from_json_slice_via_value::<RouterStoreData>(body) else {
+                return send_only_err(stream, 400, "invalid store schema").await;
             };
             let (existing, prev_sources) = {
                 let cur = state.data.read().await;
@@ -1365,10 +1361,10 @@ pub(super) async fn dispatch_api(
                     if !raw_custom.is_empty()
                         && let Err(err) = crate::warp_auto::validate_custom_probe_url(raw_custom)
                     {
-                        return send_json(stream, 400, &json!({"ok": false, "error": err})).await;
+                        return send_err(stream, 400, &err.to_string()).await;
                     }
                     if let Err(err) = crate::warp_auto::validate_warp_auto_overrides(src) {
-                        return send_json(stream, 400, &json!({"ok": false, "error": err})).await;
+                        return send_err(stream, 400, &err.to_string()).await;
                     }
                 }
                 if src.source_type == "amnezia_premium" {
@@ -1397,7 +1393,7 @@ pub(super) async fn dispatch_api(
                 }
                 if !src.proxy_links.is_empty() {
                     if let Err(err) = validate_source_proxy_links(&src.proxy_links) {
-                        return send_json(stream, 400, &json!({"ok": false, "error": err})).await;
+                        return send_err(stream, 400, &err.to_string()).await;
                     }
                     if src.cached_nodes.is_empty() {
                         inline_links_to_parse.push((src_idx, src.proxy_links.clone()));
@@ -1442,16 +1438,16 @@ pub(super) async fn dispatch_api(
                         let _ = core.refresh_subscription_source(sid).await;
                     }
                     let _ = core.apply_or_reload().await;
-                    send_json(stream, 200, &json!({"ok": true, "plan": plan})).await
+                    send_plan_ok(stream, &plan).await
                 }
                 Err(e) => {
-                    send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                    send_err(stream, 400, &e.to_string()).await
                 }
             }
         }
         ("POST", "/api/settings/save") | ("POST", "/api/agent/v1/config/set") => {
             let Ok(val) = serde_json::from_slice::<Value>(body) else {
-                return send_json(stream, 400, &json!({"error": "invalid json"})).await;
+                return send_only_err(stream, 400, "invalid json").await;
             };
             let mut candidate = state.data.read().await.clone();
             let prev_update_channel = crate::updater::normalize_update_channel(
@@ -1460,7 +1456,7 @@ pub(super) async fn dispatch_api(
             match apply_settings_save_payload(&candidate.settings, &val) {
                 Ok(updated) => candidate.settings = updated,
                 Err(err) => {
-                    return send_json(stream, 400, &json!({"ok": false, "error": err})).await;
+                    return send_err(stream, 400, &err.to_string()).await;
                 }
             }
             let new_port = candidate.settings.listen_port;
@@ -1493,10 +1489,10 @@ pub(super) async fn dispatch_api(
                         .await;
                     }
                     let _ = core.apply_or_reload().await;
-                    send_json(stream, 200, &json!({"ok": true, "plan": plan})).await
+                    send_plan_ok(stream, &plan).await
                 }
                 Err(e) => {
-                    send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                    send_err(stream, 400, &e.to_string()).await
                 }
             }
         }
@@ -1513,7 +1509,7 @@ pub(super) async fn dispatch_api(
             let sec = match apply_section_save_payload(existing.as_ref(), body) {
                 Ok(s) => s,
                 Err(err) => {
-                    return send_json(stream, 400, &json!({"ok": false, "error": err})).await;
+                    return send_err(stream, 400, &err.to_string()).await;
                 }
             };
             #[cfg(feature = "monitoring-full")]
@@ -1544,16 +1540,16 @@ pub(super) async fn dispatch_api(
                         .await;
                     }
                     let _ = core.apply_or_reload().await;
-                    send_json(stream, 200, &json!({"ok": true, "plan": plan})).await
+                    send_plan_ok(stream, &plan).await
                 }
                 Err(e) => {
-                    send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                    send_err(stream, 400, &e.to_string()).await
                 }
             }
         }
         ("POST", "/api/sections/delete") => {
             let Ok(val) = serde_json::from_slice::<Value>(body) else {
-                return send_json(stream, 400, &json!({"error": "invalid json"})).await;
+                return send_only_err(stream, 400, "invalid json").await;
             };
             let id = val.get("id").and_then(Value::as_str).unwrap_or("");
             let mut candidate = state.data.read().await.clone();
@@ -1566,16 +1562,16 @@ pub(super) async fn dispatch_api(
                         let _ = crate::temp_overrides::cancel_override_for_state(state, id);
                     }
                     let _ = core.apply_or_reload().await;
-                    send_json(stream, 200, &json!({"ok": true, "plan": plan})).await
+                    send_plan_ok(stream, &plan).await
                 }
                 Err(e) => {
-                    send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                    send_err(stream, 400, &e.to_string()).await
                 }
             }
         }
         ("POST", "/api/sections/select-node") => {
             let Ok(val) = serde_json::from_slice::<Value>(body) else {
-                return send_json(stream, 400, &json!({"error": "invalid json"})).await;
+                return send_only_err(stream, 400, "invalid json").await;
             };
             let section_id = val.get("section_id").and_then(Value::as_str).unwrap_or("");
             let tag = val
@@ -1587,10 +1583,10 @@ pub(super) async fn dispatch_api(
                 Ok(()) => {
                     let cur = state.data.read().await.clone();
                     ubus_bridge::sync_from_store_to_json_and_cache(&cur);
-                    send_json(stream, 200, &json!({"ok": true})).await
+                    send_ok(stream).await
                 }
                 Err(e) => {
-                    send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                    send_err(stream, 400, &e.to_string()).await
                 }
             }
         }
@@ -1602,8 +1598,7 @@ pub(super) async fn dispatch_api(
         #[cfg(feature = "monitoring-full")]
         ("POST", "/api/routing/temp-overrides") => {
             let Ok(val) = serde_json::from_slice::<Value>(body) else {
-                return send_json(stream, 400, &json!({"ok": false, "error": "invalid json"}))
-                    .await;
+                return send_err(stream, 400, "invalid json").await;
             };
             let section_id = val
                 .get("section_id")
@@ -1619,7 +1614,7 @@ pub(super) async fn dispatch_api(
             let ttl_secs = match crate::temp_overrides::parse_ttl_secs_json(val.get("ttl_secs")) {
                 Ok(v) => v,
                 Err(err) => {
-                    return send_json(stream, 400, &json!({"ok": false, "error": err})).await;
+                    return send_err(stream, 400, &err.to_string()).await;
                 }
             };
             let reason = val
@@ -1633,15 +1628,14 @@ pub(super) async fn dispatch_api(
             {
                 Ok(view) => send_json(stream, 200, &json!({"ok": true, "override": view})).await,
                 Err(e) => {
-                    send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                    send_err(stream, 400, &e.to_string()).await
                 }
             }
         }
         #[cfg(feature = "monitoring-full")]
         ("POST", "/api/routing/temp-overrides/clear") => {
             let Ok(val) = serde_json::from_slice::<Value>(body) else {
-                return send_json(stream, 400, &json!({"ok": false, "error": "invalid json"}))
-                    .await;
+                return send_err(stream, 400, "invalid json").await;
             };
             let section_id = val
                 .get("section_id")
@@ -1666,13 +1660,13 @@ pub(super) async fn dispatch_api(
                     .await
                 }
                 Err(e) => {
-                    send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                    send_err(stream, 400, &e.to_string()).await
                 }
             }
         }
         ("POST", "/api/sections/reorder") => {
             let Ok(val) = serde_json::from_slice::<Value>(body) else {
-                return send_json(stream, 400, &json!({"error": "invalid json"})).await;
+                return send_only_err(stream, 400, "invalid json").await;
             };
             let id = val.get("id").and_then(Value::as_str).unwrap_or("");
             let dir = val.get("dir").and_then(Value::as_i64).unwrap_or(0);
@@ -1693,16 +1687,16 @@ pub(super) async fn dispatch_api(
             match commit_and_sync(state, candidate).await {
                 Ok(plan) => {
                     let _ = core.apply_or_reload().await;
-                    send_json(stream, 200, &json!({"ok": true, "plan": plan})).await
+                    send_plan_ok(stream, &plan).await
                 }
                 Err(e) => {
-                    send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                    send_err(stream, 400, &e.to_string()).await
                 }
             }
         }
         ("POST", "/api/agent/v1/section/toggle") => {
             let Ok(val) = serde_json::from_slice::<Value>(body) else {
-                return send_json(stream, 400, &json!({"error": "invalid json"})).await;
+                return send_only_err(stream, 400, "invalid json").await;
             };
             let id = val.get("id").and_then(Value::as_str).unwrap_or("");
             let mut candidate = state.data.read().await.clone();
@@ -1723,16 +1717,16 @@ pub(super) async fn dispatch_api(
                         .await;
                     }
                     let _ = core.apply_or_reload().await;
-                    send_json(stream, 200, &json!({"ok": true, "plan": plan})).await
+                    send_plan_ok(stream, &plan).await
                 }
                 Err(e) => {
-                    send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                    send_err(stream, 400, &e.to_string()).await
                 }
             }
         }
         ("POST", "/api/conditions/save") => {
-            let Ok(cond) = serde_json::from_slice::<TrafficCondition>(body) else {
-                return send_json(stream, 400, &json!({"error": "invalid condition"})).await;
+            let Ok(cond) = crate::store::from_json_slice_via_value::<TrafficCondition>(body) else {
+                return send_only_err(stream, 400, "invalid condition").await;
             };
             let mut candidate = state.data.read().await.clone();
             if let Some(existing) = candidate.conditions.iter_mut().find(|c| c.id == cond.id) {
@@ -1743,16 +1737,16 @@ pub(super) async fn dispatch_api(
             match commit_and_sync(state, candidate).await {
                 Ok(plan) => {
                     let _ = core.apply_or_reload().await;
-                    send_json(stream, 200, &json!({"ok": true, "plan": plan})).await
+                    send_plan_ok(stream, &plan).await
                 }
                 Err(e) => {
-                    send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                    send_err(stream, 400, &e.to_string()).await
                 }
             }
         }
         ("POST", "/api/conditions/delete") => {
             let Ok(val) = serde_json::from_slice::<Value>(body) else {
-                return send_json(stream, 400, &json!({"error": "invalid json"})).await;
+                return send_only_err(stream, 400, "invalid json").await;
             };
             let id = val.get("id").and_then(Value::as_str).unwrap_or("");
             let mut candidate = state.data.read().await.clone();
@@ -1763,16 +1757,16 @@ pub(super) async fn dispatch_api(
             match commit_and_sync(state, candidate).await {
                 Ok(plan) => {
                     let _ = core.apply_or_reload().await;
-                    send_json(stream, 200, &json!({"ok": true, "plan": plan})).await
+                    send_plan_ok(stream, &plan).await
                 }
                 Err(e) => {
-                    send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                    send_err(stream, 400, &e.to_string()).await
                 }
             }
         }
         ("POST", "/api/sources/save") => {
-            let Ok(mut src) = serde_json::from_slice::<OutboundSource>(body) else {
-                return send_json(stream, 400, &json!({"error": "invalid source"})).await;
+            let Ok(mut src) = crate::store::from_json_slice_via_value::<OutboundSource>(body) else {
+                return send_only_err(stream, 400, "invalid source").await;
             };
             #[cfg(feature = "warp-auto")]
             if src.source_type == "warp_auto" {
@@ -1780,15 +1774,15 @@ pub(super) async fn dispatch_api(
                 if !raw_custom.is_empty()
                     && let Err(err) = crate::warp_auto::validate_custom_probe_url(raw_custom)
                 {
-                    return send_json(stream, 400, &json!({"ok": false, "error": err})).await;
+                    return send_err(stream, 400, &err.to_string()).await;
                 }
                 if let Err(err) = crate::warp_auto::validate_warp_auto_overrides(&src) {
-                    return send_json(stream, 400, &json!({"ok": false, "error": err})).await;
+                    return send_err(stream, 400, &err.to_string()).await;
                 }
             }
             if !src.proxy_links.is_empty() {
                 if let Err(err) = validate_source_proxy_links(&src.proxy_links) {
-                    return send_json(stream, 400, &json!({"ok": false, "error": err})).await;
+                    return send_err(stream, 400, &err.to_string()).await;
                 }
                 src.cached_nodes.clear();
                 let mut taken_tags = std::collections::HashSet::new();
@@ -1881,16 +1875,16 @@ pub(super) async fn dispatch_api(
                         let _ = core.refresh_subscription_source(&src_id).await;
                     }
                     let _ = core.apply_or_reload().await;
-                    send_json(stream, 200, &json!({"ok": true, "plan": plan})).await
+                    send_plan_ok(stream, &plan).await
                 }
                 Err(e) => {
-                    send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                    send_err(stream, 400, &e.to_string()).await
                 }
             }
         }
         ("POST", "/api/sources/delete") => {
             let Ok(val) = serde_json::from_slice::<Value>(body) else {
-                return send_json(stream, 400, &json!({"error": "invalid json"})).await;
+                return send_only_err(stream, 400, "invalid json").await;
             };
             let id = val.get("id").and_then(Value::as_str).unwrap_or("");
             let mut candidate = state.data.read().await.clone();
@@ -1925,10 +1919,10 @@ pub(super) async fn dispatch_api(
                         crate::warp_auto::delete_warp_auto_state(state, id);
                     }
                     let _ = core.apply_or_reload().await;
-                    send_json(stream, 200, &json!({"ok": true, "plan": plan})).await
+                    send_plan_ok(stream, &plan).await
                 }
                 Err(e) => {
-                    send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                    send_err(stream, 400, &e.to_string()).await
                 }
             }
         }
@@ -1954,7 +1948,7 @@ pub(super) async fn dispatch_api(
                     .await
                 }
                 Err(e) => {
-                    send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                    send_err(stream, 400, &e.to_string()).await
                 }
             }
         }
@@ -1994,7 +1988,7 @@ pub(super) async fn dispatch_api(
             {
                 Ok(rep) => send_json(stream, 200, &rep).await,
                 Err(e) => {
-                    send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                    send_err(stream, 400, &e.to_string()).await
                 }
             }
         }
@@ -2004,12 +1998,11 @@ pub(super) async fn dispatch_api(
                 ubus_bridge::sync_from_store_to_json_and_cache(&cur);
                 send_json(stream, 200, &val).await
             }
-            Err(e) => send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await,
+            Err(e) => send_err(stream, 400, &e.to_string()).await,
         },
         ("POST", "/api/outbounds/amnezia-premium/inspect") => {
             let Ok(val) = serde_json::from_slice::<Value>(body) else {
-                return send_json(stream, 400, &json!({"ok": false, "error": "invalid json"}))
-                    .await;
+                return send_err(stream, 400, "invalid json").await;
             };
             let raw_key = val
                 .get("key")
@@ -2083,7 +2076,7 @@ pub(super) async fn dispatch_api(
             match res {
                 Ok(out) => send_json(stream, 200, &out).await,
                 Err(e) => {
-                    send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                    send_err(stream, 400, &e.to_string()).await
                 }
             }
         }
@@ -2226,8 +2219,7 @@ pub(super) async fn dispatch_api(
                     changed = true;
                 }
                 if changed && let Err(e) = commit_and_sync(state, candidate).await {
-                    return send_json(stream, 400, &json!({"ok": false, "error": e.to_string()}))
-                        .await;
+                    return send_err(stream, 400, &e.to_string()).await;
                 }
                 rotate_device.then_some(prev_clone)
             };
@@ -2407,16 +2399,16 @@ pub(super) async fn dispatch_api(
             #[cfg(feature = "warp-auto")]
             {
                 let Ok(val) = serde_json::from_slice::<Value>(body) else {
-                    return send_json(stream, 400, &json!({"error": "invalid json"})).await;
+                    return send_only_err(stream, 400, "invalid json").await;
                 };
                 let id = val.get("id").and_then(Value::as_str).unwrap_or("").trim();
                 let slot_raw = val.get("slot").and_then(Value::as_u64).unwrap_or(0);
                 let pinned = val.get("pinned").and_then(Value::as_bool).unwrap_or(true);
                 let Ok(slot) = u8::try_from(slot_raw) else {
-                    return send_json(stream, 400, &json!({"error": "invalid slot"})).await;
+                    return send_only_err(stream, 400, "invalid slot").await;
                 };
                 if id.is_empty() || slot == 0 {
-                    return send_json(stream, 400, &json!({"error": "id and slot required"})).await;
+                    return send_only_err(stream, 400, "id and slot required").await;
                 }
                 match Box::pin(crate::warp_auto::set_slot_pinned(core, id, slot, pinned)).await {
                     Ok(st) => {
@@ -2427,7 +2419,7 @@ pub(super) async fn dispatch_api(
                         send_json(stream, 200, &json!({"ok": true, "source": st})).await
                     }
                     Err(e) => {
-                        send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                        send_err(stream, 400, &e.to_string()).await
                     }
                 }
             }
@@ -2458,13 +2450,12 @@ pub(super) async fn dispatch_api(
             #[cfg(feature = "warp-auto")]
             {
                 let Ok(val) = serde_json::from_slice::<Value>(body) else {
-                    return send_json(stream, 400, &json!({"ok": false, "error": "invalid json"}))
-                        .await;
+                    return send_err(stream, 400, "invalid json").await;
                 };
                 match Box::pin(crate::warp_auto::deploy_warp_auto_slots(core, &val)).await {
                     Ok(res) => send_json(stream, 200, &res).await,
                     Err(e) => {
-                        send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                        send_err(stream, 400, &e.to_string()).await
                     }
                 }
             }
@@ -2487,7 +2478,7 @@ pub(super) async fn dispatch_api(
                 match Box::pin(crate::warp_auto::export_warp_auto_source(state, &source_id)).await {
                     Ok(res) => send_json(stream, 200, &res).await,
                     Err(e) => {
-                        send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                        send_err(stream, 400, &e.to_string()).await
                     }
                 }
             }
@@ -2517,7 +2508,7 @@ pub(super) async fn dispatch_api(
                     .unwrap_or_default();
                 match crate::stream_mgr::run_stream_service_action(state, &action).await {
                     Ok(res) => send_json(stream, 200, &res).await,
-                    Err(e) => send_json(stream, 400, &json!({"ok": false, "error": e})).await,
+                    Err(e) => send_err(stream, 400, &e.to_string()).await,
                 }
             }
         }
@@ -2543,7 +2534,7 @@ pub(super) async fn dispatch_api(
                 let parsed = serde_json::from_slice::<Value>(body).unwrap_or_else(|_| json!({}));
                 match crate::stream_mgr::save_stream_settings(state, core, &parsed).await {
                     Ok(res) => send_json(stream, 200, &res).await,
-                    Err(e) => send_json(stream, 400, &json!({"ok": false, "error": e})).await,
+                    Err(e) => send_err(stream, 400, &e.to_string()).await,
                 }
             }
         }
@@ -2572,7 +2563,7 @@ pub(super) async fn dispatch_api(
                     .unwrap_or_default();
                 match crate::tv_skip::run_action(state, &action).await {
                     Ok(res) => send_json(stream, 200, &res).await,
-                    Err(e) => send_json(stream, 400, &json!({"ok": false, "error": e})).await,
+                    Err(e) => send_err(stream, 400, &e.to_string()).await,
                 }
             }
         }
@@ -2587,7 +2578,7 @@ pub(super) async fn dispatch_api(
                 let parsed = serde_json::from_slice::<Value>(body).unwrap_or_else(|_| json!({}));
                 match crate::tv_skip::save_settings(state, &parsed).await {
                     Ok(res) => send_json(stream, 200, &res).await,
-                    Err(e) => send_json(stream, 400, &json!({"ok": false, "error": e})).await,
+                    Err(e) => send_err(stream, 400, &e.to_string()).await,
                 }
             }
         }
@@ -2613,7 +2604,7 @@ pub(super) async fn dispatch_api(
                 let parsed = serde_json::from_slice::<Value>(body).unwrap_or_else(|_| json!({}));
                 match crate::tv_skip::pair_device(state, &parsed).await {
                     Ok(res) => send_json(stream, 200, &res).await,
-                    Err(e) => send_json(stream, 400, &json!({"ok": false, "error": e})).await,
+                    Err(e) => send_err(stream, 400, &e.to_string()).await,
                 }
             }
         }
@@ -2633,7 +2624,7 @@ pub(super) async fn dispatch_api(
                     .unwrap_or(true);
                 match crate::tv_skip::toggle_device(state, id, en).await {
                     Ok(res) => send_json(stream, 200, &res).await,
-                    Err(e) => send_json(stream, 400, &json!({"ok": false, "error": e})).await,
+                    Err(e) => send_err(stream, 400, &e.to_string()).await,
                 }
             }
         }
@@ -2649,13 +2640,13 @@ pub(super) async fn dispatch_api(
                 let id = parsed.get("id").and_then(Value::as_str).unwrap_or("");
                 match crate::tv_skip::delete_device(state, id).await {
                     Ok(res) => send_json(stream, 200, &res).await,
-                    Err(e) => send_json(stream, 400, &json!({"ok": false, "error": e})).await,
+                    Err(e) => send_err(stream, 400, &e.to_string()).await,
                 }
             }
         }
         ("POST", "/api/balancers/save") => {
-            let Ok(bal) = serde_json::from_slice::<BalancerConfig>(body) else {
-                return send_json(stream, 400, &json!({"error": "invalid balancer"})).await;
+            let Ok(bal) = crate::store::from_json_slice_via_value::<BalancerConfig>(body) else {
+                return send_only_err(stream, 400, "invalid balancer").await;
             };
             let mut candidate = state.data.read().await.clone();
             if let Some(existing) = candidate.balancers.iter_mut().find(|b| b.id == bal.id) {
@@ -2666,16 +2657,16 @@ pub(super) async fn dispatch_api(
             match commit_and_sync(state, candidate).await {
                 Ok(plan) => {
                     let _ = core.apply_or_reload().await;
-                    send_json(stream, 200, &json!({"ok": true, "plan": plan})).await
+                    send_plan_ok(stream, &plan).await
                 }
                 Err(e) => {
-                    send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                    send_err(stream, 400, &e.to_string()).await
                 }
             }
         }
         ("POST", "/api/balancers/delete") => {
             let Ok(val) = serde_json::from_slice::<Value>(body) else {
-                return send_json(stream, 400, &json!({"error": "invalid json"})).await;
+                return send_only_err(stream, 400, "invalid json").await;
             };
             let id = val.get("id").and_then(Value::as_str).unwrap_or("");
             let mut candidate = state.data.read().await.clone();
@@ -2697,16 +2688,16 @@ pub(super) async fn dispatch_api(
             match commit_and_sync(state, candidate).await {
                 Ok(plan) => {
                     let _ = core.apply_or_reload().await;
-                    send_json(stream, 200, &json!({"ok": true, "plan": plan})).await
+                    send_plan_ok(stream, &plan).await
                 }
                 Err(e) => {
-                    send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                    send_err(stream, 400, &e.to_string()).await
                 }
             }
         }
         ("POST", "/api/groups/save") => {
-            let Ok(grp) = serde_json::from_slice::<OutboundGroup>(body) else {
-                return send_json(stream, 400, &json!({"error": "invalid outbound group"})).await;
+            let Ok(grp) = crate::store::from_json_slice_via_value::<OutboundGroup>(body) else {
+                return send_only_err(stream, 400, "invalid outbound group").await;
             };
             let mut candidate = state.data.read().await.clone();
             if let Some(existing) = candidate
@@ -2721,16 +2712,16 @@ pub(super) async fn dispatch_api(
             match commit_and_sync(state, candidate).await {
                 Ok(plan) => {
                     let _ = core.apply_or_reload().await;
-                    send_json(stream, 200, &json!({"ok": true, "plan": plan})).await
+                    send_plan_ok(stream, &plan).await
                 }
                 Err(e) => {
-                    send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                    send_err(stream, 400, &e.to_string()).await
                 }
             }
         }
         ("POST", "/api/groups/delete") => {
             let Ok(val) = serde_json::from_slice::<Value>(body) else {
-                return send_json(stream, 400, &json!({"error": "invalid json"})).await;
+                return send_only_err(stream, 400, "invalid json").await;
             };
             let id = val.get("id").and_then(Value::as_str).unwrap_or("");
             let mut candidate = state.data.read().await.clone();
@@ -2744,10 +2735,10 @@ pub(super) async fn dispatch_api(
             match commit_and_sync(state, candidate).await {
                 Ok(plan) => {
                     let _ = core.apply_or_reload().await;
-                    send_json(stream, 200, &json!({"ok": true, "plan": plan})).await
+                    send_plan_ok(stream, &plan).await
                 }
                 Err(e) => {
-                    send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                    send_err(stream, 400, &e.to_string()).await
                 }
             }
         }
@@ -2759,9 +2750,8 @@ pub(super) async fn dispatch_api(
             }
             #[cfg(feature = "server-inbounds")]
             {
-                let Ok(mut srv) = serde_json::from_slice::<InboundServer>(body) else {
-                    return send_json(stream, 400, &json!({"error": "invalid inbound server"}))
-                        .await;
+                let Ok(mut srv) = crate::store::from_json_slice_via_value::<InboundServer>(body) else {
+                    return send_only_err(stream, 400, "invalid inbound server").await;
                 };
                 let mut candidate = state.data.read().await.clone();
                 if let Some(existing) = candidate.servers.iter_mut().find(|s| s.id == srv.id) {
@@ -2791,10 +2781,10 @@ pub(super) async fn dispatch_api(
                 match commit_and_sync(state, candidate).await {
                     Ok(plan) => {
                         let _ = core.apply_or_reload().await;
-                        send_json(stream, 200, &json!({"ok": true, "plan": plan})).await
+                        send_plan_ok(stream, &plan).await
                     }
                     Err(e) => {
-                        send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                        send_err(stream, 400, &e.to_string()).await
                     }
                 }
             }
@@ -2808,7 +2798,7 @@ pub(super) async fn dispatch_api(
             #[cfg(feature = "server-inbounds")]
             {
                 let Ok(val) = serde_json::from_slice::<Value>(body) else {
-                    return send_json(stream, 400, &json!({"error": "invalid json"})).await;
+                    return send_only_err(stream, 400, "invalid json").await;
                 };
                 let id = val.get("id").and_then(Value::as_str).unwrap_or("");
                 let mut candidate = state.data.read().await.clone();
@@ -2816,10 +2806,10 @@ pub(super) async fn dispatch_api(
                 match commit_and_sync(state, candidate).await {
                     Ok(plan) => {
                         let _ = core.apply_or_reload().await;
-                        send_json(stream, 200, &json!({"ok": true, "plan": plan})).await
+                        send_plan_ok(stream, &plan).await
                     }
                     Err(e) => {
-                        send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                        send_err(stream, 400, &e.to_string()).await
                     }
                 }
             }
@@ -2838,7 +2828,7 @@ pub(super) async fn dispatch_api(
                     .unwrap_or("");
                 let d = state.data.read().await;
                 let Some(srv) = d.servers.iter().find(|s| s.id == srv_id) else {
-                    return send_json(stream, 404, &json!({"error": "server not found"})).await;
+                    return send_only_err(stream, 404, "server not found").await;
                 };
                 let eff_host = resolve_effective_sub_host(&d, host_hdr);
                 let host_for_srv = if srv.public_host.trim().is_empty() {
@@ -2903,7 +2893,7 @@ pub(super) async fn dispatch_api(
                 core.sync_inbound_client_traffic_from_core(false).await;
                 let d = state.data.read().await;
                 let Some(srv) = d.servers.iter().find(|s| s.id == srv_id) else {
-                    return send_json(stream, 404, &json!({"error": "server not found"})).await;
+                    return send_only_err(stream, 404, "server not found").await;
                 };
                 let traffic_accounting_supported =
                     crate::core_mgr::CoreManager::server_protocol_supports_client_traffic(
@@ -3005,7 +2995,7 @@ pub(super) async fn dispatch_api(
             #[cfg(feature = "server-inbounds")]
             {
                 let Ok(val) = serde_json::from_slice::<Value>(body) else {
-                    return send_json(stream, 400, &json!({"error": "invalid json"})).await;
+                    return send_only_err(stream, 400, "invalid json").await;
                 };
                 let srv_id = val
                     .get("server_id")
@@ -3016,7 +3006,7 @@ pub(super) async fn dispatch_api(
                 let mut candidate = state.data.read().await.clone();
                 let eff_host = resolve_effective_sub_host(&candidate, host_hdr);
                 let Some(srv) = candidate.servers.iter_mut().find(|s| s.id == srv_id) else {
-                    return send_json(stream, 404, &json!({"error": "server not found"})).await;
+                    return send_only_err(stream, 404, "server not found").await;
                 };
                 let is_wg = matches!(srv.protocol.as_str(), "awg" | "wireguard");
                 if is_wg
@@ -3188,8 +3178,7 @@ pub(super) async fn dispatch_api(
                         let normalized = match normalize_wg_client_ip(raw_ip) {
                             Ok(v) => v,
                             Err(msg) => {
-                                return send_json(stream, 400, &json!({"ok": false, "error": msg}))
-                                    .await;
+                                return send_err(stream, 400, &msg.to_string()).await;
                             }
                         };
                         if let Some(v4) = extract_ipv4_host(&normalized) {
@@ -3220,8 +3209,7 @@ pub(super) async fn dispatch_api(
                         match allocate_next_wg_client_ip(&srv.awg_local_address, &used_ips) {
                             Ok(ip) => next.wg_client_ip = ip,
                             Err(msg) => {
-                                return send_json(stream, 400, &json!({"ok": false, "error": msg}))
-                                    .await;
+                                return send_err(stream, 400, &msg.to_string()).await;
                             }
                         }
                     }
@@ -3253,7 +3241,7 @@ pub(super) async fn dispatch_api(
                         .await
                     }
                     Err(e) => {
-                        send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                        send_err(stream, 400, &e.to_string()).await
                     }
                 }
             }
@@ -3267,13 +3255,13 @@ pub(super) async fn dispatch_api(
             #[cfg(feature = "server-inbounds")]
             {
                 let Ok(val) = serde_json::from_slice::<Value>(body) else {
-                    return send_json(stream, 400, &json!({"error": "invalid json"})).await;
+                    return send_only_err(stream, 400, "invalid json").await;
                 };
                 let srv_id = val.get("server_id").and_then(Value::as_str).unwrap_or("");
                 let cli_id = val.get("client_id").and_then(Value::as_str).unwrap_or("");
                 let mut candidate = state.data.read().await.clone();
                 let Some(srv) = candidate.servers.iter_mut().find(|s| s.id == srv_id) else {
-                    return send_json(stream, 404, &json!({"error": "server not found"})).await;
+                    return send_only_err(stream, 404, "server not found").await;
                 };
                 srv.clients_managed = true;
                 srv.clients.retain(|c| c.id != cli_id);
@@ -3289,7 +3277,7 @@ pub(super) async fn dispatch_api(
                         .await
                     }
                     Err(e) => {
-                        send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                        send_err(stream, 400, &e.to_string()).await
                     }
                 }
             }
@@ -3314,17 +3302,17 @@ pub(super) async fn dispatch_api(
             #[cfg(feature = "server-inbounds")]
             {
                 let Ok(val) = serde_json::from_slice::<Value>(body) else {
-                    return send_json(stream, 400, &json!({"error": "invalid json"})).await;
+                    return send_only_err(stream, 400, "invalid json").await;
                 };
                 let srv_id = val.get("server_id").and_then(Value::as_str).unwrap_or("");
                 let cli_id = val.get("client_id").and_then(Value::as_str).unwrap_or("");
                 let mut candidate = state.data.read().await.clone();
                 let Some(srv) = candidate.servers.iter_mut().find(|s| s.id == srv_id) else {
-                    return send_json(stream, 404, &json!({"error": "server not found"})).await;
+                    return send_only_err(stream, 404, "server not found").await;
                 };
                 srv.clients_managed = true;
                 let Some(cli) = srv.clients.iter_mut().find(|c| c.id == cli_id) else {
-                    return send_json(stream, 404, &json!({"error": "client not found"})).await;
+                    return send_only_err(stream, 404, "client not found").await;
                 };
                 cli.enabled = val
                     .get("enabled")
@@ -3342,7 +3330,7 @@ pub(super) async fn dispatch_api(
                         .await
                     }
                     Err(e) => {
-                        send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                        send_err(stream, 400, &e.to_string()).await
                     }
                 }
             }
@@ -3356,27 +3344,27 @@ pub(super) async fn dispatch_api(
             #[cfg(feature = "server-inbounds")]
             {
                 let Ok(val) = serde_json::from_slice::<Value>(body) else {
-                    return send_json(stream, 400, &json!({"error": "invalid json"})).await;
+                    return send_only_err(stream, 400, "invalid json").await;
                 };
                 let srv_id = val.get("server_id").and_then(Value::as_str).unwrap_or("");
                 let cli_id = val.get("client_id").and_then(Value::as_str).unwrap_or("");
                 core.sync_inbound_client_traffic_from_core(false).await;
                 let mut candidate = state.data.read().await.clone();
                 let Some(srv) = candidate.servers.iter_mut().find(|s| s.id == srv_id) else {
-                    return send_json(stream, 404, &json!({"error": "server not found"})).await;
+                    return send_only_err(stream, 404, "server not found").await;
                 };
                 let Some(cli) = srv.clients.iter_mut().find(|c| c.id == cli_id) else {
-                    return send_json(stream, 404, &json!({"error": "client not found"})).await;
+                    return send_only_err(stream, 404, "client not found").await;
                 };
                 cli.up = 0;
                 cli.down = 0;
                 match commit_and_sync(state, candidate).await {
                     Ok(plan) => {
                         let _ = core.apply_or_reload().await;
-                        send_json(stream, 200, &json!({"ok": true, "plan": plan})).await
+                        send_plan_ok(stream, &plan).await
                     }
                     Err(e) => {
-                        send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                        send_err(stream, 400, &e.to_string()).await
                     }
                 }
             }
@@ -3403,8 +3391,7 @@ pub(super) async fn dispatch_api(
             #[cfg(feature = "server-inbounds")]
             {
                 let Ok(val) = serde_json::from_slice::<Value>(body) else {
-                    return send_json(stream, 400, &json!({"ok": false, "error": "invalid json"}))
-                        .await;
+                    return send_err(stream, 400, "invalid json").await;
                 };
                 let mut candidate = state.data.read().await.clone();
                 if let Some(en) = val.get("enabled").and_then(Value::as_bool) {
@@ -3448,8 +3435,7 @@ pub(super) async fn dispatch_api(
                 match commit_and_sync(state, candidate).await {
                     Ok(_) => {
                         if let Err(err) = crate::sub_wan::sync_openwrt_sub_wan_uhttpd(&snap).await {
-                            return send_json(stream, 500, &json!({"ok": false, "error": err}))
-                                .await;
+                            return send_err(stream, 500, &err.to_string()).await;
                         }
                         crate::net_stack::sync_openwrt_firewall_rules(&snap).await;
                         let report = crate::sub_wan::check_sub_wan_preflight(
@@ -3459,7 +3445,7 @@ pub(super) async fn dispatch_api(
                         send_json(stream, 200, &json!({"ok": true, "sub_wan": report})).await
                     }
                     Err(e) => {
-                        send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                        send_err(stream, 400, &e.to_string()).await
                     }
                 }
             }
@@ -3472,8 +3458,8 @@ pub(super) async fn dispatch_api(
             }
             #[cfg(feature = "parental")]
             {
-                let Ok(prof) = serde_json::from_slice::<ParentalProfile>(body) else {
-                    return send_json(stream, 400, &json!({"error": "invalid profile"})).await;
+                let Ok(prof) = crate::store::from_json_slice_via_value::<ParentalProfile>(body) else {
+                    return send_only_err(stream, 400, "invalid profile").await;
                 };
                 let mut candidate = state.data.read().await.clone();
                 if let Some(existing) = candidate.profiles.iter_mut().find(|p| p.id == prof.id) {
@@ -3484,10 +3470,10 @@ pub(super) async fn dispatch_api(
                 match commit_and_sync(state, candidate).await {
                     Ok(plan) => {
                         let _ = core.apply_or_reload().await;
-                        send_json(stream, 200, &json!({"ok": true, "plan": plan})).await
+                        send_plan_ok(stream, &plan).await
                     }
                     Err(e) => {
-                        send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                        send_err(stream, 400, &e.to_string()).await
                     }
                 }
             }
@@ -3501,7 +3487,7 @@ pub(super) async fn dispatch_api(
             #[cfg(feature = "parental")]
             {
                 let Ok(val) = serde_json::from_slice::<Value>(body) else {
-                    return send_json(stream, 400, &json!({"error": "invalid json"})).await;
+                    return send_only_err(stream, 400, "invalid json").await;
                 };
                 let id = val.get("id").and_then(Value::as_str).unwrap_or("");
                 let mut candidate = state.data.read().await.clone();
@@ -3509,10 +3495,10 @@ pub(super) async fn dispatch_api(
                 match commit_and_sync(state, candidate).await {
                     Ok(plan) => {
                         let _ = core.apply_or_reload().await;
-                        send_json(stream, 200, &json!({"ok": true, "plan": plan})).await
+                        send_plan_ok(stream, &plan).await
                     }
                     Err(e) => {
-                        send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                        send_err(stream, 400, &e.to_string()).await
                     }
                 }
             }
@@ -3525,8 +3511,8 @@ pub(super) async fn dispatch_api(
             }
             #[cfg(feature = "parental")]
             {
-                let Ok(sched) = serde_json::from_slice::<ScheduleRule>(body) else {
-                    return send_json(stream, 400, &json!({"error": "invalid schedule"})).await;
+                let Ok(sched) = crate::store::from_json_slice_via_value::<ScheduleRule>(body) else {
+                    return send_only_err(stream, 400, "invalid schedule").await;
                 };
                 let mut candidate = state.data.read().await.clone();
                 if let Some(existing) = candidate.schedules.iter_mut().find(|s| s.id == sched.id) {
@@ -3537,10 +3523,10 @@ pub(super) async fn dispatch_api(
                 match commit_and_sync(state, candidate).await {
                     Ok(plan) => {
                         let _ = core.apply_or_reload().await;
-                        send_json(stream, 200, &json!({"ok": true, "plan": plan})).await
+                        send_plan_ok(stream, &plan).await
                     }
                     Err(e) => {
-                        send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                        send_err(stream, 400, &e.to_string()).await
                     }
                 }
             }
@@ -3554,7 +3540,7 @@ pub(super) async fn dispatch_api(
             #[cfg(feature = "parental")]
             {
                 let Ok(val) = serde_json::from_slice::<Value>(body) else {
-                    return send_json(stream, 400, &json!({"error": "invalid json"})).await;
+                    return send_only_err(stream, 400, "invalid json").await;
                 };
                 let id = val.get("id").and_then(Value::as_str).unwrap_or("");
                 let mut candidate = state.data.read().await.clone();
@@ -3562,10 +3548,10 @@ pub(super) async fn dispatch_api(
                 match commit_and_sync(state, candidate).await {
                     Ok(plan) => {
                         let _ = core.apply_or_reload().await;
-                        send_json(stream, 200, &json!({"ok": true, "plan": plan})).await
+                        send_plan_ok(stream, &plan).await
                     }
                     Err(e) => {
-                        send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                        send_err(stream, 400, &e.to_string()).await
                     }
                 }
             }
@@ -3582,16 +3568,16 @@ pub(super) async fn dispatch_api(
                 match apply_guest_mode_save_payload(&candidate.guest_mode, body) {
                     Ok(gm) => candidate.guest_mode = gm,
                     Err(err) => {
-                        return send_json(stream, 400, &json!({"ok": false, "error": err})).await;
+                        return send_err(stream, 400, &err.to_string()).await;
                     }
                 }
                 match commit_and_sync(state, candidate).await {
                     Ok(plan) => {
                         let _ = core.apply_or_reload().await;
-                        send_json(stream, 200, &json!({"ok": true, "plan": plan})).await
+                        send_plan_ok(stream, &plan).await
                     }
                     Err(e) => {
-                        send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                        send_err(stream, 400, &e.to_string()).await
                     }
                 }
             }
@@ -3646,7 +3632,7 @@ pub(super) async fn dispatch_api(
                 let tg = match prepare_telegram_save_config(&candidate.telegram, body) {
                     Ok(cfg) => cfg,
                     Err(msg) => {
-                        return send_json(stream, 400, &json!({"ok": false, "error": msg})).await;
+                        return send_err(stream, 400, &msg.to_string()).await;
                     }
                 };
                 let proxy_changed =
@@ -3660,10 +3646,10 @@ pub(super) async fn dispatch_api(
                         }
                         tg_bot::set_runtime_override(None);
                         tg_bot::notify_bot_wakeup();
-                        send_json(stream, 200, &json!({"ok": true, "plan": plan})).await
+                        send_plan_ok(stream, &plan).await
                     }
                     Err(e) => {
-                        send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                        send_err(stream, 400, &e.to_string()).await
                     }
                 }
             }
@@ -3678,7 +3664,7 @@ pub(super) async fn dispatch_api(
             match tg_bot::send_test_notification(state).await {
                 Ok(sent) => send_json(stream, 200, &json!({"ok": true, "sent": sent})).await,
                 Err(e) => {
-                    send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                    send_err(stream, 400, &e.to_string()).await
                 }
             }
         }
@@ -3774,7 +3760,7 @@ pub(super) async fn dispatch_api(
             {
                 Ok(res) => send_json(stream, 200, &json!(res)).await,
                 Err(e) => {
-                    send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                    send_err(stream, 400, &e.to_string()).await
                 }
             }
         }
@@ -4008,7 +3994,7 @@ pub(super) async fn dispatch_api(
                     send_json(stream, 200, &json!({ "ok": true, "blackbox": summary })).await
                 }
                 Err(e) => {
-                    send_json(stream, 400, &json!({ "ok": false, "error": e.to_string() })).await
+                    send_err(stream, 400, &e.to_string()).await
                 }
             }
         }
@@ -4102,8 +4088,7 @@ pub(super) async fn dispatch_api(
                         send_json(stream, 200, &json!({ "ok": true, "result": outcome })).await
                     }
                     Err(e) => {
-                        send_json(stream, 400, &json!({ "ok": false, "error": e.to_string() }))
-                            .await
+                        send_err(stream, 400, &e.to_string()).await
                     }
                 }
             }
@@ -4127,8 +4112,7 @@ pub(super) async fn dispatch_api(
                 {
                     Ok(res) => send_json(stream, 200, &res).await,
                     Err(e) => {
-                        send_json(stream, 400, &json!({ "ok": false, "error": e.to_string() }))
-                            .await
+                        send_err(stream, 400, &e.to_string()).await
                     }
                 }
             }
@@ -4299,7 +4283,7 @@ pub(super) async fn dispatch_api(
             {
                 Ok(res) => send_json(stream, 200, &res).await,
                 Err(e) => {
-                    send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                    send_err(stream, 400, &e.to_string()).await
                 }
             }
         }
@@ -4411,7 +4395,7 @@ pub(super) async fn dispatch_api(
         }
         ("POST", "/api/diagnostics/preview-section-reorder") => {
             let moves: Vec<transaction::SectionMove> =
-                serde_json::from_slice::<Vec<transaction::SectionMove>>(body)
+                crate::store::from_json_slice_via_value::<Vec<transaction::SectionMove>>(body)
                     .or_else(|_| {
                         serde_json::from_slice::<Value>(body).map(|v| {
                             v.get("moves")
@@ -4500,10 +4484,10 @@ pub(super) async fn dispatch_api(
                         "working",
                         "Подтверждён вручную (LKG)",
                     );
-                    send_json(stream, 200, &json!({"ok": true})).await
+                    send_ok(stream).await
                 }
                 Err(e) => {
-                    send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                    send_err(stream, 400, &e.to_string()).await
                 }
             }
         }
@@ -4515,7 +4499,7 @@ pub(super) async fn dispatch_api(
                     send_json(stream, 200, &json!({"ok": true, "message": msg})).await
                 }
                 Err(e) => {
-                    send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                    send_err(stream, 400, &e.to_string()).await
                 }
             }
         }
@@ -4582,7 +4566,7 @@ pub(super) async fn dispatch_api(
                     .await
                 }
                 Err(e) => {
-                    send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                    send_err(stream, 400, &e.to_string()).await
                 }
             }
         }
@@ -4600,7 +4584,7 @@ pub(super) async fn dispatch_api(
             let cur_secs = snapshots::transient_json_sections(state).await;
             let _ = snapshots::snapshot_save(state, &cur_secs, "pre-restore").await;
 
-            if let Ok(prof) = serde_json::from_slice::<snapshots::TachyonProfileV1>(body)
+            if let Ok(prof) = crate::store::from_json_slice_via_value::<snapshots::TachyonProfileV1>(body)
                 && prof.format == snapshots::PROFILE_FORMAT
             {
                 let mut candidate = *prof.store_data;
@@ -4619,21 +4603,21 @@ pub(super) async fn dispatch_api(
                         .await
                     }
                     Err(e) => {
-                        send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                        send_err(stream, 400, &e.to_string()).await
                     }
                 };
             }
 
-            let Ok(candidate) = serde_json::from_slice::<RouterStoreData>(body) else {
-                return send_json(stream, 400, &json!({"error": "invalid backup JSON"})).await;
+            let Ok(candidate) = crate::store::from_json_slice_via_value::<RouterStoreData>(body) else {
+                return send_only_err(stream, 400, "invalid backup JSON").await;
             };
             match commit_and_sync(state, candidate).await {
                 Ok(plan) => {
                     let _ = core.apply_or_reload().await;
-                    send_json(stream, 200, &json!({"ok": true, "plan": plan})).await
+                    send_plan_ok(stream, &plan).await
                 }
                 Err(e) => {
-                    send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                    send_err(stream, 400, &e.to_string()).await
                 }
             }
         }
@@ -4810,8 +4794,7 @@ pub(super) async fn dispatch_api(
                 if let Err(e) =
                     device_enroll::save_device_auth_state_if_changed(&auth_path, &enroll_state)
                 {
-                    return send_json(stream, 500, &json!({"ok": false, "error": e.to_string()}))
-                        .await;
+                    return send_err(stream, 500, &e.to_string()).await;
                 }
             }
             send_json(stream, 200, &json!({"ok": true, "unlinked": true})).await
@@ -4883,7 +4866,7 @@ pub(super) async fn dispatch_api(
         }
         ("POST", "/api/devices/wol") => {
             let Ok(val) = serde_json::from_slice::<Value>(body) else {
-                return send_json(stream, 400, &json!({"error": "invalid json"})).await;
+                return send_only_err(stream, 400, "invalid json").await;
             };
             let mac = val.get("mac").and_then(Value::as_str).unwrap_or("");
             let iface = val
@@ -4891,15 +4874,15 @@ pub(super) async fn dispatch_api(
                 .and_then(Value::as_str)
                 .unwrap_or("br-lan");
             match core.send_wake_on_lan(mac, iface).await {
-                Ok(()) => send_json(stream, 200, &json!({"ok": true})).await,
+                Ok(()) => send_ok(stream).await,
                 Err(e) => {
-                    send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                    send_err(stream, 400, &e.to_string()).await
                 }
             }
         }
         ("POST", "/api/devices/limit") => {
             let Ok(val) = serde_json::from_slice::<Value>(body) else {
-                return send_json(stream, 400, &json!({"error": "invalid json"})).await;
+                return send_only_err(stream, 400, "invalid json").await;
             };
             let ip = val.get("ip").and_then(Value::as_str).unwrap_or("");
             let up_bps = val
@@ -4920,13 +4903,13 @@ pub(super) async fn dispatch_api(
             match core.set_device_rate_limit(ip, up_bps, down_bps).await {
                 Ok(res) => send_json(stream, 200, &res).await,
                 Err(e) => {
-                    send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                    send_err(stream, 400, &e.to_string()).await
                 }
             }
         }
         ("POST", "/api/devices/meta") => {
             let Ok(val) = serde_json::from_slice::<Value>(body) else {
-                return send_json(stream, 400, &json!({"error": "invalid json"})).await;
+                return send_only_err(stream, 400, "invalid json").await;
             };
             let ip = val
                 .get("ip")
@@ -4935,7 +4918,7 @@ pub(super) async fn dispatch_api(
                 .trim()
                 .to_string();
             if ip.is_empty() {
-                return send_json(stream, 400, &json!({"error": "missing ip"})).await;
+                return send_only_err(stream, 400, "missing ip").await;
             }
             let mut candidate = state.data.read().await.clone();
             let entry = candidate.device_registry.entry(ip.clone()).or_default();
@@ -4953,9 +4936,9 @@ pub(super) async fn dispatch_api(
                 entry.static_lease = sl;
             }
             match commit_and_sync(state, candidate).await {
-                Ok(plan) => send_json(stream, 200, &json!({"ok": true, "plan": plan})).await,
+                Ok(plan) => send_plan_ok(stream, &plan).await,
                 Err(e) => {
-                    send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                    send_err(stream, 400, &e.to_string()).await
                 }
             }
         }
@@ -5013,8 +4996,7 @@ pub(super) async fn dispatch_api(
         }
         ("POST", "/api/devices/qos") => {
             let Ok(val) = serde_json::from_slice::<Value>(body) else {
-                return send_json(stream, 400, &json!({"ok": false, "error": "invalid json"}))
-                    .await;
+                return send_err(stream, 400, "invalid json").await;
             };
             let ip = val
                 .get("ip")
@@ -5023,7 +5005,7 @@ pub(super) async fn dispatch_api(
                 .trim()
                 .to_string();
             if ip.parse::<std::net::IpAddr>().is_err() {
-                return send_json(stream, 400, &json!({"ok": false, "error": "invalid ip"})).await;
+                return send_err(stream, 400, "invalid ip").await;
             }
             let raw_profile = val
                 .get("profile")
@@ -5033,7 +5015,7 @@ pub(super) async fn dispatch_api(
             let profile = match validate_qos_profile(raw_profile) {
                 Ok(p) => p,
                 Err(e) => {
-                    return send_json(stream, 400, &json!({"ok": false, "error": e})).await;
+                    return send_err(stream, 400, &e.to_string()).await;
                 }
             };
             let raw_duration = val
@@ -5043,7 +5025,7 @@ pub(super) async fn dispatch_api(
             let duration_mins = match parse_qos_duration_minutes(profile, raw_duration) {
                 Ok(m) => m,
                 Err(e) => {
-                    return send_json(stream, 400, &json!({"ok": false, "error": e})).await;
+                    return send_err(stream, 400, &e.to_string()).await;
                 }
             };
             let now_unix = crate::store::unix_now_secs();
@@ -5074,18 +5056,18 @@ pub(super) async fn dispatch_api(
                     .await
                 }
                 Err(e) => {
-                    send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                    send_err(stream, 400, &e.to_string()).await
                 }
             }
         }
         ("POST", "/api/ui/prefs") => {
             let Ok(val) = serde_json::from_slice::<Value>(body) else {
-                return send_json(stream, 400, &json!({"error": "invalid json"})).await;
+                return send_only_err(stream, 400, "invalid json").await;
             };
             let patch = match build_ui_prefs_patch(&val) {
                 Ok(p) => p,
                 Err(err) => {
-                    return send_json(stream, 400, &json!({"ok": false, "error": err})).await;
+                    return send_err(stream, 400, &err.to_string()).await;
                 }
             };
             let merged = ubus_bridge::write_ui_prefs_patch(&patch);
@@ -5102,7 +5084,7 @@ pub(super) async fn dispatch_api(
                     .await
                 }
                 Err(e) => {
-                    send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                    send_err(stream, 400, &e.to_string()).await
                 }
             }
         }
@@ -5115,7 +5097,7 @@ pub(super) async fn dispatch_api(
             #[cfg(feature = "parental")]
             {
                 let Ok(val) = serde_json::from_slice::<Value>(body) else {
-                    return send_json(stream, 400, &json!({"error": "invalid json"})).await;
+                    return send_only_err(stream, 400, "invalid json").await;
                 };
                 let id = val.get("id").and_then(Value::as_str).unwrap_or("");
                 let action = val.get("action").and_then(Value::as_str).unwrap_or("add30");
@@ -5130,16 +5112,16 @@ pub(super) async fn dispatch_api(
                     }
                 }
                 match commit_and_sync(state, candidate).await {
-                    Ok(plan) => send_json(stream, 200, &json!({"ok": true, "plan": plan})).await,
+                    Ok(plan) => send_plan_ok(stream, &plan).await,
                     Err(e) => {
-                        send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                        send_err(stream, 400, &e.to_string()).await
                     }
                 }
             }
         }
         ("POST", "/api/devices/assign") => {
             let Ok(val) = serde_json::from_slice::<Value>(body) else {
-                return send_json(stream, 400, &json!({"error": "invalid json"})).await;
+                return send_only_err(stream, 400, "invalid json").await;
             };
             let ip = val
                 .get("ip")
@@ -5181,10 +5163,10 @@ pub(super) async fn dispatch_api(
             match commit_and_sync(state, candidate).await {
                 Ok(plan) => {
                     let _ = core.apply_or_reload().await;
-                    send_json(stream, 200, &json!({"ok": true, "plan": plan})).await
+                    send_plan_ok(stream, &plan).await
                 }
                 Err(e) => {
-                    send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                    send_err(stream, 400, &e.to_string()).await
                 }
             }
         }
@@ -5297,12 +5279,11 @@ pub(super) async fn dispatch_api(
                 {
                     Ok(stats) => {
                         let body =
-                            serde_json::to_value(&stats).unwrap_or_else(|_| json!({ "ok": false }));
+                            crate::store::to_json_value_via_compact(&stats).unwrap_or_else(|_| json!({ "ok": false }));
                         send_json(stream, 200, &body).await
                     }
                     Err(e) => {
-                        send_json(stream, 400, &json!({ "ok": false, "error": e.to_string() }))
-                            .await
+                        send_err(stream, 400, &e.to_string()).await
                     }
                 }
             }
@@ -5314,9 +5295,9 @@ pub(super) async fn dispatch_api(
             }
             #[cfg(feature = "adguard-hosts")]
             match crate::adguard_hosts::clear_dns_block_stats() {
-                Ok(()) => send_json(stream, 200, &json!({ "ok": true })).await,
+                Ok(()) => send_ok(stream).await,
                 Err(e) => {
-                    send_json(stream, 500, &json!({ "ok": false, "error": e.to_string() })).await
+                    send_err(stream, 500, &e.to_string()).await
                 }
             }
         }
@@ -5330,7 +5311,7 @@ pub(super) async fn dispatch_api(
             match Box::pin(crate::adguard_hosts::update_hosts_lists(state, core, true)).await {
                 Ok(res) => send_json(stream, 200, &res).await,
                 Err(e) => {
-                    send_json(stream, 500, &json!({ "ok": false, "error": e.to_string() })).await
+                    send_err(stream, 500, &e.to_string()).await
                 }
             }
         }
@@ -5348,7 +5329,7 @@ pub(super) async fn dispatch_api(
         }
         ("GET", "/api/agent/v1/config") => {
             let d = state.data.read().await;
-            let v = serde_json::to_value(&*d).unwrap_or_else(|_| json!({}));
+            let v = crate::store::to_json_value_via_compact(&*d).unwrap_or_else(|_| json!({}));
             send_json(stream, 200, &crypto_gen::redact_json_value(&v)).await
         }
         ("GET", "/api/agent/v1/docs/search") => {
@@ -5384,8 +5365,7 @@ pub(super) async fn dispatch_api(
         ("POST", "/api/dns/speed-test/start") => {
             Box::pin(async move {
                 let Ok(val) = serde_json::from_slice::<Value>(body) else {
-                    return send_json(stream, 400, &json!({"ok": false, "error": "invalid json"}))
-                        .await;
+                    return send_err(stream, 400, "invalid json").await;
                 };
                 let mut resp = ubus_bridge::dns_speed_test_start(&val).await;
                 let ok = resp
@@ -5410,8 +5390,7 @@ pub(super) async fn dispatch_api(
         ("POST", "/api/watchdog/action") => {
             Box::pin(async move {
                 let Ok(val) = serde_json::from_slice::<Value>(body) else {
-                    return send_json(stream, 400, &json!({"ok": false, "error": "invalid json"}))
-                        .await;
+                    return send_err(stream, 400, "invalid json").await;
                 };
                 let action = val
                     .get("action")
@@ -5484,8 +5463,7 @@ pub(super) async fn dispatch_api(
         ("POST", "/api/outbounds/probe-url") => {
             Box::pin(async move {
                 let Ok(val) = serde_json::from_slice::<Value>(body) else {
-                    return send_json(stream, 400, &json!({"ok": false, "error": "invalid json"}))
-                        .await;
+                    return send_err(stream, 400, "invalid json").await;
                 };
                 let target = val
                     .get("target")
@@ -5537,8 +5515,7 @@ pub(super) async fn dispatch_api(
         ("POST", "/api/outbounds/fptn-decode") => {
             Box::pin(async move {
                 let Ok(val) = serde_json::from_slice::<Value>(body) else {
-                    return send_json(stream, 400, &json!({"ok": false, "error": "invalid json"}))
-                        .await;
+                    return send_err(stream, 400, "invalid json").await;
                 };
                 let token = val
                     .get("token")
@@ -5581,16 +5558,14 @@ pub(super) async fn dispatch_api(
         ("POST", "/api/rulesets/preview") => {
             Box::pin(async move {
                 let Ok(val) = serde_json::from_slice::<Value>(body) else {
-                    return send_json(stream, 400, &json!({"ok": false, "error": "invalid json"}))
-                        .await;
+                    return send_err(stream, 400, "invalid json").await;
                 };
                 let (target_ref, format_hint, limit) = {
                     let store = state.data.read().await;
                     match validate_ruleset_preview_target(&val, &store) {
                         Ok(parsed) => parsed,
                         Err(err) => {
-                            return send_json(stream, 400, &json!({"ok": false, "error": err}))
-                                .await;
+                            return send_err(stream, 400, &err.to_string()).await;
                         }
                     }
                 };
@@ -5598,8 +5573,7 @@ pub(super) async fn dispatch_api(
                     match ubus_bridge::resolve_and_extract_ruleset_boxed(&target_ref, core).await {
                         Ok(p) => p,
                         Err(err) => {
-                            return send_json(stream, 400, &json!({"ok": false, "error": err}))
-                                .await;
+                            return send_err(stream, 400, &err.to_string()).await;
                         }
                     };
                 let path_buf = std::path::PathBuf::from(resolved_path);
@@ -5610,7 +5584,7 @@ pub(super) async fn dispatch_api(
                 .unwrap_or_else(|e| Err(format!("preview task failed: {e}")));
                 match preview {
                     Ok(resp) => send_json(stream, 200, &resp).await,
-                    Err(err) => send_json(stream, 400, &json!({"ok": false, "error": err})).await,
+                    Err(err) => send_err(stream, 400, &err.to_string()).await,
                 }
             })
             .await
@@ -5631,8 +5605,7 @@ pub(super) async fn dispatch_api(
         ("POST", "/api/settings/secrets") => {
             Box::pin(async move {
                 let Ok(val) = serde_json::from_slice::<Value>(body) else {
-                    return send_json(stream, 400, &json!({"ok": false, "error": "invalid json"}))
-                        .await;
+                    return send_err(stream, 400, "invalid json").await;
                 };
                 let mut candidate = state.data.read().await.clone();
                 let updated = match apply_settings_secrets_payload(&candidate.settings, &val) {
@@ -5641,7 +5614,7 @@ pub(super) async fn dispatch_api(
                         fields
                     }
                     Err(err) => {
-                        return send_json(stream, 400, &json!({"ok": false, "error": err})).await;
+                        return send_err(stream, 400, &err.to_string()).await;
                     }
                 };
                 if updated.is_empty() {
@@ -5684,7 +5657,7 @@ pub(super) async fn dispatch_api(
                         }
                     }
                     Err(e) => {
-                        send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                        send_err(stream, 400, &e.to_string()).await
                     }
                 }
             })
@@ -5699,7 +5672,7 @@ pub(super) async fn dispatch_api(
             match watchdog::read_blackbox(id) {
                 Ok(doc) => send_json(stream, 200, &doc).await,
                 Err(e) => {
-                    send_json(stream, 404, &json!({"ok": false, "error": e.to_string()})).await
+                    send_err(stream, 404, &e.to_string()).await
                 }
             }
         }
@@ -5740,7 +5713,7 @@ pub(super) async fn dispatch_api(
             {
                 Ok(())
             } else {
-                send_json(stream, 404, &json!({"error": "not found"})).await
+                send_only_err(stream, 404, "not found").await
             }
         }
     }

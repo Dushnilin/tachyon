@@ -647,7 +647,7 @@ pub fn write_blackbox_file_in(
         "payload": redacted,
     });
     let file_path = dir.join(format!("{id}.json"));
-    let serialized = serde_json::to_vec_pretty(&doc)?;
+    let serialized = crate::store::to_json_vec_pretty_via_compact(&doc)?;
     std::fs::write(&file_path, &serialized)?;
 
     // Enforce strict tmpfs capacity rotation (`MAX_BLACKBOX_FILES`).
@@ -791,7 +791,7 @@ pub async fn capture_blackbox(
 
     let live_json = {
         let live = state.live.read().await;
-        serde_json::to_value(&*live).unwrap_or_else(|_| json!({}))
+        crate::store::to_json_value_via_compact(&*live).unwrap_or_else(|_| json!({}))
     };
     let payload = json!({
         "live": live_json,
@@ -3876,7 +3876,7 @@ fn load_wan_failover_state_for_settings(
     let backup = normalized_wan_iface_name(&settings.wan_failover_backup, "wan2");
     let mut st = std::fs::read_to_string(wan_failover_state_path())
         .ok()
-        .and_then(|raw| serde_json::from_str::<WanFailoverState>(&raw).ok())
+        .and_then(|raw| crate::store::from_json_str_via_value::<WanFailoverState>(&raw).ok())
         .unwrap_or_default();
     st.enabled = settings.wan_failover_enabled;
     st.primary_interface = primary.clone();

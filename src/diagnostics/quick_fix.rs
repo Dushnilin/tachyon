@@ -1617,7 +1617,7 @@ pub fn load_incidents_from(path: &Path) -> Vec<IncidentRecord> {
     let Ok(raw) = std::fs::read_to_string(path) else {
         return Vec::new();
     };
-    serde_json::from_str::<Vec<IncidentRecord>>(&raw).unwrap_or_default()
+    crate::store::from_json_str_via_value::<Vec<IncidentRecord>>(&raw).unwrap_or_default()
 }
 
 pub fn append_incident_in(path: &Path, mut rec: IncidentRecord) -> Vec<IncidentRecord> {
@@ -1633,7 +1633,7 @@ pub fn append_incident_in(path: &Path, mut rec: IncidentRecord) -> Vec<IncidentR
     {
         let _ = std::fs::create_dir_all(parent);
     }
-    if let Ok(bytes) = serde_json::to_vec_pretty(&list) {
+    if let Ok(bytes) = crate::store::to_json_vec_pretty_via_compact(&list) {
         let _ = std::fs::write(path, bytes);
     }
     list

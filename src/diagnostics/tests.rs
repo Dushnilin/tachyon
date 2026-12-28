@@ -4527,6 +4527,61 @@ fn test_all_emitted_quick_fix_ids_exist_in_catalog() {
                 }
             }
         }
+        for needle in ["push_finding(", "push_finding_ev("] {
+            let mut offset = 0usize;
+            while let Some(rel) = prod[offset..].find(needle) {
+                let start = offset + rel + needle.len();
+                let mut depth = 1usize;
+                let mut in_str = false;
+                let mut esc = false;
+                let mut args = Vec::new();
+                let mut arg_start = start;
+                let bytes = prod.as_bytes();
+                let mut i = start;
+                while i < bytes.len() && depth > 0 {
+                    let b = bytes[i];
+                    if in_str {
+                        if esc {
+                            esc = false;
+                        } else if b == b'\\' {
+                            esc = true;
+                        } else if b == b'"' {
+                            in_str = false;
+                        }
+                    } else {
+                        match b {
+                            b'"' => in_str = true,
+                            b'(' | b'[' | b'{' => depth += 1,
+                            b')' | b']' | b'}' => {
+                                depth -= 1;
+                                if depth == 0 {
+                                    args.push(prod[arg_start..i].trim());
+                                }
+                            }
+                            b',' if depth == 1 => {
+                                args.push(prod[arg_start..i].trim());
+                                arg_start = i + 1;
+                            }
+                            _ => {}
+                        }
+                    }
+                    i += 1;
+                }
+                if let Some(raw_fid) = args.get(6)
+                    && let Some(stripped) =
+                        raw_fid.strip_prefix('"').and_then(|s| s.strip_suffix('"'))
+                    && !stripped.is_empty()
+                    && !stripped.contains('{')
+                {
+                    assert!(
+                        crate::remediation::is_known_fix(stripped),
+                        "quick_fix_id `{stripped}` in {needle} is missing from remediation::FIX_CATALOG"
+                    );
+                    checked += 1;
+                }
+                offset = i.max(start);
+            }
+        }
     }
     assert!(
         checked >= 20,

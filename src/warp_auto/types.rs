@@ -1,5 +1,6 @@
 //! Core state types, synchronization locks, and NAND-safe persistence for WARP Auto.
 
+use crate::store::JsonMapExt;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -338,7 +339,7 @@ pub(super) fn cleanup_if_stale_progress_file(path: &Path) -> bool {
         let _ = std::fs::remove_file(path);
         return true;
     };
-    let Ok(parsed) = serde_json::from_slice::<PersistedScanProgress>(&raw) else {
+    let Ok(parsed) = crate::store::from_json_slice_via_value::<PersistedScanProgress>(&raw) else {
         let _ = std::fs::remove_file(path);
         return true;
     };
@@ -354,7 +355,7 @@ pub(super) fn read_persisted_scan_progress_at(path: &Path) -> WarpAutoScanProgre
     let Ok(raw) = std::fs::read(path) else {
         return WarpAutoScanProgress::default();
     };
-    let Ok(parsed) = serde_json::from_slice::<PersistedScanProgress>(&raw) else {
+    let Ok(parsed) = crate::store::from_json_slice_via_value::<PersistedScanProgress>(&raw) else {
         let _ = std::fs::remove_file(path);
         return WarpAutoScanProgress::default();
     };
@@ -734,12 +735,12 @@ impl ResolvedWarpAutoAwgProfile {
             obj.remove(k);
         }
         let eff_jmax = self.jmax.max(self.jmin);
-        obj.insert("mtu".into(), json!(self.mtu));
-        obj.insert("jc".into(), json!(self.jc));
-        obj.insert("jmin".into(), json!(self.jmin));
-        obj.insert("jmax".into(), json!(eff_jmax));
-        obj.insert("s1".into(), json!(self.s1));
-        obj.insert("s2".into(), json!(self.s2));
+        obj.set_val("mtu", json!(self.mtu));
+        obj.set_val("jc", json!(self.jc));
+        obj.set_val("jmin", json!(self.jmin));
+        obj.set_val("jmax", json!(eff_jmax));
+        obj.set_val("s1", json!(self.s1));
+        obj.set_val("s2", json!(self.s2));
         for (h_key, h_raw, h_def) in [
             ("h1", self.h1.as_str(), 1u32),
             ("h2", self.h2.as_str(), 2u32),
@@ -760,8 +761,8 @@ impl ResolvedWarpAutoAwgProfile {
             }
         }
         if self.is_awg31 {
-            obj.insert("s3".into(), json!(self.s3));
-            obj.insert("s4".into(), json!(self.s4));
+            obj.set_val("s3", json!(self.s3));
+            obj.set_val("s4", json!(self.s4));
             for (k, opt_v) in [
                 ("j1", self.j1.as_deref()),
                 ("j2", self.j2.as_deref()),
@@ -773,7 +774,7 @@ impl ResolvedWarpAutoAwgProfile {
             }
             let i1 =
                 normalize_awg_tag_chain(&self.i1).unwrap_or_else(|| DEFAULT_AWG_I1.to_string());
-            obj.insert("i1".into(), json!(i1));
+            obj.set_val("i1", json!(i1));
             for (k, opt_v) in [
                 ("i2", self.i2.as_deref()),
                 ("i3", self.i3.as_deref()),
@@ -914,7 +915,7 @@ pub fn apply_runtime_transport_overrides(
         for &k in WARP_AUTO_AWG_ALL_JSON_KEYS {
             obj.remove(k);
         }
-        obj.insert("mtu".into(), json!(WARP_AUTO_FIXED_MTU));
+        obj.set_val("mtu", json!(WARP_AUTO_FIXED_MTU));
         let masque_selected = matches!(
             WarpAutoProtocol::parse(&src.warp_auto_protocol),
             WarpAutoProtocol::Auto | WarpAutoProtocol::Masque | WarpAutoProtocol::MasqueH2
@@ -928,16 +929,16 @@ pub fn apply_runtime_transport_overrides(
             .entry("tls".to_string())
             .or_insert_with(|| json!({ "enabled": true }));
         if let Some(tls_map) = tls_obj.as_object_mut() {
-            tls_map.insert("enabled".into(), json!(true));
+            tls_map.set_bool("enabled", true);
             if let Some(sni) = override_sni {
-                tls_map.insert("server_name".into(), json!(sni));
+                tls_map.set_val("server_name", json!(sni));
             } else {
                 let has_existing_sni = tls_map
                     .get("server_name")
                     .and_then(Value::as_str)
                     .is_some_and(|s| !s.trim().is_empty());
                 if !has_existing_sni {
-                    tls_map.insert("server_name".into(), json!(DEFAULT_MASQUE_SNI));
+                    tls_map.set_val("server_name", json!(DEFAULT_MASQUE_SNI));
                 }
             }
         }
@@ -953,7 +954,7 @@ pub fn apply_runtime_transport_overrides(
         for &k in WARP_AUTO_AWG_ALL_JSON_KEYS {
             obj.remove(k);
         }
-        obj.insert("mtu".into(), json!(WARP_AUTO_FIXED_MTU));
+        obj.set_val("mtu", json!(WARP_AUTO_FIXED_MTU));
     }
 }
 
@@ -1389,7 +1390,7 @@ pub fn save_state_file(path: &Path, st: &WarpAutoStateFile) -> anyhow::Result<bo
             let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
         }
     }
-    let bytes = serde_json::to_vec_pretty(st)?;
+    let bytes = crate::store::to_json_vec_pretty_via_compact(st)?;
     write_bytes_with_mode_if_changed(path, &bytes, 0o600)
 }
 

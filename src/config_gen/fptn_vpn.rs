@@ -237,25 +237,23 @@ pub fn expand_fptn_token_outbounds(
             member_tag = format!("{base_member_tag}-{dup_n}");
             dup_n += 1;
         }
-        let mut obj = Map::new();
-        obj.insert("type".into(), json!("fptn"));
-        obj.insert("tag".into(), json!(member_tag));
-        obj.insert("server".into(), json!(host));
-        obj.insert("server_port".into(), json!(port));
-        obj.insert("username".into(), json!(username));
-        obj.insert("password".into(), json!(password));
+        let mut obj = json_obj_typed("fptn", &member_tag);
+        obj.set_val("server", json!(host));
+        obj.set_val("server_port", json!(port));
+        obj.set_val("username", json!(username));
+        obj.set_val("password", json!(password));
         if let Some(fp) = srv
             .get("md5_fingerprint")
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty())
         {
-            obj.insert("md5_fingerprint".into(), json!(fp));
+            obj.set_val("md5_fingerprint", json!(fp));
         }
         if !sni_override.is_empty() {
-            obj.insert("sni".into(), json!(sni_override));
+            obj.set_val("sni", json!(sni_override));
         }
         if !bypass_method.is_empty() {
-            obj.insert("bypass_method".into(), json!(bypass_method));
+            obj.set_val("bypass_method", json!(bypass_method));
         }
         out.push((member_tag, Value::Object(obj)));
     }
@@ -1086,18 +1084,16 @@ pub(super) fn extract_amnezia_shadowsocks_node(
         return Err("incomplete_container");
     }
     let clean_server = strip_ipv6_brackets(&server);
-    let mut obj = Map::new();
-    obj.insert("type".into(), json!("shadowsocks"));
-    obj.insert("tag".into(), json!(tag_name));
-    obj.insert("server".into(), json!(clean_server));
-    obj.insert("server_port".into(), json!(server_port));
-    obj.insert("method".into(), json!(method));
-    obj.insert("password".into(), json!(password));
+    let mut obj = json_obj_typed("shadowsocks", tag_name);
+    obj.set_val("server", json!(clean_server));
+    obj.set_val("server_port", json!(server_port));
+    obj.set_val("method", json!(method));
+    obj.set_val("password", json!(password));
     if let Some(plugin) = lookup_json_scalar_str(meta_maps, &["plugin"]) {
-        obj.insert("plugin".into(), json!(plugin));
+        obj.set_val("plugin", json!(plugin));
     }
     if let Some(plugin_opts) = lookup_json_scalar_str(meta_maps, &["plugin_opts", "pluginOpts"]) {
-        obj.insert("plugin_opts".into(), json!(plugin_opts));
+        obj.set_val("plugin_opts", json!(plugin_opts));
     }
     let country = detect_country_code(tag_name);
     Ok(ParsedProxyNode {
@@ -1130,7 +1126,7 @@ pub(super) fn retag_parsed_node(node: &mut ParsedProxyNode, desired_tag: &str) {
     node.tag = desired_tag.trim().to_string();
     node.country = detect_country_code(&node.tag);
     if let Some(obj) = node.outbound_json.as_object_mut() {
-        obj.insert("tag".into(), json!(node.tag));
+        obj.set_val("tag", json!(node.tag));
     }
 }
 
@@ -1703,7 +1699,7 @@ pub(super) fn parse_phobos_uri(full_uri: &str, _rest: &str, idx: usize) -> Optio
         .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("none"));
     let tag = tag_from_frag.unwrap_or_else(|| format!("phobos-{server}:{server_port}-{idx}"));
     if let Some(obj) = outbound_json.as_object_mut() {
-        obj.insert("tag".into(), json!(tag));
+        obj.set_val("tag", json!(tag));
     }
     let country = detect_country_code(&tag);
     Some(ParsedProxyNode {
@@ -1907,27 +1903,25 @@ pub(super) fn build_mieru_parsed_node(
     };
     let country = detect_country_code(&tag);
 
-    let mut obj = Map::new();
-    obj.insert("type".into(), json!("mieru"));
-    obj.insert("tag".into(), json!(tag));
-    obj.insert("server".into(), json!(host));
-    obj.insert("transport".into(), json!(transport));
-    obj.insert("username".into(), json!(username));
-    obj.insert("password".into(), json!(password));
+    let mut obj = json_obj_typed("mieru", &tag);
+    obj.set_val("server", json!(host));
+    obj.set_val("transport", json!(transport));
+    obj.set_val("username", json!(username));
+    obj.set_val("password", json!(password));
     if !port_ranges.is_empty() {
-        obj.insert("server_ports".into(), json!(port_ranges));
+        obj.set_val("server_ports", json!(port_ranges));
     }
     if let Some(sp) = single_port {
-        obj.insert("server_port".into(), json!(sp));
+        obj.set_val("server_port", json!(sp));
     }
     if let Some(mux) = multiplexing.map(str::trim).filter(|s| !s.is_empty()) {
-        obj.insert("multiplexing".into(), json!(mux));
+        obj.set_val("multiplexing", json!(mux));
     }
     if let Some(tp) = traffic_pattern.map(str::trim).filter(|s| !s.is_empty()) {
-        obj.insert("traffic_pattern".into(), json!(tp));
+        obj.set_val("traffic_pattern", json!(tp));
     }
     if let Some(hm) = handshake_mode.map(str::trim).filter(|s| !s.is_empty()) {
-        obj.insert("handshake_mode".into(), json!(hm));
+        obj.set_val("handshake_mode", json!(hm));
     }
 
     let summary_port = single_port

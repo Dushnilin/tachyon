@@ -999,7 +999,9 @@ pub(super) fn parse_config_plan_candidate(
     if method != "POST" || body.is_empty() {
         return Ok(None);
     }
-    if let Ok(candidate) = serde_json::from_slice::<crate::store::RouterStoreData>(body) {
+    if let Ok(candidate) =
+        crate::store::from_json_slice_via_value::<crate::store::RouterStoreData>(body)
+    {
         return Ok(Some(candidate));
     }
     let mut value: Value = serde_json::from_slice(body).map_err(|_| ())?;

@@ -1336,7 +1336,7 @@ fn main() -> anyhow::Result<()> {
                         let res = updater::switch_edition_cli(&state, &core, target, with_core)
                             .await
                             .map_err(|e| anyhow::anyhow!("{e}"))?;
-                        println!("{}", serde_json::to_string_pretty(&res)?);
+                        println!("{}", crate::store::to_json_string_pretty_via_compact(&res)?);
                         Ok(())
                     }
                     other => Err(anyhow::anyhow!(
@@ -1388,7 +1388,7 @@ fn main() -> anyhow::Result<()> {
                         } else {
                             let overview =
                                 routing_profiles::build_routing_profiles_overview(&core).await;
-                            println!("{}", serde_json::to_string_pretty(&overview)?);
+                            println!("{}", crate::store::to_json_string_pretty_via_compact(&overview)?);
                         }
                         Ok(())
                     }
@@ -1417,7 +1417,7 @@ fn main() -> anyhow::Result<()> {
                                 None,
                             )
                             .await;
-                            println!("{}", serde_json::to_string_pretty(&res)?);
+                            println!("{}", crate::store::to_json_string_pretty_via_compact(&res)?);
                         } else {
                             let res = routing_profiles::apply_routing_profile(
                                 &core,
@@ -1427,7 +1427,7 @@ fn main() -> anyhow::Result<()> {
                                 true,
                             )
                             .await?;
-                            println!("{}", serde_json::to_string_pretty(&res)?);
+                            println!("{}", crate::store::to_json_string_pretty_via_compact(&res)?);
                         }
                         Ok(())
                     }
@@ -1456,7 +1456,7 @@ fn main() -> anyhow::Result<()> {
             "status" => {
                 core.poll_telemetry_and_reconcile(0).await;
                 let doc = diagnostics::run_local_doctor(&state).await;
-                println!("{}", serde_json::to_string_pretty(&doc)?);
+                println!("{}", crate::store::to_json_string_pretty_via_compact(&doc)?);
                 Ok(())
             }
             "quick_fix" => {
@@ -1477,7 +1477,7 @@ fn main() -> anyhow::Result<()> {
                     .get("ok")
                     .and_then(serde_json::Value::as_bool)
                     .unwrap_or(false);
-                println!("{}", serde_json::to_string_pretty(&res)?);
+                println!("{}", crate::store::to_json_string_pretty_via_compact(&res)?);
                 if ok {
                     Ok(())
                 } else {
@@ -1514,7 +1514,7 @@ fn main() -> anyhow::Result<()> {
                     &core, &d, client_ip, target, 443, "tcp",
                 )
                 .await;
-                println!("{}", serde_json::to_string_pretty(&res)?);
+                println!("{}", crate::store::to_json_string_pretty_via_compact(&res)?);
                 Ok(())
             }
             "route_explain" => {
@@ -1530,14 +1530,14 @@ fn main() -> anyhow::Result<()> {
                     &core, &d, client_ip, target, port, proto,
                 )
                 .await;
-                println!("{}", serde_json::to_string_pretty(&res)?);
+                println!("{}", crate::store::to_json_string_pretty_via_compact(&res)?);
                 Ok(())
             }
             "config_plan" => {
                 let d = Box::new(state.data.read().await.clone());
                 let mut plan = transaction::analyze_config_plan(&d);
                 keenetic_policy::plan(&d, &mut plan).await;
-                println!("{}", serde_json::to_string_pretty(&plan)?);
+                println!("{}", crate::store::to_json_string_pretty_via_compact(&plan)?);
                 Ok(())
             }
             "compile_config" => {
@@ -1550,7 +1550,7 @@ fn main() -> anyhow::Result<()> {
                 let d = state.data.read().await;
                 let mut cfg = config_gen::compile_core_config(&d)?;
                 yaml_codec::apply_overlay_file_to_value(&mut cfg, &ov_path)?;
-                println!("{}", serde_json::to_string_pretty(&cfg)?);
+                println!("{}", crate::store::to_json_string_pretty_via_compact(&cfg)?);
                 Ok(())
             }
             "compile_yaml" => {
@@ -1691,7 +1691,7 @@ fn main() -> anyhow::Result<()> {
             "support_bundle" => {
                 diagnostics::refresh_live_telemetry(&state, &core).await;
                 let bundle = diagnostics::build_support_bundle_with_core(&state, &core).await;
-                println!("{}", serde_json::to_string_pretty(&bundle)?);
+                println!("{}", crate::store::to_json_string_pretty_via_compact(&bundle)?);
                 Ok(())
             }
             "bug_report" | "bugreport" => {
@@ -1718,7 +1718,7 @@ fn main() -> anyhow::Result<()> {
                     i += 1;
                 }
                 let res = diagnostics::run_dns_selftest(&state, seconds, &domain).await;
-                println!("{}", serde_json::to_string_pretty(&res)?);
+                println!("{}", crate::store::to_json_string_pretty_via_compact(&res)?);
                 Ok(())
             }
             "dns" if args.get(2).map(String::as_str) == Some("selftest") => {
@@ -1739,18 +1739,18 @@ fn main() -> anyhow::Result<()> {
                     i += 1;
                 }
                 let res = diagnostics::run_dns_selftest(&state, seconds, &domain).await;
-                println!("{}", serde_json::to_string_pretty(&res)?);
+                println!("{}", crate::store::to_json_string_pretty_via_compact(&res)?);
                 Ok(())
             }
             "diag" => {
                 let redacted = !args.iter().any(|a| a == "--raw");
                 let rep = diagnostics::build_diag_report(&state, &core, redacted).await;
-                println!("{}", serde_json::to_string_pretty(&rep)?);
+                println!("{}", crate::store::to_json_string_pretty_via_compact(&rep)?);
                 Ok(())
             }
             "nodes-status" | "nodes_status" | "outbound-status" => {
                 let rep = diagnostics::build_nodes_status_report(&state, &core).await;
-                println!("{}", serde_json::to_string_pretty(&rep)?);
+                println!("{}", crate::store::to_json_string_pretty_via_compact(&rep)?);
                 Ok(())
             }
             "probe-tls" | "probe_tls" => {
@@ -1815,7 +1815,7 @@ fn main() -> anyhow::Result<()> {
                     timeout_ms,
                 )
                 .await;
-                println!("{}", serde_json::to_string_pretty(&rep)?);
+                println!("{}", crate::store::to_json_string_pretty_via_compact(&rep)?);
                 if rep.get("ok").and_then(serde_json::Value::as_bool).unwrap_or(false) {
                     Ok(())
                 } else {
@@ -1889,7 +1889,7 @@ fn main() -> anyhow::Result<()> {
                         top,
                     )
                     .await?;
-                println!("{}", serde_json::to_string_pretty(&rep)?);
+                println!("{}", crate::store::to_json_string_pretty_via_compact(&rep)?);
                 Ok(())
             }
             #[cfg(feature = "mcp")]
@@ -1922,7 +1922,7 @@ fn main() -> anyhow::Result<()> {
                     .await;
                 }
                 let final_rep = diagnostics::run_local_doctor_with_core(&state, &core).await;
-                println!("{}", serde_json::to_string_pretty(&final_rep)?);
+                println!("{}", crate::store::to_json_string_pretty_via_compact(&final_rep)?);
                 Ok(())
             }
             "reload" | "restart" => {

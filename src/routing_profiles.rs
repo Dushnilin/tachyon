@@ -401,7 +401,7 @@ struct WanFailoverStateProbe {
 fn read_wan_failover_runtime_active(settings: &GlobalSettings) -> (String, String) {
     let path = crate::store::runtime_state_dir().join("wan_failover_state.json");
     if let Ok(raw) = std::fs::read_to_string(path)
-        && let Ok(parsed) = serde_json::from_str::<WanFailoverStateProbe>(&raw)
+        && let Ok(parsed) = crate::store::from_json_str_via_value::<WanFailoverStateProbe>(&raw)
     {
         let side = if parsed.active_wan.eq_ignore_ascii_case("backup") {
             "backup".to_string()

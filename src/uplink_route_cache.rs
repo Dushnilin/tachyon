@@ -120,7 +120,7 @@ pub fn load_uplink_cache(path: &Path) -> UplinkRouteCache {
     let Ok(raw) = std::fs::read_to_string(path) else {
         return UplinkRouteCache::default();
     };
-    serde_json::from_str::<UplinkRouteCache>(&raw).unwrap_or_default()
+    crate::store::from_json_str_via_value::<UplinkRouteCache>(&raw).unwrap_or_default()
 }
 
 fn trim_uplinks_lru(cache: &mut UplinkRouteCache) {

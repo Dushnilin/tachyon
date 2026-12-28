@@ -1,4 +1,5 @@
 use super::*;
+use crate::store::JsonMapExt;
 
 impl CoreManager {
     /// Fetch URL via `curl` with optional HTTP/SOCKS proxy, bootstrap non-FakeIP `--resolve`,
@@ -1341,7 +1342,7 @@ impl CoreManager {
         if let Some(ms) = stalled_only_ms
             && let Some(map) = obj.as_object_mut()
         {
-            map.insert("stalled_only_ms".to_string(), json!(ms));
+            map.set_val("stalled_only_ms", json!(ms));
         }
         self.clash_request("POST", "/tachyon/outbound/reset", Some(&obj.to_string()))
             .await
@@ -1356,16 +1357,16 @@ impl CoreManager {
     ) -> anyhow::Result<Value> {
         let mut obj = serde_json::Map::new();
         if let Some(v) = inbound.filter(|s| !s.is_empty()) {
-            obj.insert("inbound".to_string(), json!(v));
+            obj.set_val("inbound", json!(v));
         }
         if let Some(v) = user.filter(|s| !s.is_empty()) {
-            obj.insert("user".to_string(), json!(v));
+            obj.set_val("user", json!(v));
         }
         if let Some(v) = outbound.filter(|s| !s.is_empty()) {
-            obj.insert("outbound".to_string(), json!(v));
+            obj.set_val("outbound", json!(v));
         }
         if let Some(ms) = only_stalled_ms {
-            obj.insert("only_stalled_ms".to_string(), json!(ms));
+            obj.set_val("only_stalled_ms", json!(ms));
         }
         self.clash_request(
             "POST",
@@ -1477,8 +1478,8 @@ impl CoreManager {
                 .and_then(Value::as_bool)
                 .unwrap_or_else(|| mode != "restart_required");
             if let Some(obj) = plan.as_object_mut() {
-                obj.insert("ok".into(), json!(true));
-                obj.insert("core_running".into(), json!(true));
+                obj.set_bool("ok", true);
+                obj.set_bool("core_running", true);
                 obj.insert(
                     "zero_downtime".into(),
                     json!(in_place || mode == "noop" || mode == "in_place"),
@@ -1489,9 +1490,9 @@ impl CoreManager {
                         .and_then(Value::as_str)
                         .is_none_or(|s| s.trim().is_empty())
                 {
-                    obj.insert("current_digest".into(), json!(current_digest));
+                    obj.set_val("current_digest", json!(current_digest));
                 }
-                obj.insert("static_plan".into(), json!(static_plan));
+                obj.set_val("static_plan", json!(static_plan));
             }
             return plan;
         }
@@ -1897,7 +1898,7 @@ impl CoreManager {
         if let Some(ttl) = ttl_sec
             && let Some(map) = obj.as_object_mut()
         {
-            map.insert("ttl_sec".to_string(), json!(ttl));
+            map.set_val("ttl_sec", json!(ttl));
         }
         self.clash_request("PATCH", "/configs", Some(&obj.to_string()))
             .await

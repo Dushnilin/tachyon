@@ -244,7 +244,7 @@ fn write_file_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 
 pub fn load_tv_skip_settings(path: &Path) -> TvSkipSettings {
     if let Ok(raw) = std::fs::read_to_string(path)
-        && let Ok(parsed) = serde_json::from_str::<TvSkipSettings>(&raw)
+        && let Ok(parsed) = crate::store::from_json_str_via_value::<TvSkipSettings>(&raw)
     {
         return parsed.normalized();
     }
@@ -252,7 +252,7 @@ pub fn load_tv_skip_settings(path: &Path) -> TvSkipSettings {
 }
 
 pub fn save_tv_skip_settings(path: &Path, settings: &TvSkipSettings) -> Result<(), String> {
-    let bytes = serde_json::to_vec_pretty(settings)
+    let bytes = crate::store::to_json_vec_pretty_via_compact(settings)
         .map_err(|e| format!("Failed to serialize tv_skip settings: {e}"))?;
     write_file_atomic(path, &bytes).map_err(|e| format!("Failed to save {}: {e}", path.display()))
 }

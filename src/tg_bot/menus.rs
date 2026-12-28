@@ -103,6 +103,34 @@ pub(crate) async fn try_handle_menu(
     state: &Arc<AppState>,
     core: &Arc<CoreManager>,
 ) -> Option<BotReply> {
+    if is_sync_menu_cmd(cmd) {
+        let needs_live = matches!(
+            cmd,
+            "/start"
+                | "/menu"
+                | "menu"
+                | "/status"
+                | "/sysinfo"
+                | "/core"
+                | "/watchdog"
+                | "wd_view"
+                | "/devices"
+                | "/clients"
+                | "dev_list"
+        );
+        if needs_live {
+            state.touch_telemetry_access();
+        }
+        let d = state.data.read().await;
+        let live_guard = if needs_live {
+            Some(state.live.read().await)
+        } else {
+            None
+        };
+        if let Some(reply) = dispatch_sync_menu(cmd, arg, chat_id, &d, live_guard.as_deref()) {
+            return Some(reply);
+        }
+    }
     let fut = dispatch_menu_system(cmd, arg, chat_id, state, core)
         .or_else(|| dispatch_menu_fleet(cmd, arg, chat_id, state))
         .or_else(|| dispatch_menu_sections(cmd, arg, chat_id, state, core))
@@ -110,6 +138,235 @@ pub(crate) async fn try_handle_menu(
         .or_else(|| dispatch_menu_servers(cmd, arg, state, core))
         .or_else(|| dispatch_menu_lan(cmd, arg, state, core))?;
     Some(fut.await)
+}
+
+fn is_sync_menu_cmd(cmd: &str) -> bool {
+    matches!(
+        cmd,
+        "/start"
+            | "/menu"
+            | "menu"
+            | "/help"
+            | "/status"
+            | "/sysinfo"
+            | "/core"
+            | "/speed"
+            | "/speedtest"
+            | "speed_menu"
+            | "/watchdog"
+            | "wd_view"
+            | "/qos"
+            | "qos_view"
+            | "/smart"
+            | "/smart_detect"
+            | "smart_view"
+            | "/profile"
+            | "/profiles"
+            | "profile_menu"
+            | "/sections"
+            | "/sec"
+            | "/rules"
+            | "sec_list"
+            | "sec_modes"
+            | "sec_desyncs"
+            | "sec_conds"
+            | "sec_lists"
+            | "sec_del"
+            | "/sources"
+            | "/subs"
+            | "/outbounds"
+            | "src_list"
+            | "src_del"
+            | "/servers"
+            | "/srv"
+            | "srv_list"
+            | "srv_new_menu"
+            | "srv_clients"
+            | "/devices"
+            | "/clients"
+            | "dev_list"
+            | "/parental"
+            | "par_list"
+            | "/guest"
+            | "guest_view"
+            | "/schedules"
+            | "sched_list"
+    )
+}
+
+#[cfg(any(not(feature = "server-inbounds"), not(feature = "parental")))]
+#[inline(never)]
+fn disabled_feature_reply(ru: bool, msg_ru: &str, msg_en: &str) -> BotReply {
+    BotReply::with_kb(
+        format!("[!] {}", tr(ru, msg_ru, msg_en)),
+        inline_kb(vec![vec![cb_btn(
+            tr(ru, "Главное меню", "Main Menu"),
+            "menu",
+        )]]),
+    )
+}
+
+#[cfg(any(not(feature = "server-inbounds"), not(feature = "parental")))]
+#[inline(never)]
+fn disabled_feature_fut<'a>(
+    state: &'a Arc<AppState>,
+    msg_ru: &'static str,
+    msg_en: &'static str,
+) -> BoxBotFuture<'a> {
+    Box::pin(async move {
+        let ru = current_is_ru(state).await;
+        disabled_feature_reply(ru, msg_ru, msg_en)
+    })
+}
+
+#[inline(never)]
+fn dispatch_sync_menu(
+    cmd: &str,
+    arg: &str,
+    chat_id: i64,
+    d: &RouterStoreData,
+    live: Option<&LiveTelemetry>,
+) -> Option<BotReply> {
+    let ru = is_ru(d);
+    match cmd {
+        "/start" | "/menu" | "menu" => {
+            clear_chat_prompt(chat_id);
+            Some(render_main_menu_sync(d, live?))
+        }
+        "/help" => {
+            clear_chat_prompt(chat_id);
+            Some(render_help_sync(d))
+        }
+        "/status" | "/sysinfo" | "/core" => Some(render_system_status_sync(d, live?, None)),
+        "/speed" | "/speedtest" | "speed_menu" => Some(render_speedtest_view_sync(ru, None)),
+        "/watchdog" | "wd_view" => Some(render_watchdog_view_sync(d, live?, None)),
+        "/qos" | "qos_view" => Some(render_qos_view_sync(d, None)),
+        "/smart" | "/smart_detect" | "smart_view" => Some(render_smart_detect_view_sync(d)),
+        "/profile" | "/profiles" | "profile_menu" => Some(render_profile_view_sync(d)),
+        "/sections" | "/sec" | "/rules" => Some(render_sections_list_sync(d, 0, None)),
+        "sec_list" => Some(render_sections_list_sync(d, parse_usize_or(arg, 0), None)),
+        "sec_modes" => Some(render_section_modes_sync(d, arg.trim())),
+        "sec_desyncs" => Some(render_section_desyncs_sync(d, arg.trim())),
+        "sec_conds" => {
+            let (sec_id, page) = split_id_page(arg);
+            Some(render_section_conditions_sync(d, sec_id, page, None))
+        }
+        "sec_lists" => {
+            let (sec_id, page) = split_id_page(arg);
+            Some(render_section_lists_sync(d, sec_id, page, None))
+        }
+        "sec_del" => Some(render_section_delete_confirm_sync(d, arg.trim())),
+        "/sources" | "/subs" | "/outbounds" => Some(render_sources_list_sync(d, 0, None)),
+        "src_list" => Some(render_sources_list_sync(d, parse_usize_or(arg, 0), None)),
+        "src_del" => Some(render_source_delete_confirm_sync(d, arg.trim())),
+        "/servers" | "/srv" => {
+            #[cfg(feature = "server-inbounds")]
+            {
+                Some(render_servers_list_sync(d, 0, None))
+            }
+            #[cfg(not(feature = "server-inbounds"))]
+            {
+                Some(disabled_feature_reply(
+                    ru,
+                    "Входящие VPN-серверы отключены в этой сборке.",
+                    "Inbound VPN servers are disabled in this build.",
+                ))
+            }
+        }
+        "srv_list" => {
+            #[cfg(feature = "server-inbounds")]
+            {
+                Some(render_servers_list_sync(d, parse_usize_or(arg, 0), None))
+            }
+            #[cfg(not(feature = "server-inbounds"))]
+            {
+                Some(disabled_feature_reply(
+                    ru,
+                    "Входящие VPN-серверы отключены в этой сборке.",
+                    "Inbound VPN servers are disabled in this build.",
+                ))
+            }
+        }
+        "srv_new_menu" => {
+            #[cfg(feature = "server-inbounds")]
+            {
+                Some(render_server_new_menu_sync(ru))
+            }
+            #[cfg(not(feature = "server-inbounds"))]
+            {
+                Some(disabled_feature_reply(
+                    ru,
+                    "Входящие VPN-серверы отключены в этой сборке.",
+                    "Inbound VPN servers are disabled in this build.",
+                ))
+            }
+        }
+        "srv_clients" => {
+            #[cfg(feature = "server-inbounds")]
+            {
+                let (srv_id, page) = split_id_page(arg);
+                Some(render_server_clients_sync(d, srv_id, page, None))
+            }
+            #[cfg(not(feature = "server-inbounds"))]
+            {
+                Some(disabled_feature_reply(
+                    ru,
+                    "Входящие VPN-серверы отключены в этой сборке.",
+                    "Inbound VPN servers are disabled in this build.",
+                ))
+            }
+        }
+        "/devices" | "/clients" => Some(render_devices_list_sync(d, live?, 0, None)),
+        "dev_list" => Some(render_devices_list_sync(
+            d,
+            live?,
+            parse_usize_or(arg, 0),
+            None,
+        )),
+        "/parental" | "par_list" => {
+            #[cfg(feature = "parental")]
+            {
+                Some(render_parental_list_sync(d, parse_usize_or(arg, 0), None))
+            }
+            #[cfg(not(feature = "parental"))]
+            {
+                Some(disabled_feature_reply(
+                    ru,
+                    "Родительский контроль отключён в этой сборке.",
+                    "Parental control is disabled in this build.",
+                ))
+            }
+        }
+        "/guest" | "guest_view" => {
+            #[cfg(feature = "parental")]
+            {
+                Some(render_guest_view_sync(d, None))
+            }
+            #[cfg(not(feature = "parental"))]
+            {
+                Some(disabled_feature_reply(
+                    ru,
+                    "Гостевой режим отключён в этой сборке.",
+                    "Guest mode is disabled in this build.",
+                ))
+            }
+        }
+        "/schedules" | "sched_list" => {
+            #[cfg(feature = "parental")]
+            {
+                Some(render_schedules_list_sync(d, parse_usize_or(arg, 0), None))
+            }
+            #[cfg(not(feature = "parental"))]
+            {
+                Some(disabled_feature_reply(
+                    ru,
+                    "Расписание отключено в этой сборке.",
+                    "Schedules are disabled in this build.",
+                ))
+            }
+        }
+        _ => None,
+    }
 }
 
 fn dispatch_menu_fleet<'a>(
@@ -170,37 +427,19 @@ fn dispatch_menu_fleet<'a>(
 fn dispatch_menu_system<'a>(
     cmd: &'a str,
     arg: &'a str,
-    chat_id: i64,
+    _chat_id: i64,
     state: &'a Arc<AppState>,
     core: &'a Arc<CoreManager>,
 ) -> Option<BoxBotFuture<'a>> {
     match cmd {
-        "/start" | "/menu" | "menu" => {
-            clear_chat_prompt(chat_id);
-            Some(Box::pin(render_main_menu(state)))
-        }
-        "/help" => {
-            clear_chat_prompt(chat_id);
-            Some(Box::pin(render_help(state)))
-        }
-        "/status" | "/sysinfo" | "/core" => Some(Box::pin(render_system_status(state, None))),
         "/connections" | "/conns" | "conns_view" => {
             let page = parse_usize_or(arg, 0);
             Some(Box::pin(render_connections_view(state, core, page, None)))
         }
-        "/speed" | "/speedtest" | "speed_menu" => {
-            Some(Box::pin(render_speedtest_view(state, None)))
-        }
         "speed_run" => Some(Box::pin(handle_speed_run(arg, state, core))),
         "speed_stop" => Some(Box::pin(handle_speed_stop(state))),
         "/test" | "quick_test" => Some(Box::pin(render_quick_test(state, core))),
-        "/watchdog" | "wd_view" => Some(Box::pin(render_watchdog_view(state, None))),
-        "/qos" | "qos_view" => Some(Box::pin(render_qos_view(state, None))),
         "/report" | "report_now" => Some(Box::pin(render_daily_report_reply(state, core))),
-        "/smart" | "/smart_detect" | "smart_view" => {
-            Some(Box::pin(render_smart_detect_view(state)))
-        }
-        "/profile" | "/profiles" | "profile_menu" => Some(Box::pin(render_profile_view(state))),
         "/start_core" | "sys_start" => Some(Box::pin(handle_sys_action("start", state, core))),
         "/stop_core" | "sys_stop" => Some(Box::pin(handle_sys_action("stop", state, core))),
         "/restart" | "/reload" | "/apply" | "sys_reload" => {
@@ -287,17 +526,11 @@ fn dispatch_menu_sections<'a>(
     }
 
     match cmd {
-        "/sections" | "/sec" | "/rules" => Some(Box::pin(render_sections_list(state, 0, None))),
         "/fptn" => Some(Box::pin(handle_fptn_shortcut(state))),
-        "sec_list" => {
-            let page = parse_usize_or(arg, 0);
-            Some(Box::pin(render_sections_list(state, page, None)))
-        }
         "sec_view" => Some(Box::pin(render_section_view(state, core, arg.trim(), None))),
         "sec_tog" => Some(Box::pin(handle_sec_toggle(arg.trim(), state, core))),
         "sec_up" => Some(Box::pin(handle_sec_move(arg.trim(), -1, state, core))),
         "sec_dn" => Some(Box::pin(handle_sec_move(arg.trim(), 1, state, core))),
-        "sec_modes" => Some(Box::pin(render_section_modes(state, arg.trim()))),
         "sec_mode" => {
             let (sec_id, mode) = split_pair(arg);
             Some(Box::pin(handle_sec_mode(sec_id, mode, state, core)))
@@ -312,26 +545,15 @@ fn dispatch_menu_sections<'a>(
             let (sec_id, tag) = split_pair(arg);
             Some(Box::pin(handle_sec_pick(sec_id, tag, state, core)))
         }
-        "sec_desyncs" => Some(Box::pin(render_section_desyncs(state, arg.trim()))),
         "sec_desync" => {
             let (sec_id, preset) = split_pair(arg);
             Some(Box::pin(handle_sec_desync(sec_id, preset, state, core)))
-        }
-        "sec_conds" => {
-            let (sec_id, page) = split_id_page(arg);
-            Some(Box::pin(render_section_conditions(
-                state, sec_id, page, None,
-            )))
         }
         "sec_cond_tog" => {
             let (sec_id, cond_id) = split_pair(arg);
             Some(Box::pin(handle_sec_cond_toggle(
                 sec_id, cond_id, state, core,
             )))
-        }
-        "sec_lists" => {
-            let (sec_id, page) = split_id_page(arg);
-            Some(Box::pin(render_section_lists(state, sec_id, page, None)))
         }
         "sec_list_tog" => {
             let (sec_id, list_id) = split_pair(arg);
@@ -371,7 +593,6 @@ fn dispatch_menu_sections<'a>(
             arg.trim(),
             SectionPromptMode::Rename,
         ))),
-        "sec_del" => Some(Box::pin(render_section_delete_confirm(state, arg.trim()))),
         "sec_del_ok" => Some(Box::pin(handle_section_delete(arg.trim(), state, core))),
         _ => None,
     }
@@ -439,12 +660,7 @@ fn dispatch_menu_sources<'a>(
     core: &'a Arc<CoreManager>,
 ) -> Option<BoxBotFuture<'a>> {
     match cmd {
-        "/sources" | "/subs" | "/outbounds" => Some(Box::pin(render_sources_list(state, 0, None))),
         "/ping" | "src_ping" => Some(Box::pin(handle_ping_all(state, core))),
-        "src_list" => {
-            let page = parse_usize_or(arg, 0);
-            Some(Box::pin(render_sources_list(state, page, None)))
-        }
         "src_view" => {
             let (src_id, page) = split_id_page(arg);
             Some(Box::pin(render_source_view(state, src_id, page, None)))
@@ -452,7 +668,6 @@ fn dispatch_menu_sources<'a>(
         "src_refresh" => Some(Box::pin(handle_src_refresh(arg.trim(), state, core))),
         "src_refresh_all" => Some(Box::pin(handle_src_refresh("", state, core))),
         "src_tog" => Some(Box::pin(handle_src_toggle(arg.trim(), state, core))),
-        "src_del" => Some(Box::pin(render_source_delete_confirm(state, arg.trim()))),
         "src_del_ok" => Some(Box::pin(handle_src_delete(arg.trim(), state, core))),
         "src_add" => Some(Box::pin(prompt_add_source(chat_id, state))),
         "src_fptn" => Some(Box::pin(prompt_source_fptn_input(
@@ -479,22 +694,12 @@ fn dispatch_menu_servers<'a>(
     core: &'a Arc<CoreManager>,
 ) -> Option<BoxBotFuture<'a>> {
     match cmd {
-        "/servers" | "/srv" => Some(Box::pin(render_servers_list(state, 0, None))),
-        "srv_list" => {
-            let page = parse_usize_or(arg, 0);
-            Some(Box::pin(render_servers_list(state, page, None)))
-        }
         "srv_view" => Some(Box::pin(render_server_view(state, arg.trim(), None))),
         "srv_tog" => Some(Box::pin(handle_srv_toggle(arg.trim(), state, core))),
         "srv_uri" => Some(Box::pin(handle_srv_uri(arg.trim(), state))),
         "srv_wg" => Some(Box::pin(handle_srv_wg(arg.trim(), state))),
         "srv_sub" => Some(Box::pin(handle_srv_sub(state))),
-        "srv_new_menu" => Some(Box::pin(render_server_new_menu(state))),
         "srv_create" => Some(Box::pin(handle_srv_create(arg.trim(), state, core))),
-        "srv_clients" => {
-            let (srv_id, page) = split_id_page(arg);
-            Some(Box::pin(render_server_clients(state, srv_id, page, None)))
-        }
         "srv_client_tog" => {
             let (srv_id, client_key) = split_pair(arg);
             Some(Box::pin(handle_srv_client_toggle(
@@ -513,23 +718,11 @@ fn dispatch_menu_servers<'a>(
     _core: &'a Arc<CoreManager>,
 ) -> Option<BoxBotFuture<'a>> {
     if matches!(cmd, "/servers" | "/srv") || cmd.starts_with("srv_") {
-        return Some(Box::pin(async move {
-            let ru = current_is_ru(state).await;
-            BotReply::with_kb(
-                format!(
-                    "[!] {}",
-                    tr(
-                        ru,
-                        "Входящие VPN-серверы отключены в этой сборке.",
-                        "Inbound VPN servers are disabled in this build."
-                    )
-                ),
-                inline_kb(vec![vec![cb_btn(
-                    tr(ru, "Главное меню", "Main Menu"),
-                    "menu",
-                )]]),
-            )
-        }));
+        return Some(disabled_feature_fut(
+            state,
+            "Входящие VPN-серверы отключены в этой сборке.",
+            "Inbound VPN servers are disabled in this build.",
+        ));
     }
     None
 }
@@ -541,12 +734,7 @@ fn dispatch_menu_lan<'a>(
     core: &'a Arc<CoreManager>,
 ) -> Option<BoxBotFuture<'a>> {
     match cmd {
-        "/devices" | "/clients" => Some(Box::pin(render_devices_list(state, 0, None))),
         "/wol" | "wol_menu" => Some(Box::pin(handle_wol_command(arg.trim(), state, core))),
-        "dev_list" => {
-            let page = parse_usize_or(arg, 0);
-            Some(Box::pin(render_devices_list(state, page, None)))
-        }
         "dev_view" => {
             let (dev_key, sec_page) = split_id_page(arg);
             Some(Box::pin(render_device_view(state, dev_key, sec_page, None)))
@@ -557,78 +745,17 @@ fn dispatch_menu_lan<'a>(
         }
         "dev_block" => Some(Box::pin(handle_dev_block(arg.trim(), state, core))),
         "dev_wol" => Some(Box::pin(handle_dev_wol(arg.trim(), state, core))),
-        "/parental" | "par_list" => {
-            #[cfg(feature = "parental")]
-            {
-                let page = parse_usize_or(arg, 0);
-                Some(Box::pin(render_parental_list(state, page, None)))
-            }
-            #[cfg(not(feature = "parental"))]
-            Some(Box::pin(async move {
-                let ru = current_is_ru(state).await;
-                BotReply::with_kb(
-                    format!(
-                        "[!] {}",
-                        tr(
-                            ru,
-                            "Родительский контроль отключён в этой сборке.",
-                            "Parental control is disabled in this build."
-                        )
-                    ),
-                    inline_kb(vec![vec![cb_btn(
-                        tr(ru, "Главное меню", "Main Menu"),
-                        "menu",
-                    )]]),
-                )
-            }))
-        }
         "par_tog" => {
             #[cfg(feature = "parental")]
             {
                 Some(Box::pin(handle_parental_toggle(arg.trim(), state, core)))
             }
             #[cfg(not(feature = "parental"))]
-            Some(Box::pin(async move {
-                let ru = current_is_ru(state).await;
-                BotReply::with_kb(
-                    format!(
-                        "[!] {}",
-                        tr(
-                            ru,
-                            "Родительский контроль отключён в этой сборке.",
-                            "Parental control is disabled in this build."
-                        )
-                    ),
-                    inline_kb(vec![vec![cb_btn(
-                        tr(ru, "Главное меню", "Main Menu"),
-                        "menu",
-                    )]]),
-                )
-            }))
-        }
-        "/guest" | "guest_view" => {
-            #[cfg(feature = "parental")]
-            {
-                Some(Box::pin(render_guest_view(state, None)))
-            }
-            #[cfg(not(feature = "parental"))]
-            Some(Box::pin(async move {
-                let ru = current_is_ru(state).await;
-                BotReply::with_kb(
-                    format!(
-                        "[!] {}",
-                        tr(
-                            ru,
-                            "Гостевой режим отключён в этой сборке.",
-                            "Guest mode is disabled in this build."
-                        )
-                    ),
-                    inline_kb(vec![vec![cb_btn(
-                        tr(ru, "Главное меню", "Main Menu"),
-                        "menu",
-                    )]]),
-                )
-            }))
+            Some(disabled_feature_fut(
+                state,
+                "Родительский контроль отключён в этой сборке.",
+                "Parental control is disabled in this build.",
+            ))
         }
         "guest_tog" => {
             #[cfg(feature = "parental")]
@@ -636,23 +763,11 @@ fn dispatch_menu_lan<'a>(
                 Some(Box::pin(handle_guest_toggle(false, state, core)))
             }
             #[cfg(not(feature = "parental"))]
-            Some(Box::pin(async move {
-                let ru = current_is_ru(state).await;
-                BotReply::with_kb(
-                    format!(
-                        "[!] {}",
-                        tr(
-                            ru,
-                            "Гостевой режим отключён в этой сборке.",
-                            "Guest mode is disabled in this build."
-                        )
-                    ),
-                    inline_kb(vec![vec![cb_btn(
-                        tr(ru, "Главное меню", "Main Menu"),
-                        "menu",
-                    )]]),
-                )
-            }))
+            Some(disabled_feature_fut(
+                state,
+                "Гостевой режим отключён в этой сборке.",
+                "Guest mode is disabled in this build.",
+            ))
         }
         "guest_iso" => {
             #[cfg(feature = "parental")]
@@ -660,48 +775,11 @@ fn dispatch_menu_lan<'a>(
                 Some(Box::pin(handle_guest_toggle(true, state, core)))
             }
             #[cfg(not(feature = "parental"))]
-            Some(Box::pin(async move {
-                let ru = current_is_ru(state).await;
-                BotReply::with_kb(
-                    format!(
-                        "[!] {}",
-                        tr(
-                            ru,
-                            "Гостевой режим отключён в этой сборке.",
-                            "Guest mode is disabled in this build."
-                        )
-                    ),
-                    inline_kb(vec![vec![cb_btn(
-                        tr(ru, "Главное меню", "Main Menu"),
-                        "menu",
-                    )]]),
-                )
-            }))
-        }
-        "/schedules" | "sched_list" => {
-            #[cfg(feature = "parental")]
-            {
-                let page = parse_usize_or(arg, 0);
-                Some(Box::pin(render_schedules_list(state, page, None)))
-            }
-            #[cfg(not(feature = "parental"))]
-            Some(Box::pin(async move {
-                let ru = current_is_ru(state).await;
-                BotReply::with_kb(
-                    format!(
-                        "[!] {}",
-                        tr(
-                            ru,
-                            "Расписание отключено в этой сборке.",
-                            "Schedules are disabled in this build."
-                        )
-                    ),
-                    inline_kb(vec![vec![cb_btn(
-                        tr(ru, "Главное меню", "Main Menu"),
-                        "menu",
-                    )]]),
-                )
-            }))
+            Some(disabled_feature_fut(
+                state,
+                "Гостевой режим отключён в этой сборке.",
+                "Guest mode is disabled in this build.",
+            ))
         }
         "sched_tog" => {
             #[cfg(feature = "parental")]
@@ -709,23 +787,11 @@ fn dispatch_menu_lan<'a>(
                 Some(Box::pin(handle_schedule_toggle(arg.trim(), state, core)))
             }
             #[cfg(not(feature = "parental"))]
-            Some(Box::pin(async move {
-                let ru = current_is_ru(state).await;
-                BotReply::with_kb(
-                    format!(
-                        "[!] {}",
-                        tr(
-                            ru,
-                            "Расписание отключено в этой сборке.",
-                            "Schedules are disabled in this build."
-                        )
-                    ),
-                    inline_kb(vec![vec![cb_btn(
-                        tr(ru, "Главное меню", "Main Menu"),
-                        "menu",
-                    )]]),
-                )
-            }))
+            Some(disabled_feature_fut(
+                state,
+                "Расписание отключено в этой сборке.",
+                "Schedules are disabled in this build.",
+            ))
         }
         _ => None,
     }
@@ -1045,15 +1111,40 @@ fn count_conntrack_entries() -> usize {
     0
 }
 
+#[inline(never)]
+fn html_notice_prefix(notice: Option<String>) -> Vec<String> {
+    let mut lines = Vec::new();
+    if let Some(n) = notice {
+        lines.push(n);
+        lines.push(String::new());
+    }
+    lines
+}
+
+#[inline(never)]
+fn html_push_title_count(
+    lines: &mut Vec<String>,
+    ru: bool,
+    t_ru: &str,
+    t_en: &str,
+    on: usize,
+    total: usize,
+) {
+    lines.push(format!("<b>{}</b> ({on}/{total})", tr(ru, t_ru, t_en)));
+}
+
+#[inline(never)]
+fn html_push_title(lines: &mut Vec<String>, ru: bool, t_ru: &str, t_en: &str) {
+    lines.push(format!("<b>{}</b>", tr(ru, t_ru, t_en)));
+}
+
 // =========================================================================
 // 1. Main Menu
 // =========================================================================
 
-async fn render_main_menu(state: &Arc<AppState>) -> BotReply {
-    state.touch_telemetry_access();
-    let d = state.data.read().await.clone();
-    let live = state.live.read().await.clone();
-    let ru = is_ru(&d);
+#[inline(never)]
+fn render_main_menu_sync(d: &RouterStoreData, live: &LiveTelemetry) -> BotReply {
+    let ru = is_ru(d);
     let sys = collect_host_info();
     let cpu = sample_cpu_load_percent();
 
@@ -1159,9 +1250,9 @@ async fn render_main_menu(state: &Arc<AppState>) -> BotReply {
     BotReply::with_kb(text, kb)
 }
 
-async fn render_help(state: &Arc<AppState>) -> BotReply {
-    let d = state.data.read().await.clone();
-    let ru = is_ru(&d);
+#[inline(never)]
+fn render_help_sync(d: &RouterStoreData) -> BotReply {
+    let ru = is_ru(d);
     let text = if ru {
         "<b>Справка по командам Tachyon</b>\n\n\
          <b>Система и мониторинг:</b>\n\
@@ -1464,8 +1555,8 @@ async fn render_connections_view(
     BotReply::with_kb(lines.join("\n"), inline_kb(rows))
 }
 
-async fn render_speedtest_view(state: &Arc<AppState>, notice: Option<String>) -> BotReply {
-    let ru = current_is_ru(state).await;
+#[inline(never)]
+fn render_speedtest_view_sync(ru: bool, notice: Option<String>) -> BotReply {
     let st = crate::diagnostics::get_speedtest_status();
     let running = st.get("running").and_then(Value::as_bool).unwrap_or(false);
     let done = st.get("done").and_then(Value::as_bool).unwrap_or(false);
@@ -1489,10 +1580,7 @@ async fn render_speedtest_view(state: &Arc<AppState>, notice: Option<String>) ->
         lines.push(n);
         lines.push(String::new());
     }
-    lines.push(format!(
-        "<b>{}</b>",
-        tr(ru, "Тест скорости (Speedtest)", "Speedtest")
-    ));
+    html_push_title(&mut lines, ru, "Тест скорости (Speedtest)", "Speedtest");
     let st_label = if running {
         tr(ru, "Выполняется...", "Running...")
     } else if cancelled {
@@ -1644,15 +1732,19 @@ async fn render_quick_test(state: &Arc<AppState>, core: &Arc<CoreManager>) -> Bo
     BotReply::with_kb(text, kb)
 }
 
-async fn render_watchdog_view(state: &Arc<AppState>, notice: Option<String>) -> BotReply {
-    let d = state.data.read().await.clone();
-    let live = state.live.read().await.clone();
-    let ru = is_ru(&d);
-    let mut lines = Vec::new();
-    if let Some(n) = notice {
-        lines.push(n);
-        lines.push(String::new());
-    }
+async fn render_speedtest_view(state: &Arc<AppState>, notice: Option<String>) -> BotReply {
+    let ru = current_is_ru(state).await;
+    render_speedtest_view_sync(ru, notice)
+}
+
+#[inline(never)]
+fn render_watchdog_view_sync(
+    d: &RouterStoreData,
+    live: &LiveTelemetry,
+    notice: Option<String>,
+) -> BotReply {
+    let ru = is_ru(d);
+    let mut lines = html_notice_prefix(notice);
     let wd_state = if live.watchdog_state.trim().is_empty() {
         "idle"
     } else {
@@ -1732,14 +1824,16 @@ async fn render_watchdog_view(state: &Arc<AppState>, notice: Option<String>) -> 
     BotReply::with_kb(lines.join("\n"), kb)
 }
 
-async fn render_qos_view(state: &Arc<AppState>, notice: Option<String>) -> BotReply {
-    let d = state.data.read().await.clone();
-    let ru = is_ru(&d);
-    let mut lines = Vec::new();
-    if let Some(n) = notice {
-        lines.push(n);
-        lines.push(String::new());
-    }
+async fn render_watchdog_view(state: &Arc<AppState>, notice: Option<String>) -> BotReply {
+    let d = state.data.read().await;
+    let live = state.live.read().await;
+    render_watchdog_view_sync(&d, &live, notice)
+}
+
+#[inline(never)]
+fn render_qos_view_sync(d: &RouterStoreData, notice: Option<String>) -> BotReply {
+    let ru = is_ru(d);
+    let mut lines = html_notice_prefix(notice);
     lines.push(format!(
         "<b>QoS / SQM</b>\nSQM: {}",
         status_badge(d.settings.smart_queue)
@@ -1803,9 +1897,14 @@ async fn render_qos_view(state: &Arc<AppState>, notice: Option<String>) -> BotRe
     BotReply::with_kb(lines.join("\n"), kb)
 }
 
-pub(crate) async fn render_profile_view(state: &Arc<AppState>) -> BotReply {
-    let d = state.data.read().await.clone();
-    let ru = is_ru(&d);
+async fn render_qos_view(state: &Arc<AppState>, notice: Option<String>) -> BotReply {
+    let d = state.data.read().await;
+    render_qos_view_sync(&d, notice)
+}
+
+#[inline(never)]
+fn render_profile_view_sync(d: &RouterStoreData) -> BotReply {
+    let ru = is_ru(d);
     let profiles = crate::store::normalize_routing_profiles(d.settings.routing_profiles.clone());
     let active = crate::store::normalize_profile_slug(&d.settings.active_routing_profile)
         .unwrap_or_else(|| "rule".to_string());
@@ -1940,10 +2039,15 @@ async fn handle_profile_set(
     reply
 }
 
-pub(crate) async fn render_smart_detect_view(state: &Arc<AppState>) -> BotReply {
-    let d = state.data.read().await.clone();
-    let ru = is_ru(&d);
-    let domains = collect_smart_detect_domains(&d);
+pub(crate) async fn render_profile_view(state: &Arc<AppState>) -> BotReply {
+    let d = state.data.read().await;
+    render_profile_view_sync(&d)
+}
+
+#[inline(never)]
+fn render_smart_detect_view_sync(d: &RouterStoreData) -> BotReply {
+    let ru = is_ru(d);
+    let domains = collect_smart_detect_domains(d);
     let mut lines = vec![format!(
         "<b>Smart Detect</b>\n{}: {} | {}: <code>{}</code> | {}: <b>{}</b>",
         tr(ru, "Статус", "Enabled"),
@@ -1958,7 +2062,7 @@ pub(crate) async fn render_smart_detect_view(state: &Arc<AppState>) -> BotReply 
     } else {
         #[cfg(feature = "smart-detect")]
         {
-            crate::smart_detect::resolve_target_sections(&d)
+            crate::smart_detect::resolve_target_sections(d)
         }
         #[cfg(not(feature = "smart-detect"))]
         {
@@ -2002,6 +2106,12 @@ pub(crate) async fn render_smart_detect_view(state: &Arc<AppState>) -> BotReply 
         cb_btn(tr(ru, "<- Меню", "<- Menu"), "menu"),
     ]]);
     BotReply::with_kb(lines.join("\n"), kb)
+}
+
+#[cfg(test)]
+pub(crate) async fn render_smart_detect_view(state: &Arc<AppState>) -> BotReply {
+    let d = state.data.read().await;
+    render_smart_detect_view_sync(&d)
 }
 
 // =========================================================================
@@ -2059,11 +2169,13 @@ async fn handle_sys_toggle(
     }
 }
 
-async fn render_system_status(state: &Arc<AppState>, notice: Option<String>) -> BotReply {
-    state.touch_telemetry_access();
-    let d = state.data.read().await.clone();
-    let live = state.live.read().await.clone();
-    let ru = is_ru(&d);
+#[inline(never)]
+fn render_system_status_sync(
+    d: &RouterStoreData,
+    live: &LiveTelemetry,
+    notice: Option<String>,
+) -> BotReply {
+    let ru = is_ru(d);
 
     let sys = collect_host_info();
     let dnsmasq = collect_dnsmasq_status();
@@ -2111,10 +2223,7 @@ async fn render_system_status(state: &Arc<AppState>, notice: Option<String>) -> 
         lines.push(n);
         lines.push(String::new());
     }
-    lines.push(format!(
-        "<b>{}</b>",
-        tr(ru, "Система и процессы", "System & Core Status")
-    ));
+    html_push_title(&mut lines, ru, "Система и процессы", "System & Core Status");
     lines.push(format!(
         "<pre>tachyon      : [ON] PID {} | RSS {} | FD {} | {}\n\
          tachyon-core : {} PID {} | v{} | RSS {} | FD {} | {}\n\
@@ -2244,41 +2353,42 @@ fn collect_section_domains(d: &RouterStoreData, sec: &RoutingSection) -> Vec<Str
     doms
 }
 
-async fn render_sections_list(
-    state: &Arc<AppState>,
-    page: usize,
-    notice: Option<String>,
-) -> BotReply {
-    let d = state.data.read().await.clone();
-    let ru = is_ru(&d);
+async fn render_system_status(state: &Arc<AppState>, notice: Option<String>) -> BotReply {
+    state.touch_telemetry_access();
+    let d = state.data.read().await;
+    let live = state.live.read().await;
+    render_system_status_sync(&d, &live, notice)
+}
+
+#[inline(never)]
+fn render_sections_list_sync(d: &RouterStoreData, page: usize, notice: Option<String>) -> BotReply {
+    let ru = is_ru(d);
 
     let (safe_page, total_pages, start, end) = paginate(d.sections.len(), page, PER_PAGE);
-    let mut lines = Vec::new();
-    if let Some(n) = notice {
-        lines.push(n);
-        lines.push(String::new());
-    }
-    lines.push(format!(
-        "<b>{}</b> ({}/{})",
-        tr(ru, "Секции маршрутизации", "Routing Sections"),
+    let mut lines = html_notice_prefix(notice);
+    html_push_title_count(
+        &mut lines,
+        ru,
+        "Секции маршрутизации",
+        "Routing Sections",
         d.sections.iter().filter(|s| s.enabled).count(),
-        d.sections.len()
-    ));
+        d.sections.len(),
+    );
 
-    let tag_map = crate::ubus_bridge::build_telemetry_tag_display_map(&d);
+    let tag_map = crate::ubus_bridge::build_telemetry_tag_display_map(d);
     let mut rows = Vec::new();
     if d.sections.is_empty() {
         lines.push(tr(ru, "Секций пока нет.", "No routing sections configured.").to_string());
     } else {
         for (offset, sec) in d.sections[start..end].iter().enumerate() {
             let idx = start + offset + 1;
-            let dom_cnt = collect_section_domains(&d, sec).len();
-            let list_cnt = collect_section_lists(&d, sec).len();
+            let dom_cnt = collect_section_domains(d, sec).len();
+            let list_cnt = collect_section_lists(d, sec).len();
             let active = if !sec.active_selected_tag.is_empty() {
                 crate::ubus_bridge::resolve_telemetry_tag_display_name(
                     &sec.active_selected_tag,
                     &tag_map,
-                    &d,
+                    d,
                 )
             } else if sec.connection_type == "desync" && !sec.desync_preset.is_empty() {
                 sec.desync_preset.clone()
@@ -2685,11 +2795,20 @@ async fn handle_sec_move(
     .await
 }
 
-async fn render_section_modes(state: &Arc<AppState>, sec_id: &str) -> BotReply {
-    let d = state.data.read().await.clone();
-    let ru = is_ru(&d);
+async fn render_sections_list(
+    state: &Arc<AppState>,
+    page: usize,
+    notice: Option<String>,
+) -> BotReply {
+    let d = state.data.read().await;
+    render_sections_list_sync(&d, page, notice)
+}
+
+#[inline(never)]
+fn render_section_modes_sync(d: &RouterStoreData, sec_id: &str) -> BotReply {
+    let ru = is_ru(d);
     let Some(sec) = d.sections.iter().find(|s| s.id == sec_id) else {
-        return render_sections_list(state, 0, None).await;
+        return render_sections_list_sync(d, 0, None);
     };
 
     let mut rows = Vec::new();
@@ -3076,11 +3195,11 @@ async fn handle_sec_pick(
     render_section_nodes(state, core, sec_id, page, Some(note)).await
 }
 
-async fn render_section_desyncs(state: &Arc<AppState>, sec_id: &str) -> BotReply {
-    let d = state.data.read().await.clone();
-    let ru = is_ru(&d);
+#[inline(never)]
+fn render_section_desyncs_sync(d: &RouterStoreData, sec_id: &str) -> BotReply {
+    let ru = is_ru(d);
     let Some(sec) = d.sections.iter().find(|s| s.id == sec_id) else {
-        return render_sections_list(state, 0, None).await;
+        return render_sections_list_sync(d, 0, None);
     };
 
     let mut rows = Vec::new();
@@ -3135,16 +3254,16 @@ async fn handle_sec_desync(
     render_section_view(state, core, sec_id, Some(note)).await
 }
 
-async fn render_section_conditions(
-    state: &Arc<AppState>,
+#[inline(never)]
+fn render_section_conditions_sync(
+    d: &RouterStoreData,
     sec_id: &str,
     page: usize,
     notice: Option<String>,
 ) -> BotReply {
-    let d = state.data.read().await.clone();
-    let ru = is_ru(&d);
+    let ru = is_ru(d);
     let Some(sec) = d.sections.iter().find(|s| s.id == sec_id) else {
-        return render_sections_list(state, 0, None).await;
+        return render_sections_list_sync(d, 0, None);
     };
     let linked: Vec<_> = sec
         .condition_refs
@@ -3153,11 +3272,7 @@ async fn render_section_conditions(
         .collect();
 
     let (safe_page, total_pages, start, end) = paginate(linked.len(), page, PER_PAGE);
-    let mut lines = Vec::new();
-    if let Some(n) = notice {
-        lines.push(n);
-        lines.push(String::new());
-    }
+    let mut lines = html_notice_prefix(notice);
     lines.push(format!(
         "<b>{}</b> — {}",
         tr(ru, "Условия секции", "Section Conditions"),
@@ -3266,19 +3381,29 @@ async fn handle_sec_cond_toggle(
     render_section_conditions(state, sec_id, page, Some(note)).await
 }
 
-async fn render_section_lists(
+async fn render_section_conditions(
     state: &Arc<AppState>,
     sec_id: &str,
     page: usize,
     notice: Option<String>,
 ) -> BotReply {
-    let d = state.data.read().await.clone();
-    let ru = is_ru(&d);
+    let d = state.data.read().await;
+    render_section_conditions_sync(&d, sec_id, page, notice)
+}
+
+#[inline(never)]
+fn render_section_lists_sync(
+    d: &RouterStoreData,
+    sec_id: &str,
+    page: usize,
+    notice: Option<String>,
+) -> BotReply {
+    let ru = is_ru(d);
     let Some(sec) = d.sections.iter().find(|s| s.id == sec_id) else {
-        return render_sections_list(state, 0, None).await;
+        return render_sections_list_sync(d, 0, None);
     };
 
-    let active_lists = collect_section_lists(&d, sec);
+    let active_lists = collect_section_lists(d, sec);
     let mut catalog: Vec<String> = COMMUNITY_LIST_CATALOG
         .iter()
         .map(|s| (*s).to_string())
@@ -3290,11 +3415,7 @@ async fn render_section_lists(
     }
 
     let (safe_page, total_pages, start, end) = paginate(catalog.len(), page, LISTS_PER_PAGE);
-    let mut lines = Vec::new();
-    if let Some(n) = notice {
-        lines.push(n);
-        lines.push(String::new());
-    }
+    let mut lines = html_notice_prefix(notice);
     lines.push(format!(
         "<b>{}</b> — {}",
         tr(ru, "Списки сервисов", "Service Lists"),
@@ -3763,12 +3884,22 @@ async fn handle_rename_section_prompt(
     render_section_view(state, core, sec_id, Some(note)).await
 }
 
-async fn render_section_delete_confirm(state: &Arc<AppState>, sec_id: &str) -> BotReply {
-    let d = state.data.read().await.clone();
-    let ru = is_ru(&d);
+async fn render_section_lists(
+    state: &Arc<AppState>,
+    sec_id: &str,
+    page: usize,
+    notice: Option<String>,
+) -> BotReply {
+    let d = state.data.read().await;
+    render_section_lists_sync(&d, sec_id, page, notice)
+}
+
+#[inline(never)]
+fn render_section_delete_confirm_sync(d: &RouterStoreData, sec_id: &str) -> BotReply {
+    let ru = is_ru(d);
     if d.sections.len() <= 1 {
-        return render_sections_list(
-            state,
+        return render_sections_list_sync(
+            d,
             0,
             Some(
                 tr(
@@ -3778,8 +3909,7 @@ async fn render_section_delete_confirm(state: &Arc<AppState>, sec_id: &str) -> B
                 )
                 .to_string(),
             ),
-        )
-        .await;
+        );
     }
     let label = d
         .sections
@@ -4157,26 +4287,20 @@ async fn handle_update_source_fptn_prompt(
 // 4. Outbound Sources & Nodes
 // =========================================================================
 
-async fn render_sources_list(
-    state: &Arc<AppState>,
-    page: usize,
-    notice: Option<String>,
-) -> BotReply {
-    let d = state.data.read().await.clone();
-    let ru = is_ru(&d);
+#[inline(never)]
+fn render_sources_list_sync(d: &RouterStoreData, page: usize, notice: Option<String>) -> BotReply {
+    let ru = is_ru(d);
 
     let (safe_page, total_pages, start, end) = paginate(d.outbound_sources.len(), page, PER_PAGE);
-    let mut lines = Vec::new();
-    if let Some(n) = notice {
-        lines.push(n);
-        lines.push(String::new());
-    }
-    lines.push(format!(
-        "<b>{}</b> ({}/{})",
-        tr(ru, "Источники и подписки", "Outbound Sources"),
+    let mut lines = html_notice_prefix(notice);
+    html_push_title_count(
+        &mut lines,
+        ru,
+        "Источники и подписки",
+        "Outbound Sources",
         d.outbound_sources.iter().filter(|s| s.enabled).count(),
-        d.outbound_sources.len()
-    ));
+        d.outbound_sources.len(),
+    );
 
     let mut rows = Vec::new();
     if d.outbound_sources.is_empty() {
@@ -4471,9 +4595,18 @@ async fn handle_src_toggle(
     render_source_view(state, src_id, 0, Some(note)).await
 }
 
-async fn render_source_delete_confirm(state: &Arc<AppState>, src_id: &str) -> BotReply {
-    let d = state.data.read().await.clone();
-    let ru = is_ru(&d);
+async fn render_sources_list(
+    state: &Arc<AppState>,
+    page: usize,
+    notice: Option<String>,
+) -> BotReply {
+    let d = state.data.read().await;
+    render_sources_list_sync(&d, page, notice)
+}
+
+#[inline(never)]
+fn render_source_delete_confirm_sync(d: &RouterStoreData, src_id: &str) -> BotReply {
+    let ru = is_ru(d);
     let label = d
         .outbound_sources
         .iter()
@@ -5104,26 +5237,20 @@ fn resolve_public_host_override<'a>(
 }
 
 #[cfg(feature = "server-inbounds")]
-async fn render_servers_list(
-    state: &Arc<AppState>,
-    page: usize,
-    notice: Option<String>,
-) -> BotReply {
-    let d = state.data.read().await.clone();
-    let ru = is_ru(&d);
+#[inline(never)]
+fn render_servers_list_sync(d: &RouterStoreData, page: usize, notice: Option<String>) -> BotReply {
+    let ru = is_ru(d);
 
     let (safe_page, total_pages, start, end) = paginate(d.servers.len(), page, PER_PAGE);
-    let mut lines = Vec::new();
-    if let Some(n) = notice {
-        lines.push(n);
-        lines.push(String::new());
-    }
-    lines.push(format!(
-        "<b>{}</b> ({}/{})",
-        tr(ru, "Входящие VPN-серверы", "Inbound VPN Servers"),
+    let mut lines = html_notice_prefix(notice);
+    html_push_title_count(
+        &mut lines,
+        ru,
+        "Входящие VPN-серверы",
+        "Inbound VPN Servers",
         d.servers.iter().filter(|s| s.enabled).count(),
-        d.servers.len()
-    ));
+        d.servers.len(),
+    );
 
     let mut rows = Vec::new();
     if d.servers.is_empty() {
@@ -5425,8 +5552,18 @@ async fn handle_srv_sub(state: &Arc<AppState>) -> BotReply {
 }
 
 #[cfg(feature = "server-inbounds")]
-async fn render_server_new_menu(state: &Arc<AppState>) -> BotReply {
-    let ru = current_is_ru(state).await;
+async fn render_servers_list(
+    state: &Arc<AppState>,
+    page: usize,
+    notice: Option<String>,
+) -> BotReply {
+    let d = state.data.read().await;
+    render_servers_list_sync(&d, page, notice)
+}
+
+#[cfg(feature = "server-inbounds")]
+#[inline(never)]
+fn render_server_new_menu_sync(ru: bool) -> BotReply {
     let mut rows = Vec::new();
     for chunk in SERVER_PROTOCOLS.chunks(2) {
         let row = chunk
@@ -5660,24 +5797,25 @@ async fn handle_srv_create(
 }
 
 #[cfg(feature = "server-inbounds")]
-async fn render_server_clients(
-    state: &Arc<AppState>,
+async fn render_server_new_menu(state: &Arc<AppState>) -> BotReply {
+    render_server_new_menu_sync(current_is_ru(state).await)
+}
+
+#[cfg(feature = "server-inbounds")]
+#[inline(never)]
+fn render_server_clients_sync(
+    d: &RouterStoreData,
     srv_id: &str,
     page: usize,
     notice: Option<String>,
 ) -> BotReply {
-    let d = state.data.read().await.clone();
-    let ru = is_ru(&d);
+    let ru = is_ru(d);
     let Some(srv) = d.servers.iter().find(|s| s.id == srv_id) else {
-        return render_servers_list(state, 0, None).await;
+        return render_servers_list_sync(d, 0, None);
     };
 
     let (safe_page, total_pages, start, end) = paginate(srv.clients.len(), page, PER_PAGE);
-    let mut lines = Vec::new();
-    if let Some(n) = notice {
-        lines.push(n);
-        lines.push(String::new());
-    }
+    let mut lines = html_notice_prefix(notice);
     lines.push(format!(
         "<b>{}</b> — {} ({})",
         tr(ru, "Клиенты сервера", "Server Clients"),
@@ -5892,23 +6030,29 @@ fn resolve_device_by_key<'a>(
     None
 }
 
-async fn render_devices_list(
+#[cfg(feature = "server-inbounds")]
+async fn render_server_clients(
     state: &Arc<AppState>,
+    srv_id: &str,
     page: usize,
     notice: Option<String>,
 ) -> BotReply {
-    state.touch_telemetry_access();
-    let d = state.data.read().await.clone();
-    let live = state.live.read().await.clone();
-    let ru = is_ru(&d);
-    let devices = collect_devices(&d, &live);
+    let d = state.data.read().await;
+    render_server_clients_sync(&d, srv_id, page, notice)
+}
+
+#[inline(never)]
+fn render_devices_list_sync(
+    d: &RouterStoreData,
+    live: &LiveTelemetry,
+    page: usize,
+    notice: Option<String>,
+) -> BotReply {
+    let ru = is_ru(d);
+    let devices = collect_devices(d, live);
 
     let (safe_page, total_pages, start, end) = paginate(devices.len(), page, PER_PAGE);
-    let mut lines = Vec::new();
-    if let Some(n) = notice {
-        lines.push(n);
-        lines.push(String::new());
-    }
+    let mut lines = html_notice_prefix(notice);
     lines.push(format!(
         "<b>{}</b> ({})",
         tr(ru, "Устройства LAN", "LAN Devices"),
@@ -6376,27 +6520,32 @@ async fn handle_wol_command(arg: &str, state: &Arc<AppState>, core: &Arc<CoreMan
     BotReply::with_kb(lines.join("\n"), inline_kb(rows))
 }
 
-#[cfg(feature = "parental")]
-async fn render_parental_list(
+async fn render_devices_list(
     state: &Arc<AppState>,
     page: usize,
     notice: Option<String>,
 ) -> BotReply {
-    let d = state.data.read().await.clone();
-    let ru = is_ru(&d);
+    state.touch_telemetry_access();
+    let d = state.data.read().await;
+    let live = state.live.read().await;
+    render_devices_list_sync(&d, &live, page, notice)
+}
+
+#[cfg(feature = "parental")]
+#[inline(never)]
+fn render_parental_list_sync(d: &RouterStoreData, page: usize, notice: Option<String>) -> BotReply {
+    let ru = is_ru(d);
 
     let (safe_page, total_pages, start, end) = paginate(d.profiles.len(), page, PER_PAGE);
-    let mut lines = Vec::new();
-    if let Some(n) = notice {
-        lines.push(n);
-        lines.push(String::new());
-    }
-    lines.push(format!(
-        "<b>{}</b> ({}/{})",
-        tr(ru, "Родительский контроль", "Parental Control"),
+    let mut lines = html_notice_prefix(notice);
+    html_push_title_count(
+        &mut lines,
+        ru,
+        "Родительский контроль",
+        "Parental Control",
         d.profiles.iter().filter(|p| p.enabled).count(),
-        d.profiles.len()
-    ));
+        d.profiles.len(),
+    );
 
     let mut rows = Vec::new();
     if d.profiles.is_empty() {
@@ -6452,6 +6601,16 @@ async fn render_parental_list(
 }
 
 #[cfg(feature = "parental")]
+async fn render_parental_list(
+    state: &Arc<AppState>,
+    page: usize,
+    notice: Option<String>,
+) -> BotReply {
+    let d = state.data.read().await;
+    render_parental_list_sync(&d, page, notice)
+}
+
+#[cfg(feature = "parental")]
 async fn handle_parental_toggle(
     prof_id: &str,
     state: &Arc<AppState>,
@@ -6487,20 +6646,13 @@ async fn handle_parental_toggle(
 }
 
 #[cfg(feature = "parental")]
-async fn render_guest_view(state: &Arc<AppState>, notice: Option<String>) -> BotReply {
-    let d = state.data.read().await.clone();
-    let ru = is_ru(&d);
+#[inline(never)]
+fn render_guest_view_sync(d: &RouterStoreData, notice: Option<String>) -> BotReply {
+    let ru = is_ru(d);
     let g = &d.guest_mode;
 
-    let mut lines = Vec::new();
-    if let Some(n) = notice {
-        lines.push(n);
-        lines.push(String::new());
-    }
-    lines.push(format!(
-        "<b>{}</b>",
-        tr(ru, "Гостевой режим Wi-Fi", "Guest Wi-Fi Mode")
-    ));
+    let mut lines = html_notice_prefix(notice);
+    html_push_title(&mut lines, ru, "Гостевой режим Wi-Fi", "Guest Wi-Fi Mode");
     lines.push(format!(
         "{}: {} | {}: <code>{}</code>\n\
          {}: {} | Block Admin: {}\n\
@@ -6582,26 +6734,30 @@ async fn handle_guest_toggle(
 }
 
 #[cfg(feature = "parental")]
-async fn render_schedules_list(
-    state: &Arc<AppState>,
+async fn render_guest_view(state: &Arc<AppState>, notice: Option<String>) -> BotReply {
+    let d = state.data.read().await;
+    render_guest_view_sync(&d, notice)
+}
+
+#[cfg(feature = "parental")]
+#[inline(never)]
+fn render_schedules_list_sync(
+    d: &RouterStoreData,
     page: usize,
     notice: Option<String>,
 ) -> BotReply {
-    let d = state.data.read().await.clone();
-    let ru = is_ru(&d);
+    let ru = is_ru(d);
 
     let (safe_page, total_pages, start, end) = paginate(d.schedules.len(), page, PER_PAGE);
-    let mut lines = Vec::new();
-    if let Some(n) = notice {
-        lines.push(n);
-        lines.push(String::new());
-    }
-    lines.push(format!(
-        "<b>{}</b> ({}/{})",
-        tr(ru, "Правила расписания", "Schedule Rules"),
+    let mut lines = html_notice_prefix(notice);
+    html_push_title_count(
+        &mut lines,
+        ru,
+        "Правила расписания",
+        "Schedule Rules",
         d.schedules.iter().filter(|s| s.enabled).count(),
-        d.schedules.len()
-    ));
+        d.schedules.len(),
+    );
 
     let mut rows = Vec::new();
     if d.schedules.is_empty() {
@@ -6664,6 +6820,16 @@ async fn render_schedules_list(
     ]);
 
     BotReply::with_kb(lines.join("\n"), inline_kb(rows))
+}
+
+#[cfg(feature = "parental")]
+async fn render_schedules_list(
+    state: &Arc<AppState>,
+    page: usize,
+    notice: Option<String>,
+) -> BotReply {
+    let d = state.data.read().await;
+    render_schedules_list_sync(&d, page, notice)
 }
 
 #[cfg(feature = "parental")]

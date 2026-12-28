@@ -6,6 +6,7 @@
 //! - Gateway wire envelope builder/unwrapper (`key_payload` + `api_payload`)
 //! - `vpn://` Premium key parser, device credential persistence, and multi-location sync
 
+use crate::store::JsonMapExt;
 use std::collections::HashSet;
 use std::sync::OnceLock;
 
@@ -1474,7 +1475,7 @@ pub fn decode_gateway_config_to_nodes(
             format_location_node_tag(loc, proto_raw, include_proto_badge, nidx, total);
         node.tag = desired_tag.clone();
         if let Some(obj) = node.outbound_json.as_object_mut() {
-            obj.insert("tag".into(), json!(desired_tag));
+            obj.set_val("tag", json!(desired_tag));
         }
         node.country = if !loc_cc.is_empty() {
             loc_cc.clone()
@@ -1504,18 +1505,18 @@ fn build_gateway_base_payload(
     device_uuid: &str,
 ) -> Map<String, Value> {
     let mut map = Map::new();
-    map.insert("os_version".into(), json!(AMNEZIA_OS_VERSION));
-    map.insert("app_version".into(), json!(AMNEZIA_APP_VERSION));
-    map.insert("cli_name".into(), json!(AMNEZIA_CLI_NAME));
-    map.insert("distribution".into(), json!(AMNEZIA_DISTRIBUTION));
-    map.insert("app_language".into(), json!(AMNEZIA_APP_LANGUAGE));
-    map.insert("installation_uuid".into(), json!(device_uuid));
+    map.set_val("os_version", json!(AMNEZIA_OS_VERSION));
+    map.set_val("app_version", json!(AMNEZIA_APP_VERSION));
+    map.set_val("cli_name", json!(AMNEZIA_CLI_NAME));
+    map.set_val("distribution", json!(AMNEZIA_DISTRIBUTION));
+    map.set_val("app_language", json!(AMNEZIA_APP_LANGUAGE));
+    map.set_val("installation_uuid", json!(device_uuid));
     map.insert(
         "user_country_code".into(),
         json!(key_info.user_country_code),
     );
-    map.insert("service_type".into(), json!(key_info.service_type));
-    map.insert("auth_data".into(), json!({ "api_key": key_info.api_key }));
+    map.set_val("service_type", json!(key_info.service_type));
+    map.set_val("auth_data", json!({ "api_key": key_info.api_key }));
     map
 }
 
@@ -2312,12 +2313,12 @@ pub async fn sync_amnezia_premium_source(
                 "server_country_code".into(),
                 json!(loc.server_country_code_or_name()),
             );
-            payload.insert("service_protocol".into(), json!(&proto));
+            payload.set_val("service_protocol", json!(&proto));
             let pub_key_field = match classify_gateway_protocol(&proto) {
                 AmneziaProtoKind::Awg => wg_pubkey.as_str(),
                 AmneziaProtoKind::Vless | AmneziaProtoKind::Other => xray_uuid.as_str(),
             };
-            payload.insert("public_key".into(), json!(pub_key_field));
+            payload.set_val("public_key", json!(pub_key_field));
             let payload_val = Value::Object(payload);
 
             let req_res = gateway_post_action_with_failover(
@@ -2524,7 +2525,7 @@ pub async fn revoke_amnezia_premium_config(
             tokio::time::sleep(pacing_delay).await;
         }
         let mut payload = build_gateway_base_payload(&key_info, src.amnezia_device_uuid.trim());
-        payload.insert("server_country_code".into(), json!(cc));
+        payload.set_val("server_country_code", json!(cc));
         let GatewayPostResp {
             status,
             body: val,

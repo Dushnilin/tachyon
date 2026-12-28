@@ -1129,7 +1129,7 @@ pub async fn snapshot_save(
         );
     }
     let path = dir.join(&filename);
-    let raw = match serde_json::to_string_pretty(&prof) {
+    let raw = match crate::store::to_json_string_pretty_via_compact(&prof) {
         Ok(s) => s,
         Err(e) => {
             return json!({
@@ -1439,11 +1439,11 @@ pub async fn snapshot_diff(
     let active_prof = build_active_profile(state, current_sections, "active", "full").await;
 
     let snap_cmp = mask_secrets_value(&json!({
-        "store_data": snap_prof.store_data,
+        "store_data": crate::store::to_json_value_via_compact(&*snap_prof.store_data).unwrap_or(Value::Null),
         "config_sections": snap_prof.config_sections,
     }));
     let active_cmp = mask_secrets_value(&json!({
-        "store_data": active_prof.store_data,
+        "store_data": crate::store::to_json_value_via_compact(&*active_prof.store_data).unwrap_or(Value::Null),
         "config_sections": active_prof.config_sections,
     }));
 
@@ -1857,7 +1857,7 @@ async fn snapshot_export_inner(
             }
         };
 
-    let prof_val = serde_json::to_value(&prof).unwrap_or_else(|_| json!({}));
+    let prof_val = crate::store::to_json_value_via_compact(&prof).unwrap_or_else(|_| json!({}));
     let ascii_json = to_ascii_safe_json(&prof_val);
     cache_export_json(&ascii_json);
 
@@ -2706,7 +2706,7 @@ async fn snapshot_import_with_options_inner(
             now % 1000
         );
     }
-    let serialized = match serde_json::to_string_pretty(&prof) {
+    let serialized = match crate::store::to_json_string_pretty_via_compact(&prof) {
         Ok(s) => s,
         Err(e) => {
             return ImportOutcome::ResponseOnly(json!({
@@ -2948,7 +2948,10 @@ pub fn backup_binary(
         size,
         backed_up_at: unix_now_secs(),
     };
-    crypto_gen::write_json_if_changed(&meta_path, &serde_json::to_value(&meta)?)?;
+    crypto_gen::write_json_if_changed(
+        &meta_path,
+        &crate::store::to_json_value_via_compact(&meta)?,
+    )?;
     Ok(meta)
 }
 

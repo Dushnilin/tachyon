@@ -1,6 +1,7 @@
 //! `tachyon-core` process lifecycle manager, Clash API & `/tachyon/*` client,
 //! Autonomous Watchdog + Reconciler loop, subscription fetcher, and parallel RTT prober.
 
+use crate::store::JsonMapExt;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -1241,12 +1242,12 @@ impl CoreManager {
                 let _ = std::fs::remove_file(rs_path);
                 let json_path = rs_path.with_extension("json");
                 if crate::adguard_hosts::ruleset_file_has_entries(&json_path) {
-                    obj.insert("format".into(), json!("source"));
-                    obj.insert("path".into(), json!(json_path.to_string_lossy()));
+                    obj.set_str("format", "source");
+                    obj.set_val("path", json!(json_path.to_string_lossy()));
                 } else {
                     let fallback_json = Self::write_empty_ruleset_stub(&tag, Some(&rs_path_str));
-                    obj.insert("format".into(), json!("source"));
-                    obj.insert("path".into(), json!(fallback_json.to_string_lossy()));
+                    obj.set_str("format", "source");
+                    obj.set_val("path", json!(fallback_json.to_string_lossy()));
                 }
                 continue;
             }
@@ -1254,8 +1255,8 @@ impl CoreManager {
             if is_adguard {
                 let _ = std::fs::remove_file(rs_path);
                 let fallback_json = Self::write_empty_ruleset_stub(&tag, Some(&rs_path_str));
-                obj.insert("format".into(), json!("source"));
-                obj.insert("path".into(), json!(fallback_json.to_string_lossy()));
+                obj.set_str("format", "source");
+                obj.set_val("path", json!(fallback_json.to_string_lossy()));
                 continue;
             }
             let fname = rs_path
@@ -1277,8 +1278,8 @@ impl CoreManager {
             // the candidate check entry to an empty JSON source rule-set.
             let _ = std::fs::remove_file(rs_path);
             let fallback_json = Self::write_empty_ruleset_stub(&tag, Some(&rs_path_str));
-            obj.insert("format".into(), json!("source"));
-            obj.insert("path".into(), json!(fallback_json.to_string_lossy()));
+            obj.set_str("format", "source");
+            obj.set_val("path", json!(fallback_json.to_string_lossy()));
         }
     }
 
@@ -1441,8 +1442,8 @@ impl CoreManager {
                     .to_string();
                 if let Some((path_hint, _)) = broken_tags.get(&tag) {
                     let fallback_json = Self::write_empty_ruleset_stub(&tag, path_hint.as_deref());
-                    obj.insert("format".into(), json!("source"));
-                    obj.insert("path".into(), json!(fallback_json.to_string_lossy()));
+                    obj.set_str("format", "source");
+                    obj.set_val("path", json!(fallback_json.to_string_lossy()));
                 }
             }
         }
@@ -2180,7 +2181,7 @@ impl CoreManager {
                     }
                     if map.get("default").and_then(Value::as_str) == Some(cur_tag.as_str()) {
                         if let Some(first) = first_remaining {
-                            map.insert("default".into(), json!(first));
+                            map.set_val("default", json!(first));
                         } else {
                             map.remove("default");
                         }
@@ -2212,7 +2213,7 @@ impl CoreManager {
                         .and_then(Value::as_str)
                         .is_some_and(|d| removed_tags.contains(d))
                 {
-                    map.insert("detour".into(), json!("direct"));
+                    map.set_str("detour", "direct");
                     changed = true;
                 }
             }
@@ -2269,7 +2270,7 @@ impl CoreManager {
         if let Some(map) = cfg.as_object_mut() {
             map.insert("dns".into(), desired);
             if let Some(route_map) = map.get_mut("route").and_then(Value::as_object_mut) {
-                route_map.insert("default_domain_resolver".into(), json!("dns-remote"));
+                route_map.set_str("default_domain_resolver", "dns-remote");
             }
         }
         changed
@@ -2362,9 +2363,9 @@ impl CoreManager {
             rs_obj.remove("cache_interval");
             rs_obj.remove("cache_file");
             rs_obj.remove("mode");
-            rs_obj.insert("type".into(), json!("local"));
-            rs_obj.insert("format".into(), json!("source"));
-            rs_obj.insert("path".into(), json!(fallback_json.to_string_lossy()));
+            rs_obj.set_str("type", "local");
+            rs_obj.set_str("format", "source");
+            rs_obj.set_val("path", json!(fallback_json.to_string_lossy()));
             return true;
         }
 
@@ -4767,7 +4768,9 @@ impl CoreManager {
                     let _ = self.state.save_locked(&d);
                 }
             }
-            if pruned_dirty && let Ok(raw) = serde_json::to_string_pretty(&persisted_sel_map) {
+            if pruned_dirty
+                && let Ok(raw) = crate::store::to_json_string_pretty_via_compact(&persisted_sel_map)
+            {
                 let sel_path = crate::store::runtime_state_dir().join("selector_state.json");
                 let _ = crypto_gen::write_file_if_changed(sel_path, raw.as_bytes());
             }

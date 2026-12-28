@@ -4,6 +4,57 @@ use super::*;
 
 /// Keep only fields consumed by Local Doctor and its firewall/DNS helpers.
 /// Lists used solely through `is_empty()` are represented by one empty sentinel.
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn push_finding(
+    findings: &mut Vec<DoctorFinding>,
+    id: &str,
+    severity: &str,
+    subsystem: &str,
+    title: &str,
+    detail: &str,
+    quick_fix_id: &str,
+    quick_fix_label: &str,
+) {
+    push_finding_ev(
+        findings,
+        id,
+        severity,
+        subsystem,
+        title,
+        detail,
+        quick_fix_id,
+        quick_fix_label,
+        Value::Null,
+    );
+}
+
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn push_finding_ev(
+    findings: &mut Vec<DoctorFinding>,
+    id: &str,
+    severity: &str,
+    subsystem: &str,
+    title: &str,
+    detail: &str,
+    quick_fix_id: &str,
+    quick_fix_label: &str,
+    evidence: Value,
+) {
+    findings.push(DoctorFinding {
+        id: id.to_string(),
+        severity: severity.to_string(),
+        subsystem: subsystem.to_string(),
+        title: title.to_string(),
+        detail: detail.to_string(),
+        quick_fix_id: quick_fix_id.to_string(),
+        quick_fix_label: quick_fix_label.to_string(),
+        evidence,
+        ..Default::default()
+    });
+}
+
 pub(super) fn build_doctor_store_snapshot(store: &RouterStoreData) -> (RouterStoreData, usize) {
     let settings = crate::store::GlobalSettings {
         lang: store.settings.lang.clone(),
@@ -905,18 +956,19 @@ pub(super) fn append_group_flapping_findings(
         } else {
             recent_targets.join(" -> ")
         };
-        findings.push(DoctorFinding {
-            id: format!("outbound_group_flapping_{group}"),
-            severity: "warning".to_string(),
-            subsystem: "outbounds".to_string(),
-            title: if en {
+        push_finding_ev(
+            findings,
+            &(format!("outbound_group_flapping_{group}")),
+            "warning",
+            "outbounds",
+            &(if en {
                 format!("Outbound group \"{group}\" is flapping ({switches_10m} switches in 10m)")
             } else {
                 format!(
                     "Группа узлов «{group}» нестабильна ({switches_10m} переключений за 10 мин)"
                 )
-            },
-            detail: if has_quic_member {
+            }),
+            &(if has_quic_member {
                 if en {
                     format!(
                         "Group \"{group}\" switched {switches_10m} times in the last 10 minutes across [{targets_str}]. It includes QUIC/Hysteria2/TUIC/MASQUE members: check UDP stability/MTU, Brutal up_mbps/down_mbps limits, or increase urltest check_interval (>= 60s) and tolerance (>= 150ms)."
@@ -934,21 +986,20 @@ pub(super) fn append_group_flapping_findings(
                 format!(
                     "Группа «{group}» переключилась {switches_10m} раз за последние 10 минут ([{targets_str}]). Увеличьте интервал проверки urltest (>= 60 с) и допуск tolerance (>= 150 мс) или закрепите стабильный узел."
                 )
-            },
-            evidence: json!({
+            }),
+            &(format!("stabilize_flapping_group:{group}")),
+            &(if en {
+                format!("Stabilize group \"{group}\"")
+            } else {
+                format!("Стабилизировать группу «{group}»")
+            }),
+            json!({
                 "group": group,
                 "switches_10m": switches_10m,
                 "recent_targets": recent_targets,
                 "has_quic_member": has_quic_member,
             }),
-            quick_fix_id: format!("stabilize_flapping_group:{group}"),
-            quick_fix_label: if en {
-                format!("Stabilize group \"{group}\"")
-            } else {
-                format!("Стабилизировать группу «{group}»")
-            },
-            ..Default::default()
-        });
+        );
     }
 }
 
@@ -992,11 +1043,12 @@ pub(super) fn append_quic_config_audit_findings(
             .take(5)
             .map(|n| n.tag.as_str())
             .collect();
-        findings.push(DoctorFinding {
-            id: "quic_hysteria2_brutal_rate".to_string(),
-            severity: "warning".to_string(),
-            subsystem: "outbounds".to_string(),
-            title: if en {
+        push_finding_ev(
+            findings,
+            "quic_hysteria2_brutal_rate",
+            "warning",
+            "outbounds",
+            &(if en {
                 format!(
                     "Hysteria2 Brutal bandwidth exceeds 1000 Mbps ({} outbound(s))",
                     excessive_brutal.len()
@@ -1006,8 +1058,8 @@ pub(super) fn append_quic_config_audit_findings(
                     "Завышен лимит Hysteria2 Brutal (> 1000 Мбит/с) у {} узл.",
                     excessive_brutal.len()
                 )
-            },
-            detail: if en {
+            }),
+            &(if en {
                 format!(
                     "Outbounds [{}] configure up_mbps/down_mbps > 1000 Mbps (peak {max_up}/{max_down} Mbps). Brutal CC transmits at the configured ceiling regardless of loss, overloading router UDP queues and triggering quic_timeout; set realistic WAN speeds.",
                     tags_joined.join(", ")
@@ -1017,21 +1069,20 @@ pub(super) fn append_quic_config_audit_findings(
                     "У узлов [{}] заданы up_mbps/down_mbps > 1000 Мбит/с (пик {max_up}/{max_down} Мбит/с). Алгоритм Brutal шлёт UDP на заданной скорости без учёта потерь, перегружая буферы роутера и вызывая quic_timeout; укажите реальную скорость канала.",
                     tags_joined.join(", ")
                 )
-            },
-            evidence: json!({
+            }),
+            "fix_quic_brutal_rate",
+            &(if en {
+                "Clamp Brutal bandwidth".to_string()
+            } else {
+                "Ограничить лимиты Brutal".to_string()
+            }),
+            json!({
                 "count": excessive_brutal.len(),
                 "max_up_mbps": max_up,
                 "max_down_mbps": max_down,
                 "nodes": node_list,
             }),
-            quick_fix_id: "fix_quic_brutal_rate".to_string(),
-            quick_fix_label: if en {
-                "Clamp Brutal bandwidth".to_string()
-            } else {
-                "Ограничить лимиты Brutal".to_string()
-            },
-            ..Default::default()
-        });
+        );
     }
 
     let mut bad_masque_mtu = quic_audit.bad_masque_mtu_nodes.clone();
@@ -1051,11 +1102,12 @@ pub(super) fn append_quic_config_audit_findings(
             .take(8)
             .map(|n| json!({ "tag": n.tag, "mtu": n.masque_mtu }))
             .collect();
-        findings.push(DoctorFinding {
-            id: "quic_masque_mtu".to_string(),
-            severity: "warning".to_string(),
-            subsystem: "outbounds".to_string(),
-            title: if en {
+        push_finding_ev(
+            findings,
+            "quic_masque_mtu",
+            "warning",
+            "outbounds",
+            &(if en {
                 format!(
                     "MASQUE MTU out of safe QUIC range ({} outbound(s))",
                     bad_masque_mtu.len()
@@ -1065,8 +1117,8 @@ pub(super) fn append_quic_config_audit_findings(
                     "MTU для MASQUE вне безопасного диапазона QUIC ({} узл.)",
                     bad_masque_mtu.len()
                 )
-            },
-            detail: if en {
+            }),
+            &(if en {
                 format!(
                     "MASQUE outbounds [{}] have MTU outside 1200..=1420. Values > 1420 risk UDP fragmentation on PPPoE/LTE links, while < 1200 breaks QUIC packet minimum; use 1280-1400.",
                     tags_joined.join(", ")
@@ -1076,19 +1128,18 @@ pub(super) fn append_quic_config_audit_findings(
                     "Узлы MASQUE [{}] имеют MTU вне 1200..=1420. Значения > 1420 вызывают фрагментацию UDP на PPPoE/LTE, а < 1200 нарушают минимум QUIC; рекомендуется 1280-1400.",
                     tags_joined.join(", ")
                 )
-            },
-            evidence: json!({
-                "count": bad_masque_mtu.len(),
-                "nodes": node_list,
             }),
-            quick_fix_id: "fix_masque_mtu".to_string(),
-            quick_fix_label: if en {
+            "fix_masque_mtu",
+            &(if en {
                 "Normalize MASQUE MTU".to_string()
             } else {
                 "Выровнять MTU MASQUE".to_string()
-            },
-            ..Default::default()
-        });
+            }),
+            json!({
+                "count": bad_masque_mtu.len(),
+                "nodes": node_list,
+            }),
+        );
     }
 
     let mut audited_compiled_urltests: HashSet<String> = HashSet::new();
@@ -1113,22 +1164,20 @@ pub(super) fn append_quic_config_audit_findings(
             .urltest_active_check_interval_secs
             .filter(|&s| s < 30)
             .unwrap_or(bal.check_interval);
-        findings.push(DoctorFinding {
-            id: format!("quic_urltest_aggressive_{}", bal.id),
-            severity: "warning".to_string(),
-            subsystem: "outbounds".to_string(),
-            title: if en {
+        push_finding_ev(
+            findings,
+            &(format!("quic_urltest_aggressive_{}", bal.id)),
+            "warning",
+            "outbounds",
+            &(if en {
                 format!(
                     "Aggressive urltest settings on QUIC balancer \"{}\"",
                     bal.name
                 )
             } else {
-                format!(
-                    "Агрессивный urltest на QUIC-балансировщике «{}»",
-                    bal.name
-                )
-            },
-            detail: if en {
+                format!("Агрессивный urltest на QUIC-балансировщике «{}»", bal.name)
+            }),
+            &(if en {
                 format!(
                     "Balancer \"{}\" includes QUIC/Hysteria2/TUIC/MASQUE nodes with check_interval={}s and tolerance={}ms. Tight intervals (< 30s) or tolerances (< 30ms) trigger unnecessary QUIC re-handshakes and flapping; use >= 60s and >= 150ms.",
                     bal.name, effective_interval, bal.tolerance
@@ -1138,22 +1187,21 @@ pub(super) fn append_quic_config_audit_findings(
                     "Балансировщик «{}» содержит QUIC-узлы при check_interval={} с и tolerance={} мс. Частые пробы (< 30 с) или узкий допуск (< 30 мс) вызывают переключения из-за UDP-джиттера; рекомендуется >= 60 с и >= 150 мс.",
                     bal.name, effective_interval, bal.tolerance
                 )
-            },
-            evidence: json!({
+            }),
+            &(format!("fix_quic_urltest:{}", bal.id)),
+            &(if en {
+                "Relax QUIC urltest".to_string()
+            } else {
+                "Смягчить QUIC urltest".to_string()
+            }),
+            json!({
                 "balancer_id": bal.id,
                 "balancer_name": bal.name,
                 "check_interval_secs": bal.check_interval,
                 "urltest_active_check_interval_secs": bal.urltest_active_check_interval_secs,
                 "tolerance_ms": bal.tolerance,
             }),
-            quick_fix_id: format!("fix_quic_urltest:{}", bal.id),
-            quick_fix_label: if en {
-                "Relax QUIC urltest".to_string()
-            } else {
-                "Смягчить QUIC urltest".to_string()
-            },
-            ..Default::default()
-        });
+        );
     }
     for ut in &compiled_quic.aggressive_urltests {
         let tag = &ut.tag;
@@ -1163,16 +1211,17 @@ pub(super) fn append_quic_config_audit_findings(
             continue;
         }
         urltest_findings_emitted += 1;
-        findings.push(DoctorFinding {
-            id: format!("quic_urltest_aggressive_{tag}"),
-            severity: "warning".to_string(),
-            subsystem: "outbounds".to_string(),
-            title: if en {
+        push_finding_ev(
+            findings,
+            &(format!("quic_urltest_aggressive_{tag}")),
+            "warning",
+            "outbounds",
+            &(if en {
                 format!("Aggressive urltest settings on QUIC group \"{tag}\"")
             } else {
                 format!("Агрессивный urltest на QUIC-группе «{tag}»")
-            },
-            detail: if en {
+            }),
+            &(if en {
                 format!(
                     "Compiled urltest group \"{tag}\" includes QUIC/Hysteria2/TUIC/MASQUE nodes with tight probe settings (interval={}s, tolerance={}ms). Use >= 60s and >= 150ms to prevent UDP jitter flapping.",
                     interval_secs.unwrap_or(0),
@@ -1184,20 +1233,19 @@ pub(super) fn append_quic_config_audit_findings(
                     interval_secs.unwrap_or(0),
                     tolerance_ms.unwrap_or(50)
                 )
-            },
-            evidence: json!({
+            }),
+            "fix_quic_urltest",
+            &(if en {
+                "Relax QUIC urltest".to_string()
+            } else {
+                "Смягчить QUIC urltest".to_string()
+            }),
+            json!({
                 "group": tag,
                 "interval_secs": interval_secs,
                 "tolerance_ms": tolerance_ms,
             }),
-            quick_fix_id: "fix_quic_urltest".to_string(),
-            quick_fix_label: if en {
-                "Relax QUIC urltest".to_string()
-            } else {
-                "Смягчить QUIC urltest".to_string()
-            },
-            ..Default::default()
-        });
+        );
     }
 }
 
@@ -1960,17 +2008,17 @@ pub(super) fn append_fastnat_and_deleted_binary_findings(
         } else {
             "/etc/init.d/tachyon restart"
         };
-        findings.push(DoctorFinding {
-            id: "stale_deleted_binary".to_string(),
-            severity: "warning".to_string(),
-            subsystem: "service".to_string(),
-            title: if en {
+        push_finding(
+            findings,
+            "stale_deleted_binary",
+            "warning",
+            "service",
+            if en {
                 "Tachyon daemon is still running an old replaced binary"
             } else {
                 "Служба Tachyon продолжает работать на старом удалённом бинарнике"
-            }
-            .to_string(),
-            detail: if en {
+            },
+            &(if en {
                 format!(
                     "/proc/self/exe points to a removed executable after upgrade. Restart the service to apply the new binary: `{restart_cmd}`."
                 )
@@ -1978,15 +2026,14 @@ pub(super) fn append_fastnat_and_deleted_binary_findings(
                 format!(
                     "/proc/self/exe указывает на удалённый исполняемый файл после обновления. Перезапустите службу для применения новой версии: `{restart_cmd}`."
                 )
-            },
-            quick_fix_id: "restart_tachyon_daemon".to_string(),
-            quick_fix_label: if en {
+            }),
+            "restart_tachyon_daemon",
+            &(if en {
                 "Restart Tachyon daemon".to_string()
             } else {
                 "Перезапустить службу Tachyon".to_string()
-            },
-            ..Default::default()
-        });
+            }),
+        );
     }
 }
 
@@ -1998,17 +2045,17 @@ pub(super) fn append_ip_symlink_busybox_finding(
     let Some((symlink_path, real_bin)) = clobbered else {
         return;
     };
-    findings.push(DoctorFinding {
-        id: "ip_symlink_busybox".to_string(),
-        severity: "warning".to_string(),
-        subsystem: "routing".to_string(),
-        title: if en {
+    push_finding(
+        findings,
+        "ip_symlink_busybox",
+        "warning",
+        "routing",
+        if en {
             "BusyBox overwrote /sbin/ip symlink (ip-full still installed)"
         } else {
             "BusyBox перезаписал ссылку /sbin/ip (ip-full остался установлен)"
-        }
-        .to_string(),
-        detail: if en {
+        },
+        &(if en {
             format!(
                 "`{symlink_path}` currently points to BusyBox while `{real_bin}` is installed (a known OpenWrt busybox upgrade issue). Tachyon invokes `{real_bin}` directly so TProxy routing stays active, but restoring the symlink is recommended for other scripts: `ln -sf {real_bin} {symlink_path}`."
             )
@@ -2016,15 +2063,14 @@ pub(super) fn append_ip_symlink_busybox_finding(
             format!(
                 "Ссылка `{symlink_path}` сейчас указывает на BusyBox, хотя `{real_bin}` установлен (известная проблема после обновления пакета busybox в OpenWrt). Tachyon автоматически вызывает `{real_bin}` напрямую, поэтому маршрутизация TProxy продолжает работать, но для остальных скриптов системы рекомендуется восстановить ссылку: `ln -sf {real_bin} {symlink_path}`."
             )
-        },
-        quick_fix_id: "fix_ip_symlink".to_string(),
-        quick_fix_label: if en {
+        }),
+        "fix_ip_symlink",
+        &(if en {
             "Restore /sbin/ip symlink".to_string()
         } else {
             "Восстановить ссылку /sbin/ip".to_string()
-        },
-        ..Default::default()
-    });
+        }),
+    );
 }
 
 #[inline(never)]
@@ -2286,16 +2332,17 @@ pub(super) fn doctor_check_core_and_firewall(
         && live.core_running
         && live.core_edition == "light"
     {
-        findings.push(DoctorFinding {
-            id: "core_edition_mismatch".to_string(),
-            severity: "warning".to_string(),
-            subsystem: "core".to_string(),
-            title: if en {
+        push_finding_ev(
+            findings,
+            "core_edition_mismatch",
+            "warning",
+            "core",
+            &(if en {
                 "tachyon-core Light cannot host inbound servers".to_string()
             } else {
                 "Установлено ядро tachyon-core Light — серверные инбаунды недоступны".to_string()
-            },
-            detail: if en {
+            }),
+            &(if en {
                 format!(
                     "{enabled_servers} inbound server(s) are enabled in config, but running tachyon-core edition is light."
                 )
@@ -2303,19 +2350,18 @@ pub(super) fn doctor_check_core_and_firewall(
                 format!(
                     "В конфигурации включены входящие серверы ({enabled_servers}), но запущено ядро tachyon-core редакции light. Переключите ядро на full."
                 )
-            },
-            quick_fix_id: "switch_core_full".to_string(),
-            quick_fix_label: if en {
+            }),
+            "switch_core_full",
+            &(if en {
                 "Switch tachyon-core to Full".to_string()
             } else {
                 "Переключить tachyon-core на Full".to_string()
-            },
-            evidence: json!({
+            }),
+            json!({
                 "core_edition": live.core_edition,
                 "enabled_servers": enabled_servers,
             }),
-            ..Default::default()
-        });
+        );
     }
 
     let eff_bin_path = resolved_bin_path
@@ -2329,111 +2375,103 @@ pub(super) fn doctor_check_core_and_firewall(
         Ok(())
     };
     if let Err(err) = &bin_check_res {
-        findings.push(DoctorFinding {
-            id: "core_binary_corrupt".to_string(),
-            severity: "critical".to_string(),
-            subsystem: "binary".to_string(),
-            title: "Бинарный файл tachyon-core повреждён или заменён скриптом".to_string(),
-            detail: err.clone(),
-            quick_fix_id: "rollback_core_binary".to_string(),
-            quick_fix_label: "Откатить бинарник ядра".to_string(),
-            evidence: json!({ "path": eff_bin_path, "error": err }),
-            ..Default::default()
-        });
+        push_finding_ev(
+            findings,
+            "core_binary_corrupt",
+            "critical",
+            "binary",
+            "Бинарный файл tachyon-core повреждён или заменён скриптом",
+            &(err.clone()),
+            "rollback_core_binary",
+            "Откатить бинарник ядра",
+            json!({ "path": eff_bin_path, "error": err }),
+        );
     }
 
     // 1. Core process liveness, unresponsive PID deadlock, duplicate processes
     if !live.core_running && health_val.is_none() {
-        findings.push(DoctorFinding {
-            id: "core_stopped".to_string(),
-            severity: "critical".to_string(),
-            subsystem: "core".to_string(),
-            title: if en {
+        push_finding_ev(
+            findings,
+            "core_stopped",
+            "critical",
+            "core",
+            if en {
                 "tachyon-core process is not running"
             } else {
                 "Процесс tachyon-core не запущен"
-            }
-            .to_string(),
-            detail: if en {
+            },
+            if en {
                 "Routing core is stopped or not responding."
             } else {
                 "Ядро маршрутизации остановлено или не отвечает."
-            }
-            .to_string(),
-            quick_fix_id: "restart_core".to_string(),
-            quick_fix_label: if en {
+            },
+            "restart_core",
+            if en {
                 "Start tachyon-core"
             } else {
                 "Запустить tachyon-core"
-            }
-            .to_string(),
-            evidence: json!({
+            },
+            json!({
                 "core_running": live.core_running,
                 "core_pid": live.core_pid,
                 "proxy_mode": proxy_mode,
                 "health_reachable": false,
             }),
-            ..Default::default()
-        });
+        );
     } else if live.core_running && health_val.is_none() {
-        findings.push(DoctorFinding {
-            id: "core_unresponsive".to_string(),
-            severity: "critical".to_string(),
-            subsystem: "core".to_string(),
-            title: if en {
+        push_finding_ev(
+            findings,
+            "core_unresponsive",
+            "critical",
+            "core",
+            if en {
                 "tachyon-core process is running but API is unresponsive"
             } else {
                 "Процесс tachyon-core запущен, но /tachyon/health не отвечает"
-            }
-            .to_string(),
-            detail: if en {
+            },
+            if en {
                 "Core PID is alive, yet its control API failed to respond (possible deadlock or hang)."
             } else {
                 "Процесс ядра жив по PID, но управляющий API не отвечает (возможное зависание)."
-            }
-            .to_string(),
-            quick_fix_id: "restart_core".to_string(),
-            quick_fix_label: if en {
+            },
+            "restart_core",
+            if en {
                 "Restart tachyon-core"
             } else {
                 "Перезапустить tachyon-core"
-            }
-            .to_string(),
-            evidence: json!({
+            },
+            json!({
                 "core_running": live.core_running,
                 "core_pid": live.core_pid,
                 "health_reachable": false,
             }),
-            ..Default::default()
-        });
+        );
     }
     let dup_core_count = crate::sys_info::count_running_processes_by_name("tachyon-core");
     if dup_core_count > 1 {
-        findings.push(DoctorFinding {
-            id: "core_duplicate_process".to_string(),
-            severity: "critical".to_string(),
-            subsystem: "core".to_string(),
-            title: if en {
+        push_finding_ev(
+            findings,
+            "core_duplicate_process",
+            "critical",
+            "core",
+            &(if en {
                 format!("Multiple tachyon-core processes running ({dup_core_count})")
             } else {
                 format!("Обнаружено несколько процессов tachyon-core ({dup_core_count})")
-            },
-            detail: if en {
+            }),
+            if en {
                 "Duplicate core instances conflict on DNS/TProxy/TUN ports and must be restarted cleanly."
             } else {
                 "Дублирующиеся экземпляры ядра конфликтуют за порты DNS/TProxy/TUN; требуется чистый перезапуск."
-            }
-            .to_string(),
-            quick_fix_id: "restart_core".to_string(),
-            quick_fix_label: if en {
+            },
+            "restart_core",
+            if en {
                 "Restart tachyon-core"
             } else {
                 "Перезапустить tachyon-core"
-            }
-            .to_string(),
-            evidence: json!({ "count": dup_core_count }),
-            ..Default::default()
-        });
+            },
+            json!({ "count": dup_core_count }),
+        );
     }
 
     // 1b. Config digest drift check (reconciled by watchdog::detect_config_drift;
@@ -2446,20 +2484,20 @@ pub(super) fn doctor_check_core_and_firewall(
         .to_string();
     let config_drift = live.config_drift;
     if config_drift {
-        findings.push(DoctorFinding {
-            id: "config_drift".to_string(),
-            severity: "warning".to_string(),
-            subsystem: "config_sync".to_string(),
-            title: "Рассинхронизация конфигурации ядра (config_drift)".to_string(),
-            detail: "Применённый digest в памяти tachyon-core отличается от актуальной конфигурации хранилища.".to_string(),
-            quick_fix_id: "hot_reload_core".to_string(),
-            quick_fix_label: "Выполнить Hot-Reload ядра".to_string(),
-            evidence: json!({
+        push_finding_ev(
+            findings,
+            "config_drift",
+            "warning",
+            "config_sync",
+            "Рассинхронизация конфигурации ядра (config_drift)",
+            "Применённый digest в памяти tachyon-core отличается от актуальной конфигурации хранилища.",
+            "hot_reload_core",
+            "Выполнить Hot-Reload ядра",
+            json!({
                 "desired": live.desired_config_digest,
                 "applied": applied_digest,
             }),
-            ..Default::default()
-        });
+        );
     }
 
     // 1c. Quarantined / isolated settings reported at startup/reload (`section-errors.json`)
@@ -2478,11 +2516,12 @@ pub(super) fn doctor_check_core_and_firewall(
         };
         let runtime_quarantined = section_errors.contains_key("_core_runtime");
         let lkg_available = state.lkg_path.exists();
-        findings.push(DoctorFinding {
-            id: "config_quarantine".to_string(),
-            severity: severity.to_string(),
-            subsystem: "config_quarantine".to_string(),
-            title: if en {
+        push_finding_ev(
+            findings,
+            "config_quarantine",
+            severity,
+            "config_quarantine",
+            &(if en {
                 format!(
                     "Faulty configuration settings were isolated ({})",
                     section_errors.len()
@@ -2492,8 +2531,8 @@ pub(super) fn doctor_check_core_and_firewall(
                     "Обнаружены и изолированы проблемные настройки ({})",
                     section_errors.len()
                 )
-            },
-            detail: if runtime_quarantined && lkg_available {
+            }),
+            &(if runtime_quarantined && lkg_available {
                 format!(
                     "{} ({}: rollback_known_good)",
                     summary_lines.join(" | "),
@@ -2505,14 +2544,13 @@ pub(super) fn doctor_check_core_and_firewall(
                 )
             } else {
                 summary_lines.join(" | ")
-            },
-            quick_fix_id: if runtime_quarantined && lkg_available {
+            }),
+            if runtime_quarantined && lkg_available {
                 "rollback_known_good"
             } else {
                 "hot_reload_core"
-            }
-            .to_string(),
-            quick_fix_label: if runtime_quarantined && lkg_available {
+            },
+            if runtime_quarantined && lkg_available {
                 if en {
                     "Rollback to Last Known Good (rollback_known_good)"
                 } else {
@@ -2522,70 +2560,66 @@ pub(super) fn doctor_check_core_and_firewall(
                 "Re-apply configuration"
             } else {
                 "Повторно применить конфигурацию"
-            }
-            .to_string(),
-            evidence: json!({
+            },
+            json!({
                 "count": section_errors.len(),
                 "keys": keys,
                 "errors": section_errors,
             }),
-            ..Default::default()
-        });
+        );
     }
 
     if let Some(ref warn_msg) = live.last_store_recovery_warning {
-        findings.push(DoctorFinding {
-            id: "store_recovered_from_lkg".to_string(),
-            severity: "warning".to_string(),
-            subsystem: "store".to_string(),
-            title: if en {
+        push_finding(
+            findings,
+            "store_recovered_from_lkg",
+            "warning",
+            "store",
+            if en {
                 "Store fell back to known_good snapshot"
             } else {
                 "Хранилище восстановлено из резервной копии known_good"
-            }
-            .to_string(),
-            detail: warn_msg.clone(),
-            quick_fix_id: "ack_store_recovery".to_string(),
-            quick_fix_label: if en {
+            },
+            &(warn_msg.clone()),
+            "ack_store_recovery",
+            &(if en {
                 "Acknowledge warning".to_string()
             } else {
                 "Подтвердить предупреждение".to_string()
-            },
-            ..Default::default()
-        });
+            }),
+        );
     }
 
     // 2. WAN reachability (real TCP connect check state, never hardcoded)
     if !live.wan_healthy && (live.wan_fail_streak > 0 || live.wan_probe_ms > 0) {
-        findings.push(DoctorFinding {
-            id: "wan_down".to_string(),
-            severity: "critical".to_string(),
-            subsystem: "wan".to_string(),
-            title: "Внешний канал WAN недоступен".to_string(),
-            detail: format!(
+        push_finding_ev(
+            findings,
+            "wan_down",
+            "critical",
+            "wan",
+            "Внешний канал WAN недоступен",
+            &(format!(
                 "Прямые TCP-пробы до внешних шлюзов не проходят (серия отказов: {}).",
                 live.wan_fail_streak
-            ),
-            quick_fix_id: "fix_wan_interface".to_string(),
-            quick_fix_label: "Проверить шлюз WAN".to_string(),
-            evidence: json!({ "fail_streak": live.wan_fail_streak, "probe_ms": live.wan_probe_ms }),
-            ..Default::default()
-        });
+            )),
+            "fix_wan_interface",
+            "Проверить шлюз WAN",
+            json!({ "fail_streak": live.wan_fail_streak, "probe_ms": live.wan_probe_ms }),
+        );
     }
 
     // 3. System clock sanity check (critical for TLS 1.3 & REALITY)
     if unix_now_secs() < 1_700_000_000 {
-        findings.push(DoctorFinding {
-            id: "clock_skew".to_string(),
-            severity: "critical".to_string(),
-            subsystem: "time".to_string(),
-            title: "Системное время роутера сбито".to_string(),
-            detail: "Некорректные часы нарушают проверку сертификатов TLS 1.3 и VLESS REALITY."
-                .to_string(),
-            quick_fix_id: "fix_system_time".to_string(),
-            quick_fix_label: "Синхронизировать NTP".to_string(),
-            ..Default::default()
-        });
+        push_finding(
+            findings,
+            "clock_skew",
+            "critical",
+            "time",
+            "Системное время роутера сбито",
+            "Некорректные часы нарушают проверку сертификатов TLS 1.3 и VLESS REALITY.",
+            "fix_system_time",
+            "Синхронизировать NTP",
+        );
     }
 
     // 4. Firewall interception rules check (nftables / iptables)
@@ -2715,52 +2749,49 @@ pub(super) fn doctor_check_dns_and_sections(
     let enabled_sections = ctx.enabled_sections;
     // 5. DNS pipeline checks
     if bootstrap_dns_empty {
-        findings.push(DoctorFinding {
-            id: "bootstrap_dns_empty".to_string(),
-            severity: "warning".to_string(),
-            subsystem: "dns".to_string(),
-            title: if en {
+        push_finding(
+            findings,
+            "bootstrap_dns_empty",
+            "warning",
+            "dns",
+            if en {
                 "Bootstrap DNS is not configured"
             } else {
                 "Не задан Bootstrap DNS"
-            }
-            .to_string(),
-            detail: if en {
+            },
+            if en {
                 "Direct Bootstrap DNS is required to resolve proxy node domains and DoH endpoints."
             } else {
                 "Для разрешения доменов узлов и DoH требуется Bootstrap DNS."
-            }
-            .to_string(),
-            quick_fix_id: "fix_bootstrap_dns".to_string(),
-            quick_fix_label: if en {
+            },
+            "fix_bootstrap_dns",
+            if en {
                 "Reset Bootstrap DNS"
             } else {
                 "Сбросить Bootstrap DNS"
-            }
-            .to_string(),
-            ..Default::default()
-        });
+            },
+        );
     }
 
     if live.core_running && !live.dns_healthy && live.dns_fail_streak > 0 {
-        findings.push(DoctorFinding {
-            id: "dns_unhealthy".to_string(),
-            severity: "critical".to_string(),
-            subsystem: "dns".to_string(),
-            title: if en {
+        push_finding_ev(
+            findings,
+            "dns_unhealthy",
+            "critical",
+            "dns",
+            &(if en {
                 format!("Local DNS resolver {dns_probe_addr} is not responding properly")
             } else {
                 format!("Локальный DNS-резолвер {dns_probe_addr} не отвечает корректно")
-            },
-            detail: format!(
+            }),
+            &(format!(
                 "UDP A-проба к FakeIP/DNS ядра завершается таймаутом или SERVFAIL (отказов подряд: {}).",
                 live.dns_fail_streak
-            ),
-            quick_fix_id: "flush_core_dns".to_string(),
-            quick_fix_label: "Сбросить кэш и апстримы DNS".to_string(),
-            evidence: json!({ "dns_probe_ms": live.dns_probe_ms, "fail_streak": live.dns_fail_streak }),
-            ..Default::default()
-        });
+            )),
+            "flush_core_dns",
+            "Сбросить кэш и апстримы DNS",
+            json!({ "dns_probe_ms": live.dns_probe_ms, "fail_streak": live.dns_fail_streak }),
+        );
     }
 
     let dns_up_err = health_val
@@ -2771,21 +2802,20 @@ pub(super) fn doctor_check_dns_and_sections(
         .unwrap_or(live.dns_upstream_errors);
     let dns_upstream_warning = dns_up_err >= 5;
     if dns_upstream_warning {
-        findings.push(DoctorFinding {
-            id: "dns_upstream_errors".to_string(),
-            severity: "warning".to_string(),
-            subsystem: "dns".to_string(),
-            title: format!("Ошибки и таймауты DNS-апстримов ({dns_up_err})"),
-            detail: concat!(
+        push_finding_ev(
+            findings,
+            "dns_upstream_errors",
+            "warning",
+            "dns",
+            &(format!("Ошибки и таймауты DNS-апстримов ({dns_up_err})")),
+            concat!(
                 "Учитываются накопительные счётчики апстримов с последней ошибкой за 10 минут. ",
                 "Если время ошибки недоступно, учитывается весь накопительный счётчик."
-            )
-            .to_string(),
-            quick_fix_id: "switch_to_doh".to_string(),
-            quick_fix_label: "Переключить на DoH".to_string(),
-            evidence: json!({ "dns_upstream_errors": dns_up_err }),
-            ..Default::default()
-        });
+            ),
+            "switch_to_doh",
+            "Переключить на DoH",
+            json!({ "dns_upstream_errors": dns_up_err }),
+        );
     }
 
     let (fip_used, fip_cap, fip_evictions) = (
@@ -2806,20 +2836,17 @@ pub(super) fn doctor_check_dns_and_sections(
             .unwrap_or(live.fakeip_evictions),
     );
     if (fip_cap > 0 && fip_used.saturating_mul(100) / fip_cap >= 85) || fip_evictions > 20 {
-        findings.push(DoctorFinding {
-            id: "fakeip_saturation".to_string(),
-            severity: "warning".to_string(),
-            subsystem: "dns".to_string(),
-            title: format!(
-                "Пул FakeIP перегружен ({fip_used}/{fip_cap}, вытеснений: {fip_evictions})"
-            ),
-            detail: "Частые вытеснения из FakeIP LRU нарушают маршрутизацию открытых сессий."
-                .to_string(),
-            quick_fix_id: "trim_core_memory".to_string(),
-            quick_fix_label: "Очистить кэши ядра".to_string(),
-            evidence: json!({ "used": fip_used, "cap": fip_cap, "evictions": fip_evictions }),
-            ..Default::default()
-        });
+        push_finding_ev(
+            findings,
+            "fakeip_saturation",
+            "warning",
+            "dns",
+            &(format!("Пул FakeIP перегружен ({fip_used}/{fip_cap}, вытеснений: {fip_evictions})")),
+            "Частые вытеснения из FakeIP LRU нарушают маршрутизацию открытых сессий.",
+            "trim_core_memory",
+            "Очистить кэши ядра",
+            json!({ "used": fip_used, "cap": fip_cap, "evictions": fip_evictions }),
+        );
     }
 
     let fakeip_disabled_domain_sections: Vec<String> = d
@@ -2860,11 +2887,12 @@ pub(super) fn doctor_check_dns_and_sections(
         .collect();
     if !fakeip_disabled_domain_sections.is_empty() {
         let sec_list = fakeip_disabled_domain_sections.join(", ");
-        findings.push(DoctorFinding {
-            id: "disable_fakeip_with_domain_rules".to_string(),
-            severity: "warning".to_string(),
-            subsystem: "dns".to_string(),
-            title: if en {
+        push_finding_ev(
+            findings,
+            "disable_fakeip_with_domain_rules",
+            "warning",
+            "dns",
+            &(if en {
                 format!(
                     "FakeIP disabled on domain routing sections ({})",
                     fakeip_disabled_domain_sections.len()
@@ -2874,8 +2902,8 @@ pub(super) fn doctor_check_dns_and_sections(
                     "Отключён FakeIP в секциях с доменными правилами ({})",
                     fakeip_disabled_domain_sections.len()
                 )
-            },
-            detail: if en {
+            }),
+            &(if en {
                 format!(
                     "Sections [{sec_list}] have disable_fakeip enabled together with domain rules. Without FakeIP, domain matching relies on TLS SNI sniffing and DNS reverse_mapping; connections using ECH, QUIC, or cached client IPs can miss domain rules."
                 )
@@ -2883,16 +2911,15 @@ pub(super) fn doctor_check_dns_and_sections(
                 format!(
                     "В секциях [{sec_list}] включён отказ от FakeIP (disable_fakeip) при наличии доменных правил. Без FakeIP сопоставление доменов опирается на SNI и DNS reverse_mapping: при ECH, QUIC или кэшировании IP клиентом часть трафика может уходить мимо правил."
                 )
-            },
-            evidence: json!({ "sections": fakeip_disabled_domain_sections }),
-            quick_fix_id: "enable_fakeip_for_domain_sections".to_string(),
-            quick_fix_label: if en {
+            }),
+            "enable_fakeip_for_domain_sections",
+            &(if en {
                 "Enable FakeIP for domain sections".to_string()
             } else {
                 "Включить FakeIP для доменных секций".to_string()
-            },
-            ..Default::default()
-        });
+            }),
+            json!({ "sections": fakeip_disabled_domain_sections }),
+        );
     }
 
     #[cfg(feature = "monitoring-full")]
@@ -2924,31 +2951,28 @@ pub(super) fn doctor_check_dns_and_sections(
 
     // 6. Active routing sections & local .trs rule-set check
     if enabled_sections == 0 {
-        findings.push(DoctorFinding {
-            id: "no_active_sections".to_string(),
-            severity: "info".to_string(),
-            subsystem: "routing".to_string(),
-            title: if en {
+        push_finding(
+            findings,
+            "no_active_sections",
+            "info",
+            "routing",
+            if en {
                 "No active routing sections"
             } else {
                 "Нет активных секций маршрутизации"
-            }
-            .to_string(),
-            detail: if en {
+            },
+            if en {
                 "All traffic is currently routed directly."
             } else {
                 "Весь трафик сейчас направляется напрямую (direct)."
-            }
-            .to_string(),
-            quick_fix_id: "enable_default_desync".to_string(),
-            quick_fix_label: if en {
+            },
+            "enable_default_desync",
+            if en {
                 "Enable sections"
             } else {
                 "Включить секции"
-            }
-            .to_string(),
-            ..Default::default()
-        });
+            },
+        );
     }
 
     DoctorSec5To6 {
@@ -2981,30 +3005,28 @@ pub(super) fn doctor_check_resources_and_outbounds<'a>(
         let avail_bytes = sys.mem_total_bytes.saturating_sub(sys.mem_used_bytes);
         let free_pct = (avail_bytes * 100) / sys.mem_total_bytes;
         if free_pct < 12 {
-            findings.push(DoctorFinding {
-                id: "low_memory".to_string(),
-                severity: "warning".to_string(),
-                subsystem: "memory".to_string(),
-                title: if en {
+            push_finding(
+                findings,
+                "low_memory",
+                "warning",
+                "memory",
+                &(if en {
                     format!("Low free RAM ({free_pct}%)")
                 } else {
                     format!("Мало свободной памяти ОЗУ ({free_pct}%)")
-                },
-                detail: if en {
+                }),
+                if en {
                     "Consider trimming core memory buffers or lowering cache load."
                 } else {
                     "Рекомендуется сжать буферы памяти ядра или снизить нагрузку кэшей."
-                }
-                .to_string(),
-                quick_fix_id: "trim_core_memory".to_string(),
-                quick_fix_label: if en {
+                },
+                "trim_core_memory",
+                if en {
                     "Trim core memory"
                 } else {
                     "Сжать буферы памяти"
-                }
-                .to_string(),
-                ..Default::default()
-            });
+                },
+            );
         }
     }
 
@@ -3014,35 +3036,32 @@ pub(super) fn doctor_check_resources_and_outbounds<'a>(
         .and_then(Value::as_str)
         .unwrap_or(&live.core_pressure_level);
     if pressure == "critical" || pressure == "elevated" {
-        findings.push(DoctorFinding {
-            id: "core_memory_pressure".to_string(),
-            severity: if pressure == "critical" {
+        push_finding(
+            findings,
+            "core_memory_pressure",
+            if pressure == "critical" {
                 "critical"
             } else {
                 "warning"
-            }
-            .to_string(),
-            subsystem: "memory".to_string(),
-            title: if en {
+            },
+            "memory",
+            &(if en {
                 format!("Memory pressure inside tachyon-core: {pressure}")
             } else {
                 format!("Давление памяти внутри tachyon-core: {pressure}")
-            },
-            detail: if en {
+            }),
+            if en {
                 "Core is approaching its RSS limit; buffer pools and caches need trimming."
             } else {
                 "Ядро приблизилось к лимиту RSS; активные пулы буферов и кэш требуют очистки."
-            }
-            .to_string(),
-            quick_fix_id: "trim_core_memory".to_string(),
-            quick_fix_label: if en {
+            },
+            "trim_core_memory",
+            if en {
                 "Trim core memory"
             } else {
                 "Сжать буферы памяти ядра"
-            }
-            .to_string(),
-            ..Default::default()
-        });
+            },
+        );
     }
 
     let (fd_open, fd_limit) = (
@@ -3058,17 +3077,17 @@ pub(super) fn doctor_check_resources_and_outbounds<'a>(
             .unwrap_or(live.core_fd_limit),
     );
     if fd_limit > 0 && fd_open.saturating_mul(100) / fd_limit >= 80 {
-        findings.push(DoctorFinding {
-            id: "fd_exhaustion".to_string(),
-            severity: "critical".to_string(),
-            subsystem: "resources".to_string(),
-            title: format!("Исчерпание файловых дескрипторов ({fd_open}/{fd_limit})"),
-            detail: "Необходимо закрыть зависшие сессии или перезапустить процесс.".to_string(),
-            quick_fix_id: "flush_conntrack".to_string(),
-            quick_fix_label: "Сбросить зависшие сессии".to_string(),
-            evidence: json!({ "open": fd_open, "soft_limit": fd_limit }),
-            ..Default::default()
-        });
+        push_finding_ev(
+            findings,
+            "fd_exhaustion",
+            "critical",
+            "resources",
+            &(format!("Исчерпание файловых дескрипторов ({fd_open}/{fd_limit})")),
+            "Необходимо закрыть зависшие сессии или перезапустить процесс.",
+            "flush_conntrack",
+            "Сбросить зависшие сессии",
+            json!({ "open": fd_open, "soft_limit": fd_limit }),
+        );
     }
 
     let nat_evictions = health_val
@@ -3082,19 +3101,19 @@ pub(super) fn doctor_check_resources_and_outbounds<'a>(
         .and_then(Value::as_u64)
         .unwrap_or(live.core_inbound_cap_drops);
     if nat_evictions > 0 || cap_drops > 0 {
-        findings.push(DoctorFinding {
-            id: "nat_or_cap_pressure".to_string(),
-            severity: "warning".to_string(),
-            subsystem: "resources".to_string(),
-            title: format!(
+        push_finding_ev(
+            findings,
+            "nat_or_cap_pressure",
+            "warning",
+            "resources",
+            &(format!(
                 "Вытеснения UDP NAT ({nat_evictions}) или отказы лимита входящих ({cap_drops})"
-            ),
-            detail: "Таблица потоков достигла предела ёмкости.".to_string(),
-            quick_fix_id: "trim_core_memory".to_string(),
-            quick_fix_label: "Сбросить старые бакеты и буферы".to_string(),
-            evidence: json!({ "udp_nat_evictions": nat_evictions, "inbound_cap_drops": cap_drops }),
-            ..Default::default()
-        });
+            )),
+            "Таблица потоков достигла предела ёмкости.",
+            "trim_core_memory",
+            "Сбросить старые бакеты и буферы",
+            json!({ "udp_nat_evictions": nat_evictions, "inbound_cap_drops": cap_drops }),
+        );
     }
 
     // 8. Outbound dial errors (DialErrorClass), WireGuard stale handshake, flapping, QUIC audit & anomalies
@@ -3257,41 +3276,41 @@ pub(super) fn doctor_check_resources_and_outbounds<'a>(
         if let Some(age) = row.wg_age_secs
             && age > 180
         {
-            findings.push(DoctorFinding {
-                id: format!("outbound_wg_stale_{tag}"),
-                severity: "warning".to_string(),
-                subsystem: "outbounds".to_string(),
-                title: if en {
+            push_finding_ev(
+                findings,
+                &(format!("outbound_wg_stale_{tag}")),
+                "warning",
+                "outbounds",
+                &(if en {
                     format!("WireGuard \"{tag}\": stale handshake ({age}s)")
                 } else {
                     format!("WireGuard «{tag}»: устаревший handshake ({age} с)")
-                },
-                detail: if en {
+                }),
+                if en {
                     "Tunnel has not renewed keys for over 3 minutes; socket rebind recommended."
                 } else {
                     "Туннель не обновлял ключи более 3 минут; рекомендуется rebind сокета."
-                }
-                .to_string(),
-                quick_fix_id: format!("reset_outbound_pool:{tag}"),
-                quick_fix_label: if en {
+                },
+                &(format!("reset_outbound_pool:{tag}")),
+                &(if en {
                     format!("Rebind WireGuard \"{tag}\"")
                 } else {
                     format!("Rebind WireGuard «{tag}»")
-                },
-                evidence: json!({ "tag": tag, "handshake_age_secs": age }),
-                ..Default::default()
-            });
+                }),
+                json!({ "tag": tag, "handshake_age_secs": age }),
+            );
         }
     }
 
     for (group, dead) in &unselected_dead {
         let tags: Vec<&str> = dead.iter().map(|(tag, _, _)| *tag).collect();
         let worst = dead.iter().map(|(_, _, fail)| *fail).max().unwrap_or(0);
-        findings.push(DoctorFinding {
-            id: format!("outbound_pool_unselected_{group}"),
-            severity: "warning".to_string(),
-            subsystem: "outbounds".to_string(),
-            title: if en {
+        push_finding_ev(
+            findings,
+            &(format!("outbound_pool_unselected_{group}")),
+            "warning",
+            "outbounds",
+            &(if en {
                 format!(
                     "{} unselected nodes of group \"{group}\" are unreachable ({worst} errors peak)",
                     tags.len()
@@ -3301,8 +3320,8 @@ pub(super) fn doctor_check_resources_and_outbounds<'a>(
                     "{} не выбранных узлов группы «{group}» недоступны (пик {worst} отказов)",
                     tags.len()
                 )
-            },
-            detail: if en {
+            }),
+            &(if en {
                 format!(
                     "These pool members are not selected right now; traffic uses another node: {}.",
                     tags.join(", ")
@@ -3312,12 +3331,11 @@ pub(super) fn doctor_check_resources_and_outbounds<'a>(
                     "Эти узлы пула сейчас не выбраны, трафик идёт через другой узел: {}.",
                     tags.join(", ")
                 )
-            },
-            quick_fix_id: String::new(),
-            quick_fix_label: String::new(),
-            evidence: json!({ "group": group, "nodes": tags, "count": tags.len() }),
-            ..Default::default()
-        });
+            }),
+            "",
+            "",
+            json!({ "group": group, "nodes": tags, "count": tags.len() }),
+        );
     }
 
     // 8a-1. Outbound group flapping detector (rolling 10-minute `selected` transitions)
@@ -3343,44 +3361,44 @@ pub(super) fn doctor_check_resources_and_outbounds<'a>(
                 continue;
             }
             if wa.next_allowed_scan_unix > wa_now {
-                findings.push(DoctorFinding {
-                    id: format!("warp_auto_backoff_{}", wa.source_id),
-                    severity: "warning".to_string(),
-                    subsystem: "outbounds".to_string(),
-                    title: if en {
+                push_finding_ev(
+                    findings,
+                    &(format!("warp_auto_backoff_{}", wa.source_id)),
+                    "warning",
+                    "outbounds",
+                    &(if en {
                         format!("WARP Auto \"{}\": scan error backoff active", wa.name)
                     } else {
                         format!(
                             "WARP Auto «{}»: активна пауза после ошибки сканирования",
                             wa.name
                         )
-                    },
-                    detail: wa.last_error.clone(),
-                    evidence: json!({
+                    }),
+                    &(wa.last_error.clone()),
+                    &(format!("repair_warp_auto:{}", wa.source_id)),
+                    &(if en {
+                        format!("Reset backoff & scan \"{}\"", wa.name)
+                    } else {
+                        format!("Сбросить паузу и сканировать «{}»", wa.name)
+                    }),
+                    json!({
                         "source_id": wa.source_id,
                         "consecutive_errors": wa.consecutive_scan_errors,
                         "next_allowed_scan_unix": wa.next_allowed_scan_unix,
                     }),
-                    quick_fix_id: format!("repair_warp_auto:{}", wa.source_id),
-                    quick_fix_label: if en {
-                        format!("Reset backoff & scan \"{}\"", wa.name)
-                    } else {
-                        format!("Сбросить паузу и сканировать «{}»", wa.name)
-                    },
-                    ..Default::default()
-                });
+                );
             }
             if wa.healthy_slots < usize::from(wa.target_count) || wa.degraded_slots > 0 {
-                findings.push(DoctorFinding {
-                    id: format!("warp_auto_pool_{}", wa.source_id),
-                    severity: if wa.healthy_slots == 0 {
+                push_finding_ev(
+                    findings,
+                    &(format!("warp_auto_pool_{}", wa.source_id)),
+                    if wa.healthy_slots == 0 {
                         "critical"
                     } else {
                         "warning"
-                    }
-                    .to_string(),
-                    subsystem: "outbounds".to_string(),
-                    title: if en {
+                    },
+                    "outbounds",
+                    &(if en {
                         format!(
                             "WARP Auto \"{}\": {}/{} healthy slots ({} degraded)",
                             wa.name, wa.healthy_slots, wa.target_count, wa.degraded_slots
@@ -3390,8 +3408,8 @@ pub(super) fn doctor_check_resources_and_outbounds<'a>(
                             "WARP Auto «{}»: активных слотов {}/{} (деградировало: {})",
                             wa.name, wa.healthy_slots, wa.target_count, wa.degraded_slots
                         )
-                    },
-                    detail: if wa.last_error.is_empty() {
+                    }),
+                    &(if wa.last_error.is_empty() {
                         if en {
                             "Run WARP Auto scan to populate or repair degraded pool slots."
                                 .to_string()
@@ -3401,36 +3419,35 @@ pub(super) fn doctor_check_resources_and_outbounds<'a>(
                         }
                     } else {
                         wa.last_error.clone()
-                    },
-                    evidence: json!({
+                    }),
+                    &(format!("repair_warp_auto:{}", wa.source_id)),
+                    &(if en {
+                        format!("Repair WARP Auto \"{}\"", wa.name)
+                    } else {
+                        format!("Восстановить WARP Auto «{}»", wa.name)
+                    }),
+                    json!({
                         "source_id": wa.source_id,
                         "healthy_slots": wa.healthy_slots,
                         "target_count": wa.target_count,
                         "degraded_slots": wa.degraded_slots,
                     }),
-                    quick_fix_id: format!("repair_warp_auto:{}", wa.source_id),
-                    quick_fix_label: if en {
-                        format!("Repair WARP Auto \"{}\"", wa.name)
-                    } else {
-                        format!("Восстановить WARP Auto «{}»", wa.name)
-                    },
-                    ..Default::default()
-                });
+                );
             }
         }
     }
 
     if has_true_failover_backup(failover_val) {
-        findings.push(DoctorFinding {
-            id: "failover_on_backup".to_string(),
-            severity: "warning".to_string(),
-            subsystem: "failover".to_string(),
-            title: "Группа балансировки переключена на резервный узел".to_string(),
-            detail: "Основной узел недоступен или показал высокий RTT.".to_string(),
-            quick_fix_id: "restore_primary_failover".to_string(),
-            quick_fix_label: "Проверить и вернуть основной узел".to_string(),
-            ..Default::default()
-        });
+        push_finding(
+            findings,
+            "failover_on_backup",
+            "warning",
+            "failover",
+            "Группа балансировки переключена на резервный узел",
+            "Основной узел недоступен или показал высокий RTT.",
+            "restore_primary_failover",
+            "Проверить и вернуть основной узел",
+        );
     }
 
     let anom_hosts = anomalies_val
@@ -3444,35 +3461,35 @@ pub(super) fn doctor_check_resources_and_outbounds<'a>(
             .get("host")
             .and_then(Value::as_str)
             .unwrap_or("");
-        findings.push(DoctorFinding {
-            id: "anomalies_hosts".to_string(),
-            severity: "info".to_string(),
-            subsystem: "outbounds".to_string(),
-            title: format!(
+        push_finding_ev(
+            findings,
+            "anomalies_hosts",
+            "info",
+            "outbounds",
+            &(format!(
                 "Аномалии соединений на {} хостах (например, {})",
                 anom_hosts.len(),
                 top_host
-            ),
-            detail: format_anomalies_detail(&anom_hosts),
-            quick_fix_id: String::new(),
-            quick_fix_label: String::new(),
-            evidence: json!({ "count": anom_hosts.len(), "top": anom_hosts.first() }),
-            ..Default::default()
-        });
+            )),
+            &(format_anomalies_detail(&anom_hosts)),
+            "",
+            "",
+            json!({ "count": anom_hosts.len(), "top": anom_hosts.first() }),
+        );
     }
 
     // 9. Outbound sources empty cache check
     for (src_id, src_name) in empty_subs {
-        findings.push(DoctorFinding {
-            id: format!("sub_empty_{src_id}"),
-            severity: "warning".to_string(),
-            subsystem: "subscriptions".to_string(),
-            title: format!("Подписка «{src_name}» не содержит кэшированных узлов"),
-            detail: "Обновите подписку для загрузки актуального списка узлов.".to_string(),
-            quick_fix_id: "update_subscriptions".to_string(),
-            quick_fix_label: "Обновить подписки".to_string(),
-            ..Default::default()
-        });
+        push_finding(
+            findings,
+            &(format!("sub_empty_{src_id}")),
+            "warning",
+            "subscriptions",
+            &(format!("Подписка «{src_name}» не содержит кэшированных узлов")),
+            "Обновите подписку для загрузки актуального списка узлов.",
+            "update_subscriptions",
+            "Обновить подписки",
+        );
     }
 
     DoctorSec7To9 {
@@ -3519,44 +3536,41 @@ pub(super) fn doctor_check_offload_and_platform(
         && matches!(proxy_mode, "tproxy" | "ebpf" | "redirect" | "tun")
         && !fw4_guard_ok;
     if flow_offload_sqm_conflict {
-        findings.push(DoctorFinding {
-            id: "flow_offloading_conflict".to_string(),
-            severity: "warning".to_string(),
-            subsystem: "firewall".to_string(),
-            title: if en {
+        push_finding(
+            findings,
+            "flow_offloading_conflict",
+            "warning",
+            "firewall",
+            if en {
                 "Firewall Flow Offloading is enabled (conflicts with SQM)"
             } else {
                 "Включён Flow Offloading в Firewall (конфликт с SQM)"
-            }
-            .to_string(),
-            detail: if en {
+            },
+            if en {
                 "Hardware/software Flow Offloading bypasses SQM/CAKE traffic shaping queues."
             } else {
                 "Аппаратный/программный Flow Offloading обходит очереди SQM/CAKE."
-            }
-            .to_string(),
-            quick_fix_id: "disable_flow_offloading".to_string(),
-            quick_fix_label: if en {
+            },
+            "disable_flow_offloading",
+            if en {
                 "Disable Flow Offloading"
             } else {
                 "Отключить Flow Offloading"
-            }
-            .to_string(),
-            ..Default::default()
-        });
+            },
+        );
     } else if flow_offload_guard_missing {
         let selective = crate::net_stack::selective_tproxy_active(d);
-        findings.push(DoctorFinding {
-            id: "flow_offloading_guard_missing".to_string(),
-            severity: "warning".to_string(),
-            subsystem: "firewall".to_string(),
-            title: if en {
+        push_finding(
+            findings,
+            "flow_offloading_guard_missing",
+            "warning",
+            "firewall",
+            if en {
                 "Flow Offloading guard is missing or incomplete in fw4"
             } else {
                 "Защита Flow Offloading для fw4 отсутствует или неполна"
-            }
-            .to_string(),
-            detail: if en {
+            },
+            if en {
                 if selective {
                     "Selective TProxy is active: direct LAN/WAN traffic bypasses TProxy and retains Flow Offloading, but 10-tachyon-offload.nft is still required to keep proxied/FakeIP/DNS flows out of @ft."
                 } else {
@@ -3566,17 +3580,14 @@ pub(super) fn doctor_check_offload_and_platform(
                 "Включён селективный TProxy: прямой LAN/WAN трафик не заходит в TProxy и ускоряется через Flow Offloading, но файл 10-tachyon-offload.nft необходим для исключения FakeIP/DNS и проксируемых потоков из @ft."
             } else {
                 "Полный перехват TProxy направляет весь WAN-трафик через userspace ядра; установите 10-tachyon-offload.nft (или включите селективный TProxy в настройках для ускорения прямого трафика)."
-            }
-            .to_string(),
-            quick_fix_id: "sync_flow_offload_guard".to_string(),
-            quick_fix_label: if en {
+            },
+            "sync_flow_offload_guard",
+            if en {
                 "Install Flow Offloading guard"
             } else {
                 "Установить защиту Flow Offloading"
-            }
-            .to_string(),
-            ..Default::default()
-        });
+            },
+        );
     }
 
     // 10b. Legacy `inet tachyon_raw` notrack table (older builds): untracked BYPASS_FWMARK
@@ -3672,26 +3683,24 @@ pub(super) fn doctor_check_offload_and_platform(
         evaluate_odhcpd_ipv6_dns_lang(dhcp_raw, odhcpd_present, en)
     };
     if !odhcpd_ok {
-        findings.push(DoctorFinding {
-            id: "odhcpd_ipv6_dns_missing".to_string(),
-            severity: "warning".to_string(),
-            subsystem: "dhcp".to_string(),
-            title: if en {
+        push_finding(
+            findings,
+            "odhcpd_ipv6_dns_missing",
+            "warning",
+            "dhcp",
+            if en {
                 "IPv6 DNS is not configured in odhcpd for LAN"
             } else {
                 "Не настроен IPv6 DNS в odhcpd для LAN"
-            }
-            .to_string(),
-            detail: odhcpd_detail.clone(),
-            quick_fix_id: "fix_odhcpd_ipv6_dns".to_string(),
-            quick_fix_label: if en {
+            },
+            &(odhcpd_detail.clone()),
+            "fix_odhcpd_ipv6_dns",
+            if en {
                 "Configure IPv6 DNS in odhcpd"
             } else {
                 "Настроить IPv6 DNS в odhcpd"
-            }
-            .to_string(),
-            ..Default::default()
-        });
+            },
+        );
     }
 
     let resolv_ok = if cfg!(windows) || is_entware {
@@ -3715,31 +3724,28 @@ pub(super) fn doctor_check_offload_and_platform(
             .unwrap_or(false)
     };
     if !resolv_ok {
-        findings.push(DoctorFinding {
-            id: "resolv_conf_invalid".to_string(),
-            severity: "warning".to_string(),
-            subsystem: "dns".to_string(),
-            title: if en {
+        push_finding(
+            findings,
+            "resolv_conf_invalid",
+            "warning",
+            "dns",
+            if en {
                 "Invalid system /etc/resolv.conf"
             } else {
                 "Некорректный системный /etc/resolv.conf"
-            }
-            .to_string(),
-            detail: if en {
+            },
+            if en {
                 "Router host resolver does not point to local DNS (127.0.0.1) or is missing."
             } else {
                 "Резолвер хоста роутера не указывает на локальный DNS (127.0.0.1) или отсутствует."
-            }
-            .to_string(),
-            quick_fix_id: "fix_resolv_symlink".to_string(),
-            quick_fix_label: if en {
+            },
+            "fix_resolv_symlink",
+            if en {
                 "Repair symlink"
             } else {
                 "Починить симлинк"
-            }
-            .to_string(),
-            ..Default::default()
-        });
+            },
+        );
     }
 
     let (dnsmasq_cascade_ok, dnsmasq_cascade_reason) = if is_entware
@@ -3796,127 +3802,116 @@ pub(super) fn doctor_check_offload_and_platform(
                 }
             }
         };
-        findings.push(DoctorFinding {
-            id: "dnsmasq_cascade_broken".to_string(),
-            severity: if is_hard_error { "critical" } else { "warning" }.to_string(),
-            subsystem: "dns".to_string(),
-            title: if en {
+        push_finding(
+            findings,
+            "dnsmasq_cascade_broken",
+            if is_hard_error { "critical" } else { "warning" },
+            "dns",
+            if en {
                 "dnsmasq -> 127.0.0.42#53 cascade is broken"
             } else {
                 "Нарушен каскад dnsmasq -> 127.0.0.42#53"
-            }
-            .to_string(),
-            detail: cascade_detail.to_string(),
-            quick_fix_id: "fix_dnsmasq".to_string(),
-            quick_fix_label: if en {
+            },
+            cascade_detail,
+            "fix_dnsmasq",
+            if en {
                 "Restart dnsmasq"
             } else {
                 "Перезапустить dnsmasq"
-            }
-            .to_string(),
-            ..Default::default()
-        });
+            },
+        );
     }
 
     // 11b. Entware / Keenetic / USB runtime & kernel checks
     if is_entware {
         if !pctx.has_iptables {
-            findings.push(DoctorFinding {
-                id: "entware_iptables_missing".to_string(),
-                severity: "critical".to_string(),
-                subsystem: "nftables".to_string(),
-                title: if en {
+            push_finding(
+                findings,
+                "entware_iptables_missing",
+                "critical",
+                "nftables",
+                if en {
                     "iptables utility is not available in Entware"
                 } else {
                     "Утилита iptables не найдена в среде Entware"
-                }
-                .to_string(),
-                detail: if en {
+                },
+                if en {
                     "Install iptables (opkg install iptables) or verify firmware netfilter support."
                 } else {
                     "Установите iptables (opkg install iptables) или проверьте поддержку netfilter в прошивке."
-                }
-                .to_string(),
-                quick_fix_id: "install_entware_netfilter_pkgs".to_string(),
-                quick_fix_label: if en {
+                },
+                "install_entware_netfilter_pkgs",
+                if en {
                     "Install iptables/ipset (opkg)"
                 } else {
                     "Установить iptables/ipset (opkg)"
-                }
-                .to_string(),
-                ..Default::default()
-            });
+                },
+            );
         }
         if !pctx.has_ipset {
-            findings.push(DoctorFinding {
-                id: "entware_ipset_missing".to_string(),
-                severity: "warning".to_string(),
-                subsystem: "nftables".to_string(),
-                title: if en {
+            push_finding(
+                findings,
+                "entware_ipset_missing",
+                "warning",
+                "nftables",
+                if en {
                     "ipset utility is not installed in Entware"
                 } else {
                     "Утилита ipset не установлена в Entware"
-                }
-                .to_string(),
-                detail: if en {
+                },
+                if en {
                     "Install ipset (opkg install ipset) for atomic bypass and routing subnet sets."
                 } else {
                     "Установите ipset (opkg install ipset) для атомарных наборов подсетей и исключений."
-                }
-                .to_string(),
-                quick_fix_id: "install_entware_netfilter_pkgs".to_string(),
-                quick_fix_label: if en {
+                },
+                "install_entware_netfilter_pkgs",
+                if en {
                     "Install ipset (opkg)"
                 } else {
                     "Установить ipset (opkg)"
-                }
-                .to_string(),
-                ..Default::default()
-            });
+                },
+            );
         }
         if proxy_mode == "tun" && !pctx.has_dev_tun {
-            findings.push(DoctorFinding {
-                id: "entware_tun_missing".to_string(),
-                severity: "critical".to_string(),
-                subsystem: "nftables".to_string(),
-                title: if en {
+            push_finding(
+                findings,
+                "entware_tun_missing",
+                "critical",
+                "nftables",
+                if en {
                     "/dev/net/tun device is unavailable for TUN mode"
                 } else {
                     "Устройство /dev/net/tun недоступно для режима TUN"
-                }
-                .to_string(),
-                detail: if en {
+                },
+                if en {
                     "Kernel TUN module is missing or /dev/net/tun was not created. Load the tun kernel module or switch proxy mode to TProxy."
                 } else {
                     "Модуль ядра tun не загружен или отсутствует /dev/net/tun. Включите модуль ядра tun в прошивке или переключите режим на TProxy."
-                }
-                .to_string(),
-                quick_fix_id: "repair_tun_or_switch_tproxy".to_string(),
-                quick_fix_label: if en {
+                },
+                "repair_tun_or_switch_tproxy",
+                if en {
                     "Load TUN or switch to TProxy"
                 } else {
                     "Загрузить TUN или перейти на TProxy"
-                }
-                .to_string(),
-                ..Default::default()
-            });
+                },
+            );
         }
         let runtime_on_opt = {
             let s = pctx.runtime_dir.to_string_lossy();
             s == "/opt" || s.starts_with("/opt/")
         };
         if !pctx.runtime_tmpfs_ok || runtime_on_opt {
-            findings.push(DoctorFinding {
-                id: "entware_runtime_not_tmpfs".to_string(),
-                severity: "warning".to_string(),
-                subsystem: "resources".to_string(),
-                title: if en {
+            push_finding(
+                findings,
+                "entware_runtime_not_tmpfs",
+                "warning",
+                "resources",
+                if en {
                     "Runtime state directory is not on RAM tmpfs"
                 } else {
                     "Каталог временных данных не размещён в RAM tmpfs"
-                }
-                .to_string(),
-                detail: if en {
+                },
+                &(if en {
                     format!(
                         "runtime_state_dir ({}) is located on persistent storage instead of RAM tmpfs (/var/run or /tmp), which accelerates USB/flash wear.",
                         pctx.runtime_dir.display()
@@ -3926,27 +3921,26 @@ pub(super) fn doctor_check_offload_and_platform(
                         "Каталог runtime_state_dir ({}) размещён на постоянном накопителе вместо RAM tmpfs (/var/run или /tmp), что ускоряет износ USB/флеш-памяти.",
                         pctx.runtime_dir.display()
                     )
-                },
-                quick_fix_id: String::new(),
-                quick_fix_label: String::new(),
-                ..Default::default()
-            });
+                }),
+                "",
+                "",
+            );
         }
         if !pctx.storage.is_posix
             && (!pctx.storage.fs_type.is_empty()
                 || pctx.storage.kind == crate::platform::StorageKind::UsbExternal)
         {
-            findings.push(DoctorFinding {
-                id: "entware_non_posix_storage".to_string(),
-                severity: "critical".to_string(),
-                subsystem: "resources".to_string(),
-                title: if en {
+            push_finding(
+                findings,
+                "entware_non_posix_storage",
+                "critical",
+                "resources",
+                if en {
                     "Non-POSIX filesystem detected on Entware storage"
                 } else {
                     "Обнаружена не-POSIX файловая система на накопителе Entware"
-                }
-                .to_string(),
-                detail: if en {
+                },
+                &(if en {
                     format!(
                         "Mount {} uses filesystem '{}' (FAT/NTFS/exFAT lacks POSIX permissions, symlinks, and atomic rename guarantees). Format the USB drive to ext4.",
                         pctx.storage.mount_point, pctx.storage.fs_type
@@ -3956,11 +3950,10 @@ pub(super) fn doctor_check_offload_and_platform(
                         "Точка монтирования {} использует ФС '{}' (FAT/NTFS/exFAT не поддерживает права доступа POSIX, симлинки и надёжный атомарный rename). Рекомендуется переформатировать USB-накопитель в ext4.",
                         pctx.storage.mount_point, pctx.storage.fs_type
                     )
-                },
-                quick_fix_id: String::new(),
-                quick_fix_label: String::new(),
-                ..Default::default()
-            });
+                }),
+                "",
+                "",
+            );
         }
         let has_tproxy_hook_issues = !effective_nft_table_active
             || findings.iter().any(|f| {
@@ -4001,17 +3994,17 @@ pub(super) fn doctor_check_offload_and_platform(
         && eff_dns_doc != "ipv4_only"
         && !crate::core_mgr::CoreManager::core_config_ipv6_matches(&core_cfg_doc, d, ipv6_state_doc)
     {
-        findings.push(DoctorFinding {
-            id: "fakeip6_config_drift".to_string(),
-            severity: "warning".to_string(),
-            subsystem: "dns".to_string(),
-            title: if en {
+        push_finding(
+            findings,
+            "fakeip6_config_drift",
+            "warning",
+            "dns",
+            if en {
                 "FakeIPv6 core config is out of sync with active IPv6 state"
             } else {
                 "FakeIPv6 в конфиге ядра не синхронизирован с активным IPv6"
-            }
-            .to_string(),
-            detail: if en {
+            },
+            &(if en {
                 format!(
                     "{} is missing the current inet6_range for FakeIPv6 while IPv6 state is {}.",
                     core_cfg_doc.display(),
@@ -4023,16 +4016,14 @@ pub(super) fn doctor_check_offload_and_platform(
                     core_cfg_doc.display(),
                     ipv6_state_doc.as_str()
                 )
-            },
-            quick_fix_id: "doctor_fix".to_string(),
-            quick_fix_label: if en {
+            }),
+            "doctor_fix",
+            if en {
                 "Auto-repair config and IPv6 (doctor --fix)"
             } else {
                 "Автовосстановление конфига и IPv6 (doctor --fix)"
-            }
-            .to_string(),
-            ..Default::default()
-        });
+            },
+        );
     }
 
     DoctorSec10To11b {
@@ -4066,59 +4057,55 @@ pub(super) fn doctor_check_runtime_and_rulesets(
     if let Some((avail_b, total_b, free_pct)) = crate::sys_info::stat_fs_free_pct(&pctx.runtime_dir)
         && free_pct < 15
     {
-        findings.push(DoctorFinding {
-            id: "tmpfs_low_space".to_string(),
-            severity: if free_pct < 8 { "critical" } else { "warning" }.to_string(),
-            subsystem: "resources".to_string(),
-            title: if en {
+        push_finding_ev(
+            findings,
+            "tmpfs_low_space",
+            if free_pct < 8 { "critical" } else { "warning" },
+            "resources",
+            &(if en {
                 format!("Low free space in RAM tmpfs ({free_pct}%)")
             } else {
                 format!("Мало свободного места в RAM tmpfs ({free_pct}%)")
-            },
-            detail: format!(
+            }),
+            &(format!(
                 "{}: {} MB / {} MB",
                 pctx.runtime_dir.display(),
                 avail_b / (1024 * 1024),
                 total_b / (1024 * 1024)
-            ),
-            quick_fix_id: "cleanup_tmpfs_artifacts".to_string(),
-            quick_fix_label: if en {
+            )),
+            "cleanup_tmpfs_artifacts",
+            if en {
                 "Clean up tmpfs artifacts"
             } else {
                 "Очистить временные файлы tmpfs"
-            }
-            .to_string(),
-            evidence: json!({ "path": pctx.runtime_dir.display().to_string(), "free_pct": free_pct, "avail_bytes": avail_b, "total_bytes": total_b }),
-            ..Default::default()
-        });
+            },
+            json!({ "path": pctx.runtime_dir.display().to_string(), "free_pct": free_pct, "avail_bytes": avail_b, "total_bytes": total_b }),
+        );
     }
 
     if !enable_watchdog {
-        findings.push(DoctorFinding {
-            id: "watchdog_disabled".to_string(),
-            severity: "info".to_string(),
-            subsystem: "watchdog".to_string(),
-            title: if en {
+        push_finding(
+            findings,
+            "watchdog_disabled",
+            "info",
+            "watchdog",
+            if en {
                 "Autonomous Watchdog is disabled"
             } else {
                 "Автономный Watchdog отключён"
-            }
-            .to_string(),
-            detail: if en {
+            },
+            if en {
                 "Self-healing, LKG auto-rollback, and runtime drift repair are paused."
             } else {
                 "Самовосстановление, автооткат к LKG и контроль дрейфа правил приостановлены."
-            }
-            .to_string(),
-            quick_fix_id: "start_watchdog".to_string(),
-            quick_fix_label: if en {
+            },
+            "start_watchdog",
+            if en {
                 "Enable Watchdog"
             } else {
                 "Включить Watchdog"
-            }
-            .to_string(),
-            ..Default::default()
-        });
+            },
+        );
     }
 
     #[cfg(target_os = "linux")]
@@ -4142,31 +4129,28 @@ pub(super) fn doctor_check_runtime_and_rulesets(
                     .unwrap_or(true)
             };
             if !autostart_ok {
-                findings.push(DoctorFinding {
-                    id: "autostart_disabled".to_string(),
-                    severity: "info".to_string(),
-                    subsystem: "service".to_string(),
-                    title: if en {
+                push_finding(
+                    findings,
+                    "autostart_disabled",
+                    "info",
+                    "service",
+                    if en {
                         "Tachyon service autostart is disabled"
                     } else {
                         "Автозапуск службы Tachyon отключён"
-                    }
-                    .to_string(),
-                    detail: if en {
+                    },
+                    if en {
                         "Tachyon will not start automatically after router reboot."
                     } else {
                         "Служба Tachyon не запустится автоматически после перезагрузки роутера."
-                    }
-                    .to_string(),
-                    quick_fix_id: "enable_autostart".to_string(),
-                    quick_fix_label: if en {
+                    },
+                    "enable_autostart",
+                    if en {
                         "Enable autostart"
                     } else {
                         "Включить автозапуск"
-                    }
-                    .to_string(),
-                    ..Default::default()
-                });
+                    },
+                );
             }
         }
     }
@@ -4185,11 +4169,12 @@ pub(super) fn doctor_check_runtime_and_rulesets(
                 .take(4)
                 .map(|f| f.message.clone())
                 .collect();
-            findings.push(DoctorFinding {
-                id: "route_guard_conflict".to_string(),
-                severity: "warning".to_string(),
-                subsystem: "routing".to_string(),
-                title: if en {
+            push_finding_ev(
+                findings,
+                "route_guard_conflict",
+                "warning",
+                "routing",
+                &(if en {
                     format!(
                         "Routing rule order conflicts detected ({})",
                         severe_rg.len()
@@ -4199,21 +4184,19 @@ pub(super) fn doctor_check_runtime_and_rulesets(
                         "Обнаружены конфликты порядка секций маршрутизации ({})",
                         severe_rg.len()
                     )
-                },
-                detail: summary_list.join(" | "),
-                quick_fix_id: "fix_route_guard_order".to_string(),
-                quick_fix_label: if en {
+                }),
+                &(summary_list.join(" | ")),
+                "fix_route_guard_order",
+                if en {
                     "Fix section order"
                 } else {
                     "Исправить порядок секций"
-                }
-                .to_string(),
-                evidence: json!({
+                },
+                json!({
                     "count": severe_rg.len(),
                     "items": severe_rg.iter().take(6).map(|f| &f.message).collect::<Vec<_>>(),
                 }),
-                ..Default::default()
-            });
+            );
         }
     }
 
@@ -4237,26 +4220,24 @@ pub(super) fn doctor_check_runtime_and_rulesets(
             .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
             .unwrap_or_default();
         if let Err(err_msg) = check_routing_table_rules_output(&rule_out, &route_out, proxy_mode) {
-            findings.push(DoctorFinding {
-                id: "routing_table_drift".to_string(),
-                severity: "critical".to_string(),
-                subsystem: "nftables".to_string(),
-                title: if en {
+            push_finding(
+                findings,
+                "routing_table_drift",
+                "critical",
+                "nftables",
+                if en {
                     "Policy routing rules (ip rule / table 100) are missing"
                 } else {
                     "Отсутствуют правила маршрутизации политики (ip rule / table 100)"
-                }
-                .to_string(),
-                detail: err_msg,
-                quick_fix_id: "heal_network_stack".to_string(),
-                quick_fix_label: if en {
+                },
+                &(err_msg),
+                "heal_network_stack",
+                if en {
                     "Restore network stack"
                 } else {
                     "Восстановить сетевой стек"
-                }
-                .to_string(),
-                ..Default::default()
-            });
+                },
+            );
         }
     }
 
@@ -4321,32 +4302,31 @@ pub(super) fn doctor_check_runtime_and_rulesets(
                 .cloned()
                 .collect::<Vec<_>>()
                 .join(", ");
-            findings.push(DoctorFinding {
-                id: "ruleset_missing_or_corrupt".to_string(),
-                severity: "warning".to_string(),
-                subsystem: "routing".to_string(),
-                title: if en {
+            push_finding_ev(
+                findings,
+                "ruleset_missing_or_corrupt",
+                "warning",
+                "routing",
+                &(if en {
                     format!("Missing or empty rule-set files ({})", bad_rulesets.len())
                 } else {
                     format!(
                         "Отсутствуют или повреждены файлы наборов правил ({})",
                         bad_rulesets.len()
                     )
-                },
-                detail: preview,
-                quick_fix_id: "update_rulesets".to_string(),
-                quick_fix_label: if en {
+                }),
+                &(preview),
+                "update_rulesets",
+                if en {
                     "Update rule-sets"
                 } else {
                     "Обновить наборы правил"
-                }
-                .to_string(),
-                evidence: json!({
+                },
+                json!({
                     "dir": rulesets_dir.to_string_lossy(),
                     "files": bad_rulesets.iter().take(12).collect::<Vec<_>>(),
                 }),
-                ..Default::default()
-            });
+            );
         }
     }
 
@@ -4355,31 +4335,28 @@ pub(super) fn doctor_check_runtime_and_rulesets(
         && d.settings.stream_enabled
         && crate::sys_info::count_running_processes_by_name("tachyon-stream") == 0
     {
-        findings.push(DoctorFinding {
-            id: "stream_service_down".to_string(),
-            severity: "warning".to_string(),
-            subsystem: "core".to_string(),
-            title: if en {
+        push_finding(
+            findings,
+            "stream_service_down",
+            "warning",
+            "core",
+            if en {
                 "Companion stream service is stopped"
             } else {
                 "Сервис tachyon-stream остановлен"
-            }
-            .to_string(),
-            detail: if en {
+            },
+            if en {
                 "stream_enabled is on in settings, but tachyon-stream process is not running."
             } else {
                 "В настройках включён stream_enabled, но процесс tachyon-stream не запущен."
-            }
-            .to_string(),
-            quick_fix_id: "restart_stream_service".to_string(),
-            quick_fix_label: if en {
+            },
+            "restart_stream_service",
+            if en {
                 "Restart stream service"
             } else {
                 "Перезапустить tachyon-stream"
-            }
-            .to_string(),
-            ..Default::default()
-        });
+            },
+        );
     }
 }
 

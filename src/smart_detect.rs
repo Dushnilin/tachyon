@@ -1368,7 +1368,7 @@ fn next_backoff_secs(ladder: &[i64], step: u8) -> i64 {
 }
 
 fn parse_persisted_cooldowns(raw: &str, now_ts: i64) -> HashMap<String, CooldownEntry> {
-    if let Ok(cache) = serde_json::from_str::<PersistedCooldownCache>(raw)
+    if let Ok(cache) = crate::store::from_json_str_via_value::<PersistedCooldownCache>(raw)
         && cache.v == 2
     {
         return cache
@@ -1378,7 +1378,7 @@ fn parse_persisted_cooldowns(raw: &str, now_ts: i64) -> HashMap<String, Cooldown
             .take(MAX_COOLDOWNS)
             .collect();
     }
-    if let Ok(legacy_map) = serde_json::from_str::<HashMap<String, i64>>(raw) {
+    if let Ok(legacy_map) = crate::store::from_json_str_via_value::<HashMap<String, i64>>(raw) {
         return legacy_map
             .into_iter()
             .filter_map(|(k, ts)| {

@@ -377,7 +377,7 @@ pub fn synthesize_share_uri_from_outbound_json(tag: &str, outbound: &Value) -> O
         if let Some(obj) = cloned.as_object_mut()
             && !tag.trim().is_empty()
         {
-            obj.insert("tag".into(), json!(tag.trim()));
+            obj.set_val("tag", json!(tag.trim()));
         }
         return serialize_mieru_outbound(&cloned);
     }
@@ -893,9 +893,9 @@ pub(super) fn build_tls_object_with_default(
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "chrome".to_string());
     let mut tls = Map::new();
-    tls.insert("enabled".into(), json!(true));
+    tls.set_bool("enabled", true);
     if let Some(sni_val) = sni {
-        tls.insert("server_name".into(), json!(sni_val));
+        tls.set_val("server_name", json!(sni_val));
     }
     tls.insert(
         "utls".into(),
@@ -911,7 +911,7 @@ pub(super) fn build_tls_object_with_default(
             .filter(|s| !s.is_empty())
             .collect();
         if !alpn.is_empty() {
-            tls.insert("alpn".into(), json!(alpn));
+            tls.set_val("alpn", json!(alpn));
         }
     } else if matches!(
         params
@@ -920,7 +920,7 @@ pub(super) fn build_tls_object_with_default(
             .as_deref(),
         Some("xhttp" | "splithttp")
     ) {
-        tls.insert("alpn".into(), json!(["h2", "http/1.1"]));
+        tls.set_val("alpn", json!(["h2", "http/1.1"]));
     }
     if params
         .get("allowinsecure")
@@ -929,7 +929,7 @@ pub(super) fn build_tls_object_with_default(
         .or_else(|| params.get("insecure"))
         .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
     {
-        tls.insert("insecure".into(), json!(true));
+        tls.set_bool("insecure", true);
     }
     let has_fm_fragment = params.get("fm").is_some_and(|raw| {
         serde_json::from_str::<Value>(raw)
@@ -947,11 +947,11 @@ pub(super) fn build_tls_object_with_default(
         !t.is_empty() && t != "0" && !t.eq_ignore_ascii_case("false")
     });
     if has_fm_fragment || has_param_fragment {
-        tls.insert("fragment".into(), json!(true));
+        tls.set_bool("fragment", true);
     }
     if sec == "reality" {
         let mut r_obj = Map::new();
-        r_obj.insert("enabled".into(), json!(true));
+        r_obj.set_bool("enabled", true);
         r_obj.insert(
             "public_key".into(),
             json!(params.get("pbk").cloned().unwrap_or_default()),
@@ -980,14 +980,14 @@ pub(super) fn build_tls_object_with_default(
             "supportx25519mlkem768",
             "supportX25519MLKEM768",
         ]) {
-            r_obj.insert("support_x25519mlkem768".into(), json!(mlkem));
+            r_obj.set_val("support_x25519mlkem768", json!(mlkem));
         } else if params
             .get("pqv")
             .or_else(|| params.get("mldsa65verify"))
             .or_else(|| params.get("mldsa65Verify"))
             .is_some_and(|s| !s.trim().is_empty())
         {
-            r_obj.insert("support_x25519mlkem768".into(), json!(true));
+            r_obj.set_bool("support_x25519mlkem768", true);
         }
         tls.insert("reality".into(), Value::Object(r_obj));
     }
@@ -1228,12 +1228,12 @@ pub(super) fn xhttp_normalize_xmux(val: &Value) -> Option<Value> {
         &["hMaxReusableSecs", "h_max_reusable_secs", "maxReusableSecs"],
     ) && let Some(r) = xhttp_format_range(v, 0)
     {
-        out.insert("h_max_reusable_secs".into(), json!(r));
+        out.set_val("h_max_reusable_secs", json!(r));
     }
     if let Some(v) = xhttp_lookup(&src, &empty, &["hKeepAlivePeriod", "h_keep_alive_period"])
         && let Some(i) = xhttp_parse_int_bound_val(v, 0)
     {
-        out.insert("h_keep_alive_period".into(), json!(i));
+        out.set_val("h_keep_alive_period", json!(i));
     }
 
     for k in ["max_connections", "max_concurrency"] {
@@ -1290,11 +1290,11 @@ pub(super) fn build_xhttp_transport(
         });
 
     let mut tr = Map::new();
-    tr.insert("type".into(), json!("xhttp"));
-    tr.insert("mode".into(), json!(mode));
-    tr.insert("path".into(), json!(path));
+    tr.set_str("type", "xhttp");
+    tr.set_val("mode", json!(mode));
+    tr.set_val("path", json!(path));
     if let Some(h) = host {
-        tr.insert("host".into(), json!(h));
+        tr.set_val("host", json!(h));
     }
 
     if let Some(v) = xhttp_lookup(
@@ -1303,7 +1303,7 @@ pub(super) fn build_xhttp_transport(
         &["xPaddingBytes", "x_padding_bytes", "xpaddingbytes"],
     ) && let Some(r) = xhttp_format_range(v, 1)
     {
-        tr.insert("x_padding_bytes".into(), json!(r));
+        tr.set_val("x_padding_bytes", json!(r));
     }
     if let Some(v) = xhttp_lookup(
         primary,
@@ -1316,7 +1316,7 @@ pub(super) fn build_xhttp_transport(
         ],
     ) && let Some(b) = xhttp_parse_bool(v)
     {
-        tr.insert("no_grpc_header".into(), json!(b));
+        tr.set_val("no_grpc_header", json!(b));
     }
     if let Some(v) = xhttp_lookup(
         primary,
@@ -1324,7 +1324,7 @@ pub(super) fn build_xhttp_transport(
         &["noSSEHeader", "noSseHeader", "no_sse_header", "nosseheader"],
     ) && let Some(b) = xhttp_parse_bool(v)
     {
-        tr.insert("no_sse_header".into(), json!(b));
+        tr.set_val("no_sse_header", json!(b));
     }
     if let Some(v) = xhttp_lookup(
         primary,
@@ -1332,7 +1332,7 @@ pub(super) fn build_xhttp_transport(
         &["scMaxEachPostBytes", "sc_max_each_post_bytes"],
     ) && let Some(r) = xhttp_format_range(v, 1)
     {
-        tr.insert("sc_max_each_post_bytes".into(), json!(r));
+        tr.set_val("sc_max_each_post_bytes", json!(r));
     }
     if let Some(v) = xhttp_lookup(
         primary,
@@ -1340,7 +1340,7 @@ pub(super) fn build_xhttp_transport(
         &["scMinPostsIntervalMs", "sc_min_posts_interval_ms"],
     ) && let Some(r) = xhttp_format_range(v, 0)
     {
-        tr.insert("sc_min_posts_interval_ms".into(), json!(r));
+        tr.set_val("sc_min_posts_interval_ms", json!(r));
     }
     if let Some(v) = xhttp_lookup(
         primary,
@@ -1348,7 +1348,7 @@ pub(super) fn build_xhttp_transport(
         &["scStreamUpServerSecs", "sc_stream_up_server_secs"],
     ) && let Some(r) = xhttp_format_range(v, -1)
     {
-        tr.insert("sc_stream_up_server_secs".into(), json!(r));
+        tr.set_val("sc_stream_up_server_secs", json!(r));
     }
     if let Some(v) = xhttp_lookup(
         primary,
@@ -1356,7 +1356,7 @@ pub(super) fn build_xhttp_transport(
         &["scMaxBufferedPosts", "sc_max_buffered_posts"],
     ) && let Some(i) = xhttp_parse_int_bound_val(v, 1)
     {
-        tr.insert("sc_max_buffered_posts".into(), json!(i));
+        tr.set_val("sc_max_buffered_posts", json!(i));
     }
     if let Some(v) = xhttp_lookup(
         primary,
@@ -1364,7 +1364,7 @@ pub(super) fn build_xhttp_transport(
         &["scMaxConcurrentPosts", "sc_max_concurrent_posts"],
     ) && let Some(i) = xhttp_parse_int_bound_val(v, 1)
     {
-        tr.insert("sc_max_concurrent_posts".into(), json!(i));
+        tr.set_val("sc_max_concurrent_posts", json!(i));
     }
     if let Some(v) = xhttp_lookup(
         primary,
@@ -1372,7 +1372,7 @@ pub(super) fn build_xhttp_transport(
         &["serverMaxHeaderBytes", "server_max_header_bytes"],
     ) && let Some(i) = xhttp_parse_int_bound_val(v, 1)
     {
-        tr.insert("server_max_header_bytes".into(), json!(i));
+        tr.set_val("server_max_header_bytes", json!(i));
     }
 
     if let Some(v) = xhttp_lookup(
@@ -1388,7 +1388,7 @@ pub(super) fn build_xhttp_transport(
         ],
     ) && let Some(m) = xhttp_match_enum(v, &["path", "query", "header", "cookie"])
     {
-        tr.insert("session_placement".into(), json!(m));
+        tr.set_val("session_placement", json!(m));
     }
     if let Some(v) = xhttp_lookup(
         primary,
@@ -1403,7 +1403,7 @@ pub(super) fn build_xhttp_transport(
         ],
     ) && let Some(s) = xhttp_value_str(v)
     {
-        tr.insert("session_key".into(), json!(s));
+        tr.set_val("session_key", json!(s));
     }
     if let Some(v) = xhttp_lookup(
         primary,
@@ -1418,7 +1418,7 @@ pub(super) fn build_xhttp_transport(
         ],
     ) && let Some(s) = xhttp_value_str(v)
     {
-        tr.insert("session_table".into(), json!(s));
+        tr.set_val("session_table", json!(s));
     }
     if let Some(v) = xhttp_lookup(
         primary,
@@ -1433,7 +1433,7 @@ pub(super) fn build_xhttp_transport(
         ],
     ) && let Some(r) = xhttp_format_range(v, 1)
     {
-        tr.insert("session_length".into(), json!(r));
+        tr.set_val("session_length", json!(r));
     }
     if tr.contains_key("session_table")
         && tr
@@ -1446,12 +1446,12 @@ pub(super) fn build_xhttp_transport(
     if let Some(v) = xhttp_lookup(primary, &extra, &["seqPlacement", "seq_placement"])
         && let Some(m) = xhttp_match_enum(v, &["path", "query", "header", "cookie"])
     {
-        tr.insert("seq_placement".into(), json!(m));
+        tr.set_val("seq_placement", json!(m));
     }
     if let Some(v) = xhttp_lookup(primary, &extra, &["seqKey", "seq_key"])
         && let Some(s) = xhttp_value_str(v)
     {
-        tr.insert("seq_key".into(), json!(s));
+        tr.set_val("seq_key", json!(s));
     }
     if let Some(v) = xhttp_lookup(
         primary,
@@ -1460,17 +1460,17 @@ pub(super) fn build_xhttp_transport(
     ) && let Some(m) = xhttp_match_enum(v, &["body", "auto", "header", "cookie"])
         && (mode == "packet-up" || !matches!(m, "header" | "cookie"))
     {
-        tr.insert("uplink_data_placement".into(), json!(m));
+        tr.set_val("uplink_data_placement", json!(m));
     }
     if let Some(v) = xhttp_lookup(primary, &extra, &["uplinkDataKey", "uplink_data_key"])
         && let Some(s) = xhttp_value_str(v)
     {
-        tr.insert("uplink_data_key".into(), json!(s));
+        tr.set_val("uplink_data_key", json!(s));
     }
     if let Some(v) = xhttp_lookup(primary, &extra, &["uplinkChunkSize", "uplink_chunk_size"])
         && let Some(r) = xhttp_format_range(v, 1)
     {
-        tr.insert("uplink_chunk_size".into(), json!(r));
+        tr.set_val("uplink_chunk_size", json!(r));
     }
     if let Some(v) = xhttp_lookup(
         primary,
@@ -1478,7 +1478,7 @@ pub(super) fn build_xhttp_transport(
         &["uplinkHttpMethod", "uplinkHTTPMethod", "uplink_http_method"],
     ) && let Some(m) = xhttp_match_enum(v, &["POST", "GET"])
     {
-        tr.insert("uplink_http_method".into(), json!(m));
+        tr.set_val("uplink_http_method", json!(m));
     }
     if let Some(v) = xhttp_lookup(
         primary,
@@ -1486,7 +1486,7 @@ pub(super) fn build_xhttp_transport(
         &["xPaddingObfsMode", "x_padding_obfs_mode"],
     ) && let Some(b) = xhttp_parse_bool(v)
     {
-        tr.insert("x_padding_obfs_mode".into(), json!(b));
+        tr.set_val("x_padding_obfs_mode", json!(b));
     }
     if let Some(v) = xhttp_lookup(
         primary,
@@ -1494,22 +1494,22 @@ pub(super) fn build_xhttp_transport(
         &["xPaddingPlacement", "x_padding_placement"],
     ) && let Some(m) = xhttp_match_enum(v, &["cookie", "header", "query", "queryInHeader"])
     {
-        tr.insert("x_padding_placement".into(), json!(m));
+        tr.set_val("x_padding_placement", json!(m));
     }
     if let Some(v) = xhttp_lookup(primary, &extra, &["xPaddingKey", "x_padding_key"])
         && let Some(s) = xhttp_value_str(v)
     {
-        tr.insert("x_padding_key".into(), json!(s));
+        tr.set_val("x_padding_key", json!(s));
     }
     if let Some(v) = xhttp_lookup(primary, &extra, &["xPaddingHeader", "x_padding_header"])
         && let Some(s) = xhttp_value_str(v)
     {
-        tr.insert("x_padding_header".into(), json!(s));
+        tr.set_val("x_padding_header", json!(s));
     }
     if let Some(v) = xhttp_lookup(primary, &extra, &["xPaddingMethod", "x_padding_method"])
         && let Some(m) = xhttp_match_enum(v, &["repeat-x", "tokenish"])
     {
-        tr.insert("x_padding_method".into(), json!(m));
+        tr.set_val("x_padding_method", json!(m));
     }
     if let Some(v) = xhttp_lookup(primary, &extra, &["headers"])
         && let Some(hdrs) = xhttp_normalize_headers(v)
@@ -1544,19 +1544,19 @@ pub(super) fn build_transport_object(params: &HashMap<String, String>) -> Option
     match t.as_str() {
         "ws" => {
             let mut obj = Map::new();
-            obj.insert("type".into(), json!("ws"));
-            obj.insert("path".into(), json!(path));
+            obj.set_str("type", "ws");
+            obj.set_val("path", json!(path));
             if let Some(h) = host {
-                obj.insert("headers".into(), json!({ "Host": h }));
+                obj.set_val("headers", json!({ "Host": h }));
             }
             Some(Value::Object(obj))
         }
         "httpupgrade" => {
             let mut obj = Map::new();
-            obj.insert("type".into(), json!("httpupgrade"));
-            obj.insert("path".into(), json!(path));
+            obj.set_str("type", "httpupgrade");
+            obj.set_val("path", json!(path));
             if let Some(h) = host {
-                obj.insert("host".into(), json!(h));
+                obj.set_val("host", json!(h));
             }
             Some(Value::Object(obj))
         }
@@ -1577,17 +1577,17 @@ pub(super) fn build_transport_object(params: &HashMap<String, String>) -> Option
                     primary.insert(k.clone(), json!(v));
                 }
             }
-            primary.insert("path".into(), json!(path));
+            primary.set_val("path", json!(path));
             if let Some(h) = host {
-                primary.insert("host".into(), json!(h));
+                primary.set_val("host", json!(h));
             }
             let extra_raw = primary.get("extra").cloned();
             Some(build_xhttp_transport(&primary, extra_raw.as_ref(), None))
         }
         "http" | "h2" => {
             let mut obj = Map::new();
-            obj.insert("type".into(), json!("http"));
-            obj.insert("path".into(), json!(path));
+            obj.set_str("type", "http");
+            obj.set_val("path", json!(path));
             if let Some(h) = host {
                 let hosts: Vec<&str> = h
                     .split(',')
@@ -1595,7 +1595,7 @@ pub(super) fn build_transport_object(params: &HashMap<String, String>) -> Option
                     .filter(|s| !s.is_empty())
                     .collect();
                 if !hosts.is_empty() {
-                    obj.insert("host".into(), json!(hosts));
+                    obj.set_val("host", json!(hosts));
                 }
             }
             Some(Value::Object(obj))
@@ -1617,21 +1617,21 @@ pub(super) fn parse_hy2_mbps_str(raw: &str) -> Option<u64> {
 
 pub(super) fn build_kcp_transport_from_params(params: &HashMap<String, String>) -> Value {
     let mut obj = Map::new();
-    obj.insert("type".into(), json!("kcp"));
+    obj.set_str("type", "kcp");
     if let Some(ht) = params
         .get("headertype")
         .or_else(|| params.get("header_type"))
         .map(|s| s.trim())
         .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("none"))
     {
-        obj.insert("header_type".into(), json!(ht));
+        obj.set_val("header_type", json!(ht));
     }
     if let Some(seed) = params
         .get("seed")
         .map(|s| s.trim())
         .filter(|s| !s.is_empty())
     {
-        obj.insert("seed".into(), json!(seed));
+        obj.set_val("seed", json!(seed));
     }
     if let Some(dom) = params
         .get("domain")
@@ -1639,7 +1639,7 @@ pub(super) fn build_kcp_transport_from_params(params: &HashMap<String, String>) 
         .map(|s| s.trim())
         .filter(|s| !s.is_empty())
     {
-        obj.insert("domain".into(), json!(dom));
+        obj.set_val("domain", json!(dom));
     }
     for (dst, keys) in [
         ("mtu", ["mtu", "kcp_mtu"].as_slice()),
@@ -1684,13 +1684,13 @@ pub(super) fn build_kcp_transport_from_params(params: &HashMap<String, String>) 
         .get("congestion")
         .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
     {
-        obj.insert("congestion".into(), json!(true));
+        obj.set_bool("congestion", true);
     }
     if params
         .get("raw")
         .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
     {
-        obj.insert("raw".into(), json!(true));
+        obj.set_bool("raw", true);
     }
     Value::Object(obj)
 }
@@ -1713,39 +1713,39 @@ pub(super) struct KcpSourceFields<'a> {
 pub(super) fn apply_kcp_transport_fields(tr: &mut Map<String, Value>, kcp: KcpSourceFields<'_>) {
     let ht = kcp.header_type.trim();
     if !ht.is_empty() && !ht.eq_ignore_ascii_case("none") {
-        tr.insert("header_type".into(), json!(ht));
+        tr.set_val("header_type", json!(ht));
     }
     let seed = kcp.seed.trim();
     if !seed.is_empty() {
-        tr.insert("seed".into(), json!(seed));
+        tr.set_val("seed", json!(seed));
     }
     let dom = kcp.domain.trim();
     if !dom.is_empty() {
-        tr.insert("domain".into(), json!(dom));
+        tr.set_val("domain", json!(dom));
     }
     if kcp.mtu > 0 {
-        tr.insert("mtu".into(), json!(kcp.mtu));
+        tr.set_val("mtu", json!(kcp.mtu));
     }
     if kcp.tti > 0 {
-        tr.insert("tti".into(), json!(kcp.tti));
+        tr.set_val("tti", json!(kcp.tti));
     }
     if kcp.uplink_capacity > 0 {
-        tr.insert("uplink_capacity".into(), json!(kcp.uplink_capacity));
+        tr.set_val("uplink_capacity", json!(kcp.uplink_capacity));
     }
     if kcp.downlink_capacity > 0 {
-        tr.insert("downlink_capacity".into(), json!(kcp.downlink_capacity));
+        tr.set_val("downlink_capacity", json!(kcp.downlink_capacity));
     }
     if kcp.congestion {
-        tr.insert("congestion".into(), json!(true));
+        tr.set_bool("congestion", true);
     }
     if kcp.read_buffer_size > 0 {
-        tr.insert("read_buffer_size".into(), json!(kcp.read_buffer_size));
+        tr.set_val("read_buffer_size", json!(kcp.read_buffer_size));
     }
     if kcp.write_buffer_size > 0 {
-        tr.insert("write_buffer_size".into(), json!(kcp.write_buffer_size));
+        tr.set_val("write_buffer_size", json!(kcp.write_buffer_size));
     }
     if kcp.raw {
-        tr.insert("raw".into(), json!(true));
+        tr.set_bool("raw", true);
     }
 }
 

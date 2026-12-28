@@ -1,5 +1,6 @@
 //! Candidate filtering, ranking, protection tags, reconciliation planner, and node serialization.
 
+use crate::store::JsonMapExt;
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::{Path, PathBuf};
@@ -1061,14 +1062,14 @@ pub fn slot_to_parsed_proxy_node_with_source(
             return None;
         }
         let mut obj = Map::new();
-        obj.insert("type".into(), json!("masque"));
-        obj.insert("tag".into(), json!(slot.tag));
-        obj.insert("server".into(), json!(slot.host));
-        obj.insert("server_port".into(), json!(slot.port));
-        obj.insert("profile".into(), json!("cloudflare"));
-        obj.insert("vhttp".into(), json!(vhttp));
-        obj.insert("private_key".into(), json!(priv_b64));
-        obj.insert("public_key".into(), json!(pub_b64));
+        obj.set_str("type", "masque");
+        obj.set_val("tag", json!(slot.tag));
+        obj.set_val("server", json!(slot.host));
+        obj.set_val("server_port", json!(slot.port));
+        obj.set_str("profile", "cloudflare");
+        obj.set_val("vhttp", json!(vhttp));
+        obj.set_val("private_key", json!(priv_b64));
+        obj.set_val("public_key", json!(pub_b64));
         let ip4 = if slot.account.masque_ipv4.contains('/') {
             slot.account.masque_ipv4.clone()
         } else if !slot.account.masque_ipv4.is_empty() {
@@ -1076,22 +1077,22 @@ pub fn slot_to_parsed_proxy_node_with_source(
         } else {
             "172.16.0.2/32".to_string()
         };
-        obj.insert("ip".into(), json!(ip4));
+        obj.set_val("ip", json!(ip4));
         if !slot.account.masque_ipv6.is_empty() {
             let ip6 = if slot.account.masque_ipv6.contains('/') {
                 slot.account.masque_ipv6.clone()
             } else {
                 format!("{}/128", slot.account.masque_ipv6)
             };
-            obj.insert("ipv6".into(), json!(ip6));
+            obj.set_val("ipv6", json!(ip6));
         }
-        obj.insert("mtu".into(), json!(WARP_AUTO_FIXED_MTU));
+        obj.set_val("mtu", json!(WARP_AUTO_FIXED_MTU));
         let sni = if slot.sni.trim().is_empty() {
             DEFAULT_MASQUE_SNI
         } else {
             slot.sni.trim()
         };
-        obj.insert("tls".into(), json!({ "enabled": true, "server_name": sni }));
+        obj.set_val("tls", json!({ "enabled": true, "server_name": sni }));
         Value::Object(obj)
     } else {
         if slot.account.wg_private_key.is_empty() || slot.account.wg_peer_public_key.is_empty() {
@@ -1114,20 +1115,20 @@ pub fn slot_to_parsed_proxy_node_with_source(
             addrs.push(ip6);
         }
         let mut obj = Map::new();
-        obj.insert("type".into(), json!("wireguard"));
-        obj.insert("tag".into(), json!(slot.tag));
-        obj.insert("server".into(), json!(slot.host));
-        obj.insert("server_port".into(), json!(slot.port));
-        obj.insert("private_key".into(), json!(slot.account.wg_private_key));
+        obj.set_str("type", "wireguard");
+        obj.set_val("tag", json!(slot.tag));
+        obj.set_val("server", json!(slot.host));
+        obj.set_val("server_port", json!(slot.port));
+        obj.set_val("private_key", json!(slot.account.wg_private_key));
         obj.insert(
             "peer_public_key".into(),
             json!(slot.account.wg_peer_public_key),
         );
-        obj.insert("local_address".into(), json!(addrs));
+        obj.set_val("local_address", json!(addrs));
         if slot.account.wg_reserved.len() == 3 {
-            obj.insert("reserved".into(), json!(slot.account.wg_reserved));
+            obj.set_val("reserved", json!(slot.account.wg_reserved));
         }
-        obj.insert("mtu".into(), json!(WARP_AUTO_FIXED_MTU));
+        obj.set_val("mtu", json!(WARP_AUTO_FIXED_MTU));
         if let Some(mut profile) = ResolvedWarpAutoAwgProfile::defaults_for_protocol(&slot.protocol)
         {
             if profile.is_awg31 && !slot.i1.trim().is_empty() {

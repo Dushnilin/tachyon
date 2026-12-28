@@ -34,7 +34,7 @@ pub(super) fn build_inbound_transport(srv: &InboundServer) -> Option<Value> {
     let mut t = Map::new();
     let net_lc = net.to_ascii_lowercase();
     if matches!(net_lc.as_str(), "kcp" | "mkcp") {
-        t.insert("type".into(), json!("kcp"));
+        t.set_str("type", "kcp");
         apply_kcp_transport_fields(
             &mut t,
             KcpSourceFields {
@@ -54,33 +54,33 @@ pub(super) fn build_inbound_transport(srv: &InboundServer) -> Option<Value> {
         return Some(Value::Object(t));
     }
     if net_lc == "quic" {
-        t.insert("type".into(), json!("quic"));
+        t.set_str("type", "quic");
         return Some(Value::Object(t));
     }
-    t.insert("type".into(), json!(net_lc));
+    t.set_val("type", json!(net_lc));
     if !srv.transport_path.is_empty() {
-        t.insert("path".into(), json!(srv.transport_path));
+        t.set_val("path", json!(srv.transport_path));
     } else if net_lc == "xhttp" {
-        t.insert("path".into(), json!("/"));
+        t.set_str("path", "/");
     }
     if !srv.transport_service_name.is_empty() {
-        t.insert("service_name".into(), json!(srv.transport_service_name));
+        t.set_val("service_name", json!(srv.transport_service_name));
     }
     if !srv.transport_host.is_empty() {
         if net_lc == "ws" {
-            t.insert("headers".into(), json!({ "Host": srv.transport_host }));
+            t.set_val("headers", json!({ "Host": srv.transport_host }));
         } else if matches!(net_lc.as_str(), "httpupgrade" | "xhttp") {
-            t.insert("host".into(), json!(srv.transport_host));
+            t.set_val("host", json!(srv.transport_host));
         } else {
-            t.insert("host".into(), json!([srv.transport_host]));
+            t.set_val("host", json!([srv.transport_host]));
         }
     } else if !srv.transport_hosts.is_empty() {
         if matches!(net_lc.as_str(), "httpupgrade" | "xhttp") {
             if let Some(first) = srv.transport_hosts.first() {
-                t.insert("host".into(), json!(first));
+                t.set_val("host", json!(first));
             }
         } else {
-            t.insert("host".into(), json!(srv.transport_hosts));
+            t.set_val("host", json!(srv.transport_hosts));
         }
     }
     if net_lc == "xhttp" {
@@ -116,7 +116,7 @@ pub(super) fn build_endpoint_server(srv: &InboundServer) -> Option<Value> {
                         "persistent_keepalive_interval": srv.awg_keepalive.max(25)
                     });
                     if !psk.is_empty() {
-                        peer["pre_shared_key"] = json!(psk);
+                        peer.set_val("pre_shared_key", json!(psk));
                     }
                     peers.push(peer);
                 }
@@ -135,7 +135,7 @@ pub(super) fn build_endpoint_server(srv: &InboundServer) -> Option<Value> {
                     "persistent_keepalive_interval": srv.awg_keepalive.max(25)
                 });
                 if !psk.is_empty() {
-                    peer["pre_shared_key"] = json!(psk);
+                    peer.set_val("pre_shared_key", json!(psk));
                 }
                 peers.push(peer);
             }
@@ -190,11 +190,11 @@ pub(super) fn build_endpoint_server(srv: &InboundServer) -> Option<Value> {
                 }
             }
             if srv.awg_itime > 0 {
-                ep["itime"] = json!(srv.awg_itime);
+                ep.set_val("itime", json!(srv.awg_itime));
             }
             if allow_v3 {
                 if has_hpk {
-                    ep["header_protection_key"] = json!(hpk);
+                    ep.set_val("header_protection_key", json!(hpk));
                 }
                 let cpa = srv.awg_content_padding_addition.trim();
                 if !cpa.is_empty()
@@ -206,10 +206,10 @@ pub(super) fn build_endpoint_server(srv: &InboundServer) -> Option<Value> {
             }
             if allow_v31 {
                 if srv.awg_random_trailers {
-                    ep["random_trailers"] = json!(true);
+                    ep.set_bool("random_trailers", true);
                 }
                 if srv.awg_disable_cookies {
-                    ep["disable_cookies"] = json!(true);
+                    ep.set_bool("disable_cookies", true);
                 }
                 for (r_key, r_raw) in [
                     ("rekey_after_time", &srv.awg_rekey_after_time),
@@ -464,9 +464,9 @@ pub(super) fn build_inbound_servers(srv: &InboundServer) -> Vec<Value> {
             "key_path": key_path,
         });
         if !srv.tls_alpn.is_empty() {
-            t["alpn"] = json!(srv.tls_alpn);
+            t.set_val("alpn", json!(srv.tls_alpn));
         } else if srv.protocol == "tuic" {
-            t["alpn"] = json!(["h3"]);
+            t.set_val("alpn", json!(["h3"]));
         }
         Some(t)
     } else {
@@ -483,7 +483,7 @@ pub(super) fn build_inbound_servers(srv: &InboundServer) -> Vec<Value> {
                     "uuid": srv.server_uuid
                 });
                 if !srv.vless_flow.is_empty() && srv.vless_flow != "none" {
-                    u["flow"] = json!(srv.vless_flow);
+                    u.set_val("flow", json!(srv.vless_flow));
                 }
                 vec![u]
             } else {
@@ -500,7 +500,7 @@ pub(super) fn build_inbound_servers(srv: &InboundServer) -> Vec<Value> {
                             "uuid": if c.uuid.is_empty() { &srv.server_uuid } else { &c.uuid }
                         });
                         if !flow.is_empty() && flow != "none" {
-                            u["flow"] = json!(flow);
+                            u.set_val("flow", json!(flow));
                         }
                         u
                     })
@@ -608,9 +608,9 @@ pub(super) fn build_inbound_servers(srv: &InboundServer) -> Vec<Value> {
                 );
             }
             if !srv.plugin.trim().is_empty() {
-                obj["plugin"] = json!(srv.plugin.trim());
+                obj.set_val("plugin", json!(srv.plugin.trim()));
                 if !srv.plugin_opts.trim().is_empty() {
-                    obj["plugin_opts"] = json!(srv.plugin_opts.trim());
+                    obj.set_val("plugin_opts", json!(srv.plugin_opts.trim()));
                 }
             } else if let Some(tr) = transport_obj {
                 obj["transport"] = tr;
@@ -645,10 +645,10 @@ pub(super) fn build_inbound_servers(srv: &InboundServer) -> Vec<Value> {
                 "users": users,
             });
             if srv.hysteria2_up_mbps > 0 {
-                obj["up_mbps"] = json!(srv.hysteria2_up_mbps);
+                obj.set_val("up_mbps", json!(srv.hysteria2_up_mbps));
             }
             if srv.hysteria2_down_mbps > 0 {
-                obj["down_mbps"] = json!(srv.hysteria2_down_mbps);
+                obj.set_val("down_mbps", json!(srv.hysteria2_down_mbps));
             }
             if !srv.hysteria2_obfs_type.is_empty() && !srv.hysteria2_obfs_password.is_empty() {
                 obj["obfs"] = json!({
@@ -702,12 +702,15 @@ pub(super) fn build_inbound_servers(srv: &InboundServer) -> Vec<Value> {
                 "password": srv.password,
             });
             if !srv.anytls_padding_scheme.trim().is_empty() {
-                obj["padding_scheme"] = json!(
-                    srv.anytls_padding_scheme
-                        .lines()
-                        .map(str::trim)
-                        .filter(|l| !l.is_empty())
-                        .collect::<Vec<&str>>()
+                obj.set_val(
+                    "padding_scheme",
+                    json!(
+                        srv.anytls_padding_scheme
+                            .lines()
+                            .map(str::trim)
+                            .filter(|l| !l.is_empty())
+                            .collect::<Vec<&str>>()
+                    ),
                 );
             }
             if !active_clients.is_empty() {
@@ -844,19 +847,19 @@ pub(super) fn build_inbound_servers(srv: &InboundServer) -> Vec<Value> {
                 .trim()
                 .eq_ignore_ascii_case("quic")
             {
-                obj["quic"] = json!({ "enabled": true });
+                obj.set_val("quic", json!({ "enabled": true }));
             }
             if srv.tewfai_max_streams > 0 {
-                obj["max_streams"] = json!(srv.tewfai_max_streams);
+                obj.set_val("max_streams", json!(srv.tewfai_max_streams));
             }
             if srv.tewfai_pqc_enabled {
-                obj["pqc"] = json!(true);
+                obj.set_bool("pqc", true);
             }
             if srv.tewfai_handover_enabled {
-                obj["handover"] = json!({ "enabled": true });
+                obj.set_val("handover", json!({ "enabled": true }));
             }
             if srv.tewfai_fec_enabled {
-                obj["fec"] = json!(true);
+                obj.set_bool("fec", true);
             }
             if srv.tewfai_shaper_enabled {
                 let sp = srv.tewfai_shaper_profile.trim().to_ascii_lowercase();
@@ -865,10 +868,10 @@ pub(super) fn build_inbound_servers(srv: &InboundServer) -> Vec<Value> {
                 } else {
                     "adaptive"
                 };
-                obj["shaper"] = json!({ "mode": mode });
+                obj.set_val("shaper", json!({ "mode": mode }));
             }
             if srv.tewfai_mtu > 0 {
-                obj["mtu"] = json!(srv.tewfai_mtu);
+                obj.set_val("mtu", json!(srv.tewfai_mtu));
             }
             if let Some(tls) = tls_obj {
                 obj["tls"] = tls;
@@ -890,12 +893,12 @@ pub(super) fn build_inbound_servers(srv: &InboundServer) -> Vec<Value> {
             });
             let obfs = srv.wdtt_obfs.trim().to_ascii_lowercase();
             if matches!(obfs.as_str(), "audio" | "video" | "unified") {
-                obj["obfs"] = json!(obfs);
+                obj.set_val("obfs", json!(obfs));
             } else if srv.wdtt_obfs.trim().is_empty() {
-                obj["obfs"] = json!("audio");
+                obj.set_str("obfs", "audio");
             }
             if !srv.password.is_empty() {
-                obj["password"] = json!(srv.password);
+                obj.set_val("password", json!(srv.password));
             }
             let default_user_name = if srv.server_username.is_empty() {
                 &srv.label
@@ -927,25 +930,25 @@ pub(super) fn build_inbound_servers(srv: &InboundServer) -> Vec<Value> {
                 return Vec::new();
             }
             if srv.wdtt_raw_port > 0 {
-                obj["raw_port"] = json!(srv.wdtt_raw_port);
+                obj.set_val("raw_port", json!(srv.wdtt_raw_port));
             }
             let network = if srv.wdtt_network.trim().is_empty() {
                 "10.66.0.1/16"
             } else {
                 srv.wdtt_network.trim()
             };
-            obj["network"] = json!(network);
+            obj.set_val("network", json!(network));
             if !srv.wdtt_ipv4_pool.trim().is_empty() {
-                obj["ipv4_pool"] = json!(srv.wdtt_ipv4_pool.trim());
+                obj.set_val("ipv4_pool", json!(srv.wdtt_ipv4_pool.trim()));
             }
             if !srv.wdtt_raw_ipv4_pool.trim().is_empty() {
-                obj["raw_ipv4_pool"] = json!(srv.wdtt_raw_ipv4_pool.trim());
+                obj.set_val("raw_ipv4_pool", json!(srv.wdtt_raw_ipv4_pool.trim()));
             }
             if !srv.wdtt_client_dns.trim().is_empty() {
-                obj["client_dns"] = json!(srv.wdtt_client_dns.trim());
+                obj.set_val("client_dns", json!(srv.wdtt_client_dns.trim()));
             }
             if (576..=1500).contains(&srv.wdtt_mtu) {
-                obj["mtu"] = json!(srv.wdtt_mtu);
+                obj.set_val("mtu", json!(srv.wdtt_mtu));
             }
             vec![obj]
         }
@@ -964,7 +967,7 @@ pub(super) fn build_inbound_servers(srv: &InboundServer) -> Vec<Value> {
             });
             let range_clean = srv.listen_port_range.trim();
             if !range_clean.is_empty() && range_clean != srv.listen_port.to_string() {
-                obj["listen_ports"] = json!([range_clean]);
+                obj.set_val("listen_ports", json!([range_clean]));
             }
             vec![obj]
         }
@@ -981,7 +984,7 @@ pub(super) fn build_inbound_servers(srv: &InboundServer) -> Vec<Value> {
                 "users": users,
             });
             if srv.protocol == "trusttunnel" && srv.trusttunnel_quic {
-                obj["quic"] = json!(true);
+                obj.set_bool("quic", true);
             }
             if let Some(tls) = tls_obj {
                 obj["tls"] = tls;
@@ -1003,7 +1006,7 @@ pub(super) fn build_inbound_servers(srv: &InboundServer) -> Vec<Value> {
                 "mtu": srv.masque_mtu.max(1400),
             });
             if !srv.masque_ipv6_pool.is_empty() {
-                obj["ipv6_pool"] = json!([srv.masque_ipv6_pool]);
+                obj.set_val("ipv6_pool", json!([srv.masque_ipv6_pool]));
             }
             if let Some(tls) = tls_obj {
                 obj["tls"] = tls;
@@ -1049,11 +1052,11 @@ pub(super) fn build_inbound_servers(srv: &InboundServer) -> Vec<Value> {
             });
             let domain = srv.mtproto_faketls.trim();
             if !domain.is_empty() {
-                obj["domain"] = json!(domain);
+                obj.set_val("domain", json!(domain));
             }
             let prefer_ip = srv.mtproto_prefer_ip.trim();
             if !prefer_ip.is_empty() {
-                obj["prefer_ip"] = json!(prefer_ip);
+                obj.set_val("prefer_ip", json!(prefer_ip));
             }
             vec![obj]
         }
@@ -1408,17 +1411,15 @@ pub fn build_server_share_uri(srv: &InboundServer, host_override: Option<&str>) 
                     }
                 }
             }
-            let mut ob = Map::new();
-            ob.insert("type".into(), json!("mieru"));
-            ob.insert("tag".into(), json!(label));
-            ob.insert("server".into(), json!(bare_host));
-            ob.insert("username".into(), json!(user_or_label));
-            ob.insert("password".into(), json!(srv.password));
-            ob.insert("transport".into(), json!(transport));
+            let mut ob = json_obj_typed("mieru", label);
+            ob.set_val("server", json!(bare_host));
+            ob.set_val("username", json!(user_or_label));
+            ob.set_val("password", json!(srv.password));
+            ob.set_val("transport", json!(transport));
             if !port_specs.is_empty() {
-                ob.insert("server_ports".into(), json!(port_specs));
+                ob.set_val("server_ports", json!(port_specs));
             } else if port > 0 {
-                ob.insert("server_port".into(), json!(port));
+                ob.set_val("server_port", json!(port));
             }
             serialize_mieru_outbound(&Value::Object(ob)).unwrap_or_else(|| {
                 let uri_host = format_uri_host_only(bare_host);
@@ -1540,10 +1541,10 @@ pub fn build_server_share_uri(srv: &InboundServer, host_override: Option<&str>) 
                     "vpn": mode,
                 });
                 if srv.wdtt_raw_port > 0 {
-                    payload["raw"] = json!(srv.wdtt_raw_port);
+                    payload.set_val("raw", json!(srv.wdtt_raw_port));
                 }
                 if !obfs.is_empty() && obfs != "audio" {
-                    payload["obfs"] = json!(obfs);
+                    payload.set_val("obfs", json!(obfs));
                 }
                 format!(
                     "wdtt://{}#{encoded_label}",

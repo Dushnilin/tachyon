@@ -1228,7 +1228,7 @@ pub async fn run_ai_doctor_v4_with_report(
         .iter()
         .rev()
         .take(5)
-        .filter_map(|i| serde_json::to_value(i).ok())
+        .filter_map(|i| crate::store::to_json_value_via_compact(i).ok())
         .collect();
 
     #[cfg(feature = "warp-auto")]

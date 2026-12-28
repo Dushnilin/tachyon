@@ -557,28 +557,28 @@ pub(crate) fn parse_amnezia_conf_outbounds_with_prefix(
     let mut obf_map = Map::new();
     if has_instance_or_client {
         if let Some(ref k) = phobos.key {
-            obf_map.insert("key".into(), json!(k));
+            obf_map.set_val("key", json!(k));
         }
         if let Some(ref m) = phobos.masking {
-            obf_map.insert("masking".into(), json!(m));
+            obf_map.set_val("masking", json!(m));
         }
         if let Some(v) = phobos.max_dummy {
-            obf_map.insert("max_dummy".into(), json!(v));
+            obf_map.set_val("max_dummy", json!(v));
         }
         if let Some(v) = phobos.obfuscate_bytes {
-            obf_map.insert("obfuscate_bytes".into(), json!(v));
+            obf_map.set_val("obfuscate_bytes", json!(v));
         }
         if let Some(v) = phobos.media_pt {
-            obf_map.insert("media_pt".into(), json!(v));
+            obf_map.set_val("media_pt", json!(v));
         }
         if let Some(ref v) = phobos.media_ssrc {
-            obf_map.insert("media_ssrc".into(), json!(v));
+            obf_map.set_val("media_ssrc", json!(v));
         }
         if let Some(v) = phobos.media_clock {
-            obf_map.insert("media_clock".into(), json!(v));
+            obf_map.set_val("media_clock", json!(v));
         }
         if let Some(v) = phobos.version {
-            obf_map.insert("version".into(), json!(v));
+            obf_map.set_val("version", json!(v));
         }
     }
 
@@ -642,21 +642,19 @@ pub(crate) fn parse_amnezia_conf_outbounds_with_prefix(
         } else {
             base_prefix.to_string()
         };
-        let mut obj = Map::new();
-        obj.insert("type".into(), json!("wireguard"));
-        obj.insert("tag".into(), json!(tag));
-        obj.insert("server".into(), json!(host));
-        obj.insert("server_port".into(), json!(port));
-        obj.insert("private_key".into(), json!(priv_key));
-        obj.insert("peer_public_key".into(), json!(pub_key));
-        obj.insert("local_address".into(), json!(addresses));
+        let mut obj = json_obj_typed("wireguard", &tag);
+        obj.set_val("server", json!(host));
+        obj.set_val("server_port", json!(port));
+        obj.set_val("private_key", json!(priv_key));
+        obj.set_val("peer_public_key", json!(pub_key));
+        obj.set_val("local_address", json!(addresses));
         if !psk.is_empty() {
-            obj.insert("pre_shared_key".into(), json!(psk));
+            obj.set_val("pre_shared_key", json!(psk));
         }
         if mtu > 0 {
-            obj.insert("mtu".into(), json!(mtu));
+            obj.set_val("mtu", json!(mtu));
         } else if is_awg31_or_warp {
-            obj.insert("mtu".into(), json!(1280));
+            obj.set_val("mtu", json!(1280));
         }
         if let Some(ka) = keepalive {
             obj.insert("persistent_keepalive_interval".into(), ka);
@@ -665,57 +663,57 @@ pub(crate) fn parse_amnezia_conf_outbounds_with_prefix(
             && header_protection_key.is_none()
             && wg_h1_allows_reserved(h1.as_ref())
         {
-            obj.insert("reserved".into(), json!(res));
+            obj.set_val("reserved", json!(res));
         }
         if has_awg {
             if let Some(v) = jc {
-                obj.insert("jc".into(), json!(v));
+                obj.set_val("jc", json!(v));
             }
             if let Some(v) = jmin {
-                obj.insert("jmin".into(), json!(v));
+                obj.set_val("jmin", json!(v));
             }
             if let Some(v) = jmax {
-                obj.insert("jmax".into(), json!(v));
+                obj.set_val("jmax", json!(v));
             }
             if let Some(v) = s1 {
-                obj.insert("s1".into(), json!(v));
+                obj.set_val("s1", json!(v));
             } else if is_awg31_or_warp {
-                obj.insert("s1".into(), json!(0));
+                obj.set_val("s1", json!(0));
             }
             if let Some(v) = s2 {
-                obj.insert("s2".into(), json!(v));
+                obj.set_val("s2", json!(v));
             } else if is_awg31_or_warp {
-                obj.insert("s2".into(), json!(0));
+                obj.set_val("s2", json!(0));
             }
             if let Some(v) = s3
                 && v > 0
             {
-                obj.insert("s3".into(), json!(v));
+                obj.set_val("s3", json!(v));
             }
             if let Some(v) = s4
                 && v > 0
             {
-                obj.insert("s4".into(), json!(v));
+                obj.set_val("s4", json!(v));
             }
             if let Some(ref v) = h1 {
                 obj.insert("h1".into(), v.clone());
             } else if is_awg31_or_warp {
-                obj.insert("h1".into(), json!(1));
+                obj.set_val("h1", json!(1));
             }
             if let Some(ref v) = h2 {
                 obj.insert("h2".into(), v.clone());
             } else if is_awg31_or_warp {
-                obj.insert("h2".into(), json!(2));
+                obj.set_val("h2", json!(2));
             }
             if let Some(ref v) = h3 {
                 obj.insert("h3".into(), v.clone());
             } else if is_awg31_or_warp {
-                obj.insert("h3".into(), json!(3));
+                obj.set_val("h3", json!(3));
             }
             if let Some(ref v) = h4 {
                 obj.insert("h4".into(), v.clone());
             } else if is_awg31_or_warp {
-                obj.insert("h4".into(), json!(4));
+                obj.set_val("h4", json!(4));
             }
             for (name, val_opt) in [
                 ("i1", &i_params[0]),
@@ -736,19 +734,19 @@ pub(crate) fn parse_amnezia_conf_outbounds_with_prefix(
             if let Some(it) = itime
                 && it > 0
             {
-                obj.insert("itime".into(), json!(it));
+                obj.set_val("itime", json!(it));
             }
             if let Some(ref hpk) = header_protection_key {
-                obj.insert("header_protection_key".into(), json!(hpk));
+                obj.set_val("header_protection_key", json!(hpk));
             }
             if let Some(ref cpa) = content_padding_addition {
-                obj.insert("content_padding_addition".into(), json!(cpa));
+                obj.set_val("content_padding_addition", json!(cpa));
             }
             if let Some(rt) = random_trailers {
-                obj.insert("random_trailers".into(), json!(rt));
+                obj.set_val("random_trailers", json!(rt));
             }
             if let Some(dc) = disable_cookies {
-                obj.insert("disable_cookies".into(), json!(dc));
+                obj.set_val("disable_cookies", json!(dc));
             }
             if let Some(ref rat) = rekey_after_time {
                 obj.insert("rekey_after_time".into(), rat.clone());

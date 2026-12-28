@@ -156,6 +156,103 @@ pub fn unix_now_secs() -> i64 {
         .unwrap_or(0)
 }
 
+#[inline(never)]
+pub(crate) fn parse_value_from_str(s: &str) -> serde_json::Result<Value> {
+    serde_json::from_str(s)
+}
+
+#[inline(never)]
+pub(crate) fn parse_value_from_slice(b: &[u8]) -> serde_json::Result<Value> {
+    serde_json::from_slice(b)
+}
+
+#[inline(never)]
+pub(crate) fn pretty_string_from_value(v: &Value) -> serde_json::Result<String> {
+    serde_json::to_string_pretty(v)
+}
+
+#[inline(never)]
+pub(crate) fn pretty_vec_from_value(v: &Value) -> serde_json::Result<Vec<u8>> {
+    serde_json::to_vec_pretty(v)
+}
+
+pub fn to_json_value_via_compact<T: Serialize>(v: &T) -> serde_json::Result<Value> {
+    let s = serde_json::to_string(v)?;
+    parse_value_from_str(&s)
+}
+
+pub fn to_json_string_pretty_via_compact<T: Serialize>(v: &T) -> serde_json::Result<String> {
+    let val = to_json_value_via_compact(v)?;
+    pretty_string_from_value(&val)
+}
+
+pub fn to_json_vec_pretty_via_compact<T: Serialize>(v: &T) -> serde_json::Result<Vec<u8>> {
+    let val = to_json_value_via_compact(v)?;
+    pretty_vec_from_value(&val)
+}
+
+pub fn from_json_str_via_value<T: serde::de::DeserializeOwned>(s: &str) -> serde_json::Result<T> {
+    serde_json::from_value(parse_value_from_str(s)?)
+}
+
+pub fn from_json_slice_via_value<T: serde::de::DeserializeOwned>(
+    b: &[u8],
+) -> serde_json::Result<T> {
+    serde_json::from_value(parse_value_from_slice(b)?)
+}
+
+pub(crate) trait JsonMapExt {
+    fn set_str(&mut self, k: &str, v: &str);
+    fn set_bool(&mut self, k: &str, v: bool);
+    fn set_val(&mut self, k: &str, v: Value);
+}
+
+#[inline(never)]
+fn json_val_insert(target: &mut Value, k: &str, v: Value) {
+    if target.is_null() {
+        *target = Value::Object(serde_json::Map::new());
+    }
+    if let Value::Object(map) = target {
+        map.insert(k.to_string(), v);
+    } else {
+        target[k] = v;
+    }
+}
+
+impl JsonMapExt for serde_json::Map<String, Value> {
+    #[inline(never)]
+    fn set_str(&mut self, k: &str, v: &str) {
+        self.insert(k.to_string(), Value::String(v.to_string()));
+    }
+
+    #[inline(never)]
+    fn set_bool(&mut self, k: &str, v: bool) {
+        self.insert(k.to_string(), Value::Bool(v));
+    }
+
+    #[inline(never)]
+    fn set_val(&mut self, k: &str, v: Value) {
+        self.insert(k.to_string(), v);
+    }
+}
+
+impl JsonMapExt for Value {
+    #[inline(never)]
+    fn set_str(&mut self, k: &str, v: &str) {
+        json_val_insert(self, k, Value::String(v.to_string()));
+    }
+
+    #[inline(never)]
+    fn set_bool(&mut self, k: &str, v: bool) {
+        json_val_insert(self, k, Value::Bool(v));
+    }
+
+    #[inline(never)]
+    fn set_val(&mut self, k: &str, v: Value) {
+        json_val_insert(self, k, v);
+    }
+}
+
 /// Decodes subscription header metadata (`profile-title`, `announce`) that carries a
 /// `base64:` prefix (standard or URL-safe base64, padded or unpadded) into UTF-8 text.
 /// Returns the original string untouched if it has no `base64:` prefix or fails to decode.
@@ -396,7 +493,7 @@ pub(crate) fn parse_expected_status_by_url_list(items: &[String]) -> BTreeMap<St
     for item in items {
         let trimmed = item.trim();
         if trimmed.starts_with('{')
-            && let Ok(obj) = serde_json::from_str::<BTreeMap<String, Vec<u16>>>(trimmed)
+            && let Ok(obj) = from_json_str_via_value::<BTreeMap<String, Vec<u16>>>(trimmed)
         {
             for (u, mut codes) in obj {
                 let u_trim = u.trim();
@@ -1192,7 +1289,7 @@ pub fn probe_wan6_runtime_state() -> RuntimeIpv6Cache {
 #[cfg(any(test, all(target_os = "linux", not(test))))]
 pub(super) fn persist_wan6_runtime_cache(path: &std::path::Path, cache: &mut RuntimeIpv6Cache) {
     if let Ok(raw) = std::fs::read_to_string(path)
-        && let Ok(prev) = serde_json::from_str::<RuntimeIpv6Cache>(&raw)
+        && let Ok(prev) = from_json_str_via_value::<RuntimeIpv6Cache>(&raw)
         && prev.wan6_available == cache.wan6_available
         && prev.wan_ipv6 == cache.wan_ipv6
         && prev.lan_ipv6 == cache.lan_ipv6
@@ -1206,7 +1303,7 @@ pub(super) fn persist_wan6_runtime_cache(path: &std::path::Path, cache: &mut Run
 pub fn load_cached_wan6_runtime_state() -> RuntimeIpv6Cache {
     let path = runtime_state_dir().join("ipv6-state.json");
     if let Ok(raw) = std::fs::read_to_string(&path)
-        && let Ok(parsed) = serde_json::from_str::<RuntimeIpv6Cache>(&raw)
+        && let Ok(parsed) = from_json_str_via_value::<RuntimeIpv6Cache>(&raw)
     {
         return parsed;
     }
@@ -1879,7 +1976,7 @@ pub fn parse_webrtc_stun_exceptions_json(raw: &str) -> Option<Vec<WebrtcStunExce
     if trimmed.is_empty() {
         return Some(Vec::new());
     }
-    serde_json::from_str::<Vec<WebrtcStunException>>(trimmed)
+    from_json_str_via_value::<Vec<WebrtcStunException>>(trimmed)
         .ok()
         .map(normalize_webrtc_stun_exceptions)
 }
@@ -1889,7 +1986,7 @@ pub fn parse_routing_profiles_json(raw: &str) -> Option<Vec<RoutingProfile>> {
     if trimmed.is_empty() {
         return Some(Vec::new());
     }
-    serde_json::from_str::<Vec<RoutingProfile>>(trimmed)
+    from_json_str_via_value::<Vec<RoutingProfile>>(trimmed)
         .ok()
         .map(normalize_routing_profiles)
 }
@@ -1945,7 +2042,7 @@ pub fn parse_section_mode_overrides_json(raw: &str) -> Option<Vec<SectionModeOve
     if trimmed.is_empty() {
         return Some(Vec::new());
     }
-    serde_json::from_str::<Vec<SectionModeOverride>>(trimmed)
+    from_json_str_via_value::<Vec<SectionModeOverride>>(trimmed)
         .ok()
         .map(normalize_section_mode_overrides)
 }

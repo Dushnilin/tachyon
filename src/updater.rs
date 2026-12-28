@@ -1,3 +1,4 @@
+use crate::store::JsonMapExt;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -251,16 +252,16 @@ fn attach_build_metadata(
         return;
     };
     if !current_sha.trim().is_empty() {
-        map.insert("current_sha".to_string(), json!(current_sha.trim()));
+        map.set_val("current_sha", json!(current_sha.trim()));
     }
     if !latest_sha.trim().is_empty() {
-        map.insert("latest_sha".to_string(), json!(latest_sha.trim()));
+        map.set_val("latest_sha", json!(latest_sha.trim()));
     }
     if !current_build.trim().is_empty() {
-        map.insert("current_build".to_string(), json!(current_build.trim()));
+        map.set_val("current_build", json!(current_build.trim()));
     }
     if !latest_build.trim().is_empty() {
-        map.insert("latest_build".to_string(), json!(latest_build.trim()));
+        map.set_val("latest_build", json!(latest_build.trim()));
     }
 }
 
@@ -535,12 +536,12 @@ fn write_installed_build_entry(
         .and_then(|s| serde_json::from_str::<serde_json::Map<String, Value>>(&s).ok())
         .unwrap_or_default();
     let mut entry = serde_json::Map::new();
-    entry.insert("version".to_string(), json!(ver));
+    entry.set_val("version", json!(ver));
     if is_valid_commit_sha(&clean_sha) {
-        entry.insert("sha".to_string(), json!(clean_sha));
+        entry.set_val("sha", json!(clean_sha));
     }
     if !clean_fp.is_empty() {
-        entry.insert("fingerprint".to_string(), json!(clean_fp));
+        entry.set_val("fingerprint", json!(clean_fp));
     }
     root_map.insert(canon.to_string(), Value::Object(entry));
     if let Ok(serialized) = serde_json::to_string_pretty(&Value::Object(root_map)) {
@@ -1441,7 +1442,7 @@ fn job_log_path(job_id: &str) -> PathBuf {
 
 fn write_job_status(job_id: &str, payload: &Value) {
     ensure_runtime_dirs();
-    if let Ok(raw) = serde_json::to_string_pretty(payload) {
+    if let Ok(raw) = crate::store::to_json_string_pretty_via_compact(payload) {
         let _ = std::fs::write(job_status_path(job_id), raw);
     }
 }
@@ -1467,16 +1468,16 @@ fn append_job_log(job_id: &str, phase: Option<&str>, line: &str) {
         && let Ok(mut obj) = serde_json::from_str::<Value>(&raw)
         && let Some(map) = obj.as_object_mut()
     {
-        map.insert("heartbeat_at".to_string(), json!(now));
-        map.insert("updated_at".to_string(), json!(now));
+        map.set_val("heartbeat_at", json!(now));
+        map.set_val("updated_at", json!(now));
         if let Some(ph) = phase {
             let prev = map.get("phase").and_then(Value::as_str).unwrap_or("");
             if prev != ph {
-                map.insert("phase".to_string(), json!(ph));
-                map.insert("phase_started_at".to_string(), json!(now));
+                map.set_val("phase", json!(ph));
+                map.set_val("phase_started_at", json!(now));
             }
         }
-        if let Ok(out) = serde_json::to_string_pretty(&obj) {
+        if let Ok(out) = crate::store::to_json_string_pretty_via_compact(&obj) {
             let _ = std::fs::write(sp, out);
         }
     }
@@ -1486,7 +1487,7 @@ fn write_component_check_cache(comp: &str, result: &Value) {
     ensure_runtime_dirs();
     let canon = canonical_component(comp);
     let path = check_cache_dir().join(format!("{canon}.json"));
-    if let Ok(raw) = serde_json::to_string_pretty(result) {
+    if let Ok(raw) = crate::store::to_json_string_pretty_via_compact(result) {
         let _ = std::fs::write(path, raw);
     }
 }
@@ -1606,9 +1607,9 @@ fn reconcile_cached_check_entry(
         return (val, false);
     }
 
-    obj.insert("current_version".to_string(), json!(actual_ver));
+    obj.set_val("current_version", json!(actual_ver));
     if !clean_sha.is_empty() {
-        obj.insert("current_sha".to_string(), json!(clean_sha));
+        obj.set_val("current_sha", json!(clean_sha));
         obj.insert(
             "current_build".to_string(),
             json!(format!("sha:{clean_sha}")),
@@ -1648,12 +1649,12 @@ fn reconcile_cached_check_entry(
             &clean_sha,
             &latest_sha,
         );
-        obj.insert("status".to_string(), json!(status));
+        obj.set_val("status", json!(status));
         obj.insert(
             "changed".to_string(),
             json!(is_update_available_status(status)),
         );
-        obj.insert("message".to_string(), json!(msg));
+        obj.set_val("message", json!(msg));
     }
 
     (val, true)
@@ -1713,7 +1714,7 @@ fn read_component_check_cache_from_dir(
             if name == "sing_box"
                 && let Some(obj) = val.as_object_mut()
             {
-                obj.insert("component".to_string(), json!("tachyon-core"));
+                obj.set_str("component", "tachyon-core");
             }
             results.push(val);
         }
@@ -1776,17 +1777,17 @@ fn reconcile_dead_self_update_status(
     }
     let msg = format!("Tachyon обновлён до версии {running_ver}");
     if let Some(map) = val.as_object_mut() {
-        map.insert("running".to_string(), json!(false));
-        map.insert("completed".to_string(), json!(true));
-        map.insert("success".to_string(), json!(true));
-        map.insert("exit_code".to_string(), json!(0));
-        map.insert("status".to_string(), json!("latest"));
-        map.insert("phase".to_string(), json!("completed"));
-        map.insert("changed".to_string(), json!(true));
-        map.insert("current_version".to_string(), json!(running_ver));
-        map.insert("latest_version".to_string(), json!(running_ver));
-        map.insert("message".to_string(), json!(msg));
-        map.insert("updated_at".to_string(), json!(now));
+        map.set_bool("running", false);
+        map.set_bool("completed", true);
+        map.set_bool("success", true);
+        map.set_val("exit_code", json!(0));
+        map.set_str("status", "latest");
+        map.set_str("phase", "completed");
+        map.set_bool("changed", true);
+        map.set_val("current_version", json!(running_ver));
+        map.set_val("latest_version", json!(running_ver));
+        map.set_val("message", json!(msg));
+        map.set_val("updated_at", json!(now));
     }
     true
 }
@@ -1850,15 +1851,15 @@ pub fn read_job_status(raw_job_id: &str) -> Value {
                     append_job_log_line_only(&job_id, &format!("[OK] {msg}"));
                 }
             } else if let Some(map) = val.as_object_mut() {
-                map.insert("running".to_string(), json!(false));
-                map.insert("completed".to_string(), json!(true));
-                map.insert("success".to_string(), json!(false));
-                map.insert("exit_code".to_string(), json!(1));
+                map.set_bool("running", false);
+                map.set_bool("completed", true);
+                map.set_bool("success", false);
+                map.set_val("exit_code", json!(1));
                 map.insert(
                     "message".to_string(),
                     json!("Операция прервана или превысила таймаут ожидания"),
                 );
-                map.insert("updated_at".to_string(), json!(now));
+                map.set_val("updated_at", json!(now));
             }
             write_job_status(&job_id, &val);
         }
@@ -2170,27 +2171,27 @@ pub(crate) fn sync_check_cache_with_fresher_release_in(
         .to_string();
     let disp = component_display_name(canon);
     let msg = format_check_update_msg(disp, new_status, current_ver, &latest_ver, "", "");
-    obj.insert("current_version".to_string(), json!(current_ver));
-    obj.insert("latest_version".to_string(), json!(latest_ver));
-    obj.insert("status".to_string(), json!(new_status));
+    obj.set_val("current_version", json!(current_ver));
+    obj.set_val("latest_version", json!(latest_ver));
+    obj.set_val("status", json!(new_status));
     obj.insert(
         "changed".to_string(),
         json!(is_update_available_status(new_status)),
     );
-    obj.insert("prerelease".to_string(), json!(prerelease));
-    obj.insert("message".to_string(), json!(msg));
-    obj.insert("updated_at".to_string(), json!(now));
+    obj.set_val("prerelease", json!(prerelease));
+    obj.set_val("message", json!(msg));
+    obj.set_val("updated_at", json!(now));
     if !release_url.is_empty() {
-        obj.insert("release_url".to_string(), json!(release_url));
+        obj.set_val("release_url", json!(release_url));
     }
     if !release_notes.is_empty() {
-        obj.insert("release_notes".to_string(), json!(release_notes));
+        obj.set_val("release_notes", json!(release_notes));
     }
     if new_status == "outdated" {
         obj.remove("latest_sha");
         obj.remove("latest_build");
     }
-    if let Ok(serialized) = serde_json::to_string_pretty(&cached) {
+    if let Ok(serialized) = crate::store::to_json_string_pretty_via_compact(&cached) {
         let _ = std::fs::write(&cache_path, serialized);
         return true;
     }
@@ -4717,9 +4718,9 @@ async fn install_core_binary_release(
     )
     .await
     {
-        ok["safe_update_pending"] = json!(true);
-        ok["safe_update_deadline_at"] = json!(pending.deadline_at);
-        ok["safe_update_confirm_mins"] = json!(pending.confirm_mins);
+        ok.set_bool("safe_update_pending", true);
+        ok.set_val("safe_update_deadline_at", json!(pending.deadline_at));
+        ok.set_val("safe_update_confirm_mins", json!(pending.confirm_mins));
     }
     ok
 }
@@ -5240,14 +5241,14 @@ async fn install_tachyon_release(
     )
     .await
     {
-        ok["safe_update_pending"] = json!(true);
-        ok["safe_update_deadline_at"] = json!(pending.deadline_at);
-        ok["safe_update_confirm_mins"] = json!(pending.confirm_mins);
+        ok.set_bool("safe_update_pending", true);
+        ok.set_val("safe_update_deadline_at", json!(pending.deadline_at));
+        ok.set_val("safe_update_confirm_mins", json!(pending.confirm_mins));
     }
     write_job_status(job_id, &ok);
     if restart_scheduled && let Err(e) = schedule_tachyon_service_restart() {
         append_job_log_line_only(job_id, &format!("[WARN] {e}"));
-        ok["restart_scheduled"] = json!(false);
+        ok.set_bool("restart_scheduled", false);
         write_job_status(job_id, &ok);
     }
     ok
@@ -5663,8 +5664,8 @@ pub async fn switch_edition(
             append_job_log(&jid_c, None, &format!("[WARN] {e}"));
         }
         if let Some(obj) = tachyon_res.as_object_mut() {
-            obj.insert("target_edition".to_string(), json!(target_s));
-            obj.insert("with_core".to_string(), json!(with_core));
+            obj.set_val("target_edition", json!(target_s));
+            obj.set_val("with_core", json!(with_core));
         }
         write_job_status(&jid_c, &tachyon_res);
     });
@@ -6966,7 +6967,7 @@ pub(crate) async fn sync_missing_remote_plain_lists(
 fn report_list_apply(mut report: Value, apply: anyhow::Result<()>) -> Value {
     if apply.is_err() {
         // Core errors may include private URLs or configuration details.
-        report["ok"] = json!(false);
+        report.set_bool("ok", false);
         report["result"]["apply_failed"] = json!(true);
         let summary = report["result"]["message"].as_str().unwrap_or_default();
         report["result"]["message"] = json!(format!(
@@ -7859,7 +7860,7 @@ pub fn write_safe_update_pending(
     pending: &SafeUpdatePendingState,
 ) -> anyhow::Result<PathBuf> {
     let path = safe_update_pending_path(data_dir);
-    let body = serde_json::to_vec_pretty(pending)?;
+    let body = crate::store::to_json_vec_pretty_via_compact(pending)?;
     write_atomic_with_mode(&path, &body, 0o600)?;
     Ok(path)
 }

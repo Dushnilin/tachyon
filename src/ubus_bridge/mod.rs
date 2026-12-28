@@ -1298,9 +1298,8 @@ async fn try_fast_core_and_crypto(
                 ))
                 .await
                 {
-                    Ok(stats) => {
-                        serde_json::to_value(&stats).unwrap_or_else(|_| json!({ "ok": false }))
-                    }
+                    Ok(stats) => crate::store::to_json_value_via_compact(&stats)
+                        .unwrap_or_else(|_| json!({ "ok": false })),
                     Err(e) => json!({ "ok": false, "error": e.to_string() }),
                 };
                 let s = serde_json::to_string(&val).unwrap_or_else(|_| "{}".to_string());
@@ -1908,7 +1907,7 @@ async fn try_fast_diag_and_ruleset(
         "preview_section_reorder" => {
             let raw = rest.first().map(String::as_str).unwrap_or("[]");
             let moves: Vec<transaction::SectionMove> =
-                serde_json::from_str::<Vec<transaction::SectionMove>>(raw)
+                crate::store::from_json_str_via_value::<Vec<transaction::SectionMove>>(raw)
                     .or_else(|_| {
                         serde_json::from_str::<Value>(raw).map(|v| {
                             v.get("moves")
@@ -2130,7 +2129,7 @@ async fn build_doctor_payload(
         "flash_writes_1h": live.self_heal_flash_writes_1h,
         "actions_10m": live.self_heal_actions_10m,
     });
-    let mut val = serde_json::to_value(&doc).unwrap_or_else(|_| json!({}));
+    let mut val = crate::store::to_json_value_via_compact(&doc).unwrap_or_else(|_| json!({}));
     if let Some(obj) = val.as_object_mut() {
         obj.insert("report".to_string(), json!(report_text));
         obj.insert("issues".to_string(), json!(doc.findings.len()));
@@ -3615,7 +3614,7 @@ fn read_cached_clash_proxies(path: &Path) -> Option<String> {
     }
 
     let mut raw = std::fs::read_to_string(path).ok()?;
-    serde_json::from_str::<Snapshot>(&raw).ok()?;
+    crate::store::from_json_str_via_value::<Snapshot>(&raw).ok()?;
     // Preserve the validated payload and avoid allocating a second proxy tree.
     let end = raw.trim_end().strip_suffix('}')?.len();
     raw.truncate(end);
@@ -3751,7 +3750,8 @@ async fn handle_clash_get_switch_history(
             let enriched: Vec<Value> = events
                 .into_iter()
                 .map(|ev| {
-                    let mut val = serde_json::to_value(&ev).unwrap_or(Value::Null);
+                    let mut val =
+                        crate::store::to_json_value_via_compact(&ev).unwrap_or(Value::Null);
                     if let Some(obj) = val.as_object_mut() {
                         for (raw_key, disp_key) in [
                             ("group", "group_display_name"),
@@ -4316,7 +4316,7 @@ async fn handle_clash_get_proxy_latencies(
     let mut probe_error: Option<String> = None;
 
     if arg.starts_with('[')
-        && let Ok(tags) = serde_json::from_str::<Vec<String>>(arg)
+        && let Ok(tags) = crate::store::from_json_str_via_value::<Vec<String>>(arg)
     {
         let mut join_set = tokio::task::JoinSet::new();
         let sem = Arc::new(tokio::sync::Semaphore::new(8));
@@ -8362,7 +8362,7 @@ async fn execute_cli_engine_commands(
         "config_validate" => Box::pin(handle_config_validate(state, core)).await,
         "diagnose_json" => {
             let doc = Box::pin(diagnostics::run_local_doctor(state)).await;
-            serde_json::to_value(doc)
+            crate::store::to_json_value_via_compact(&doc)
                 .unwrap_or_else(|e| json!({ "success": false, "error": e.to_string() }))
         }
         "config_import" => Box::pin(handle_config_import(rest, state, core)).await,
@@ -11561,7 +11561,7 @@ pub(crate) fn format_show_config_value(
     data: &crate::store::RouterStoreData,
     want_raw: bool,
 ) -> Value {
-    let mut val = serde_json::to_value(data).unwrap_or_else(|_| json!({}));
+    let mut val = crate::store::to_json_value_via_compact(data).unwrap_or_else(|_| json!({}));
     if want_raw {
         return val;
     }

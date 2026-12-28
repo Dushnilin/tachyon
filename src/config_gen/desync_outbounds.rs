@@ -3,7 +3,7 @@ use super::*;
 pub(crate) fn insert_desync_udp_fake_payload(obj: &mut Map<String, Value>, raw: &str) {
     let trimmed = raw.trim();
     if !trimmed.is_empty() {
-        obj.insert("udp_fake_payload".into(), json!(trimmed));
+        obj.set_val("udp_fake_payload", json!(trimmed));
     }
 }
 
@@ -16,10 +16,10 @@ pub(crate) fn insert_desync_udp_out_range(obj: &mut Map<String, Value>, raw: &st
         && trimmed.bytes().all(|b| b.is_ascii_digit())
         && let Ok(n) = trimmed.parse::<u16>()
     {
-        obj.insert("udp_out_range".into(), json!(n));
+        obj.set_val("udp_out_range", json!(n));
         return;
     }
-    obj.insert("udp_out_range".into(), json!(trimmed));
+    obj.set_val("udp_out_range", json!(trimmed));
 }
 
 pub(crate) fn insert_desync_udp_keep_socket(obj: &mut Map<String, Value>, raw: &str) {
@@ -29,13 +29,13 @@ pub(crate) fn insert_desync_udp_keep_socket(obj: &mut Map<String, Value>, raw: &
     }
     match trimmed.to_ascii_lowercase().as_str() {
         "1" | "true" | "yes" | "on" => {
-            obj.insert("udp_keep_socket".into(), json!(true));
+            obj.set_bool("udp_keep_socket", true);
         }
         "0" | "false" | "no" | "off" => {
-            obj.insert("udp_keep_socket".into(), json!(false));
+            obj.set_bool("udp_keep_socket", false);
         }
         _ => {
-            obj.insert("udp_keep_socket".into(), json!(trimmed));
+            obj.set_val("udp_keep_socket", json!(trimmed));
         }
     }
 }
@@ -50,9 +50,7 @@ pub(super) fn normalize_desync_arg_key(raw: &str) -> String {
 }
 
 pub fn parse_desync_args_to_outbound(args_str: &str, tag: &str, sandbox_mark: bool) -> Value {
-    let mut obj = Map::new();
-    obj.insert("type".into(), json!("desync"));
-    obj.insert("tag".into(), json!(tag));
+    let mut obj = json_obj_typed("desync", tag);
 
     let mut has_preset_or_mode = false;
     let mut is_auto_preset = false;
@@ -78,14 +76,14 @@ pub fn parse_desync_args_to_outbound(args_str: &str, tag: &str, sandbox_mark: bo
                 if p.eq_ignore_ascii_case("auto") {
                     is_auto_preset = true;
                 }
-                obj.insert("preset".into(), json!(p));
+                obj.set_val("preset", json!(p));
                 has_preset_or_mode = true;
             }
             "mode" => {
                 if val == "hostfakesplit" {
                     is_hostfakesplit = true;
                 }
-                obj.insert("mode".into(), json!(val));
+                obj.set_val("mode", json!(val));
                 has_preset_or_mode = true;
             }
             "split_pos" => {
@@ -94,16 +92,16 @@ pub fn parse_desync_args_to_outbound(args_str: &str, tag: &str, sandbox_mark: bo
                 }
             }
             "fooling" => {
-                obj.insert("fooling".into(), json!(normalize_desync_fooling(val)));
+                obj.set_val("fooling", json!(normalize_desync_fooling(val)));
             }
             "fake_ttl" | "ttl" => {
                 if let Ok(n) = val.parse::<u8>() {
-                    obj.insert("fake_ttl".into(), json!(n.clamp(1, 128)));
+                    obj.set_val("fake_ttl", json!(n.clamp(1, 128)));
                 }
             }
             "fake_offset" => {
                 if let Ok(n) = val.parse::<u16>() {
-                    obj.insert("fake_offset".into(), json!(n.min(1400)));
+                    obj.set_val("fake_offset", json!(n.min(1400)));
                 }
             }
             "quic_mode" => {
@@ -112,7 +110,7 @@ pub fn parse_desync_args_to_outbound(args_str: &str, tag: &str, sandbox_mark: bo
                     low.as_str(),
                     "auto" | "reject" | "fail_fast" | "relay_fallback"
                 ) {
-                    obj.insert("quic_mode".into(), json!(low));
+                    obj.set_val("quic_mode", json!(low));
                 }
             }
             "disable_wsize_recipes" => {
@@ -122,85 +120,85 @@ pub fn parse_desync_args_to_outbound(args_str: &str, tag: &str, sandbox_mark: bo
                 );
             }
             "fake_sni" => {
-                obj.insert("fake_sni".into(), json!(val));
+                obj.set_val("fake_sni", json!(val));
             }
             "repeats" => {
                 if let Ok(n) = val.parse::<u8>() {
-                    obj.insert("repeats".into(), json!(n.clamp(1, 24)));
+                    obj.set_val("repeats", json!(n.clamp(1, 24)));
                 }
             }
             "split_delay_ms" => {
                 if let Ok(n) = val.parse::<u32>() {
-                    obj.insert("split_delay_ms".into(), json!(n.min(500)));
+                    obj.set_val("split_delay_ms", json!(n.min(500)));
                 }
             }
             "udp_fake" | "quic_fake" => {
-                obj.insert("udp_fake".into(), json!(val == "true" || val == "1"));
+                obj.set_val("udp_fake", json!(val == "true" || val == "1"));
             }
             "udp_repeats" => {
                 if let Ok(n) = val.parse::<u8>() {
-                    obj.insert("udp_repeats".into(), json!(n.clamp(1, 16)));
+                    obj.set_val("udp_repeats", json!(n.clamp(1, 16)));
                 }
             }
             "udp_fake_ttl" => {
                 if let Ok(n) = val.parse::<u8>() {
-                    obj.insert("udp_fake_ttl".into(), json!(n.clamp(1, 128)));
+                    obj.set_val("udp_fake_ttl", json!(n.clamp(1, 128)));
                 }
             }
             "seqovl" => {
                 if let Ok(n) = val.parse::<u16>() {
-                    obj.insert("seqovl".into(), json!(n.min(1024)));
+                    obj.set_val("seqovl", json!(n.min(1024)));
                 }
             }
             "syndata" => {
-                obj.insert("syndata".into(), json!(val == "true" || val == "1"));
+                obj.set_val("syndata", json!(val == "true" || val == "1"));
             }
             "wsize" | "wssize" => {
                 if let Some((win_s, scale_s)) = val.split_once(':') {
                     if let Ok(n) = win_s.trim().parse::<u32>() {
-                        obj.insert("wsize".into(), json!(n));
+                        obj.set_val("wsize", json!(n));
                     }
                     if let Ok(sc) = scale_s.trim().parse::<u8>() {
                         obj.entry("wscale".to_string())
                             .or_insert_with(|| json!(sc.clamp(0, 14)));
                     }
                 } else if let Ok(n) = val.parse::<u32>() {
-                    obj.insert("wsize".into(), json!(n));
+                    obj.set_val("wsize", json!(n));
                 }
             }
             "wscale" | "scale" => {
                 if let Ok(n) = val.parse::<u8>() {
-                    obj.insert("wscale".into(), json!(n.clamp(0, 14)));
+                    obj.set_val("wscale", json!(n.clamp(0, 14)));
                 }
             }
             "badseq_increment" | "badseq" | "tcp_seq" => {
                 if let Ok(n) = val.parse::<i32>() {
-                    obj.insert("badseq_increment".into(), json!(n));
+                    obj.set_val("badseq_increment", json!(n));
                 }
             }
             "badack_increment" | "badack" | "tcp_ack" => {
                 if let Ok(n) = val.parse::<i32>() {
-                    obj.insert("badack_increment".into(), json!(n));
+                    obj.set_val("badack_increment", json!(n));
                 }
             }
             "ipfrag" => {
-                obj.insert("ipfrag".into(), json!(val == "true" || val == "1"));
+                obj.set_val("ipfrag", json!(val == "true" || val == "1"));
             }
             "udplen" => {
                 if let Ok(n) = val.parse::<u16>() {
-                    obj.insert("udplen".into(), json!(n));
+                    obj.set_val("udplen", json!(n));
                 }
             }
             "tlsrec_first" => {
-                obj.insert("tlsrec_first".into(), json!(val == "true" || val == "1"));
+                obj.set_val("tlsrec_first", json!(val == "true" || val == "1"));
             }
             "auto_tune" => {
                 explicit_auto_tune = true;
-                obj.insert("auto_tune".into(), json!(val == "true" || val == "1"));
+                obj.set_val("auto_tune", json!(val == "true" || val == "1"));
             }
             "host_fake" => {
                 explicit_host_fake = true;
-                obj.insert("host_fake".into(), json!(val == "true" || val == "1"));
+                obj.set_val("host_fake", json!(val == "true" || val == "1"));
             }
             "sni_pool" => {
                 let pool: Vec<Value> = val
@@ -214,41 +212,41 @@ pub fn parse_desync_args_to_outbound(args_str: &str, tag: &str, sandbox_mark: bo
                 }
             }
             "fake_payload" => {
-                obj.insert("fake_payload".into(), json!(val));
+                obj.set_val("fake_payload", json!(val));
             }
             "fake_tls" => {
-                obj.insert("fake_tls".into(), json!(val));
+                obj.set_val("fake_tls", json!(val));
             }
             "ip_id" => {
-                obj.insert("ip_id".into(), json!(val));
+                obj.set_val("ip_id", json!(val));
             }
             "ipfrag_pos_tcp" => {
                 if let Ok(n) = val.parse::<u16>()
                     && n > 0
                 {
-                    obj.insert("ipfrag_pos_tcp".into(), json!(n));
+                    obj.set_val("ipfrag_pos_tcp", json!(n));
                 }
             }
             "ipfrag_pos_udp" => {
                 if let Ok(n) = val.parse::<u16>()
                     && n > 0
                 {
-                    obj.insert("ipfrag_pos_udp".into(), json!(n));
+                    obj.set_val("ipfrag_pos_udp", json!(n));
                 }
             }
             "ts_delta" => {
                 if let Ok(n) = val.parse::<i32>() {
-                    obj.insert("ts_delta".into(), json!(n));
+                    obj.set_val("ts_delta", json!(n));
                 }
             }
             "firstbyte_delay_ms" => {
                 if let Ok(n) = val.parse::<u64>() {
-                    obj.insert("firstbyte_delay_ms".into(), json!(n.clamp(1, 1000)));
+                    obj.set_val("firstbyte_delay_ms", json!(n.clamp(1, 1000)));
                 }
             }
             "tls_minor" => {
                 if let Ok(n) = val.parse::<u8>() {
-                    obj.insert("tls_minor".into(), json!(n.min(4)));
+                    obj.set_val("tls_minor", json!(n.min(4)));
                 }
             }
             "drop_sack" | "rst_shield" | "route_dna_probe" => {
@@ -267,7 +265,7 @@ pub fn parse_desync_args_to_outbound(args_str: &str, tag: &str, sandbox_mark: bo
             }
             "fallback_outbound" => {
                 if !sandbox_mark {
-                    obj.insert("fallback_outbound".into(), json!(val));
+                    obj.set_val("fallback_outbound", json!(val));
                 }
             }
             "fallback_on" => {
@@ -293,12 +291,12 @@ pub fn parse_desync_args_to_outbound(args_str: &str, tag: &str, sandbox_mark: bo
     }
 
     if is_hostfakesplit && !explicit_host_fake {
-        obj.insert("host_fake".into(), json!(true));
+        obj.set_bool("host_fake", true);
     }
     if !has_preset_or_mode {
-        obj.insert("preset".into(), json!("auto"));
+        obj.set_str("preset", "auto");
     } else if sandbox_mark && !explicit_auto_tune && !is_auto_preset {
-        obj.insert("auto_tune".into(), json!(false));
+        obj.set_bool("auto_tune", false);
     }
     if sandbox_mark {
         obj.insert(
@@ -319,19 +317,19 @@ pub(super) fn build_desync_outbound_json(
         let mut parsed = parse_desync_args_to_outbound(p.opts, tag, false);
         if let Some(obj) = parsed.as_object_mut() {
             if p.auto_tune && !obj.contains_key("auto_tune") {
-                obj.insert("auto_tune".into(), json!(true));
+                obj.set_bool("auto_tune", true);
             }
             if p.udp_fake && !obj.contains_key("udp_fake") {
-                obj.insert("udp_fake".into(), json!(true));
+                obj.set_bool("udp_fake", true);
             }
             if p.udp_repeats > 0 && !obj.contains_key("udp_repeats") {
-                obj.insert("udp_repeats".into(), json!(p.udp_repeats));
+                obj.set_val("udp_repeats", json!(p.udp_repeats));
             }
             if p.udp_fake_ttl > 0 && !obj.contains_key("udp_fake_ttl") {
-                obj.insert("udp_fake_ttl".into(), json!(p.udp_fake_ttl.min(128)));
+                obj.set_val("udp_fake_ttl", json!(p.udp_fake_ttl.min(128)));
             }
             if p.udplen > 0 && !obj.contains_key("udplen") {
-                obj.insert("udplen".into(), json!(p.udplen));
+                obj.set_val("udplen", json!(p.udplen));
             }
             if !obj.contains_key("udp_fake_payload") {
                 insert_desync_udp_fake_payload(obj, p.udp_fake_payload);
@@ -345,9 +343,7 @@ pub(super) fn build_desync_outbound_json(
         }
         return parsed;
     }
-    let mut obj = Map::new();
-    obj.insert("type".into(), json!("desync"));
-    obj.insert("tag".into(), json!(tag));
+    let mut obj = json_obj_typed("desync", tag);
 
     let preset_lc = p.preset.trim().to_ascii_lowercase();
     let gt_profile = gt_udp_desync_profile(&preset_lc);
@@ -377,7 +373,7 @@ pub(super) fn build_desync_outbound_json(
         } else {
             "none"
         };
-        obj.insert("mode".into(), json!(mode));
+        obj.set_val("mode", json!(mode));
         effective_mode = Some(mode);
     } else if preset_lc == "custom" {
         // tachyon-core DesyncPreset has no "custom" variant; resolve to explicit mode.
@@ -388,14 +384,14 @@ pub(super) fn build_desync_outbound_json(
         } else {
             "fake_split"
         };
-        obj.insert("mode".into(), json!(mode));
+        obj.set_val("mode", json!(mode));
         effective_mode = Some(mode);
     } else if matches!(preset_lc.as_str(), "none" | "off" | "disabled") {
-        obj.insert("mode".into(), json!("none"));
+        obj.set_str("mode", "none");
         effective_mode = Some("none");
     } else if !p.mode.trim().is_empty() && preset_lc.is_empty() {
         let mode = p.mode.trim();
-        obj.insert("mode".into(), json!(mode));
+        obj.set_val("mode", json!(mode));
         effective_mode = Some(mode);
     } else {
         let preset = if preset_lc.is_empty() || preset_lc == "adaptive" {
@@ -403,7 +399,7 @@ pub(super) fn build_desync_outbound_json(
         } else {
             p.preset.trim()
         };
-        obj.insert("preset".into(), json!(preset));
+        obj.set_val("preset", json!(preset));
     }
 
     let is_adaptive_preset = gt_profile.is_none()
@@ -425,14 +421,14 @@ pub(super) fn build_desync_outbound_json(
             .filter(|s| !s.is_empty())
             .collect();
         if !p.fake_sni.trim().is_empty() {
-            obj.insert("fake_sni".into(), json!(p.fake_sni.trim()));
+            obj.set_val("fake_sni", json!(p.fake_sni.trim()));
         } else if let Some(first) = pool.first() {
-            obj.insert("fake_sni".into(), json!(first));
+            obj.set_val("fake_sni", json!(first));
         } else if apply_tcp_defaults {
-            obj.insert("fake_sni".into(), json!("ozon.ru"));
+            obj.set_str("fake_sni", "ozon.ru");
         }
         if !pool.is_empty() {
-            obj.insert("sni_pool".into(), json!(pool));
+            obj.set_val("sni_pool", json!(pool));
         }
 
         let sp_raw = if !p.split_pos.trim().is_empty() {
@@ -456,50 +452,50 @@ pub(super) fn build_desync_outbound_json(
             ""
         };
         if !fooling.is_empty() {
-            obj.insert("fooling".into(), json!(fooling));
+            obj.set_val("fooling", json!(fooling));
         }
         if p.fake_ttl > 0 {
-            obj.insert("fake_ttl".into(), json!(p.fake_ttl.clamp(1, 128)));
+            obj.set_val("fake_ttl", json!(p.fake_ttl.clamp(1, 128)));
         }
         if p.repeats > 0 {
-            obj.insert("repeats".into(), json!(p.repeats.clamp(1, 100)));
+            obj.set_val("repeats", json!(p.repeats.clamp(1, 100)));
         }
         if p.split_delay_ms > 0 {
-            obj.insert("split_delay_ms".into(), json!(p.split_delay_ms.min(1000)));
+            obj.set_val("split_delay_ms", json!(p.split_delay_ms.min(1000)));
         }
         if p.tlsrec_first {
-            obj.insert("tlsrec_first".into(), json!(true));
+            obj.set_bool("tlsrec_first", true);
         }
         if p.seqovl > 0 {
-            obj.insert("seqovl".into(), json!(p.seqovl.min(1024)));
+            obj.set_val("seqovl", json!(p.seqovl.min(1024)));
         }
         if p.syndata {
-            obj.insert("syndata".into(), json!(true));
+            obj.set_bool("syndata", true);
         }
         if p.wsize > 0 {
-            obj.insert("wsize".into(), json!(p.wsize));
+            obj.set_val("wsize", json!(p.wsize));
         }
         if let Some(ws) = p.wscale {
-            obj.insert("wscale".into(), json!(ws.min(14)));
+            obj.set_val("wscale", json!(ws.min(14)));
         }
         if p.host_fake {
-            obj.insert("host_fake".into(), json!(true));
+            obj.set_bool("host_fake", true);
         }
         if !p.fake_payload.trim().is_empty() {
-            obj.insert("fake_payload".into(), json!(p.fake_payload.trim()));
+            obj.set_val("fake_payload", json!(p.fake_payload.trim()));
         }
         if !p.fake_tls.trim().is_empty() {
-            obj.insert("fake_tls".into(), json!(p.fake_tls.trim()));
+            obj.set_val("fake_tls", json!(p.fake_tls.trim()));
         }
         if p.ipfrag {
-            obj.insert("ipfrag".into(), json!(true));
+            obj.set_bool("ipfrag", true);
         }
         if p.auto_tune {
-            obj.insert("auto_tune".into(), json!(true));
+            obj.set_bool("auto_tune", true);
         }
     }
     if let Some((default_repeats, default_range)) = gt_profile {
-        obj.insert("udp_fake".into(), json!(true));
+        obj.set_bool("udp_fake", true);
         obj.insert(
             "udp_repeats".into(),
             json!(if p.udp_repeats > 0 {
@@ -509,39 +505,39 @@ pub(super) fn build_desync_outbound_json(
             }),
         );
         if p.udp_fake_ttl > 0 {
-            obj.insert("udp_fake_ttl".into(), json!(p.udp_fake_ttl.min(128)));
+            obj.set_val("udp_fake_ttl", json!(p.udp_fake_ttl.min(128)));
         }
         if !p.udp_fake_payload.trim().is_empty() {
             insert_desync_udp_fake_payload(&mut obj, p.udp_fake_payload);
         } else {
-            obj.insert("udp_fake_payload".into(), json!(CS2_STUN_UDP_FAKE_PAYLOAD));
+            obj.set_val("udp_fake_payload", json!(CS2_STUN_UDP_FAKE_PAYLOAD));
         }
         if !p.udp_out_range.trim().is_empty() {
             insert_desync_udp_out_range(&mut obj, p.udp_out_range);
         } else {
-            obj.insert("udp_out_range".into(), json!(default_range));
+            obj.set_val("udp_out_range", json!(default_range));
         }
         if !p.udp_keep_socket.trim().is_empty() {
             insert_desync_udp_keep_socket(&mut obj, p.udp_keep_socket);
         } else {
-            obj.insert("udp_keep_socket".into(), json!(true));
+            obj.set_bool("udp_keep_socket", true);
         }
     } else {
         if p.udp_fake {
-            obj.insert("udp_fake".into(), json!(true));
+            obj.set_bool("udp_fake", true);
         }
         if p.udp_repeats > 0 {
-            obj.insert("udp_repeats".into(), json!(p.udp_repeats));
+            obj.set_val("udp_repeats", json!(p.udp_repeats));
         }
         if p.udp_fake_ttl > 0 {
-            obj.insert("udp_fake_ttl".into(), json!(p.udp_fake_ttl.min(128)));
+            obj.set_val("udp_fake_ttl", json!(p.udp_fake_ttl.min(128)));
         }
         insert_desync_udp_fake_payload(&mut obj, p.udp_fake_payload);
         insert_desync_udp_out_range(&mut obj, p.udp_out_range);
         insert_desync_udp_keep_socket(&mut obj, p.udp_keep_socket);
     }
     if p.udplen > 0 {
-        obj.insert("udplen".into(), json!(p.udplen));
+        obj.set_val("udplen", json!(p.udplen));
     }
     Value::Object(obj)
 }
@@ -595,9 +591,9 @@ pub(super) fn apply_desync_settings_to_outbounds(
             && obj.get("udp_fake") != Some(&Value::Bool(true))
             && !obj.contains_key("fallback_outbound")
         {
-            obj.insert("fallback_outbound".into(), json!("block"));
+            obj.set_str("fallback_outbound", "block");
             if !obj.contains_key("fallback_on") {
-                obj.insert("fallback_on".into(), json!(["quic_dead"]));
+                obj.set_val("fallback_on", json!(["quic_dead"]));
             }
         }
     }
@@ -812,7 +808,7 @@ pub(super) fn apply_warp_l2tp_mtu_cap(
         if let Some(cur) = obj.get("mtu").and_then(Value::as_u64)
             && cur > cap
         {
-            obj.insert("mtu".into(), json!(cap));
+            obj.set_val("mtu", json!(cap));
         }
     }
 }
@@ -917,31 +913,31 @@ pub(super) fn apply_wg_keepalive_and_awg_from_source(
     if has_explicit_awg || force_awg {
         let (eff_jmin, eff_jmax) = normalize_awg_jmin_jmax(src.awg_jmin, src.awg_jmax);
         if src.awg_jc > 0 || eff_jmin > 0 || eff_jmax > 0 {
-            obj.insert("jc".into(), json!(src.awg_jc));
-            obj.insert("jmin".into(), json!(eff_jmin));
-            obj.insert("jmax".into(), json!(eff_jmax));
+            obj.set_val("jc", json!(src.awg_jc));
+            obj.set_val("jmin", json!(eff_jmin));
+            obj.set_val("jmax", json!(eff_jmax));
         }
         if has_hpk {
             let s1 = if src.awg_s1 < 12 { 20 } else { src.awg_s1 };
             let s2 = if src.awg_s2 < 12 { 20 } else { src.awg_s2 };
             let s3 = if src.awg_s3 < 12 { 20 } else { src.awg_s3 };
             let s4 = if src.awg_s4 < 12 { 20 } else { src.awg_s4 };
-            obj.insert("s1".into(), json!(s1));
-            obj.insert("s2".into(), json!(s2));
-            obj.insert("s3".into(), json!(s3));
-            obj.insert("s4".into(), json!(s4));
+            obj.set_val("s1", json!(s1));
+            obj.set_val("s2", json!(s2));
+            obj.set_val("s3", json!(s3));
+            obj.set_val("s4", json!(s4));
         } else {
             if src.awg_s1 > 0 || src.awg_jc > 0 {
-                obj.insert("s1".into(), json!(src.awg_s1));
+                obj.set_val("s1", json!(src.awg_s1));
             }
             if src.awg_s2 > 0 || src.awg_jc > 0 {
-                obj.insert("s2".into(), json!(src.awg_s2));
+                obj.set_val("s2", json!(src.awg_s2));
             }
             if src.awg_s3 > 0 {
-                obj.insert("s3".into(), json!(src.awg_s3));
+                obj.set_val("s3", json!(src.awg_s3));
             }
             if src.awg_s4 > 0 {
-                obj.insert("s4".into(), json!(src.awg_s4));
+                obj.set_val("s4", json!(src.awg_s4));
             }
         }
         for (h_key, h_raw) in [
@@ -973,11 +969,11 @@ pub(super) fn apply_wg_keepalive_and_awg_from_source(
             }
         }
         if src.awg_itime > 0 {
-            obj.insert("itime".into(), json!(src.awg_itime));
+            obj.set_val("itime", json!(src.awg_itime));
         }
         if allow_v3 {
             if has_hpk {
-                obj.insert("header_protection_key".into(), json!(hpk));
+                obj.set_val("header_protection_key", json!(hpk));
             }
             let cpa = src.awg_content_padding_addition.trim();
             if !cpa.is_empty()
@@ -989,10 +985,10 @@ pub(super) fn apply_wg_keepalive_and_awg_from_source(
         }
         if allow_v31 {
             if src.awg_random_trailers {
-                obj.insert("random_trailers".into(), json!(true));
+                obj.set_bool("random_trailers", true);
             }
             if src.awg_disable_cookies {
-                obj.insert("disable_cookies".into(), json!(true));
+                obj.set_bool("disable_cookies", true);
             }
             for (r_key, r_raw) in [
                 ("rekey_after_time", &src.awg_rekey_after_time),
@@ -1011,22 +1007,22 @@ pub(super) fn apply_wg_keepalive_and_awg_from_source(
             }
         }
     } else if emit_warp_defaults {
-        obj.insert("jc".into(), json!(4));
-        obj.insert("jmin".into(), json!(40));
-        obj.insert("jmax".into(), json!(70));
-        obj.insert("s1".into(), json!(0));
-        obj.insert("s2".into(), json!(0));
-        obj.insert("h1".into(), json!(1));
-        obj.insert("h2".into(), json!(2));
-        obj.insert("h3".into(), json!(3));
-        obj.insert("h4".into(), json!(4));
+        obj.set_val("jc", json!(4));
+        obj.set_val("jmin", json!(40));
+        obj.set_val("jmax", json!(70));
+        obj.set_val("s1", json!(0));
+        obj.set_val("s2", json!(0));
+        obj.set_val("h1", json!(1));
+        obj.set_val("h2", json!(2));
+        obj.set_val("h3", json!(3));
+        obj.set_val("h4", json!(4));
     }
 
     if !obj.contains_key("header_protection_key")
         && wg_h1_allows_reserved(obj.get("h1"))
         && let Some(bytes) = parse_wg_reserved(reserved_raw)
     {
-        obj.insert("reserved".into(), json!(bytes));
+        obj.set_val("reserved", json!(bytes));
     }
 }
 
@@ -1084,34 +1080,32 @@ pub(super) fn build_source_outbounds_inner(src: &OutboundSource) -> Vec<(String,
             let tag = format!("wg-{}", src.id);
             let (host, port) = split_host_port(&src.wg_endpoint, 51820)
                 .unwrap_or_else(|| ("127.0.0.1".to_string(), 51820));
-            let mut obj = Map::new();
-            obj.insert("type".into(), json!("wireguard"));
-            obj.insert("tag".into(), json!(tag));
-            obj.insert("server".into(), json!(host));
-            obj.insert("server_port".into(), json!(port));
-            obj.insert("private_key".into(), json!(src.wg_private_key));
-            obj.insert("peer_public_key".into(), json!(src.wg_peer_public_key));
+            let mut obj = json_obj_typed("wireguard", &tag);
+            obj.set_val("server", json!(host));
+            obj.set_val("server_port", json!(port));
+            obj.set_val("private_key", json!(src.wg_private_key));
+            obj.set_val("peer_public_key", json!(src.wg_peer_public_key));
             if !src.wg_preshared_key.trim().is_empty() {
-                obj.insert("pre_shared_key".into(), json!(src.wg_preshared_key.trim()));
+                obj.set_val("pre_shared_key", json!(src.wg_preshared_key.trim()));
             }
             let local_addrs = normalize_wg_local_addresses(
                 std::slice::from_ref(&src.wg_local_address),
                 "10.8.0.2/32",
             );
-            obj.insert("local_address".into(), json!(local_addrs));
+            obj.set_val("local_address", json!(local_addrs));
             let reserved_raw = if !src.wg_reserved.trim().is_empty() {
                 &src.wg_reserved
             } else {
                 &src.warp_reserved
             };
             if src.wg_mtu > 0 {
-                obj.insert("mtu".into(), json!(src.wg_mtu));
+                obj.set_val("mtu", json!(src.wg_mtu));
             }
             if !src.server_ports.is_empty() {
-                obj.insert("server_ports".into(), json!(src.server_ports));
+                obj.set_val("server_ports", json!(src.server_ports));
             }
             if !src.hop_interval.is_empty() {
-                obj.insert("hop_interval".into(), json!(src.hop_interval));
+                obj.set_val("hop_interval", json!(src.hop_interval));
             }
             apply_wg_keepalive_and_awg_from_source(
                 src,
@@ -1269,14 +1263,12 @@ pub(super) fn build_source_outbounds_inner(src: &OutboundSource) -> Vec<(String,
                     std::slice::from_ref(&src.wg_local_address),
                     "10.8.0.2/32",
                 );
-                let mut obj = Map::new();
-                obj.insert("type".into(), json!("wireguard"));
-                obj.insert("tag".into(), json!(tag));
-                obj.insert("server".into(), json!(host));
-                obj.insert("server_port".into(), json!(port));
-                obj.insert("private_key".into(), json!(src.wg_private_key));
-                obj.insert("peer_public_key".into(), json!(src.wg_peer_public_key));
-                obj.insert("local_address".into(), json!(local_addrs));
+                let mut obj = json_obj_typed("wireguard", &tag);
+                obj.set_val("server", json!(host));
+                obj.set_val("server_port", json!(port));
+                obj.set_val("private_key", json!(src.wg_private_key));
+                obj.set_val("peer_public_key", json!(src.wg_peer_public_key));
+                obj.set_val("local_address", json!(local_addrs));
                 apply_wg_keepalive_and_awg_from_source(
                     src,
                     &mut obj,
@@ -1328,14 +1320,12 @@ pub(super) fn build_source_outbounds_inner(src: &OutboundSource) -> Vec<(String,
                     "172.16.0.2/32",
                 )
             };
-            let mut obj = Map::new();
-            obj.insert("type".into(), json!("wireguard"));
-            obj.insert("tag".into(), json!(tag));
-            obj.insert("server".into(), json!(server));
-            obj.insert("server_port".into(), json!(port));
-            obj.insert("private_key".into(), json!(priv_key));
-            obj.insert("peer_public_key".into(), json!(pub_key));
-            obj.insert("local_address".into(), json!(local_addrs));
+            let mut obj = json_obj_typed("wireguard", &tag);
+            obj.set_val("server", json!(server));
+            obj.set_val("server_port", json!(port));
+            obj.set_val("private_key", json!(priv_key));
+            obj.set_val("peer_public_key", json!(pub_key));
+            obj.set_val("local_address", json!(local_addrs));
             let raw_warp_mtu = if src.warp_mtu > 0 {
                 src.warp_mtu
             } else if src.wg_mtu > 0 {
@@ -1343,7 +1333,7 @@ pub(super) fn build_source_outbounds_inner(src: &OutboundSource) -> Vec<(String,
             } else {
                 1280
             };
-            obj.insert("mtu".into(), json!(raw_warp_mtu.clamp(1280, 1420)));
+            obj.set_val("mtu", json!(raw_warp_mtu.clamp(1280, 1420)));
             let reserved_raw = if !src.warp_reserved.trim().is_empty() {
                 &src.warp_reserved
             } else {
@@ -1364,7 +1354,7 @@ pub(super) fn build_source_outbounds_inner(src: &OutboundSource) -> Vec<(String,
                 }
                 let mut val = node.outbound_json.clone();
                 if let Some(obj) = val.as_object_mut() {
-                    obj.insert("tag".into(), json!(node.tag));
+                    obj.set_val("tag", json!(node.tag));
                     #[cfg(feature = "warp-auto")]
                     crate::warp_auto::apply_runtime_transport_overrides(src, &node.protocol, obj);
                 }
@@ -1414,7 +1404,7 @@ pub(super) fn build_source_outbounds_inner(src: &OutboundSource) -> Vec<(String,
                     if let Some(mut node) = parse_proxy_uri(uri, 0)
                         && let Some(obj) = node.outbound_json.as_object_mut()
                     {
-                        obj.insert("tag".into(), json!(tag));
+                        obj.set_val("tag", json!(tag));
                         apply_wdtt_uri_overrides(obj, &uri_overrides);
                         out.push((tag, node.outbound_json));
                     }
@@ -1497,15 +1487,13 @@ pub(super) fn build_source_outbounds_inner(src: &OutboundSource) -> Vec<(String,
                 let tag = format!("fptn-{}", src.id);
                 let tok = normalize_fptn_token_input(&src.fptn_access_token)
                     .unwrap_or_else(|| src.fptn_access_token.trim().to_string());
-                let mut obj = Map::new();
-                obj.insert("type".into(), json!("fptn"));
-                obj.insert("tag".into(), json!(tag));
-                obj.insert("token".into(), json!(tok));
+                let mut obj = json_obj_typed("fptn", &tag);
+                obj.set_val("token", json!(tok));
                 if !sni_val.is_empty() {
-                    obj.insert("sni".into(), json!(sni_val));
+                    obj.set_val("sni", json!(sni_val));
                 }
                 if !bypass_val.is_empty() {
-                    obj.insert("bypass_method".into(), json!(bypass_val));
+                    obj.set_val("bypass_method", json!(bypass_val));
                 }
                 out.push((tag, Value::Object(obj)));
             }
@@ -1540,24 +1528,22 @@ pub(super) fn build_source_outbounds_inner(src: &OutboundSource) -> Vec<(String,
         }
         "mtproto" => {
             let tag = format!("mtproto-{}", src.id);
-            let mut obj = Map::new();
-            obj.insert("type".into(), json!("mtproto"));
-            obj.insert("tag".into(), json!(tag.clone()));
+            let mut obj = json_obj_typed("mtproto", &tag.clone());
             if src.mtproto_telegram_ws {
-                obj.insert("mode".into(), json!("telegram-ws"));
+                obj.set_str("mode", "telegram-ws");
                 if !src.server.trim().is_empty() {
-                    obj.insert("server".into(), json!(src.server.trim()));
+                    obj.set_val("server", json!(src.server.trim()));
                 }
                 if src.server_port > 0 {
-                    obj.insert("server_port".into(), json!(src.server_port));
+                    obj.set_val("server_port", json!(src.server_port));
                 }
                 let ws_path = src.mtproto_ws_path.trim();
                 if !ws_path.is_empty() {
-                    obj.insert("ws_path".into(), json!(ws_path));
+                    obj.set_val("ws_path", json!(ws_path));
                 }
                 let ws_fb = src.mtproto_ws_fallback.trim().to_ascii_lowercase();
                 if matches!(ws_fb.as_str(), "direct" | "reject" | "none") {
-                    obj.insert("ws_fallback".into(), json!(ws_fb));
+                    obj.set_val("ws_fallback", json!(ws_fb));
                 }
                 if !src.mtproto_ws_dc_ips.trim().is_empty() {
                     let mut dc_map = Map::new();
@@ -1586,9 +1572,9 @@ pub(super) fn build_source_outbounds_inner(src: &OutboundSource) -> Vec<(String,
                     }
                 }
             } else {
-                obj.insert("mode".into(), json!("mtproto"));
+                obj.set_str("mode", "mtproto");
                 if !src.server.trim().is_empty() {
-                    obj.insert("server".into(), json!(src.server.trim()));
+                    obj.set_val("server", json!(src.server.trim()));
                     obj.insert(
                         "server_port".into(),
                         json!(if src.server_port > 0 {
@@ -1604,13 +1590,13 @@ pub(super) fn build_source_outbounds_inner(src: &OutboundSource) -> Vec<(String,
                     src.uuid.trim()
                 };
                 if !raw_secret.is_empty() {
-                    obj.insert("secret".into(), json!(raw_secret));
+                    obj.set_val("secret", json!(raw_secret));
                 }
                 if !src.mtproto_transport.trim().is_empty() {
-                    obj.insert("transport".into(), json!(src.mtproto_transport.trim()));
+                    obj.set_val("transport", json!(src.mtproto_transport.trim()));
                 }
                 if !src.sni.trim().is_empty() {
-                    obj.insert("faketls_domain".into(), json!(src.sni.trim()));
+                    obj.set_val("faketls_domain", json!(src.sni.trim()));
                 }
                 let _ = sanitize_mtproto_outbound_obj(&mut obj);
             }
@@ -1627,34 +1613,34 @@ pub(super) fn build_source_outbounds_inner(src: &OutboundSource) -> Vec<(String,
                 src.source_type.as_str()
             };
             let mut obj = Map::new();
-            obj.insert("type".into(), json!(proto));
-            obj.insert("tag".into(), json!(tag));
+            obj.set_val("type", json!(proto));
+            obj.set_val("tag", json!(tag));
             if !src.server.trim().is_empty() {
-                obj.insert("server".into(), json!(src.server.trim()));
+                obj.set_val("server", json!(src.server.trim()));
             }
             if src.server_port > 0 {
-                obj.insert("server_port".into(), json!(src.server_port));
+                obj.set_val("server_port", json!(src.server_port));
             }
             if !src.uuid.is_empty() {
-                obj.insert("uuid".into(), json!(src.uuid));
+                obj.set_val("uuid", json!(src.uuid));
             }
             if !src.username.is_empty() {
-                obj.insert("username".into(), json!(src.username));
+                obj.set_val("username", json!(src.username));
             }
             if !src.password.is_empty() {
-                obj.insert("password".into(), json!(src.password));
+                obj.set_val("password", json!(src.password));
             }
             if !src.method.is_empty() && proto == "shadowsocks" {
-                obj.insert("method".into(), json!(src.method));
+                obj.set_val("method", json!(src.method));
             }
             if proto == "shadowsocks" && !src.plugin.trim().is_empty() {
-                obj.insert("plugin".into(), json!(src.plugin.trim()));
+                obj.set_val("plugin", json!(src.plugin.trim()));
                 if !src.plugin_opts.trim().is_empty() {
-                    obj.insert("plugin_opts".into(), json!(src.plugin_opts.trim()));
+                    obj.set_val("plugin_opts", json!(src.plugin_opts.trim()));
                 }
             }
             if !src.flow.is_empty() && src.flow != "none" && proto == "vless" {
-                obj.insert("flow".into(), json!(src.flow));
+                obj.set_val("flow", json!(src.flow));
             }
             let eff_sni = if !src.sni.trim().is_empty() {
                 src.sni.trim()
@@ -1666,7 +1652,7 @@ pub(super) fn build_source_outbounds_inner(src: &OutboundSource) -> Vec<(String,
                 || matches!(proto, "hysteria2" | "tuic" | "trojan")
             {
                 let mut tls = Map::new();
-                tls.insert("enabled".into(), json!(true));
+                tls.set_bool("enabled", true);
                 tls.insert(
                     "server_name".into(),
                     json!(if eff_sni.is_empty() {
@@ -1676,7 +1662,7 @@ pub(super) fn build_source_outbounds_inner(src: &OutboundSource) -> Vec<(String,
                     }),
                 );
                 if src.tls_insecure || src.insecure {
-                    tls.insert("insecure".into(), json!(true));
+                    tls.set_bool("insecure", true);
                 }
                 if !src.reality_public_key.is_empty() {
                     tls.insert(
@@ -1694,7 +1680,7 @@ pub(super) fn build_source_outbounds_inner(src: &OutboundSource) -> Vec<(String,
             if !tr_lc.is_empty() && tr_lc != "tcp" {
                 let mut tr = Map::new();
                 if matches!(tr_lc.as_str(), "kcp" | "mkcp") {
-                    tr.insert("type".into(), json!("kcp"));
+                    tr.set_str("type", "kcp");
                     apply_kcp_transport_fields(
                         &mut tr,
                         KcpSourceFields {
@@ -1712,9 +1698,9 @@ pub(super) fn build_source_outbounds_inner(src: &OutboundSource) -> Vec<(String,
                         },
                     );
                 } else if tr_lc == "quic" {
-                    tr.insert("type".into(), json!("quic"));
+                    tr.set_str("type", "quic");
                 } else {
-                    tr.insert("type".into(), json!(src.transport));
+                    tr.set_val("type", json!(src.transport));
                     if !src.transport_path.is_empty() {
                         let key = if src.transport == "grpc" {
                             "service_name"
@@ -1724,7 +1710,7 @@ pub(super) fn build_source_outbounds_inner(src: &OutboundSource) -> Vec<(String,
                         tr.insert(key.into(), json!(src.transport_path));
                     }
                     if !src.transport_host.is_empty() && src.transport == "ws" {
-                        tr.insert("headers".into(), json!({"Host": src.transport_host}));
+                        tr.set_val("headers", json!({"Host": src.transport_host}));
                     }
                 }
                 obj.insert("transport".into(), Value::Object(tr));
@@ -1768,7 +1754,7 @@ pub(super) fn build_source_outbounds_inner(src: &OutboundSource) -> Vec<(String,
                 {
                     let tag = make_unique_tag(&base_tag, &mut used_tags);
                     if let Some(obj) = val.as_object_mut() {
-                        obj.insert("tag".into(), json!(tag));
+                        obj.set_val("tag", json!(tag));
                     }
                     out.push((tag, val));
                 }
@@ -1790,10 +1776,10 @@ pub(super) fn build_source_outbounds_inner(src: &OutboundSource) -> Vec<(String,
             let srv_trimmed = src.server.trim();
             let tag = format!("{}-{}", src.source_type, src.id);
             let mut obj = Map::new();
-            obj.insert("type".into(), json!(st));
-            obj.insert("tag".into(), json!(tag));
+            obj.set_val("type", json!(st));
+            obj.set_val("tag", json!(tag));
             if !srv_trimmed.is_empty() {
-                obj.insert("server".into(), json!(srv_trimmed));
+                obj.set_val("server", json!(srv_trimmed));
             }
             let eff_port: Option<u16> = if st == "mieru" || st == "tor" {
                 (src.server_port > 0).then_some(src.server_port)
@@ -1811,7 +1797,7 @@ pub(super) fn build_source_outbounds_inner(src: &OutboundSource) -> Vec<(String,
                 })
             };
             if let Some(p) = eff_port {
-                obj.insert("server_port".into(), json!(p));
+                obj.set_val("server_port", json!(p));
             }
             if !src.username.is_empty()
                 && matches!(
@@ -1819,7 +1805,7 @@ pub(super) fn build_source_outbounds_inner(src: &OutboundSource) -> Vec<(String,
                     "naive" | "mieru" | "trusttunnel" | "openconnect" | "openvpn"
                 )
             {
-                obj.insert("username".into(), json!(src.username));
+                obj.set_val("username", json!(src.username));
             }
             if st == "snell" {
                 let psk_val = if !src.psk.is_empty() {
@@ -1828,16 +1814,16 @@ pub(super) fn build_source_outbounds_inner(src: &OutboundSource) -> Vec<(String,
                     &src.password
                 };
                 if !psk_val.is_empty() {
-                    obj.insert("psk".into(), json!(psk_val));
+                    obj.set_val("psk", json!(psk_val));
                 }
             } else if st == "masque" {
                 if !src.password.is_empty() {
-                    obj.insert("auth_token".into(), json!(src.password));
+                    obj.set_val("auth_token", json!(src.password));
                 }
             } else if !src.password.is_empty() {
-                obj.insert("password".into(), json!(src.password));
+                obj.set_val("password", json!(src.password));
             } else if !src.psk.is_empty() {
-                obj.insert("psk".into(), json!(src.psk));
+                obj.set_val("psk", json!(src.psk));
             }
             let effective_uuid = if !src.uuid.is_empty() {
                 src.uuid.as_str()
@@ -1847,7 +1833,7 @@ pub(super) fn build_source_outbounds_inner(src: &OutboundSource) -> Vec<(String,
                 ""
             };
             if !effective_uuid.is_empty() {
-                obj.insert("uuid".into(), json!(effective_uuid));
+                obj.set_val("uuid", json!(effective_uuid));
             }
 
             let sni_or_server = if !src.sni.trim().is_empty() {
@@ -1866,12 +1852,12 @@ pub(super) fn build_source_outbounds_inner(src: &OutboundSource) -> Vec<(String,
                     } else {
                         "TCP"
                     };
-                    obj.insert("transport".into(), json!(tr_norm));
+                    obj.set_val("transport", json!(tr_norm));
                     if !src.server_ports.is_empty() {
-                        obj.insert("server_ports".into(), json!(src.server_ports));
+                        obj.set_val("server_ports", json!(src.server_ports));
                     }
                     if !src.mieru_multiplexing.trim().is_empty() {
-                        obj.insert("multiplexing".into(), json!(src.mieru_multiplexing.trim()));
+                        obj.set_val("multiplexing", json!(src.mieru_multiplexing.trim()));
                     }
                     if !src.mieru_handshake_mode.trim().is_empty() {
                         obj.insert(
@@ -1911,13 +1897,13 @@ pub(super) fn build_source_outbounds_inner(src: &OutboundSource) -> Vec<(String,
                         "insecure": src.tls_insecure
                     });
                     if !src.anytls_alpn.is_empty() {
-                        tls["alpn"] = json!(src.anytls_alpn);
+                        tls.set_val("alpn", json!(src.anytls_alpn));
                     }
                     obj.insert("tls".into(), tls);
                 }
                 "naive" => {
                     if src.naive_quic {
-                        obj.insert("quic".into(), json!(true));
+                        obj.set_bool("quic", true);
                     }
                     if !src.naive_quic_congestion_control.trim().is_empty() {
                         obj.insert(
@@ -1932,7 +1918,7 @@ pub(super) fn build_source_outbounds_inner(src: &OutboundSource) -> Vec<(String,
                         );
                     }
                     if src.naive_udp_over_tcp {
-                        obj.insert("udp_over_tcp".into(), json!(true));
+                        obj.set_bool("udp_over_tcp", true);
                     }
                     let raw_hdrs = src.naive_extra_headers.trim();
                     if !raw_hdrs.is_empty() {
@@ -1961,16 +1947,16 @@ pub(super) fn build_source_outbounds_inner(src: &OutboundSource) -> Vec<(String,
                         "server_name": sni_or_server
                     });
                     if src.tls_insecure {
-                        tls["insecure"] = json!(true);
+                        tls.set_bool("insecure", true);
                     }
                     obj.insert("tls".into(), tls);
                 }
                 "trusttunnel" => {
                     if src.trusttunnel_quic {
-                        obj.insert("quic".into(), json!(true));
+                        obj.set_bool("quic", true);
                     }
                     if src.trusttunnel_health_check {
-                        obj.insert("health_check".into(), json!(true));
+                        obj.set_bool("health_check", true);
                     }
                     obj.insert(
                         "tls".into(),
@@ -1997,10 +1983,10 @@ pub(super) fn build_source_outbounds_inner(src: &OutboundSource) -> Vec<(String,
                         }
                     }
                     if !tr_list.is_empty() {
-                        obj.insert("transport".into(), json!(tr_list));
+                        obj.set_val("transport", json!(tr_list));
                     }
                     if !src.tewfai_inner_cipher.trim().is_empty() {
-                        obj.insert("inner_cipher".into(), json!(src.tewfai_inner_cipher.trim()));
+                        obj.set_val("inner_cipher", json!(src.tewfai_inner_cipher.trim()));
                     }
                     if !src.tewfai_morph_profile.trim().is_empty() {
                         obj.insert(
@@ -2009,7 +1995,7 @@ pub(super) fn build_source_outbounds_inner(src: &OutboundSource) -> Vec<(String,
                         );
                     }
                     if src.tewfai_desync_enabled {
-                        obj.insert("desync".into(), json!(true));
+                        obj.set_bool("desync", true);
                     }
                     obj.insert(
                         "tls".into(),
@@ -2026,18 +2012,18 @@ pub(super) fn build_source_outbounds_inner(src: &OutboundSource) -> Vec<(String,
                     } else {
                         4
                     };
-                    obj.insert("version".into(), json!(ver));
+                    obj.set_val("version", json!(ver));
                     if ver != 6 {
                         let obfs = src.snell_obfs.trim();
                         if !obfs.is_empty() && !obfs.eq_ignore_ascii_case("none") {
                             let mut obfs_obj = json!({ "type": obfs });
                             if !src.snell_obfs_host.trim().is_empty() {
-                                obfs_obj["host"] = json!(src.snell_obfs_host.trim());
+                                obfs_obj.set_val("host", json!(src.snell_obfs_host.trim()));
                             }
                             obj.insert("obfs".into(), obfs_obj);
                         }
                         if src.snell_uot {
-                            obj.insert("udp_over_tcp".into(), json!(true));
+                            obj.set_bool("udp_over_tcp", true);
                         }
                     }
                 }
@@ -2055,7 +2041,7 @@ pub(super) fn build_source_outbounds_inner(src: &OutboundSource) -> Vec<(String,
                         "server_name": sni_or_server
                     });
                     if src.tls_insecure {
-                        tls["insecure"] = json!(true);
+                        tls.set_bool("insecure", true);
                     }
                     obj.insert("tls".into(), tls);
                 }
@@ -2065,7 +2051,7 @@ pub(super) fn build_source_outbounds_inner(src: &OutboundSource) -> Vec<(String,
                     } else {
                         "cloudflare"
                     };
-                    obj.insert("profile".into(), json!(profile));
+                    obj.set_val("profile", json!(profile));
                     let priv_key = if !src.masque_private_key.trim().is_empty() {
                         normalize_masque_key_b64(&src.masque_private_key)
                     } else if !src.wg_private_key.trim().is_empty() {
@@ -2074,28 +2060,28 @@ pub(super) fn build_source_outbounds_inner(src: &OutboundSource) -> Vec<(String,
                         normalize_masque_key_b64(&src.warp_private_key)
                     };
                     if !priv_key.is_empty() {
-                        obj.insert("private_key".into(), json!(priv_key));
+                        obj.set_val("private_key", json!(priv_key));
                     }
                     let pub_key = normalize_masque_key_b64(&src.masque_public_key);
                     if !pub_key.is_empty() {
-                        obj.insert("public_key".into(), json!(pub_key));
+                        obj.set_val("public_key", json!(pub_key));
                     }
                     if !src.masque_local_address.trim().is_empty() {
-                        obj.insert("ip".into(), json!(src.masque_local_address.trim()));
+                        obj.set_val("ip", json!(src.masque_local_address.trim()));
                     }
                     if !src.masque_ipv6.trim().is_empty() {
-                        obj.insert("ipv6".into(), json!(src.masque_ipv6.trim()));
+                        obj.set_val("ipv6", json!(src.masque_ipv6.trim()));
                     }
                     if !src.masque_uri.trim().is_empty() {
-                        obj.insert("uri".into(), json!(src.masque_uri.trim()));
+                        obj.set_val("uri", json!(src.masque_uri.trim()));
                     }
                     if src.masque_mtu > 0 {
-                        obj.insert("mtu".into(), json!(src.masque_mtu));
+                        obj.set_val("mtu", json!(src.masque_mtu));
                     }
                     if let Some(vhttp) =
                         normalize_masque_vhttp(&src.masque_vhttp_mode, src.masque_vhttp)
                     {
-                        obj.insert("vhttp".into(), json!(vhttp));
+                        obj.set_val("vhttp", json!(vhttp));
                     }
                     let explicit_sni = if !src.masque_sni.trim().is_empty() {
                         src.masque_sni.trim()
@@ -2107,22 +2093,22 @@ pub(super) fn build_source_outbounds_inner(src: &OutboundSource) -> Vec<(String,
                     if !explicit_sni.is_empty() || src.tls_insecure {
                         let mut tls = json!({ "enabled": true });
                         if !explicit_sni.is_empty() {
-                            tls["server_name"] = json!(explicit_sni);
+                            tls.set_val("server_name", json!(explicit_sni));
                         }
                         if src.tls_insecure {
-                            tls["insecure"] = json!(true);
+                            tls.set_bool("insecure", true);
                         }
                         obj.insert("tls".into(), tls);
                     }
                 }
                 "openconnect" => {
                     let flavor = normalize_openconnect_flavor(&src.openconnect_protocol);
-                    obj.insert("flavor".into(), json!(flavor));
+                    obj.set_val("flavor", json!(flavor));
                     if src.openconnect_hip_report {
-                        obj.insert("hip_report".into(), json!(true));
+                        obj.set_bool("hip_report", true);
                     }
                     if !src.openconnect_authgroup.trim().is_empty() {
-                        obj.insert("authgroup".into(), json!(src.openconnect_authgroup.trim()));
+                        obj.set_val("authgroup", json!(src.openconnect_authgroup.trim()));
                     }
                     if !src.openconnect_servercert.trim().is_empty() {
                         obj.insert(
@@ -2130,7 +2116,7 @@ pub(super) fn build_source_outbounds_inner(src: &OutboundSource) -> Vec<(String,
                             json!(src.openconnect_servercert.trim()),
                         );
                     }
-                    obj.insert("dtls".into(), json!(!src.openconnect_no_dtls));
+                    obj.set_val("dtls", json!(!src.openconnect_no_dtls));
                     obj.insert(
                         "tls".into(),
                         json!({
@@ -2218,15 +2204,15 @@ pub(super) fn build_source_outbounds_inner(src: &OutboundSource) -> Vec<(String,
                     unique
                 };
                 if let Some(obj) = normalized.as_object_mut() {
-                    obj.insert("tag".into(), json!(tag));
+                    obj.set_val("tag", json!(tag));
                     if !src.server_ports.is_empty() {
-                        obj.insert("server_ports".into(), json!(src.server_ports));
+                        obj.set_val("server_ports", json!(src.server_ports));
                     }
                     if !src.hop_interval.is_empty() {
-                        obj.insert("hop_interval".into(), json!(src.hop_interval));
+                        obj.set_val("hop_interval", json!(src.hop_interval));
                     }
                     if !src.hop_interval_max.is_empty() {
-                        obj.insert("hop_interval_max".into(), json!(src.hop_interval_max));
+                        obj.set_val("hop_interval_max", json!(src.hop_interval_max));
                     }
                 }
                 out.push((tag, normalized));
@@ -2366,7 +2352,7 @@ pub(crate) fn build_all_source_outbounds(
                 rename_map.insert(tag.clone(), unique_tag.clone());
                 *tag = unique_tag.clone();
                 if let Some(obj) = val.as_object_mut() {
-                    obj.insert("tag".into(), json!(unique_tag));
+                    obj.set_val("tag", json!(unique_tag));
                 }
             }
         }
@@ -2378,7 +2364,7 @@ pub(crate) fn build_all_source_outbounds(
                         .and_then(Value::as_str)
                         .and_then(|s| rename_map.get(s).cloned())
                     {
-                        obj.insert("detour".into(), json!(d_new));
+                        obj.set_val("detour", json!(d_new));
                     }
                     if let Some(arr) = obj.get_mut("outbounds").and_then(Value::as_array_mut) {
                         for item in arr.iter_mut() {
@@ -2575,38 +2561,36 @@ pub(super) fn build_tailscale_endpoint_json(
     } else {
         p.hostname.trim().to_string()
     };
-    let mut ep = Map::new();
-    ep.insert("type".into(), json!("tailscale"));
-    ep.insert("tag".into(), json!(tag));
-    ep.insert("state_directory".into(), json!(state_dir));
-    ep.insert("control_url".into(), json!(ctrl));
-    ep.insert("hostname".into(), json!(hostname));
+    let mut ep = json_obj_typed("tailscale", tag);
+    ep.set_val("state_directory", json!(state_dir));
+    ep.set_val("control_url", json!(ctrl));
+    ep.set_val("hostname", json!(hostname));
     if !p.auth_key.trim().is_empty() {
-        ep.insert("auth_key".into(), json!(p.auth_key.trim()));
+        ep.set_val("auth_key", json!(p.auth_key.trim()));
     }
     if !is_server || p.ephemeral {
-        ep.insert("ephemeral".into(), json!(p.ephemeral));
+        ep.set_val("ephemeral", json!(p.ephemeral));
     }
     if !is_server || p.accept_routes {
-        ep.insert("accept_routes".into(), json!(p.accept_routes));
+        ep.set_val("accept_routes", json!(p.accept_routes));
     }
     if !p.exit_node.trim().is_empty() {
-        ep.insert("exit_node".into(), json!(p.exit_node.trim()));
+        ep.set_val("exit_node", json!(p.exit_node.trim()));
     }
     if p.exit_node_allow_lan_access {
-        ep.insert("exit_node_allow_lan_access".into(), json!(true));
+        ep.set_bool("exit_node_allow_lan_access", true);
     }
     let advertise_routes = split_csv_list(p.advertise_routes);
     if !advertise_routes.is_empty() {
-        ep.insert("advertise_routes".into(), json!(advertise_routes));
+        ep.set_val("advertise_routes", json!(advertise_routes));
     }
     if p.advertise_exit_node {
-        ep.insert("advertise_exit_node".into(), json!(true));
+        ep.set_bool("advertise_exit_node", true);
     }
     if let Ok(port) = p.relay_server_port.trim().parse::<u16>()
         && port > 0
     {
-        ep.insert("relay_server_port".into(), json!(port));
+        ep.set_val("relay_server_port", json!(port));
     }
     let relay_endpoints = split_csv_list(p.relay_server_static_endpoints);
     if !relay_endpoints.is_empty() {
@@ -2616,7 +2600,7 @@ pub(super) fn build_tailscale_endpoint_json(
         );
     }
     if p.system_interface {
-        ep.insert("system_interface".into(), json!(true));
+        ep.set_bool("system_interface", true);
         if !p.system_interface_name.trim().is_empty() {
             ep.insert(
                 "system_interface_name".into(),
@@ -2626,17 +2610,17 @@ pub(super) fn build_tailscale_endpoint_json(
         if let Ok(mtu) = p.system_interface_mtu.trim().parse::<u32>()
             && mtu > 0
         {
-            ep.insert("system_interface_mtu".into(), json!(mtu));
+            ep.set_val("system_interface_mtu", json!(mtu));
         }
     }
     if !p.udp_timeout.trim().is_empty() {
-        ep.insert("udp_timeout".into(), json!(p.udp_timeout.trim()));
+        ep.set_val("udp_timeout", json!(p.udp_timeout.trim()));
     }
     if !is_server {
         if !p.detour.trim().is_empty() {
-            ep.insert("detour".into(), json!(p.detour.trim()));
+            ep.set_val("detour", json!(p.detour.trim()));
         } else if !p.bind_interface.trim().is_empty() {
-            ep.insert("bind_interface".into(), json!(p.bind_interface.trim()));
+            ep.set_val("bind_interface", json!(p.bind_interface.trim()));
         }
     }
     Value::Object(ep)
@@ -2660,7 +2644,7 @@ pub(super) fn normalize_imported_tailscale_endpoint(
         {
             ep_tag = t.to_string();
         } else {
-            obj.insert("tag".into(), json!(ep_tag));
+            obj.set_val("tag", json!(ep_tag));
         }
         let json_accept_dns = obj
             .remove("accept_dns")
@@ -2695,7 +2679,7 @@ pub(super) fn normalize_imported_tailscale_endpoint(
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
         {
-            obj.insert("exit_node".into(), json!(s));
+            obj.set_val("exit_node", json!(s));
         }
         let missing_state = obj
             .get("state_directory")

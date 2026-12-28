@@ -312,33 +312,46 @@ pub(super) fn hydrate_sub_cache_from_tmpfs(store_path: &Path, data: &mut RouterS
 pub(super) fn build_control_plane_yaml_map(
     data: &RouterStoreData,
 ) -> serde_json::Map<String, Value> {
+    let mut full_map = crate::store::to_json_value_via_compact(data)
+        .ok()
+        .and_then(|v| match v {
+            Value::Object(m) => Some(m),
+            _ => None,
+        })
+        .unwrap_or_default();
     let mut map = serde_json::Map::new();
-    let router_obj = json!({
-        "settings": data.settings,
-        "sections": data.sections,
-        "conditions": data.conditions,
-        "outbound_sources": data.outbound_sources,
-        "balancers": data.balancers,
-        "outbound_groups": data.outbound_groups,
-        "servers": data.servers,
-        "applied_migrations": data.applied_migrations,
-    });
-    map.insert("router".to_string(), router_obj);
+    let mut router_obj = serde_json::Map::new();
+    for key in [
+        "settings",
+        "sections",
+        "conditions",
+        "outbound_sources",
+        "balancers",
+        "outbound_groups",
+        "servers",
+        "applied_migrations",
+    ] {
+        if let Some(v) = full_map.remove(key) {
+            router_obj.insert(key.to_string(), v);
+        }
+    }
+    map.insert("router".to_string(), Value::Object(router_obj));
     map.insert(
         "devices".to_string(),
-        serde_json::to_value(&data.device_registry).unwrap_or_else(|_| json!({})),
+        full_map
+            .remove("device_registry")
+            .unwrap_or_else(|| json!({})),
     );
-    map.insert(
-        "policies".to_string(),
-        json!({
-            "profiles": data.profiles,
-            "schedules": data.schedules,
-            "guest_mode": data.guest_mode,
-        }),
-    );
+    let mut policies = serde_json::Map::new();
+    for key in ["profiles", "schedules", "guest_mode"] {
+        if let Some(v) = full_map.remove(key) {
+            policies.insert(key.to_string(), v);
+        }
+    }
+    map.insert("policies".to_string(), Value::Object(policies));
     map.insert(
         "telegram".to_string(),
-        serde_json::to_value(&data.telegram).unwrap_or_else(|_| json!({})),
+        full_map.remove("telegram").unwrap_or_else(|| json!({})),
     );
     map
 }
@@ -420,16 +433,11 @@ pub(super) fn parse_store_value_tolerant(
 pub fn parse_store_from_str_tolerant(raw: &str) -> anyhow::Result<(RouterStoreData, usize)> {
     let trimmed = raw.trim_start_matches('\u{FEFF}').trim_start();
     if trimmed.starts_with('{') {
-        match serde_json::from_str::<RouterStoreData>(trimmed) {
-            Ok(parsed) => Ok((parsed, 0)),
-            Err(strict_err) => {
-                let mut val = serde_json::from_str::<Value>(trimmed).map_err(|_| strict_err)?;
-                let mut fixed = sanitize_duplicate_alias_keys(&mut val);
-                fixed += usize::from(normalize_disable_quic_json(&mut val));
-                let parsed = serde_json::from_value::<RouterStoreData>(val)?;
-                Ok((parsed, fixed.max(1)))
-            }
-        }
+        let mut val = crate::store::parse_value_from_str(trimmed)?;
+        let mut fixed = sanitize_duplicate_alias_keys(&mut val);
+        fixed += usize::from(normalize_disable_quic_json(&mut val));
+        let parsed = serde_json::from_value::<RouterStoreData>(val)?;
+        Ok((parsed, fixed))
     } else {
         let yaml_val = crate::yaml_codec::parse_yaml(raw)
             .map_err(|e| anyhow::anyhow!("YAML syntax error: {e}"))?;
@@ -495,7 +503,9 @@ pub(crate) fn load_web_sessions_in(
     let Ok(raw) = std::fs::read_to_string(web_sessions_path_in(dir)) else {
         return (sessions, users);
     };
-    let Ok(parsed) = serde_json::from_str::<HashMap<String, PersistedWebSessionEntry>>(&raw) else {
+    let Ok(parsed) =
+        crate::store::from_json_str_via_value::<HashMap<String, PersistedWebSessionEntry>>(&raw)
+    else {
         return (sessions, users);
     };
     for (token, entry) in parsed {
@@ -916,7 +926,7 @@ pub(crate) fn write_store_json_if_changed(
         };
         yaml_text.into_bytes()
     } else {
-        serde_json::to_vec_pretty(data)?
+        crate::store::to_json_vec_pretty_via_compact(data)?
     };
 
     if crate::platform::is_entware() {

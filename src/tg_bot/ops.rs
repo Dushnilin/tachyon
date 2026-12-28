@@ -981,7 +981,8 @@ async fn run_dns_check_reply(
     let res = Box::pin(diagnostics::run_dns_check_with_engine(core, &domain)).await;
     let ok = res.get("ok").and_then(Value::as_bool).unwrap_or(false);
     let err = res.get("error").and_then(Value::as_str).unwrap_or("");
-    let pretty = serde_json::to_string_pretty(&res).unwrap_or_else(|_| "{}".to_string());
+    let pretty =
+        crate::store::to_json_string_pretty_via_compact(&res).unwrap_or_else(|_| "{}".to_string());
 
     let text = if !err.is_empty() && !ok {
         format!(
@@ -1221,7 +1222,7 @@ async fn run_leak_reply(state: &Arc<AppState>, core: &Arc<CoreManager>) -> BotRe
     if let Some(eng) = res.get("engine_leak_audit")
         && !eng.is_null()
     {
-        let pretty = serde_json::to_string_pretty(eng).unwrap_or_default();
+        let pretty = crate::store::to_json_string_pretty_via_compact(eng).unwrap_or_default();
         if !pretty.is_empty() {
             lines.push(format!(
                 "<pre>{}</pre>",

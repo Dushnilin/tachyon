@@ -1451,7 +1451,7 @@ fn build_compat_hosts_txt(index: &CompiledAdguardIndex) -> String {
 pub fn load_compiled_index_in(rt_dir: &Path) -> Option<CompiledAdguardIndex> {
     let path = rt_dir.join(ADGUARD_COMPILED_FILE);
     let raw = std::fs::read_to_string(path).ok()?;
-    serde_json::from_str::<CompiledAdguardIndex>(&raw).ok()
+    crate::store::from_json_str_via_value::<CompiledAdguardIndex>(&raw).ok()
 }
 
 struct LazyCompiledIndex<'a> {
@@ -2137,7 +2137,8 @@ fn load_stats_store_locked(rt_dir: &Path) -> DnsBlockStatsStore {
     let Ok(raw) = std::fs::read_to_string(path) else {
         return DnsBlockStatsStore::default();
     };
-    let mut store = serde_json::from_str::<DnsBlockStatsStore>(&raw).unwrap_or_default();
+    let mut store =
+        crate::store::from_json_str_via_value::<DnsBlockStatsStore>(&raw).unwrap_or_default();
     if !store.rollup_initialized {
         if !store.events.is_empty() {
             let existing = store.events.clone();

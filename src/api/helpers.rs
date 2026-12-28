@@ -258,7 +258,7 @@ pub(super) fn build_recovery_bundle_payload(
     };
     push_file("/etc/tachyon/tachyon.yaml", final_yaml);
 
-    if let Ok(mut store_val) = serde_json::to_value(data) {
+    if let Ok(mut store_val) = crate::store::to_json_value_via_compact(data) {
         if !include_secrets {
             redact_recovery_json(&mut store_val);
         }

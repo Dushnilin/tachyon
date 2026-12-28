@@ -1,4 +1,5 @@
 use super::*;
+use crate::store::JsonMapExt;
 
 #[derive(Debug, Clone, Default)]
 pub(super) struct MacIpTable {
@@ -2810,31 +2811,31 @@ pub(super) fn merge_engine_dns_fields(out: &mut Value, engine_res: &Value, en: b
         .cloned();
 
     if let Some(ref fip) = fake_ip {
-        out["fake_ip"] = json!(fip);
+        out.set_val("fake_ip", json!(fip));
     }
     if let Some(ref rip) = resolved_ip {
-        out["resolved_ip"] = json!(rip);
+        out.set_val("resolved_ip", json!(rip));
         if out
             .get("dest_ip")
             .and_then(Value::as_str)
             .is_none_or(|s| s.trim().is_empty())
         {
-            out["dest_ip"] = json!(rip);
+            out.set_val("dest_ip", json!(rip));
         }
     }
     if let Some(ref up) = dns_upstream {
-        out["dns_upstream"] = json!(up);
+        out.set_val("dns_upstream", json!(up));
     }
     if let Some(ref res) = dns_resolution {
-        out["dns_resolution"] = json!(res);
+        out.set_val("dns_resolution", json!(res));
     }
     if !dest_addrs.is_empty() {
-        out["destination_addresses"] = json!(dest_addrs);
+        out.set_val("destination_addresses", json!(dest_addrs));
     }
     if let Some(tk) = engine_res.get("trace_kind").and_then(Value::as_str)
         && !tk.trim().is_empty()
     {
-        out["trace_kind"] = json!(tk);
+        out.set_val("trace_kind", json!(tk));
     }
     if let Some(lof) = engine_res.get("live_only_fields")
         && lof.is_array()
@@ -2847,22 +2848,22 @@ pub(super) fn merge_engine_dns_fields(out: &mut Value, engine_res: &Value, en: b
         .and_then(Value::as_object_mut)
     {
         if let Some(ref fip) = fake_ip {
-            stage4.insert("fake_ip".to_string(), json!(fip));
-            stage4.insert("fakeip_active".to_string(), json!(true));
-            stage4.insert("mode".to_string(), json!("fakeip"));
+            stage4.set_val("fake_ip", json!(fip));
+            stage4.set_bool("fakeip_active", true);
+            stage4.set_str("mode", "fakeip");
         }
         if let Some(ref rip) = resolved_ip {
-            stage4.insert("resolved_ip".to_string(), json!(rip));
+            stage4.set_val("resolved_ip", json!(rip));
         }
         if !dest_addrs.is_empty() {
-            stage4.insert("destination_addresses".to_string(), json!(dest_addrs));
+            stage4.set_val("destination_addresses", json!(dest_addrs));
         }
         if let Some(ref up) = dns_upstream {
-            stage4.insert("dns_upstream".to_string(), json!(up));
-            stage4.insert("resolver".to_string(), json!(up));
+            stage4.set_val("dns_upstream", json!(up));
+            stage4.set_val("resolver", json!(up));
         }
         if let Some(ref res) = dns_resolution {
-            stage4.insert("dns_resolution".to_string(), json!(res));
+            stage4.set_val("dns_resolution", json!(res));
             if res == "remote_proxy" {
                 stage4.insert(
                     "details".to_string(),
@@ -2991,16 +2992,16 @@ pub(super) fn update_route_trace_stage3(
     };
     for stage_key in ["3_section_matching", "3_routing_decision"] {
         if let Some(stage3) = stages.get_mut(stage_key).and_then(Value::as_object_mut) {
-            stage3.insert("matched_section".to_string(), json!(matched_section));
-            stage3.insert("section_label".to_string(), json!(matched_section));
-            stage3.insert("action".to_string(), json!(action_str));
+            stage3.set_val("matched_section", json!(matched_section));
+            stage3.set_val("section_label", json!(matched_section));
+            stage3.set_val("action", json!(action_str));
             if let Some(rt) = rule_type {
-                stage3.insert("rule_type".to_string(), json!(rt));
+                stage3.set_val("rule_type", json!(rt));
             }
             if let Some(rv) = rule_val {
-                stage3.insert("rule_value".to_string(), json!(rv));
+                stage3.set_val("rule_value", json!(rv));
             }
-            stage3.insert("details".to_string(), json!(details));
+            stage3.set_val("details", json!(details));
         }
     }
 }
@@ -3140,7 +3141,7 @@ pub fn reconcile_route_trace_with_engine_check(
             && same_sec)
     };
 
-    out["engine_reconciled"] = json!(changed);
+    out.set_val("engine_reconciled", json!(changed));
     merge_engine_dns_fields(out, engine_res, en);
 
     if !changed {
@@ -3157,8 +3158,8 @@ pub fn reconcile_route_trace_with_engine_check(
             };
             let reason_ru = format!("{prev_reason}{evidence_suffix_ru}");
             let reason_en = format!("{prev_reason}{evidence_suffix_en}");
-            out["matched_reason"] = json!(updated_reason);
-            out["reason"] = json!(updated_reason);
+            out.set_val("matched_reason", json!(updated_reason));
+            out.set_val("reason", json!(updated_reason));
             update_route_trace_stage3(
                 out,
                 &prev_section,
@@ -3301,27 +3302,27 @@ pub fn reconcile_route_trace_with_engine_check(
     let reason_active = if en { &reason_en } else { &reason_ru };
     let rule_val = matched_rule_text.as_deref().unwrap_or("engine_route_check");
 
-    out["verdict"] = json!(new_verdict);
-    out["action"] = json!(new_action);
-    out["section"] = json!(new_section_label);
-    out["matched_section_id"] = json!(new_section_id);
-    out["matched_section_label"] = json!(new_section_label);
-    out["matched_section"] = json!(new_section_label);
-    out["matched_condition_id"] = json!(rule_val);
-    out["rule_matched"] = json!(rule_val);
+    out.set_val("verdict", json!(new_verdict));
+    out.set_val("action", json!(new_action));
+    out.set_val("section", json!(new_section_label));
+    out.set_val("matched_section_id", json!(new_section_id));
+    out.set_val("matched_section_label", json!(new_section_label));
+    out.set_val("matched_section", json!(new_section_label));
+    out.set_val("matched_condition_id", json!(rule_val));
+    out.set_val("rule_matched", json!(rule_val));
     out["matched_rule"] = json!({
         "type": "engine_route_check",
         "value": rule_val,
         "section": new_section_label,
         "action": new_action
     });
-    out["outbound"] = json!(new_selected_outbound);
-    out["outbound_label"] = json!(new_selected_outbound);
-    out["selected_outbound"] = json!(new_selected_outbound);
-    out["resolved_outbound"] = json!(new_resolved_outbound);
-    out["runtime_outbound_tag"] = json!(engine_outbound);
-    out["matched_reason"] = json!(reason_active);
-    out["reason"] = json!(reason_active);
+    out.set_val("outbound", json!(new_selected_outbound));
+    out.set_val("outbound_label", json!(new_selected_outbound));
+    out.set_val("selected_outbound", json!(new_selected_outbound));
+    out.set_val("resolved_outbound", json!(new_resolved_outbound));
+    out.set_val("runtime_outbound_tag", json!(engine_outbound));
+    out.set_val("matched_reason", json!(reason_active));
+    out.set_val("reason", json!(reason_active));
 
     update_route_trace_stage3(
         out,
@@ -3340,7 +3341,7 @@ pub fn reconcile_route_trace_with_engine_check(
         && !is_ip_target
     {
         let fakeip_active = !is_engine_direct && !is_engine_block;
-        stage4.insert("fakeip_active".to_string(), json!(fakeip_active));
+        stage4.set_val("fakeip_active", json!(fakeip_active));
         stage4.insert(
             "mode".to_string(),
             json!(if fakeip_active { "fakeip" } else { "realip" }),
@@ -3369,8 +3370,8 @@ pub fn reconcile_route_trace_with_engine_check(
             } else {
                 (true, "tproxy")
             };
-            stage5.insert("intercepted".to_string(), json!(intercepted));
-            stage5.insert("action".to_string(), json!(nft_action));
+            stage5.set_val("intercepted", json!(intercepted));
+            stage5.set_val("action", json!(nft_action));
         }
     }
 
@@ -3401,14 +3402,14 @@ pub fn reconcile_route_trace_with_engine_check(
                 srv_proto.to_uppercase()
             )
         };
-        stage7.insert("group_tag".to_string(), json!(new_section_label));
-        stage7.insert("group_type".to_string(), json!(new_group_type));
-        stage7.insert("outbound_tag".to_string(), json!(new_selected_outbound));
-        stage7.insert("selected_node".to_string(), json!(new_resolved_outbound));
-        stage7.insert("node_type".to_string(), json!(srv_proto));
-        stage7.insert("server_address".to_string(), json!(srv_addr));
-        stage7.insert("server_port".to_string(), json!(srv_port));
-        stage7.insert("details".to_string(), json!(stage7_details));
+        stage7.set_val("group_tag", json!(new_section_label));
+        stage7.set_val("group_type", json!(new_group_type));
+        stage7.set_val("outbound_tag", json!(new_selected_outbound));
+        stage7.set_val("selected_node", json!(new_resolved_outbound));
+        stage7.set_val("node_type", json!(srv_proto));
+        stage7.set_val("server_address", json!(srv_addr));
+        stage7.set_val("server_port", json!(srv_port));
+        stage7.set_val("details", json!(stage7_details));
     }
 
     update_route_trace_explanation(
@@ -3423,10 +3424,10 @@ pub fn reconcile_route_trace_with_engine_check(
         for step in steps {
             match step.get("stage").and_then(Value::as_str) {
                 Some("rule") => {
-                    step["detail"] = json!(rule_val);
+                    step.set_val("detail", json!(rule_val));
                 }
                 Some("outbound") => {
-                    step["detail"] = json!(new_selected_outbound);
+                    step.set_val("detail", json!(new_selected_outbound));
                 }
                 _ => {}
             }
@@ -3488,7 +3489,7 @@ pub async fn explain_route_with_engine_ctx(
         nft_active,
     )
     .await;
-    out["evidence_kind"] = json!("simulation");
+    out.set_str("evidence_kind", "simulation");
     let mut req = json!({
         "target": clean_target,
         "port": eff_port,
@@ -3498,12 +3499,12 @@ pub async fn explain_route_with_engine_ctx(
         "timeout": 3500
     });
     if let Some(inb) = inbound.map(str::trim).filter(|s| !s.is_empty()) {
-        req["inbound"] = json!(inb);
-        out["requested_inbound"] = json!(inb);
+        req.set_val("inbound", json!(inb));
+        out.set_val("requested_inbound", json!(inb));
     }
     if let Some(user) = auth_user.map(str::trim).filter(|s| !s.is_empty()) {
-        req["auth_user"] = json!(user);
-        out["requested_auth_user"] = json!(user);
+        req.set_val("auth_user", json!(user));
+        out.set_val("requested_auth_user", json!(user));
     }
     let req_body = req.to_string();
     if let Ok(mut engine_res) = core
@@ -3514,7 +3515,7 @@ pub async fn explain_route_with_engine_ctx(
             || engine_res.get("ok").is_some())
     {
         if let Some(obj) = engine_res.as_object_mut() {
-            obj.insert("evidence_kind".to_string(), json!("runtime_engine_check"));
+            obj.set_str("evidence_kind", "runtime_engine_check");
         }
         let en = is_en_lang(&store.settings.lang);
         reconcile_route_trace_with_engine_check(&mut out, store, &engine_res, en);

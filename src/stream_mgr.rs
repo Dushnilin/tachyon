@@ -45,7 +45,7 @@ fn write_file_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 fn load_persisted_settings(dir: &Path, direct_bypass_fallback: bool) -> StreamSettings {
     let path = dir.join("settings.json");
     if let Ok(raw) = std::fs::read_to_string(path)
-        && let Ok(parsed) = serde_json::from_str::<StreamSettings>(&raw)
+        && let Ok(parsed) = crate::store::from_json_str_via_value::<StreamSettings>(&raw)
     {
         return parsed.normalized();
     }
@@ -56,7 +56,7 @@ fn load_persisted_settings(dir: &Path, direct_bypass_fallback: bool) -> StreamSe
 }
 
 fn save_persisted_settings(dir: &Path, settings: &StreamSettings) -> Result<(), String> {
-    let bytes = serde_json::to_vec_pretty(settings)
+    let bytes = crate::store::to_json_vec_pretty_via_compact(settings)
         .map_err(|e| format!("Failed to serialize tachyon-stream settings: {e}"))?;
     write_file_atomic(&dir.join("settings.json"), &bytes).map_err(|e| {
         format!(

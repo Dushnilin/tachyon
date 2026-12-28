@@ -1096,14 +1096,14 @@ pub fn load_device_auth_state_readonly(path: &Path) -> RouterDeviceEnrollState {
     let Ok(raw) = std::fs::read_to_string(path) else {
         return RouterDeviceEnrollState::default();
     };
-    serde_json::from_str::<RouterDeviceEnrollState>(&raw).unwrap_or_default()
+    crate::store::from_json_str_via_value::<RouterDeviceEnrollState>(&raw).unwrap_or_default()
 }
 
 pub fn save_device_auth_state_if_changed(
     path: &Path,
     enroll_state: &RouterDeviceEnrollState,
 ) -> anyhow::Result<bool> {
-    let bytes = serde_json::to_vec_pretty(enroll_state)?;
+    let bytes = crate::store::to_json_vec_pretty_via_compact(enroll_state)?;
     crypto_gen::write_bytes_with_mode_if_changed(path, &bytes, 0o600)
 }
 
@@ -2081,7 +2081,7 @@ pub fn build_offline_enroll_request(
 
     let compact = serde_json::to_vec(&req)?;
     let request_uri = format!("tachyon://enroll-req/{}", B64_URL.encode(compact));
-    let request_json = serde_json::to_string_pretty(&req)?;
+    let request_json = crate::store::to_json_string_pretty_via_compact(&req)?;
     let expires_at = now.saturating_add(OFFLINE_REQUEST_TTL_SECS);
 
     enroll_state.device_name = clean_name;
@@ -2213,7 +2213,7 @@ pub fn build_offline_version_ack(
     };
     let compact = serde_json::to_vec(&ack)?;
     let ack_uri = format!("tachyon://ack/{}", B64_URL.encode(compact));
-    let ack_json = serde_json::to_string_pretty(&ack)?;
+    let ack_json = crate::store::to_json_string_pretty_via_compact(&ack)?;
     Ok(OfflineVersionAckArtifact { ack_uri, ack_json })
 }
 

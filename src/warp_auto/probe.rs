@@ -1,5 +1,6 @@
 //! Candidate endpoint generation and isolated tachyon-core SOCKS5 verification probes.
 
+use crate::store::JsonMapExt;
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
@@ -788,12 +789,12 @@ pub(super) fn build_probe_node_json(
             "172.16.0.2/32".to_string()
         };
         let mut obj = Map::new();
-        obj.insert("type".into(), json!("masque"));
-        obj.insert("tag".into(), json!(tag));
-        obj.insert("server".into(), json!(cand.host));
-        obj.insert("server_port".into(), json!(cand.port));
-        obj.insert("profile".into(), json!("cloudflare"));
-        obj.insert("vhttp".into(), json!(vhttp));
+        obj.set_str("type", "masque");
+        obj.set_val("tag", json!(tag));
+        obj.set_val("server", json!(cand.host));
+        obj.set_val("server_port", json!(cand.port));
+        obj.set_str("profile", "cloudflare");
+        obj.set_val("vhttp", json!(vhttp));
         obj.insert(
             "private_key".into(),
             json!(strip_pem_armour(&bundle.masque_private_key)),
@@ -802,16 +803,16 @@ pub(super) fn build_probe_node_json(
             "public_key".into(),
             json!(strip_pem_armour(&bundle.masque_peer_public_key)),
         );
-        obj.insert("ip".into(), json!(ip4));
+        obj.set_val("ip", json!(ip4));
         if !bundle.masque_ipv6.is_empty() {
             let ip6 = if bundle.masque_ipv6.contains('/') {
                 bundle.masque_ipv6.clone()
             } else {
                 format!("{}/128", bundle.masque_ipv6)
             };
-            obj.insert("ipv6".into(), json!(ip6));
+            obj.set_val("ipv6", json!(ip6));
         }
-        obj.insert("mtu".into(), json!(WARP_AUTO_FIXED_MTU));
+        obj.set_val("mtu", json!(WARP_AUTO_FIXED_MTU));
         obj.insert(
             "tls".into(),
             json!({ "enabled": true, "server_name": cand.sni }),
@@ -835,20 +836,20 @@ pub(super) fn build_probe_node_json(
             addrs.push(ip6);
         }
         let mut peer = Map::new();
-        peer.insert("address".into(), json!(cand.host));
-        peer.insert("port".into(), json!(cand.port));
-        peer.insert("public_key".into(), json!(bundle.wg_peer_public_key));
-        peer.insert("allowed_ips".into(), json!(["0.0.0.0/0", "::/0"]));
+        peer.set_val("address", json!(cand.host));
+        peer.set_val("port", json!(cand.port));
+        peer.set_val("public_key", json!(bundle.wg_peer_public_key));
+        peer.set_val("allowed_ips", json!(["0.0.0.0/0", "::/0"]));
         if bundle.wg_reserved.len() == 3 {
-            peer.insert("reserved".into(), json!(bundle.wg_reserved));
+            peer.set_val("reserved", json!(bundle.wg_reserved));
         }
         let mut obj = Map::new();
-        obj.insert("type".into(), json!("wireguard"));
-        obj.insert("tag".into(), json!(tag));
-        obj.insert("address".into(), json!(addrs));
-        obj.insert("private_key".into(), json!(bundle.wg_private_key));
-        obj.insert("mtu".into(), json!(WARP_AUTO_FIXED_MTU));
-        obj.insert("peers".into(), json!([Value::Object(peer)]));
+        obj.set_str("type", "wireguard");
+        obj.set_val("tag", json!(tag));
+        obj.set_val("address", json!(addrs));
+        obj.set_val("private_key", json!(bundle.wg_private_key));
+        obj.set_val("mtu", json!(WARP_AUTO_FIXED_MTU));
+        obj.set_val("peers", json!([Value::Object(peer)]));
         if let Some(profile) = awg_profile {
             profile.apply_to_outbound_json(&mut obj);
         }
@@ -1246,7 +1247,7 @@ pub(crate) fn build_temp_probe_core_config_with_options(
         "default_domain_resolver": "dns-local"
     });
     if let Some(ref iface) = route_settings.default_interface {
-        route_obj["default_interface"] = json!(iface);
+        route_obj.set_val("default_interface", json!(iface));
     }
     json!({
         "log": { "level": "warn", "timestamp": false },

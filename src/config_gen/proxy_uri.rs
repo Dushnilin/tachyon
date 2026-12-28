@@ -82,12 +82,10 @@ pub fn parse_proxy_uri(uri: &str, idx: usize) -> Option<ParsedProxyNode> {
 
     let outbound_json = match scheme_lower.as_str() {
         "vless" => {
-            let mut obj = Map::new();
-            obj.insert("type".into(), json!("vless"));
-            obj.insert("tag".into(), json!(tag));
-            obj.insert("server".into(), json!(host));
-            obj.insert("server_port".into(), json!(port));
-            obj.insert("uuid".into(), json!(userinfo));
+            let mut obj = json_obj_typed("vless", &tag);
+            obj.set_val("server", json!(host));
+            obj.set_val("server_port", json!(port));
+            obj.set_val("uuid", json!(userinfo));
             if let Some(flow) = params
                 .get("flow")
                 .map(|s| s.trim())
@@ -98,13 +96,13 @@ pub fn parse_proxy_uri(uri: &str, idx: usize) -> Option<ParsedProxyNode> {
                 } else {
                     flow
                 };
-                obj.insert("flow".into(), json!(norm_flow));
+                obj.set_val("flow", json!(norm_flow));
             }
             if let Some(enc) = params
                 .get("encryption")
                 .filter(|s| !s.is_empty() && *s != "none")
             {
-                obj.insert("encryption".into(), json!(enc));
+                obj.set_val("encryption", json!(enc));
             }
             if let Some(tls) = build_tls_object(&params, &host) {
                 obj.insert("tls".into(), tls);
@@ -118,12 +116,10 @@ pub fn parse_proxy_uri(uri: &str, idx: usize) -> Option<ParsedProxyNode> {
             Value::Object(obj)
         }
         "trojan" | "trojan-go" => {
-            let mut obj = Map::new();
-            obj.insert("type".into(), json!("trojan"));
-            obj.insert("tag".into(), json!(tag));
-            obj.insert("server".into(), json!(host));
-            obj.insert("server_port".into(), json!(port));
-            obj.insert("password".into(), json!(userinfo));
+            let mut obj = json_obj_typed("trojan", &tag);
+            obj.set_val("server", json!(host));
+            obj.set_val("server_port", json!(port));
+            obj.set_val("password", json!(userinfo));
             if let Some(tls) = build_tls_object_with_default(&params, &host, true) {
                 obj.insert("tls".into(), tls);
             }
@@ -137,13 +133,11 @@ pub fn parse_proxy_uri(uri: &str, idx: usize) -> Option<ParsedProxyNode> {
         }
         "ss" | "shadowsocks" => {
             let (method, password) = decode_ss_userinfo(&userinfo)?;
-            let mut obj = Map::new();
-            obj.insert("type".into(), json!("shadowsocks"));
-            obj.insert("tag".into(), json!(tag));
-            obj.insert("server".into(), json!(host));
-            obj.insert("server_port".into(), json!(port));
-            obj.insert("method".into(), json!(method));
-            obj.insert("password".into(), json!(password));
+            let mut obj = json_obj_typed("shadowsocks", &tag);
+            obj.set_val("server", json!(host));
+            obj.set_val("server_port", json!(port));
+            obj.set_val("method", json!(method));
+            obj.set_val("password", json!(password));
             if let Some(plugin_raw) = params
                 .get("plugin")
                 .map(|s| s.trim())
@@ -154,10 +148,10 @@ pub fn parse_proxy_uri(uri: &str, idx: usize) -> Option<ParsedProxyNode> {
                     .map(|(p, o)| (p.trim(), o.trim()))
                     .unwrap_or((plugin_raw, ""));
                 if !plugin.is_empty() {
-                    obj.insert("plugin".into(), json!(plugin));
+                    obj.set_val("plugin", json!(plugin));
                 }
                 if !plugin_opts.is_empty() {
-                    obj.insert("plugin_opts".into(), json!(plugin_opts));
+                    obj.set_val("plugin_opts", json!(plugin_opts));
                 }
             } else if let Some(tr) = build_transport_object(&params) {
                 obj.insert("transport".into(), tr);
@@ -188,11 +182,9 @@ pub fn parse_proxy_uri(uri: &str, idx: usize) -> Option<ParsedProxyNode> {
                 })
                 .filter(|v: &Vec<String>| !v.is_empty())
                 .unwrap_or_else(|| vec!["h3".to_string()]);
-            let mut obj = Map::new();
-            obj.insert("type".into(), json!("hysteria2"));
-            obj.insert("tag".into(), json!(tag));
-            obj.insert("server".into(), json!(host));
-            obj.insert("server_port".into(), json!(port));
+            let mut obj = json_obj_typed("hysteria2", &tag);
+            obj.set_val("server", json!(host));
+            obj.set_val("server_port", json!(port));
             if let Some(mport) = params
                 .get("mport")
                 .or_else(|| params.get("ports"))
@@ -205,21 +197,21 @@ pub fn parse_proxy_uri(uri: &str, idx: usize) -> Option<ParsedProxyNode> {
                     .filter(|p| !p.is_empty())
                     .collect();
                 if !ports.is_empty() {
-                    obj.insert("server_ports".into(), json!(ports));
+                    obj.set_val("server_ports", json!(ports));
                 }
             }
-            obj.insert("password".into(), json!(userinfo));
+            obj.set_val("password", json!(userinfo));
             let mut tls = Map::new();
-            tls.insert("enabled".into(), json!(true));
-            tls.insert("server_name".into(), json!(sni));
-            tls.insert("insecure".into(), json!(insecure));
-            tls.insert("alpn".into(), json!(alpn));
+            tls.set_bool("enabled", true);
+            tls.set_val("server_name", json!(sni));
+            tls.set_val("insecure", json!(insecure));
+            tls.set_val("alpn", json!(alpn));
             if let Some(pin) = params
                 .get("pinsha256")
                 .map(|s| s.trim())
                 .filter(|s| !s.is_empty())
             {
-                tls.insert("certificate_public_key_sha256".into(), json!([pin]));
+                tls.set_val("certificate_public_key_sha256", json!([pin]));
             }
             obj.insert("tls".into(), Value::Object(tls));
             if let Some(obfs) = params.get("obfs").filter(|s| !s.is_empty() && *s != "none") {
@@ -242,7 +234,7 @@ pub fn parse_proxy_uri(uri: &str, idx: usize) -> Option<ParsedProxyNode> {
                 .or_else(|| params.get("up"))
                 .and_then(|s| parse_hy2_mbps_str(s))
             {
-                obj.insert("up_mbps".into(), json!(up));
+                obj.set_val("up_mbps", json!(up));
             }
             if let Some(down) = params
                 .get("downmbps")
@@ -250,7 +242,7 @@ pub fn parse_proxy_uri(uri: &str, idx: usize) -> Option<ParsedProxyNode> {
                 .or_else(|| params.get("down"))
                 .and_then(|s| parse_hy2_mbps_str(s))
             {
-                obj.insert("down_mbps".into(), json!(down));
+                obj.set_val("down_mbps", json!(down));
             }
             Value::Object(obj)
         }
@@ -277,13 +269,11 @@ pub fn parse_proxy_uri(uri: &str, idx: usize) -> Option<ParsedProxyNode> {
                 })
                 .filter(|v: &Vec<String>| !v.is_empty())
                 .unwrap_or_else(|| vec!["h3".to_string()]);
-            let mut obj = Map::new();
-            obj.insert("type".into(), json!("tuic"));
-            obj.insert("tag".into(), json!(tag));
-            obj.insert("server".into(), json!(host));
-            obj.insert("server_port".into(), json!(port));
-            obj.insert("uuid".into(), json!(uuid));
-            obj.insert("password".into(), json!(password));
+            let mut obj = json_obj_typed("tuic", &tag);
+            obj.set_val("server", json!(host));
+            obj.set_val("server_port", json!(port));
+            obj.set_val("uuid", json!(uuid));
+            obj.set_val("password", json!(password));
             obj.insert(
                 "congestion_control".into(),
                 json!(
@@ -298,14 +288,14 @@ pub fn parse_proxy_uri(uri: &str, idx: usize) -> Option<ParsedProxyNode> {
                 .map(String::as_str)
                 .filter(|s| !s.is_empty())
             {
-                obj.insert("udp_relay_mode".into(), json!(udp_mode));
+                obj.set_val("udp_relay_mode", json!(udp_mode));
             }
             let mut tls = Map::new();
-            tls.insert("enabled".into(), json!(true));
-            tls.insert("server_name".into(), json!(sni));
-            tls.insert("alpn".into(), json!(alpn));
+            tls.set_bool("enabled", true);
+            tls.set_val("server_name", json!(sni));
+            tls.set_val("alpn", json!(alpn));
             if insecure {
-                tls.insert("insecure".into(), json!(true));
+                tls.set_bool("insecure", true);
             }
             obj.insert("tls".into(), Value::Object(tls));
             Value::Object(obj)
@@ -323,10 +313,10 @@ pub fn parse_proxy_uri(uri: &str, idx: usize) -> Option<ParsedProxyNode> {
                 .or_else(|| params.get("allow_insecure"))
                 .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
             let mut tls = Map::new();
-            tls.insert("enabled".into(), json!(true));
-            tls.insert("server_name".into(), json!(sni));
+            tls.set_bool("enabled", true);
+            tls.set_val("server_name", json!(sni));
             if insecure {
-                tls.insert("insecure".into(), json!(true));
+                tls.set_bool("insecure", true);
             }
             if let Some(alpn_raw) = params.get("alpn").filter(|s| !s.trim().is_empty()) {
                 let alpn: Vec<&str> = alpn_raw
@@ -335,7 +325,7 @@ pub fn parse_proxy_uri(uri: &str, idx: usize) -> Option<ParsedProxyNode> {
                     .filter(|s| !s.is_empty())
                     .collect();
                 if !alpn.is_empty() {
-                    tls.insert("alpn".into(), json!(alpn));
+                    tls.set_val("alpn", json!(alpn));
                 }
             }
             if let Some(fp_raw) = params
@@ -345,7 +335,7 @@ pub fn parse_proxy_uri(uri: &str, idx: usize) -> Option<ParsedProxyNode> {
             {
                 let fp = normalize_utls_fingerprint(fp_raw);
                 if !fp.is_empty() {
-                    tls.insert("utls".into(), json!({ "enabled": true, "fingerprint": fp }));
+                    tls.set_val("utls", json!({ "enabled": true, "fingerprint": fp }));
                 }
             }
             json!({
@@ -358,14 +348,12 @@ pub fn parse_proxy_uri(uri: &str, idx: usize) -> Option<ParsedProxyNode> {
             })
         }
         "wg" | "wireguard" | "awg" | "amneziawg" => {
-            let mut obj = Map::new();
-            obj.insert("type".into(), json!("wireguard"));
-            obj.insert("tag".into(), json!(tag));
-            obj.insert("server".into(), json!(host));
-            obj.insert("server_port".into(), json!(port));
-            obj.insert("private_key".into(), json!(userinfo));
+            let mut obj = json_obj_typed("wireguard", &tag);
+            obj.set_val("server", json!(host));
+            obj.set_val("server_port", json!(port));
+            obj.set_val("private_key", json!(userinfo));
             if let Some(pk) = params.get("publickey").or_else(|| params.get("public_key")) {
-                obj.insert("peer_public_key".into(), json!(pk));
+                obj.set_val("peer_public_key", json!(pk));
             }
             if let Some(psk) = params
                 .get("presharedkey")
@@ -373,7 +361,7 @@ pub fn parse_proxy_uri(uri: &str, idx: usize) -> Option<ParsedProxyNode> {
                 .or_else(|| params.get("psk"))
                 .filter(|s| !s.trim().is_empty())
             {
-                obj.insert("pre_shared_key".into(), json!(psk.trim()));
+                obj.set_val("pre_shared_key", json!(psk.trim()));
             }
             let addrs = params
                 .get("address")
@@ -381,18 +369,18 @@ pub fn parse_proxy_uri(uri: &str, idx: usize) -> Option<ParsedProxyNode> {
                 .or_else(|| params.get("ip"))
                 .map(|raw| normalize_wg_local_addresses(std::slice::from_ref(raw), "10.0.0.2/32"))
                 .unwrap_or_else(|| vec!["10.0.0.2/32".to_string()]);
-            obj.insert("local_address".into(), json!(addrs));
+            obj.set_val("local_address", json!(addrs));
             if let Some(mtu) = params
                 .get("mtu")
                 .and_then(|s| s.trim().parse::<u16>().ok())
                 .filter(|&m| m >= 576)
             {
-                obj.insert("mtu".into(), json!(mtu));
+                obj.set_val("mtu", json!(mtu));
             }
             if let Some(res_raw) = params.get("reserved").filter(|s| !s.trim().is_empty())
                 && let Some(bytes) = parse_wg_reserved(res_raw)
             {
-                obj.insert("reserved".into(), json!(bytes));
+                obj.set_val("reserved", json!(bytes));
             }
             if let Some(ka) = params
                 .get("keepalive")
@@ -405,10 +393,10 @@ pub fn parse_proxy_uri(uri: &str, idx: usize) -> Option<ParsedProxyNode> {
             }
             if let Some(ports) = params.get("server_ports").filter(|s| !s.is_empty()) {
                 let list: Vec<&str> = ports.split(',').collect();
-                obj.insert("server_ports".into(), json!(list));
+                obj.set_val("server_ports", json!(list));
             }
             if let Some(hop) = params.get("hop_interval").filter(|s| !s.is_empty()) {
-                obj.insert("hop_interval".into(), json!(hop));
+                obj.set_val("hop_interval", json!(hop));
             }
             for awg_key in ["jc", "jmin", "jmax", "s1", "s2", "s3", "s4"] {
                 if let Some(v) = params
@@ -440,7 +428,7 @@ pub fn parse_proxy_uri(uri: &str, idx: usize) -> Option<ParsedProxyNode> {
                 .and_then(|s| s.trim().parse::<u32>().ok())
                 .filter(|&v| v > 0)
             {
-                obj.insert("itime".into(), json!(it));
+                obj.set_val("itime", json!(it));
             }
             if let Some(hpk) = params
                 .get("header_protection_key")
@@ -448,7 +436,7 @@ pub fn parse_proxy_uri(uri: &str, idx: usize) -> Option<ParsedProxyNode> {
                 .map(|s| s.trim())
                 .filter(|s| !s.is_empty())
             {
-                obj.insert("header_protection_key".into(), json!(hpk));
+                obj.set_val("header_protection_key", json!(hpk));
                 for sk in ["s1", "s2", "s3", "s4"] {
                     let cur = obj.get(sk).and_then(Value::as_i64).unwrap_or(0);
                     if cur < 12 {
@@ -525,14 +513,14 @@ pub fn parse_proxy_uri(uri: &str, idx: usize) -> Option<ParsedProxyNode> {
                 }),
             );
             if matches!(scheme_lower.as_str(), "socks4" | "socks4a") {
-                obj.insert("version".into(), json!("4a"));
+                obj.set_str("version", "4a");
             }
-            obj.insert("tag".into(), json!(tag));
-            obj.insert("server".into(), json!(host));
-            obj.insert("server_port".into(), json!(port));
+            obj.set_val("tag", json!(tag));
+            obj.set_val("server", json!(host));
+            obj.set_val("server_port", json!(port));
             if !u.is_empty() {
-                obj.insert("username".into(), json!(u));
-                obj.insert("password".into(), json!(p));
+                obj.set_val("username", json!(u));
+                obj.set_val("password", json!(p));
             }
             if scheme_lower == "https" {
                 let sni = params
@@ -546,10 +534,10 @@ pub fn parse_proxy_uri(uri: &str, idx: usize) -> Option<ParsedProxyNode> {
                     .or_else(|| params.get("insecure"))
                     .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
                 let mut tls = Map::new();
-                tls.insert("enabled".into(), json!(true));
-                tls.insert("server_name".into(), json!(sni));
+                tls.set_bool("enabled", true);
+                tls.set_val("server_name", json!(sni));
                 if insecure {
-                    tls.insert("insecure".into(), json!(true));
+                    tls.set_bool("insecure", true);
                 }
                 obj.insert("tls".into(), Value::Object(tls));
             }
@@ -557,23 +545,21 @@ pub fn parse_proxy_uri(uri: &str, idx: usize) -> Option<ParsedProxyNode> {
         }
         "naive" | "naive+https" | "naive+quic" | "naive+h2" | "naive+http2" | "naive+h3" => {
             let (u, p) = userinfo.split_once(':').unwrap_or((userinfo.as_str(), ""));
-            let mut obj = Map::new();
-            obj.insert("type".into(), json!("naive"));
-            obj.insert("tag".into(), json!(tag));
-            obj.insert("server".into(), json!(host));
-            obj.insert("server_port".into(), json!(port));
+            let mut obj = json_obj_typed("naive", &tag);
+            obj.set_val("server", json!(host));
+            obj.set_val("server_port", json!(port));
             if !u.is_empty() {
-                obj.insert("username".into(), json!(u));
+                obj.set_val("username", json!(u));
             }
             if !p.is_empty() {
-                obj.insert("password".into(), json!(p));
+                obj.set_val("password", json!(p));
             }
             if matches!(scheme_lower.as_str(), "naive+quic" | "naive+h3")
                 || params
                     .get("quic")
                     .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
             {
-                obj.insert("quic".into(), json!(true));
+                obj.set_bool("quic", true);
             }
             if let Some(tls) = build_tls_object_with_default(&params, &host, true) {
                 obj.insert("tls".into(), tls);
@@ -593,13 +579,11 @@ pub fn parse_proxy_uri(uri: &str, idx: usize) -> Option<ParsedProxyNode> {
                 Some(raw) => raw.parse::<u64>().ok().filter(|v| (4..=6).contains(v))?,
                 None => 5,
             };
-            let mut obj = Map::new();
-            obj.insert("type".into(), json!("snell"));
-            obj.insert("tag".into(), json!(tag));
-            obj.insert("server".into(), json!(host));
-            obj.insert("server_port".into(), json!(port));
-            obj.insert("psk".into(), json!(userinfo));
-            obj.insert("version".into(), json!(version));
+            let mut obj = json_obj_typed("snell", &tag);
+            obj.set_val("server", json!(host));
+            obj.set_val("server_port", json!(port));
+            obj.set_val("psk", json!(userinfo));
+            obj.set_val("version", json!(version));
             if version != 6
                 && let Some(obfs) = params
                     .get("obfs")
@@ -608,14 +592,14 @@ pub fn parse_proxy_uri(uri: &str, idx: usize) -> Option<ParsedProxyNode> {
                     .filter(|s| matches!(s.as_str(), "http" | "tls"))
             {
                 let mut om = Map::new();
-                om.insert("mode".into(), json!(obfs));
+                om.set_val("mode", json!(obfs));
                 if let Some(h) = params
                     .get("obfs-host")
                     .or_else(|| params.get("obfs_host"))
                     .or_else(|| params.get("host"))
                     .filter(|s| !s.trim().is_empty())
                 {
-                    om.insert("host".into(), json!(h.trim()));
+                    om.set_val("host", json!(h.trim()));
                 }
                 obj.insert("obfs".into(), Value::Object(om));
             }
@@ -636,14 +620,12 @@ pub fn parse_proxy_uri(uri: &str, idx: usize) -> Option<ParsedProxyNode> {
                 .or_else(|| params.get("v"))
                 .and_then(|v| v.trim().parse::<u64>().ok())
                 .unwrap_or(3);
-            let mut obj = Map::new();
-            obj.insert("type".into(), json!("shadowtls"));
-            obj.insert("tag".into(), json!(tag));
-            obj.insert("server".into(), json!(host));
-            obj.insert("server_port".into(), json!(port));
-            obj.insert("version".into(), json!(version));
+            let mut obj = json_obj_typed("shadowtls", &tag);
+            obj.set_val("server", json!(host));
+            obj.set_val("server_port", json!(port));
+            obj.set_val("version", json!(version));
             if !pw.is_empty() {
-                obj.insert("password".into(), json!(pw));
+                obj.set_val("password", json!(pw));
             }
             if let Some(tls) = build_tls_object_with_default(&params, &host, true) {
                 obj.insert("tls".into(), tls);
@@ -651,52 +633,48 @@ pub fn parse_proxy_uri(uri: &str, idx: usize) -> Option<ParsedProxyNode> {
             Value::Object(obj)
         }
         "tailscale" => {
-            let mut obj = Map::new();
-            obj.insert("type".into(), json!("tailscale"));
-            obj.insert("tag".into(), json!(tag));
+            let mut obj = json_obj_typed("tailscale", &tag);
             if !userinfo.trim().is_empty() {
-                obj.insert("auth_key".into(), json!(userinfo.trim()));
+                obj.set_val("auth_key", json!(userinfo.trim()));
             }
             if !host.trim().is_empty() {
-                obj.insert("hostname".into(), json!(host.trim()));
+                obj.set_val("hostname", json!(host.trim()));
             }
             if let Some(cu) = params.get("control_url").filter(|s| !s.trim().is_empty()) {
-                obj.insert("control_url".into(), json!(cu.trim()));
+                obj.set_val("control_url", json!(cu.trim()));
             }
             if let Some(en) = params
                 .get("exit_node")
                 .or_else(|| params.get("use_exit_node"))
                 .filter(|s| !s.trim().is_empty())
             {
-                obj.insert("exit_node".into(), json!(en.trim()));
+                obj.set_val("exit_node", json!(en.trim()));
             }
             if params
                 .get("accept_routes")
                 .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
             {
-                obj.insert("accept_routes".into(), json!(true));
+                obj.set_bool("accept_routes", true);
             }
             if params
                 .get("ephemeral")
                 .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
             {
-                obj.insert("ephemeral".into(), json!(true));
+                obj.set_bool("ephemeral", true);
             }
             Value::Object(obj)
         }
         "masque" => {
-            let mut obj = Map::new();
-            obj.insert("type".into(), json!("masque"));
-            obj.insert("tag".into(), json!(tag));
-            obj.insert("server".into(), json!(host));
-            obj.insert("server_port".into(), json!(port));
+            let mut obj = json_obj_typed("masque", &tag);
+            obj.set_val("server", json!(host));
+            obj.set_val("server_port", json!(port));
 
             let profile = params
                 .get("profile")
                 .map(|s| s.trim().to_ascii_lowercase())
                 .filter(|s| matches!(s.as_str(), "cloudflare" | "standard"))
                 .unwrap_or_else(|| "cloudflare".to_string());
-            obj.insert("profile".into(), json!(profile));
+            obj.set_val("profile", json!(profile));
 
             if let Some(priv_key) = params
                 .get("private_key")
@@ -705,7 +683,7 @@ pub fn parse_proxy_uri(uri: &str, idx: usize) -> Option<ParsedProxyNode> {
                 .map(|s| normalize_masque_key_b64(s))
                 .filter(|s| !s.is_empty())
             {
-                obj.insert("private_key".into(), json!(priv_key));
+                obj.set_val("private_key", json!(priv_key));
             }
             if let Some(pub_key) = params
                 .get("public_key")
@@ -716,7 +694,7 @@ pub fn parse_proxy_uri(uri: &str, idx: usize) -> Option<ParsedProxyNode> {
                 .map(|s| normalize_masque_key_b64(s))
                 .filter(|s| !s.is_empty())
             {
-                obj.insert("public_key".into(), json!(pub_key));
+                obj.set_val("public_key", json!(pub_key));
             }
             if let Some(ipv4) = params
                 .get("ip")
@@ -725,34 +703,34 @@ pub fn parse_proxy_uri(uri: &str, idx: usize) -> Option<ParsedProxyNode> {
                 .map(|s| s.trim())
                 .filter(|s| !s.is_empty())
             {
-                obj.insert("ip".into(), json!(ipv4));
+                obj.set_val("ip", json!(ipv4));
             }
             if let Some(ipv6) = params
                 .get("ipv6")
                 .map(|s| s.trim())
                 .filter(|s| !s.is_empty())
             {
-                obj.insert("ipv6".into(), json!(ipv6));
+                obj.set_val("ipv6", json!(ipv6));
             }
             if let Some(u) = params
                 .get("uri")
                 .map(|s| s.trim())
                 .filter(|s| !s.is_empty())
             {
-                obj.insert("uri".into(), json!(u));
+                obj.set_val("uri", json!(u));
             }
             if let Some(mtu) = params
                 .get("mtu")
                 .and_then(|s| s.trim().parse::<u16>().ok())
                 .filter(|&m| m > 0)
             {
-                obj.insert("mtu".into(), json!(mtu));
+                obj.set_val("mtu", json!(mtu));
             }
             if let Some(vhttp) = params
                 .get("vhttp")
                 .and_then(|s| normalize_masque_vhttp(s, false))
             {
-                obj.insert("vhttp".into(), json!(vhttp));
+                obj.set_val("vhttp", json!(vhttp));
             }
             let auth_token = params
                 .get("auth_token")
@@ -764,7 +742,7 @@ pub fn parse_proxy_uri(uri: &str, idx: usize) -> Option<ParsedProxyNode> {
                     (!u.is_empty()).then(|| u.to_string())
                 });
             if let Some(token) = auth_token {
-                obj.insert("auth_token".into(), json!(token));
+                obj.set_val("auth_token", json!(token));
             }
             let sni = params
                 .get("sni")
@@ -778,10 +756,10 @@ pub fn parse_proxy_uri(uri: &str, idx: usize) -> Option<ParsedProxyNode> {
             if sni.is_some() || insecure {
                 let mut tls = json!({ "enabled": true });
                 if let Some(s) = sni {
-                    tls["server_name"] = json!(s);
+                    tls.set_val("server_name", json!(s));
                 }
                 if insecure {
-                    tls["insecure"] = json!(true);
+                    tls.set_bool("insecure", true);
                 }
                 obj.insert("tls".into(), tls);
             }
@@ -797,38 +775,34 @@ pub fn parse_proxy_uri(uri: &str, idx: usize) -> Option<ParsedProxyNode> {
                     .map(str::trim)
                     .filter(|s| !s.is_empty())?
             };
-            let mut obj = Map::new();
-            obj.insert("type".into(), json!("mtproto"));
-            obj.insert("tag".into(), json!(tag));
-            obj.insert("server".into(), json!(host));
-            obj.insert("server_port".into(), json!(port));
-            obj.insert("secret".into(), json!(secret));
+            let mut obj = json_obj_typed("mtproto", &tag);
+            obj.set_val("server", json!(host));
+            obj.set_val("server_port", json!(port));
+            obj.set_val("secret", json!(secret));
             Value::Object(obj)
         }
         "trusttunnel" => {
             let (u, p) = userinfo.split_once(':').unwrap_or((userinfo.as_str(), ""));
-            let mut obj = Map::new();
-            obj.insert("type".into(), json!("trusttunnel"));
-            obj.insert("tag".into(), json!(tag));
-            obj.insert("server".into(), json!(host));
-            obj.insert("server_port".into(), json!(port));
+            let mut obj = json_obj_typed("trusttunnel", &tag);
+            obj.set_val("server", json!(host));
+            obj.set_val("server_port", json!(port));
             if !u.is_empty() {
-                obj.insert("username".into(), json!(u));
+                obj.set_val("username", json!(u));
             }
             if !p.is_empty() {
-                obj.insert("password".into(), json!(p));
+                obj.set_val("password", json!(p));
             } else if let Some(pw) = params
                 .get("password")
                 .or_else(|| params.get("pass"))
                 .filter(|s| !s.is_empty())
             {
-                obj.insert("password".into(), json!(pw));
+                obj.set_val("password", json!(pw));
             }
             if params
                 .get("quic")
                 .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
             {
-                obj.insert("quic".into(), json!(true));
+                obj.set_bool("quic", true);
             }
             if let Some(cc) = params
                 .get("quic_congestion_control")
@@ -836,7 +810,7 @@ pub fn parse_proxy_uri(uri: &str, idx: usize) -> Option<ParsedProxyNode> {
                 .or_else(|| params.get("cc"))
                 .filter(|s| !s.trim().is_empty())
             {
-                obj.insert("quic_congestion_control".into(), json!(cc.trim()));
+                obj.set_val("quic_congestion_control", json!(cc.trim()));
             }
             if let Some(tls) = build_tls_object_with_default(&params, &host, true) {
                 obj.insert("tls".into(), tls);
@@ -852,16 +826,14 @@ pub fn parse_proxy_uri(uri: &str, idx: usize) -> Option<ParsedProxyNode> {
                     .map(String::as_str)
                     .unwrap_or(""),
             ));
-            let mut obj = Map::new();
-            obj.insert("type".into(), json!("tewfai"));
-            obj.insert("tag".into(), json!(tag));
-            obj.insert("server".into(), json!(host));
-            obj.insert("server_port".into(), json!(port));
+            let mut obj = json_obj_typed("tewfai", &tag);
+            obj.set_val("server", json!(host));
+            obj.set_val("server_port", json!(port));
             if !uuid.is_empty() {
-                obj.insert("uuid".into(), json!(uuid));
+                obj.set_val("uuid", json!(uuid));
             }
             if !password.is_empty() {
-                obj.insert("password".into(), json!(password));
+                obj.set_val("password", json!(password));
             }
             if let Some(tls) = build_tls_object_with_default(&params, &host, true) {
                 obj.insert("tls".into(), tls);
@@ -869,11 +841,9 @@ pub fn parse_proxy_uri(uri: &str, idx: usize) -> Option<ParsedProxyNode> {
             Value::Object(obj)
         }
         "openconnect" | "anyconnect" | "globalprotect" | "gp" => {
-            let mut obj = Map::new();
-            obj.insert("type".into(), json!("openconnect"));
-            obj.insert("tag".into(), json!(tag));
-            obj.insert("server".into(), json!(host));
-            obj.insert("server_port".into(), json!(port));
+            let mut obj = json_obj_typed("openconnect", &tag);
+            obj.set_val("server", json!(host));
+            obj.set_val("server_port", json!(port));
             let default_flavor = if matches!(scheme_lower.as_str(), "globalprotect" | "gp") {
                 "globalprotect"
             } else {
@@ -886,32 +856,32 @@ pub fn parse_proxy_uri(uri: &str, idx: usize) -> Option<ParsedProxyNode> {
                     .filter(|s| !s.is_empty())
                     .unwrap_or(default_flavor),
             );
-            obj.insert("flavor".into(), json!(flavor));
+            obj.set_val("flavor", json!(flavor));
             if let Some(ua) = params.get("user_agent").filter(|s| !s.trim().is_empty()) {
-                obj.insert("user_agent".into(), json!(ua.trim()));
+                obj.set_val("user_agent", json!(ua.trim()));
             }
             if let Some(up) = params.get("urlpath").filter(|s| !s.trim().is_empty()) {
-                obj.insert("urlpath".into(), json!(up.trim()));
+                obj.set_val("urlpath", json!(up.trim()));
             }
             if params.get("hip_report").is_some_and(|v| {
                 matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes")
             }) {
-                obj.insert("hip_report".into(), json!(true));
+                obj.set_bool("hip_report", true);
             }
             if !userinfo.is_empty() {
                 if let Some((u, p)) = userinfo.split_once(':') {
                     if !u.is_empty() {
-                        obj.insert("username".into(), json!(u));
+                        obj.set_val("username", json!(u));
                     }
                     if !p.is_empty() {
-                        obj.insert("password".into(), json!(p));
+                        obj.set_val("password", json!(p));
                     }
                 } else {
-                    obj.insert("cookie".into(), json!(userinfo));
+                    obj.set_val("cookie", json!(userinfo));
                 }
             }
             if let Some(c) = params.get("cookie").filter(|s| !s.trim().is_empty()) {
-                obj.insert("cookie".into(), json!(c.trim()));
+                obj.set_val("cookie", json!(c.trim()));
             }
             if let Some(tls) = build_tls_object_with_default(&params, &host, true) {
                 obj.insert("tls".into(), tls);
@@ -926,19 +896,17 @@ pub fn parse_proxy_uri(uri: &str, idx: usize) -> Option<ParsedProxyNode> {
                 .map(String::as_str)
                 .unwrap_or("udp");
             let proto = normalize_ovpn_proto(raw_proto).unwrap_or("udp");
-            let mut obj = Map::new();
-            obj.insert("type".into(), json!("openvpn-client"));
-            obj.insert("tag".into(), json!(tag));
-            obj.insert("server".into(), json!(host));
-            obj.insert("server_port".into(), json!(port));
-            obj.insert("network".into(), json!(proto));
+            let mut obj = json_obj_typed("openvpn-client", &tag);
+            obj.set_val("server", json!(host));
+            obj.set_val("server_port", json!(port));
+            obj.set_val("network", json!(proto));
             if !userinfo.is_empty() {
                 let (u, p) = userinfo.split_once(':').unwrap_or((userinfo.as_str(), ""));
                 if !u.is_empty() {
-                    obj.insert("username".into(), json!(u));
+                    obj.set_val("username", json!(u));
                 }
                 if !p.is_empty() {
-                    obj.insert("password".into(), json!(p));
+                    obj.set_val("password", json!(p));
                 }
             }
             if let Some(dc) = params
@@ -974,7 +942,7 @@ pub fn parse_proxy_uri(uri: &str, idx: usize) -> Option<ParsedProxyNode> {
                     ciphers.push(Value::String(c.clone()));
                 }
                 obj.insert("data_ciphers".into(), Value::Array(ciphers));
-                obj.insert("data_ciphers_fallback".into(), json!(c));
+                obj.set_val("data_ciphers_fallback", json!(c));
             }
             if let Some(a) = params
                 .get("auth")
@@ -982,7 +950,7 @@ pub fn parse_proxy_uri(uri: &str, idx: usize) -> Option<ParsedProxyNode> {
                 .map(normalize_ovpn_auth)
                 .filter(|s| !s.is_empty())
             {
-                obj.insert("auth".into(), json!(a));
+                obj.set_val("auth", json!(a));
             }
             if let Some(mtu) = params
                 .get("mtu")
@@ -990,7 +958,7 @@ pub fn parse_proxy_uri(uri: &str, idx: usize) -> Option<ParsedProxyNode> {
                 .and_then(|s| s.trim().parse::<u64>().ok())
                 .filter(|&n| n > 0)
             {
-                obj.insert("mtu".into(), json!(mtu));
+                obj.set_val("mtu", json!(mtu));
             }
             let mut tls = Map::new();
             if let Some(sni) = params
@@ -1001,7 +969,7 @@ pub fn parse_proxy_uri(uri: &str, idx: usize) -> Option<ParsedProxyNode> {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
             {
-                tls.insert("server_name".into(), json!(sni));
+                tls.set_val("server_name", json!(sni));
             }
             if let Some(ca) = params
                 .get("ca")
@@ -1010,7 +978,7 @@ pub fn parse_proxy_uri(uri: &str, idx: usize) -> Option<ParsedProxyNode> {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
             {
-                tls.insert("certificate".into(), json!(ca));
+                tls.set_val("certificate", json!(ca));
             }
             if !tls.is_empty() {
                 obj.insert("tls".into(), Value::Object(tls));
@@ -1269,18 +1237,18 @@ pub(super) fn is_valid_wdtt_vk_auth_mode(mode: &str) -> bool {
 
 pub(super) fn apply_wdtt_uri_overrides(obj: &mut Map<String, Value>, ov: &WdttUriOverrides<'_>) {
     if (1..=126).contains(&ov.workers) {
-        obj.insert("workers".into(), json!(ov.workers));
+        obj.set_val("workers", json!(ov.workers));
     }
     if (576..=1500).contains(&ov.mtu) {
-        obj.insert("mtu".into(), json!(ov.mtu));
+        obj.set_val("mtu", json!(ov.mtu));
     }
     let did = ov.device_id.trim();
     if !did.is_empty() && !obj.contains_key("device_id") {
-        obj.insert("device_id".into(), json!(did));
+        obj.set_val("device_id", json!(did));
     }
     let obfs = ov.obfs.trim().to_ascii_lowercase();
     if matches!(obfs.as_str(), "audio" | "video" | "unified") {
-        obj.insert("obfs".into(), json!(obfs));
+        obj.set_val("obfs", json!(obfs));
     }
     if !ov.hashes.is_empty() {
         let mut merged_hashes: Vec<String> = obj
@@ -1301,34 +1269,34 @@ pub(super) fn apply_wdtt_uri_overrides(obj: &mut Map<String, Value>, ov: &WdttUr
             }
         }
         if !merged_hashes.is_empty() {
-            obj.insert("hashes".into(), json!(merged_hashes));
+            obj.set_val("hashes", json!(merged_hashes));
         }
     }
     let vk_auth = ov.vk_auth_mode.trim().to_ascii_lowercase();
     if is_valid_wdtt_vk_auth_mode(&vk_auth) {
-        obj.insert("vk_auth_mode".into(), json!(vk_auth));
+        obj.set_val("vk_auth_mode", json!(vk_auth));
     }
     if !ov.vk_cookie.is_empty() {
-        obj.insert("vk_cookie".into(), json!(ov.vk_cookie));
+        obj.set_val("vk_cookie", json!(ov.vk_cookie));
     }
     if !ov.vk_client_ids.is_empty() {
-        obj.insert("vk_client_ids".into(), json!(ov.vk_client_ids));
+        obj.set_val("vk_client_ids", json!(ov.vk_client_ids));
     }
     if !ov.turn_server.trim().is_empty() {
-        obj.insert("turn_server".into(), json!(ov.turn_server.trim()));
+        obj.set_val("turn_server", json!(ov.turn_server.trim()));
     }
     if !ov.turn_urls.is_empty() {
-        obj.insert("turn_urls".into(), json!(ov.turn_urls));
+        obj.set_val("turn_urls", json!(ov.turn_urls));
     }
     if !ov.turn_username.is_empty() {
-        obj.insert("turn_username".into(), json!(ov.turn_username));
+        obj.set_val("turn_username", json!(ov.turn_username));
     }
     if !ov.turn_password.is_empty() {
-        obj.insert("turn_password".into(), json!(ov.turn_password));
+        obj.set_val("turn_password", json!(ov.turn_password));
     }
     let turn_tr = ov.turn_transport.trim().to_ascii_lowercase();
     if matches!(turn_tr.as_str(), "auto" | "tcp" | "udp" | "tcp_tls" | "tls") {
-        obj.insert("turn_transport".into(), json!(turn_tr));
+        obj.set_val("turn_transport", json!(turn_tr));
     }
 }
 
@@ -1353,69 +1321,67 @@ pub(super) fn build_wdtt_outbound_value(tag: &str, p: &WdttParams<'_>) -> Option
         default_port
     };
 
-    let mut obj = Map::new();
-    obj.insert("type".into(), json!("wdtt"));
-    obj.insert("tag".into(), json!(tag));
-    obj.insert("server".into(), json!(server));
-    obj.insert("server_port".into(), json!(port));
-    obj.insert("password".into(), json!(p.password));
-    obj.insert("mode".into(), json!(mode));
+    let mut obj = json_obj_typed("wdtt", tag);
+    obj.set_val("server", json!(server));
+    obj.set_val("server_port", json!(port));
+    obj.set_val("password", json!(p.password));
+    obj.set_val("mode", json!(mode));
     if p.raw_port > 0 {
-        obj.insert("raw_port".into(), json!(p.raw_port));
+        obj.set_val("raw_port", json!(p.raw_port));
     }
     if p.wg_port > 0 {
-        obj.insert("wg_port".into(), json!(p.wg_port));
+        obj.set_val("wg_port", json!(p.wg_port));
     }
     if p.local_port > 0 {
-        obj.insert("local_port".into(), json!(p.local_port));
+        obj.set_val("local_port", json!(p.local_port));
     }
     let obfs = p.obfs.trim().to_ascii_lowercase();
     if matches!(obfs.as_str(), "audio" | "video" | "unified") {
-        obj.insert("obfs".into(), json!(obfs));
+        obj.set_val("obfs", json!(obfs));
     }
     if !p.hashes.is_empty() {
-        obj.insert("hashes".into(), json!(p.hashes));
+        obj.set_val("hashes", json!(p.hashes));
     }
     let vk_auth = p.vk_auth_mode.trim().to_ascii_lowercase();
     if is_valid_wdtt_vk_auth_mode(&vk_auth) {
-        obj.insert("vk_auth_mode".into(), json!(vk_auth));
+        obj.set_val("vk_auth_mode", json!(vk_auth));
     }
     if !p.vk_cookie.is_empty() {
-        obj.insert("vk_cookie".into(), json!(p.vk_cookie));
+        obj.set_val("vk_cookie", json!(p.vk_cookie));
     }
     if !p.vk_client_ids.is_empty() {
-        obj.insert("vk_client_ids".into(), json!(p.vk_client_ids));
+        obj.set_val("vk_client_ids", json!(p.vk_client_ids));
     }
     if !p.turn_server.trim().is_empty() {
-        obj.insert("turn_server".into(), json!(p.turn_server.trim()));
+        obj.set_val("turn_server", json!(p.turn_server.trim()));
     }
     if !p.turn_urls.is_empty() {
-        obj.insert("turn_urls".into(), json!(p.turn_urls));
+        obj.set_val("turn_urls", json!(p.turn_urls));
     }
     if !p.turn_username.is_empty() {
-        obj.insert("turn_username".into(), json!(p.turn_username));
+        obj.set_val("turn_username", json!(p.turn_username));
     }
     if !p.turn_password.is_empty() {
-        obj.insert("turn_password".into(), json!(p.turn_password));
+        obj.set_val("turn_password", json!(p.turn_password));
     }
     let turn_tr = p.turn_transport.trim().to_ascii_lowercase();
     if matches!(turn_tr.as_str(), "auto" | "tcp" | "udp" | "tcp_tls" | "tls") {
-        obj.insert("turn_transport".into(), json!(turn_tr));
+        obj.set_val("turn_transport", json!(turn_tr));
     }
     if (1..=126).contains(&p.workers) {
-        obj.insert("workers".into(), json!(p.workers));
+        obj.set_val("workers", json!(p.workers));
     }
     if !p.device_id.trim().is_empty() {
-        obj.insert("device_id".into(), json!(p.device_id.trim()));
+        obj.set_val("device_id", json!(p.device_id.trim()));
     }
     if (576..=1500).contains(&p.mtu) {
-        obj.insert("mtu".into(), json!(p.mtu));
+        obj.set_val("mtu", json!(p.mtu));
     }
     if p.chunk1 {
-        obj.insert("chunk1".into(), json!(true));
+        obj.set_bool("chunk1", true);
     }
     if !p.wg_private_key.trim().is_empty() {
-        obj.insert("wg_private_key".into(), json!(p.wg_private_key.trim()));
+        obj.set_val("wg_private_key", json!(p.wg_private_key.trim()));
     }
     if !p.wg_peer_public_key.trim().is_empty() {
         obj.insert(
@@ -1424,7 +1390,7 @@ pub(super) fn build_wdtt_outbound_value(tag: &str, p: &WdttParams<'_>) -> Option
         );
     }
     if !p.wg_address.trim().is_empty() {
-        obj.insert("wg_address".into(), json!(p.wg_address.trim()));
+        obj.set_val("wg_address", json!(p.wg_address.trim()));
     }
     Some(Value::Object(obj))
 }
@@ -2110,19 +2076,17 @@ pub(super) fn parse_vmess_uri(
             format!("vmess-{host}:{port}-{idx}")
         };
         let country = detect_country_code(&tag);
-        let mut obj = Map::new();
-        obj.insert("type".into(), json!("vmess"));
-        obj.insert("tag".into(), json!(tag));
-        obj.insert("server".into(), json!(host));
-        obj.insert("server_port".into(), json!(port));
-        obj.insert("uuid".into(), json!(uuid));
+        let mut obj = json_obj_typed("vmess", &tag);
+        obj.set_val("server", json!(host));
+        obj.set_val("server_port", json!(port));
+        obj.set_val("uuid", json!(uuid));
         let scy = params
             .get("encryption")
             .or_else(|| params.get("security"))
             .filter(|s| !s.trim().is_empty() && *s != "tls" && *s != "none")
             .cloned()
             .unwrap_or_else(|| "auto".to_string());
-        obj.insert("security".into(), json!(scy));
+        obj.set_val("security", json!(scy));
         if let Some(tls) = build_tls_object(&params, &host) {
             obj.insert("tls".into(), tls);
         }
@@ -2193,29 +2157,27 @@ pub(super) fn parse_vmess_uri(
             .or_else(|| a.as_str().and_then(|s| s.trim().parse::<u64>().ok()))
     });
 
-    let mut obj = Map::new();
-    obj.insert("type".into(), json!("vmess"));
-    obj.insert("tag".into(), json!(tag));
-    obj.insert("server".into(), json!(host));
-    obj.insert("server_port".into(), json!(port));
-    obj.insert("uuid".into(), json!(uuid));
-    obj.insert("security".into(), json!(security));
+    let mut obj = json_obj_typed("vmess", &tag);
+    obj.set_val("server", json!(host));
+    obj.set_val("server_port", json!(port));
+    obj.set_val("uuid", json!(uuid));
+    obj.set_val("security", json!(security));
     if let Some(aid) = alter_id
         && aid > 0
     {
-        obj.insert("alter_id".into(), json!(aid));
+        obj.set_val("alter_id", json!(aid));
     }
     if tls_on {
         let mut tls = Map::new();
-        tls.insert("enabled".into(), json!(true));
-        tls.insert("server_name".into(), json!(sni));
+        tls.set_bool("enabled", true);
+        tls.set_val("server_name", json!(sni));
         if let Some(fp) = v
             .get("fp")
             .and_then(Value::as_str)
             .map(normalize_utls_fingerprint)
             .filter(|s| !s.is_empty())
         {
-            tls.insert("utls".into(), json!({ "enabled": true, "fingerprint": fp }));
+            tls.set_val("utls", json!({ "enabled": true, "fingerprint": fp }));
         }
         if let Some(alpn_raw) = v
             .get("alpn")
@@ -2229,7 +2191,7 @@ pub(super) fn parse_vmess_uri(
                 .filter(|s| !s.is_empty())
                 .collect();
             if !alpn.is_empty() {
-                tls.insert("alpn".into(), json!(alpn));
+                tls.set_val("alpn", json!(alpn));
             }
         }
         let insecure = v
@@ -2243,7 +2205,7 @@ pub(super) fn parse_vmess_uri(
                         .is_some_and(|s| s == "1" || s.eq_ignore_ascii_case("true"))
             });
         if insecure {
-            tls.insert("insecure".into(), json!(true));
+            tls.set_bool("insecure", true);
         }
         obj.insert("tls".into(), Value::Object(tls));
     }
@@ -2260,13 +2222,13 @@ pub(super) fn parse_vmess_uri(
     match net.as_str() {
         "ws" => {
             let mut tr = Map::new();
-            tr.insert("type".into(), json!("ws"));
+            tr.set_str("type", "ws");
             tr.insert(
                 "path".into(),
                 json!(if tr_path.is_empty() { "/" } else { tr_path }),
             );
             if !tr_host.is_empty() {
-                tr.insert("headers".into(), json!({ "Host": tr_host }));
+                tr.set_val("headers", json!({ "Host": tr_host }));
             }
             obj.insert("transport".into(), Value::Object(tr));
         }
@@ -2281,7 +2243,7 @@ pub(super) fn parse_vmess_uri(
         }
         "http" | "h2" => {
             let mut tr = Map::new();
-            tr.insert("type".into(), json!("http"));
+            tr.set_str("type", "http");
             tr.insert(
                 "path".into(),
                 json!(if tr_path.is_empty() { "/" } else { tr_path }),
@@ -2293,20 +2255,20 @@ pub(super) fn parse_vmess_uri(
                     .filter(|s| !s.is_empty())
                     .collect();
                 if !hosts.is_empty() {
-                    tr.insert("host".into(), json!(hosts));
+                    tr.set_val("host", json!(hosts));
                 }
             }
             obj.insert("transport".into(), Value::Object(tr));
         }
         "httpupgrade" => {
             let mut tr = Map::new();
-            tr.insert("type".into(), json!("httpupgrade"));
+            tr.set_str("type", "httpupgrade");
             tr.insert(
                 "path".into(),
                 json!(if tr_path.is_empty() { "/" } else { tr_path }),
             );
             if !tr_host.is_empty() {
-                tr.insert("host".into(), json!(tr_host));
+                tr.set_val("host", json!(tr_host));
             }
             obj.insert("transport".into(), Value::Object(tr));
         }
@@ -2317,7 +2279,7 @@ pub(super) fn parse_vmess_uri(
                 json!(if tr_path.is_empty() { "/" } else { tr_path }),
             );
             if !tr_host.is_empty() {
-                primary.insert("host".into(), json!(tr_host));
+                primary.set_val("host", json!(tr_host));
             }
             let extra_raw = primary.get("extra").cloned();
             obj.insert(
@@ -2327,14 +2289,14 @@ pub(super) fn parse_vmess_uri(
         }
         "kcp" | "mkcp" => {
             let mut tr = Map::new();
-            tr.insert("type".into(), json!("kcp"));
+            tr.set_str("type", "kcp");
             let ht = v
                 .get("type")
                 .and_then(Value::as_str)
                 .map(str::trim)
                 .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("none"));
             if let Some(ht) = ht {
-                tr.insert("header_type".into(), json!(ht));
+                tr.set_val("header_type", json!(ht));
             }
             let seed = v
                 .get("seed")
@@ -2342,15 +2304,15 @@ pub(super) fn parse_vmess_uri(
                 .filter(|s| !s.is_empty())
                 .unwrap_or(tr_path);
             if !seed.is_empty() {
-                tr.insert("seed".into(), json!(seed));
+                tr.set_val("seed", json!(seed));
             }
             if !tr_host.is_empty() {
-                tr.insert("domain".into(), json!(tr_host));
+                tr.set_val("domain", json!(tr_host));
             }
             obj.insert("transport".into(), Value::Object(tr));
         }
         "quic" => {
-            obj.insert("transport".into(), json!({ "type": "quic" }));
+            obj.set_val("transport", json!({ "type": "quic" }));
         }
         _ => {}
     }

@@ -127,7 +127,7 @@ pub(super) fn mask_if_non_empty(obj: &mut serde_json::Map<String, Value>, key: &
 }
 
 pub(super) fn redact_store_for_bootstrap(store: &RouterStoreData) -> Value {
-    let mut val = serde_json::to_value(store).unwrap_or_else(|_| json!({}));
+    let mut val = crate::store::to_json_value_via_compact(store).unwrap_or_else(|_| json!({}));
     if let Some(settings) = val.get_mut("settings").and_then(Value::as_object_mut) {
         settings.remove("admin_pass_hash");
         settings.remove("admin_pass_salt");

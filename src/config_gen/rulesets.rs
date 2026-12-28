@@ -151,16 +151,16 @@ pub(crate) fn parse_inline_ruleset_spec(raw: &str, enable_ipv6: bool) -> Option<
     if !exact.is_empty() || !suffix.is_empty() || !keyword.is_empty() || !regex.is_empty() {
         let mut m = Map::new();
         if !exact.is_empty() {
-            m.insert("domain".into(), json!(exact));
+            m.set_val("domain", json!(exact));
         }
         if !suffix.is_empty() {
-            m.insert("domain_suffix".into(), json!(suffix));
+            m.set_val("domain_suffix", json!(suffix));
         }
         if !keyword.is_empty() {
-            m.insert("domain_keyword".into(), json!(keyword));
+            m.set_val("domain_keyword", json!(keyword));
         }
         if !regex.is_empty() {
-            m.insert("domain_regex".into(), json!(regex));
+            m.set_val("domain_regex", json!(regex));
         }
         out.push(Value::Object(m));
     }
@@ -198,11 +198,11 @@ pub(super) fn register_remote_ruleset(
         });
         if let Some(m) = obj.as_object_mut() {
             if is_trs_ruleset_ref(&base_url) {
-                m.insert("mmap".into(), json!(true));
-                m.insert("delta_update".into(), json!(true));
+                m.set_bool("mmap", true);
+                m.set_bool("delta_update", true);
             }
             if let Some(ip) = initial_path {
-                m.insert("initial_path".into(), json!(ip));
+                m.set_val("initial_path", json!(ip));
             }
         }
         rule_sets.push(obj);
@@ -527,19 +527,19 @@ pub fn compile_plain_ruleset_text(
 
     let mut rule_map = Map::new();
     if !exact_domains.is_empty() {
-        rule_map.insert("domain".into(), json!(exact_domains));
+        rule_map.set_val("domain", json!(exact_domains));
     }
     if !suffix_domains.is_empty() {
-        rule_map.insert("domain_suffix".into(), json!(suffix_domains));
+        rule_map.set_val("domain_suffix", json!(suffix_domains));
     }
     if !keyword_domains.is_empty() {
-        rule_map.insert("domain_keyword".into(), json!(keyword_domains));
+        rule_map.set_val("domain_keyword", json!(keyword_domains));
     }
     if !regex_domains.is_empty() {
-        rule_map.insert("domain_regex".into(), json!(regex_domains));
+        rule_map.set_val("domain_regex", json!(regex_domains));
     }
     if !ip_cidrs.is_empty() {
-        rule_map.insert("ip_cidr".into(), json!(ip_cidrs));
+        rule_map.set_val("ip_cidr", json!(ip_cidrs));
     }
     let rules_arr = if rule_map.is_empty() {
         Vec::new()
@@ -668,7 +668,7 @@ pub(super) fn register_ruleset_reference(
                     if is_trs_ruleset_ref(clean)
                         && let Some(m) = obj.as_object_mut()
                     {
-                        m.insert("mmap".into(), json!(true));
+                        m.set_bool("mmap", true);
                     }
                     rule_sets.push(obj);
                 }
@@ -747,11 +747,11 @@ pub(super) fn register_ruleset_reference(
                 });
                 if let Some(m) = obj.as_object_mut() {
                     if is_trs_ruleset_ref(clean) {
-                        m.insert("mmap".into(), json!(true));
-                        m.insert("delta_update".into(), json!(true));
+                        m.set_bool("mmap", true);
+                        m.set_bool("delta_update", true);
                     }
                     if let Some(ip) = initial_path {
-                        m.insert("initial_path".into(), json!(ip));
+                        m.set_val("initial_path", json!(ip));
                     }
                 }
                 rule_sets.push(obj);

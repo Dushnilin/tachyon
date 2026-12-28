@@ -1168,7 +1168,8 @@ pub(crate) fn submit_outbox_notice_in(
                 continue;
             }
             if let Ok(raw) = std::fs::read(existing_path)
-                && let Ok(existing) = serde_json::from_slice::<OutboxJsonNotice>(&raw)
+                && let Ok(existing) =
+                    crate::store::from_json_slice_via_value::<OutboxJsonNotice>(&raw)
                 && existing.bot_id == bot_id
                 && existing.chat_id == chat_id
                 && existing.dedup_key.as_deref() == Some(dk.as_str())
@@ -1632,7 +1633,8 @@ async fn drain_telegram_outbox(ctx: &OutboxDrainCtx<'_>, retry_state: &mut Outbo
             continue;
         }
         if name.ends_with(".json") {
-            let Ok(notice) = serde_json::from_str::<OutboxJsonNotice>(&raw_text) else {
+            let Ok(notice) = crate::store::from_json_str_via_value::<OutboxJsonNotice>(&raw_text)
+            else {
                 let _ = std::fs::remove_file(&path);
                 retry_state.record_success(&path);
                 continue;

@@ -4,6 +4,7 @@
 //! `routing_mark = 0x40000000` (`1073741824`, matching `BYPASS_FWMARK`) so probes
 //! traverse the real WAN path without mutating `nftables` or interrupting active LAN sessions.
 
+use crate::store::JsonMapExt;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener, TcpStream};
 use std::path::Path;
@@ -229,8 +230,8 @@ fn state_lock() -> &'static Mutex<Value> {
             if parsed.get("running").and_then(Value::as_bool) == Some(true)
                 && let Some(obj) = parsed.as_object_mut()
             {
-                obj.insert("running".into(), json!(false));
-                obj.insert("aborted".into(), json!(true));
+                obj.set_bool("running", false);
+                obj.set_bool("aborted", true);
             }
             return Mutex::new(parsed);
         }
@@ -1285,7 +1286,7 @@ pub fn apply_desync_args_to_section_map(sec_obj: &mut Map<String, Value>, args_s
     for k in stale_keys {
         sec_obj.remove(k);
     }
-    sec_obj.insert("desync_opts".into(), json!(args_str.trim()));
+    sec_obj.set_val("desync_opts", json!(args_str.trim()));
 
     let mut explicit_preset = false;
     let mut is_hostfakesplit = false;
@@ -1300,36 +1301,36 @@ pub fn apply_desync_args_to_section_map(sec_obj: &mut Map<String, Value>, args_s
         let val = v.trim();
         match key {
             "preset" => {
-                sec_obj.insert("desync_preset".into(), json!(val));
+                sec_obj.set_val("desync_preset", json!(val));
                 explicit_preset = true;
             }
             "mode" => {
                 if val == "hostfakesplit" {
                     is_hostfakesplit = true;
                 }
-                sec_obj.insert("desync_mode".into(), json!(val));
+                sec_obj.set_val("desync_mode", json!(val));
             }
             "split_pos" => {
-                sec_obj.insert("desync_split_pos".into(), json!(val));
+                sec_obj.set_val("desync_split_pos", json!(val));
             }
             "fooling" => {
-                sec_obj.insert("desync_fooling".into(), json!(val));
+                sec_obj.set_val("desync_fooling", json!(val));
             }
             "fake_ttl" | "ttl" => {
                 if let Ok(n) = val.parse::<u8>() {
                     let clamped = n.clamp(1, 128).to_string();
-                    sec_obj.insert("desync_fake_ttl".into(), json!(clamped));
-                    sec_obj.insert("desync_ttl".into(), json!(clamped));
+                    sec_obj.set_val("desync_fake_ttl", json!(clamped));
+                    sec_obj.set_val("desync_ttl", json!(clamped));
                 }
             }
             "fake_sni" => {
-                sec_obj.insert("desync_fake_sni".into(), json!(val));
+                sec_obj.set_val("desync_fake_sni", json!(val));
             }
             "repeats" => {
-                sec_obj.insert("desync_repeats".into(), json!(val));
+                sec_obj.set_val("desync_repeats", json!(val));
             }
             "split_delay_ms" => {
-                sec_obj.insert("desync_split_delay_ms".into(), json!(val));
+                sec_obj.set_val("desync_split_delay_ms", json!(val));
             }
             "tlsrec_first" => {
                 let b = if val == "true" || val == "1" {
@@ -1337,10 +1338,10 @@ pub fn apply_desync_args_to_section_map(sec_obj: &mut Map<String, Value>, args_s
                 } else {
                     "0"
                 };
-                sec_obj.insert("desync_tlsrec_first".into(), json!(b));
+                sec_obj.set_val("desync_tlsrec_first", json!(b));
             }
             "seqovl" => {
-                sec_obj.insert("desync_seqovl".into(), json!(val));
+                sec_obj.set_val("desync_seqovl", json!(val));
             }
             "syndata" => {
                 let b = if val == "true" || val == "1" {
@@ -1348,14 +1349,14 @@ pub fn apply_desync_args_to_section_map(sec_obj: &mut Map<String, Value>, args_s
                 } else {
                     "0"
                 };
-                sec_obj.insert("desync_syndata".into(), json!(b));
+                sec_obj.set_val("desync_syndata", json!(b));
             }
             "wsize" => {
-                sec_obj.insert("desync_wsize".into(), json!(val));
+                sec_obj.set_val("desync_wsize", json!(val));
             }
             "wscale" | "scale" => {
                 if let Ok(n) = val.parse::<u8>() {
-                    sec_obj.insert("desync_wscale".into(), json!(n.clamp(0, 14).to_string()));
+                    sec_obj.set_val("desync_wscale", json!(n.clamp(0, 14).to_string()));
                 }
             }
             "ipfrag" => {
@@ -1364,7 +1365,7 @@ pub fn apply_desync_args_to_section_map(sec_obj: &mut Map<String, Value>, args_s
                 } else {
                     "0"
                 };
-                sec_obj.insert("desync_ipfrag".into(), json!(b));
+                sec_obj.set_val("desync_ipfrag", json!(b));
             }
             "udp_fake" | "quic_fake" => {
                 explicit_udp_fake = true;
@@ -1373,11 +1374,11 @@ pub fn apply_desync_args_to_section_map(sec_obj: &mut Map<String, Value>, args_s
                 } else {
                     "0"
                 };
-                sec_obj.insert("desync_udp_fake".into(), json!(b));
-                sec_obj.insert("desync_quic_fake".into(), json!(b));
+                sec_obj.set_val("desync_udp_fake", json!(b));
+                sec_obj.set_val("desync_quic_fake", json!(b));
             }
             "udp_repeats" => {
-                sec_obj.insert("desync_udp_repeats".into(), json!(val));
+                sec_obj.set_val("desync_udp_repeats", json!(val));
             }
             "udp_fake_ttl" => {
                 if let Ok(n) = val.parse::<u8>() {
@@ -1388,7 +1389,7 @@ pub fn apply_desync_args_to_section_map(sec_obj: &mut Map<String, Value>, args_s
                 }
             }
             "udplen" => {
-                sec_obj.insert("desync_udplen".into(), json!(val));
+                sec_obj.set_val("desync_udplen", json!(val));
             }
             "auto_tune" => {
                 explicit_auto_tune = true;
@@ -1397,7 +1398,7 @@ pub fn apply_desync_args_to_section_map(sec_obj: &mut Map<String, Value>, args_s
                 } else {
                     "0"
                 };
-                sec_obj.insert("desync_auto_tune".into(), json!(b));
+                sec_obj.set_val("desync_auto_tune", json!(b));
             }
             "host_fake" => {
                 explicit_host_fake = true;
@@ -1406,7 +1407,7 @@ pub fn apply_desync_args_to_section_map(sec_obj: &mut Map<String, Value>, args_s
                 } else {
                     "0"
                 };
-                sec_obj.insert("desync_host_fake".into(), json!(b));
+                sec_obj.set_val("desync_host_fake", json!(b));
             }
             "sni_pool" => {
                 let cleaned: Vec<&str> = val
@@ -1415,21 +1416,21 @@ pub fn apply_desync_args_to_section_map(sec_obj: &mut Map<String, Value>, args_s
                     .filter(|s| !s.is_empty())
                     .collect();
                 if !cleaned.is_empty() {
-                    sec_obj.insert("desync_sni_pool".into(), json!(cleaned.join(",")));
+                    sec_obj.set_val("desync_sni_pool", json!(cleaned.join(",")));
                 }
             }
             "fake_payload" => {
-                sec_obj.insert("desync_fake_payload".into(), json!(val));
+                sec_obj.set_val("desync_fake_payload", json!(val));
             }
             "fake_tls" => {
-                sec_obj.insert("desync_fake_tls".into(), json!(val));
+                sec_obj.set_val("desync_fake_tls", json!(val));
             }
             _ => match normalize_desync_arg_key(key).as_str() {
                 "udp_fake_payload" => {
-                    sec_obj.insert("desync_udp_fake_payload".into(), json!(val));
+                    sec_obj.set_val("desync_udp_fake_payload", json!(val));
                 }
                 "udp_out_range" => {
-                    sec_obj.insert("desync_udp_out_range".into(), json!(val));
+                    sec_obj.set_val("desync_udp_out_range", json!(val));
                 }
                 "udp_keep_socket" => {
                     let v = match val.to_ascii_lowercase().as_str() {
@@ -1437,24 +1438,24 @@ pub fn apply_desync_args_to_section_map(sec_obj: &mut Map<String, Value>, args_s
                         "0" | "false" | "no" | "off" => "0",
                         _ => val,
                     };
-                    sec_obj.insert("desync_udp_keep_socket".into(), json!(v));
+                    sec_obj.set_val("desync_udp_keep_socket", json!(v));
                 }
                 _ => {}
             },
         }
     }
     if is_hostfakesplit && !explicit_host_fake {
-        sec_obj.insert("desync_host_fake".into(), json!("1"));
+        sec_obj.set_str("desync_host_fake", "1");
     }
     if !explicit_preset {
-        sec_obj.insert("desync_preset".into(), json!("custom"));
+        sec_obj.set_str("desync_preset", "custom");
     }
     if !explicit_auto_tune {
-        sec_obj.insert("desync_auto_tune".into(), json!("1"));
+        sec_obj.set_str("desync_auto_tune", "1");
     }
     if !explicit_udp_fake && prev_udp_fake {
-        sec_obj.insert("desync_udp_fake".into(), json!("1"));
-        sec_obj.insert("desync_quic_fake".into(), json!("1"));
+        sec_obj.set_str("desync_udp_fake", "1");
+        sec_obj.set_str("desync_quic_fake", "1");
     }
 }
 
@@ -4297,7 +4298,7 @@ fn refine_filter_diagnosis_from_results(base: &Value, results: &[Value]) -> Valu
         report.recommendation_reason = reason.to_string();
     }
 
-    serde_json::to_value(report).unwrap_or_else(|_| base.clone())
+    crate::store::to_json_value_via_compact(&report).unwrap_or_else(|_| base.clone())
 }
 
 async fn detect_wan_filtering_with_cache(
@@ -4714,10 +4715,10 @@ fn rank_and_badge_results(results: &mut [Value]) -> Option<Value> {
             .unwrap_or(false);
         if let Some(obj) = item.as_object_mut() {
             if ok && idx == 0 {
-                obj.insert("badge".into(), json!("Лучшее совпадение"));
+                obj.set_str("badge", "Лучшее совпадение");
                 best = Some(Value::Object(obj.clone()));
             } else if ok && idx == 1 {
-                obj.insert("badge".into(), json!("Резерв #2"));
+                obj.set_str("badge", "Резерв #2");
             } else {
                 obj.remove("badge");
             }
@@ -4786,10 +4787,10 @@ pub async fn stop() -> Value {
     stop_active_benchmark_locked().await;
     let mut cur = get_status();
     if let Some(obj) = cur.as_object_mut() {
-        obj.insert("running".into(), json!(false));
-        obj.insert("aborted".into(), json!(true));
-        obj.insert("finished_at".into(), json!(unix_now_secs()));
-        obj.insert("error".into(), json!("Остановлено пользователем"));
+        obj.set_bool("running", false);
+        obj.set_bool("aborted", true);
+        obj.set_val("finished_at", json!(unix_now_secs()));
+        obj.set_str("error", "Остановлено пользователем");
     }
     save_state(&cur);
     json!({ "success": true, "running": false })
@@ -5451,16 +5452,16 @@ pub async fn start_benchmark_with_profile(
                         "tls13_only" => -25,
                         _ => 0,
                     };
-                    obj.insert("verified".into(), json!(true));
-                    obj.insert("stability_pct".into(), json!(stability_pct));
-                    obj.insert("jitter_ms".into(), json!(jitter_ms));
-                    obj.insert("confidence".into(), json!(confidence));
+                    obj.set_bool("verified", true);
+                    obj.set_val("stability_pct", json!(stability_pct));
+                    obj.set_val("jitter_ms", json!(jitter_ms));
+                    obj.set_val("confidence", json!(confidence));
                     if tls_verify_target.is_some() {
-                        obj.insert("tls13_ok".into(), json!(tls13_ok));
-                        obj.insert("tls12_ok".into(), json!(tls12_ok));
-                        obj.insert("tls13_ms".into(), json!(tls13_ms));
-                        obj.insert("tls12_ms".into(), json!(tls12_ms));
-                        obj.insert("tls_support".into(), json!(tls_support));
+                        obj.set_val("tls13_ok", json!(tls13_ok));
+                        obj.set_val("tls12_ok", json!(tls12_ok));
+                        obj.set_val("tls13_ms", json!(tls13_ms));
+                        obj.set_val("tls12_ms", json!(tls12_ms));
+                        obj.set_val("tls_support", json!(tls_support));
                     }
                     obj.insert(
                         "score".into(),
@@ -5600,8 +5601,8 @@ fn load_inspect_state() -> Value {
         if parsed.get("running").and_then(Value::as_bool) == Some(true)
             && let Some(obj) = parsed.as_object_mut()
         {
-            obj.insert("running".into(), json!(false));
-            obj.insert("phase".into(), json!("interrupted"));
+            obj.set_bool("running", false);
+            obj.set_str("phase", "interrupted");
         }
         return parsed;
     }
@@ -6114,10 +6115,10 @@ pub async fn stop_inspect() -> Value {
     stop_active_inspect_locked().await;
     let mut cur = load_inspect_state();
     if let Some(obj) = cur.as_object_mut() {
-        obj.insert("running".into(), json!(false));
-        obj.insert("aborted".into(), json!(true));
-        obj.insert("phase".into(), json!("aborted"));
-        obj.insert("finished_at".into(), json!(unix_now_secs()));
+        obj.set_bool("running", false);
+        obj.set_bool("aborted", true);
+        obj.set_str("phase", "aborted");
+        obj.set_val("finished_at", json!(unix_now_secs()));
     }
     save_inspect_state(&cur);
     json!({
@@ -6232,9 +6233,9 @@ pub async fn start_inspect_audit(
             Err(err) => {
                 let mut st = init_state;
                 if let Some(o) = st.as_object_mut() {
-                    o.insert("running".into(), json!(false));
-                    o.insert("phase".into(), json!("error"));
-                    o.insert("finished_at".into(), json!(unix_now_secs()));
+                    o.set_bool("running", false);
+                    o.set_str("phase", "error");
+                    o.set_val("finished_at", json!(unix_now_secs()));
                     o.insert(
                         "error".into(),
                         json!(format!("Не удалось запустить inspect: {err}")),
@@ -6286,16 +6287,16 @@ pub async fn start_inspect_audit(
                     if let Some((done, total)) = parse_inspect_progress_line(&trimmed)
                         && let Some(o) = state.as_object_mut()
                     {
-                        o.insert("completed".into(), json!(done));
-                        o.insert("total".into(), json!(total));
+                        o.set_val("completed", json!(done));
+                        o.set_val("total", json!(total));
                     }
                     progress_lines.push(trimmed.clone());
                     if progress_lines.len() > 40 {
                         progress_lines.remove(0);
                     }
                     if let Some(o) = state.as_object_mut() {
-                        o.insert("current_line".into(), json!(trimmed));
-                        o.insert("progress_lines".into(), json!(progress_lines));
+                        o.set_val("current_line", json!(trimmed));
+                        o.set_val("progress_lines", json!(progress_lines));
                     }
                     if !save_inspect_state_if_gen(run_gen, &state) {
                         let _ = child.kill().await;
@@ -6350,17 +6351,17 @@ pub async fn start_inspect_audit(
         };
 
         if let Some(o) = state.as_object_mut() {
-            o.insert("running".into(), json!(false));
-            o.insert("finished_at".into(), json!(unix_now_secs()));
+            o.set_bool("running", false);
+            o.set_val("finished_at", json!(unix_now_secs()));
             if let Some(rep) = parsed_report {
                 if let Some(tot) = rep
                     .pointer("/summary/total_targets")
                     .and_then(Value::as_u64)
                 {
-                    o.insert("completed".into(), json!(tot));
-                    o.insert("total".into(), json!(tot));
+                    o.set_val("completed", json!(tot));
+                    o.set_val("total", json!(tot));
                 }
-                o.insert("phase".into(), json!("completed"));
+                o.set_str("phase", "completed");
                 o.insert("report".into(), rep);
                 o.insert("error".into(), Value::Null);
             } else {
@@ -6380,8 +6381,8 @@ pub async fn start_inspect_audit(
                 } else {
                     "Не удалось разобрать JSON-отчёт инспектора".to_string()
                 };
-                o.insert("phase".into(), json!("error"));
-                o.insert("error".into(), json!(err_msg));
+                o.set_str("phase", "error");
+                o.set_val("error", json!(err_msg));
             }
         }
         let _ = save_inspect_state_if_gen(run_gen, &state);

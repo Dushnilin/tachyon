@@ -96,7 +96,10 @@ impl CompatibilityMatrix {
         {
             match read_bounded_non_symlink_text(&p, 2 * 1024 * 1024) {
                 Some(raw) => {
-                    match serde_json::from_str::<HashMap<String, MatrixEndpointEntry>>(&raw) {
+                    match crate::store::from_json_str_via_value::<
+                        HashMap<String, MatrixEndpointEntry>,
+                    >(&raw)
+                    {
                         Ok(m) => out.entries = m,
                         Err(_) => {
                             out.entries.clear();
@@ -295,7 +298,7 @@ impl CompatibilityMatrix {
         {
             anyhow::bail!("refusing to overwrite compatibility matrix symlink");
         }
-        let raw = serde_json::to_vec_pretty(&self.entries)?;
+        let raw = crate::store::to_json_vec_pretty_via_compact(&self.entries)?;
         write_bytes_with_mode_if_changed(path, &raw, 0o600)?;
         Ok(())
     }

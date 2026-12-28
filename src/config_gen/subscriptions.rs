@@ -35,7 +35,7 @@ pub(crate) fn normalize_singbox_json_outbounds(items: &[Value]) -> Vec<ParsedPro
             m.remove("remark");
             m.remove("__tachyon_hidden");
             m.remove("__tachyon_allow_group");
-            m.insert("tag".into(), json!(tag));
+            m.set_val("tag", json!(tag));
         }
         sanitize_outbound_dialer_fragments(&mut clean_val);
         if otype == "snell" {
@@ -171,20 +171,18 @@ pub(super) fn parse_sip008_server_object(
     } else {
         raw_tag.to_string()
     };
-    let mut out = Map::new();
-    out.insert("type".into(), json!("shadowsocks"));
-    out.insert("tag".into(), json!(tag));
-    out.insert("server".into(), json!(server));
-    out.insert("server_port".into(), json!(port));
-    out.insert("method".into(), json!(method));
-    out.insert("password".into(), json!(password));
+    let mut out = json_obj_typed("shadowsocks", &tag);
+    out.set_val("server", json!(server));
+    out.set_val("server_port", json!(port));
+    out.set_val("method", json!(method));
+    out.set_val("password", json!(password));
     if let Some(plugin) = obj
         .get("plugin")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        out.insert("plugin".into(), json!(plugin));
+        out.set_val("plugin", json!(plugin));
     }
     if let Some(plugin_opts) = obj
         .get("plugin_opts")
@@ -192,7 +190,7 @@ pub(super) fn parse_sip008_server_object(
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        out.insert("plugin_opts".into(), json!(plugin_opts));
+        out.set_val("plugin_opts", json!(plugin_opts));
     }
     Some(ParsedProxyNode {
         country: detect_country_code(&tag),
@@ -636,22 +634,22 @@ pub(super) fn build_clash_tls(
         }
     };
     let mut tls = Map::new();
-    tls.insert("enabled".into(), json!(true));
+    tls.set_bool("enabled", true);
     if let Some(sni_val) = sni {
-        tls.insert("server_name".into(), json!(sni_val));
+        tls.set_val("server_name", json!(sni_val));
     }
-    tls.insert("utls".into(), json!({ "enabled": true, "fingerprint": fp }));
+    tls.set_val("utls", json!({ "enabled": true, "fingerprint": fp }));
     if clash_bool(fields, &["skip-cert-verify", "insecure"]).unwrap_or(false) {
-        tls.insert("insecure".into(), json!(true));
+        tls.set_bool("insecure", true);
     }
     if let Some(alpn) = fields.get("alpn").filter(|v| !v.is_empty()) {
-        tls.insert("alpn".into(), json!(alpn));
+        tls.set_val("alpn", json!(alpn));
     }
     if !pbk.is_empty() {
         let mut r_obj = Map::new();
-        r_obj.insert("enabled".into(), json!(true));
-        r_obj.insert("public_key".into(), json!(pbk));
-        r_obj.insert("short_id".into(), json!(sid));
+        r_obj.set_bool("enabled", true);
+        r_obj.set_val("public_key", json!(pbk));
+        r_obj.set_val("short_id", json!(sid));
         if let Some(mlkem) = clash_bool(
             fields,
             &[
@@ -662,7 +660,7 @@ pub(super) fn build_clash_tls(
                 "support_x25519mlkem768",
             ],
         ) {
-            r_obj.insert("support_x25519mlkem768".into(), json!(mlkem));
+            r_obj.set_val("support_x25519mlkem768", json!(mlkem));
         } else if !clash_first_scalar(
             fields,
             &[
@@ -674,7 +672,7 @@ pub(super) fn build_clash_tls(
         )
         .is_empty()
         {
-            r_obj.insert("support_x25519mlkem768".into(), json!(true));
+            r_obj.set_bool("support_x25519mlkem768", true);
         }
         tls.insert("reality".into(), Value::Object(r_obj));
     }
@@ -692,10 +690,10 @@ pub(super) fn build_clash_transport(fields: &HashMap<String, Vec<String>>) -> Op
             let host =
                 clash_first_scalar(fields, &["ws-opts.headers.host", "ws-opts.host", "host"]);
             let mut tr = Map::new();
-            tr.insert("type".into(), json!("ws"));
-            tr.insert("path".into(), json!(path));
+            tr.set_str("type", "ws");
+            tr.set_val("path", json!(path));
             if !host.is_empty() {
-                tr.insert("headers".into(), json!({ "Host": host }));
+                tr.set_val("headers", json!({ "Host": host }));
             }
             Some(Value::Object(tr))
         }
@@ -720,14 +718,14 @@ pub(super) fn build_clash_transport(fields: &HashMap<String, Vec<String>>) -> Op
                 if p.is_empty() { "/".to_string() } else { p }
             };
             let mut tr = Map::new();
-            tr.insert("type".into(), json!("http"));
-            tr.insert("path".into(), json!(path));
+            tr.set_str("type", "http");
+            tr.set_val("path", json!(path));
             if let Some(hosts) = fields
                 .get("h2-opts.host")
                 .or_else(|| fields.get("http-opts.headers.host"))
                 .filter(|v| !v.is_empty())
             {
-                tr.insert("host".into(), json!(hosts));
+                tr.set_val("host", json!(hosts));
             }
             Some(Value::Object(tr))
         }
@@ -747,10 +745,10 @@ pub(super) fn build_clash_transport(fields: &HashMap<String, Vec<String>>) -> Op
                 ],
             );
             let mut tr = Map::new();
-            tr.insert("type".into(), json!("httpupgrade"));
-            tr.insert("path".into(), json!(path));
+            tr.set_str("type", "httpupgrade");
+            tr.set_val("path", json!(path));
             if !host.is_empty() {
-                tr.insert("host".into(), json!(host));
+                tr.set_val("host", json!(host));
             }
             Some(Value::Object(tr))
         }
@@ -763,11 +761,11 @@ pub(super) fn build_clash_transport(fields: &HashMap<String, Vec<String>>) -> Op
             );
             let mode = clash_first_scalar(fields, &["xhttp-opts.mode", "mode"]);
             if !mode.is_empty() {
-                primary.insert("mode".into(), json!(mode));
+                primary.set_val("mode", json!(mode));
             }
             let host = clash_first_scalar(fields, &["xhttp-opts.host", "host"]);
             if !host.is_empty() {
-                primary.insert("host".into(), json!(host));
+                primary.set_val("host", json!(host));
             }
             let pad = clash_first_scalar(
                 fields,
@@ -780,7 +778,7 @@ pub(super) fn build_clash_transport(fields: &HashMap<String, Vec<String>>) -> Op
                 ],
             );
             if !pad.is_empty() {
-                primary.insert("xPaddingBytes".into(), json!(pad));
+                primary.set_val("xPaddingBytes", json!(pad));
             }
             let no_grpc = clash_first_scalar(
                 fields,
@@ -792,7 +790,7 @@ pub(super) fn build_clash_transport(fields: &HashMap<String, Vec<String>>) -> Op
                 ],
             );
             if !no_grpc.is_empty() {
-                primary.insert("noGRPCHeader".into(), json!(no_grpc));
+                primary.set_val("noGRPCHeader", json!(no_grpc));
             }
             let extra_str = clash_first_scalar(fields, &["xhttp-opts.extra", "extra"]);
             let extra_raw = (!extra_str.is_empty()).then_some(Value::String(extra_str));
@@ -800,7 +798,7 @@ pub(super) fn build_clash_transport(fields: &HashMap<String, Vec<String>>) -> Op
         }
         "kcp" | "mkcp" => {
             let mut tr = Map::new();
-            tr.insert("type".into(), json!("kcp"));
+            tr.set_str("type", "kcp");
             let ht = clash_first_scalar(
                 fields,
                 &[
@@ -810,18 +808,18 @@ pub(super) fn build_clash_transport(fields: &HashMap<String, Vec<String>>) -> Op
                 ],
             );
             if !ht.is_empty() && !ht.eq_ignore_ascii_case("none") {
-                tr.insert("header_type".into(), json!(ht));
+                tr.set_val("header_type", json!(ht));
             }
             let seed = clash_first_scalar(fields, &["kcp-opts.seed", "seed"]);
             if !seed.is_empty() {
-                tr.insert("seed".into(), json!(seed));
+                tr.set_val("seed", json!(seed));
             }
             let dom = clash_first_scalar(
                 fields,
                 &["kcp-opts.domain", "kcp-opts.header.domain", "domain"],
             );
             if !dom.is_empty() {
-                tr.insert("domain".into(), json!(dom));
+                tr.set_val("domain", json!(dom));
             }
             for (dst, keys) in [
                 ("mtu", &["kcp-opts.mtu", "mtu"][..]),
@@ -850,10 +848,10 @@ pub(super) fn build_clash_transport(fields: &HashMap<String, Vec<String>>) -> Op
                 }
             }
             if clash_bool(fields, &["kcp-opts.congestion", "congestion"]) == Some(true) {
-                tr.insert("congestion".into(), json!(true));
+                tr.set_bool("congestion", true);
             }
             if clash_bool(fields, &["kcp-opts.raw", "raw"]) == Some(true) {
-                tr.insert("raw".into(), json!(true));
+                tr.set_bool("raw", true);
             }
             Some(Value::Object(tr))
         }
@@ -941,19 +939,17 @@ pub(super) fn normalize_clash_proxy(
             if uuid.is_empty() {
                 return None;
             }
-            let mut obj = Map::new();
-            obj.insert("type".into(), json!("vless"));
-            obj.insert("tag".into(), json!(tag));
-            obj.insert("server".into(), json!(host));
-            obj.insert("server_port".into(), json!(port));
-            obj.insert("uuid".into(), json!(uuid));
+            let mut obj = json_obj_typed("vless", &tag);
+            obj.set_val("server", json!(host));
+            obj.set_val("server_port", json!(port));
+            obj.set_val("uuid", json!(uuid));
             let flow = clash_first_scalar(fields, &["flow"]);
             if !flow.is_empty() {
-                obj.insert("flow".into(), json!(flow));
+                obj.set_val("flow", json!(flow));
             }
             let enc = clash_first_scalar(fields, &["encryption"]);
             if !enc.is_empty() && enc != "none" {
-                obj.insert("encryption".into(), json!(enc));
+                obj.set_val("encryption", json!(enc));
             }
             if let Some(tls) = build_clash_tls(fields, &host, false) {
                 obj.insert("tls".into(), tls);
@@ -968,12 +964,10 @@ pub(super) fn normalize_clash_proxy(
             if uuid.is_empty() {
                 return None;
             }
-            let mut obj = Map::new();
-            obj.insert("type".into(), json!("vmess"));
-            obj.insert("tag".into(), json!(tag));
-            obj.insert("server".into(), json!(host));
-            obj.insert("server_port".into(), json!(port));
-            obj.insert("uuid".into(), json!(uuid));
+            let mut obj = json_obj_typed("vmess", &tag);
+            obj.set_val("server", json!(host));
+            obj.set_val("server_port", json!(port));
+            obj.set_val("uuid", json!(uuid));
             let cipher = clash_first_scalar(fields, &["cipher", "security"]);
             obj.insert(
                 "security".into(),
@@ -984,7 +978,7 @@ pub(super) fn normalize_clash_proxy(
                 .ok()
                 .filter(|&a| a > 0)
             {
-                obj.insert("alter_id".into(), json!(aid));
+                obj.set_val("alter_id", json!(aid));
             }
             if let Some(tls) = build_clash_tls(fields, &host, false) {
                 obj.insert("tls".into(), tls);
@@ -999,12 +993,10 @@ pub(super) fn normalize_clash_proxy(
             if password.is_empty() {
                 return None;
             }
-            let mut obj = Map::new();
-            obj.insert("type".into(), json!("trojan"));
-            obj.insert("tag".into(), json!(tag));
-            obj.insert("server".into(), json!(host));
-            obj.insert("server_port".into(), json!(port));
-            obj.insert("password".into(), json!(password));
+            let mut obj = json_obj_typed("trojan", &tag);
+            obj.set_val("server", json!(host));
+            obj.set_val("server_port", json!(port));
+            obj.set_val("password", json!(password));
             if let Some(tls) = build_clash_tls(fields, &host, true) {
                 obj.insert("tls".into(), tls);
             }
@@ -1019,13 +1011,11 @@ pub(super) fn normalize_clash_proxy(
             if method.is_empty() {
                 return None;
             }
-            let mut obj = Map::new();
-            obj.insert("type".into(), json!("shadowsocks"));
-            obj.insert("tag".into(), json!(tag));
-            obj.insert("server".into(), json!(host));
-            obj.insert("server_port".into(), json!(port));
-            obj.insert("method".into(), json!(method));
-            obj.insert("password".into(), json!(password));
+            let mut obj = json_obj_typed("shadowsocks", &tag);
+            obj.set_val("server", json!(host));
+            obj.set_val("server_port", json!(port));
+            obj.set_val("method", json!(method));
+            obj.set_val("password", json!(password));
             let plugin_raw = clash_first_scalar(fields, &["plugin"]);
             let plugin_opts_raw = build_clash_ss_plugin_opts(&plugin_raw, fields);
             if !plugin_raw.is_empty() {
@@ -1034,9 +1024,9 @@ pub(super) fn normalize_clash_proxy(
                 } else {
                     plugin_raw
                 };
-                obj.insert("plugin".into(), json!(norm_plugin));
+                obj.set_val("plugin", json!(norm_plugin));
                 if !plugin_opts_raw.is_empty() {
-                    obj.insert("plugin_opts".into(), json!(plugin_opts_raw));
+                    obj.set_val("plugin_opts", json!(plugin_opts_raw));
                 }
             } else if let Some(tr) = build_clash_transport(fields) {
                 obj.insert("transport".into(), tr);
@@ -1045,18 +1035,16 @@ pub(super) fn normalize_clash_proxy(
         }
         "hysteria2" | "hy2" => {
             let password = clash_first_scalar(fields, &["password", "auth"]);
-            let mut obj = Map::new();
-            obj.insert("type".into(), json!("hysteria2"));
-            obj.insert("tag".into(), json!(tag));
-            obj.insert("server".into(), json!(host));
-            obj.insert("server_port".into(), json!(port));
-            obj.insert("password".into(), json!(password));
+            let mut obj = json_obj_typed("hysteria2", &tag);
+            obj.set_val("server", json!(host));
+            obj.set_val("server_port", json!(port));
+            obj.set_val("password", json!(password));
             let mut tls = build_clash_tls(fields, &host, true)
                 .and_then(|v| v.as_object().cloned())
                 .unwrap_or_default();
             tls.remove("utls");
             if !tls.contains_key("alpn") {
-                tls.insert("alpn".into(), json!(["h3"]));
+                tls.set_val("alpn", json!(["h3"]));
             }
             obj.insert("tls".into(), Value::Object(tls));
             let obfs = clash_first_scalar(fields, &["obfs"]);
@@ -1074,13 +1062,11 @@ pub(super) fn normalize_clash_proxy(
         "tuic" => {
             let uuid = clash_first_scalar(fields, &["uuid"]);
             let password = clash_first_scalar(fields, &["password"]);
-            let mut obj = Map::new();
-            obj.insert("type".into(), json!("tuic"));
-            obj.insert("tag".into(), json!(tag));
-            obj.insert("server".into(), json!(host));
-            obj.insert("server_port".into(), json!(port));
-            obj.insert("uuid".into(), json!(uuid));
-            obj.insert("password".into(), json!(password));
+            let mut obj = json_obj_typed("tuic", &tag);
+            obj.set_val("server", json!(host));
+            obj.set_val("server_port", json!(port));
+            obj.set_val("uuid", json!(uuid));
+            obj.set_val("password", json!(password));
             let cc = clash_first_scalar(fields, &["congestion-controller", "congestion_control"]);
             obj.insert(
                 "congestion_control".into(),
@@ -1088,14 +1074,14 @@ pub(super) fn normalize_clash_proxy(
             );
             let udp_mode = clash_first_scalar(fields, &["udp-relay-mode", "udp_relay_mode"]);
             if !udp_mode.is_empty() {
-                obj.insert("udp_relay_mode".into(), json!(udp_mode));
+                obj.set_val("udp_relay_mode", json!(udp_mode));
             }
             let mut tls = build_clash_tls(fields, &host, true)
                 .and_then(|v| v.as_object().cloned())
                 .unwrap_or_default();
             tls.remove("utls");
             if !tls.contains_key("alpn") {
-                tls.insert("alpn".into(), json!(["h3"]));
+                tls.set_val("alpn", json!(["h3"]));
             }
             obj.insert("tls".into(), Value::Object(tls));
             ("tuic".to_string(), Value::Object(obj))
@@ -1106,16 +1092,14 @@ pub(super) fn normalize_clash_proxy(
             if priv_key.is_empty() || pub_key.is_empty() {
                 return None;
             }
-            let mut obj = Map::new();
-            obj.insert("type".into(), json!("wireguard"));
-            obj.insert("tag".into(), json!(tag));
-            obj.insert("server".into(), json!(host));
-            obj.insert("server_port".into(), json!(port));
-            obj.insert("private_key".into(), json!(priv_key));
-            obj.insert("peer_public_key".into(), json!(pub_key));
+            let mut obj = json_obj_typed("wireguard", &tag);
+            obj.set_val("server", json!(host));
+            obj.set_val("server_port", json!(port));
+            obj.set_val("private_key", json!(priv_key));
+            obj.set_val("peer_public_key", json!(pub_key));
             let psk = clash_first_scalar(fields, &["pre-shared-key", "preshared-key", "psk"]);
             if !psk.is_empty() {
-                obj.insert("pre_shared_key".into(), json!(psk));
+                obj.set_val("pre_shared_key", json!(psk));
             }
             let mut addrs = Vec::new();
             let ip4 = clash_first_scalar(fields, &["ip"]);
@@ -1137,13 +1121,13 @@ pub(super) fn normalize_clash_proxy(
             if addrs.is_empty() {
                 addrs.push("10.0.0.2/32".to_string());
             }
-            obj.insert("local_address".into(), json!(addrs));
+            obj.set_val("local_address", json!(addrs));
             if let Some(mtu) = clash_first_scalar(fields, &["mtu"])
                 .parse::<u16>()
                 .ok()
                 .filter(|&m| m >= 576)
             {
-                obj.insert("mtu".into(), json!(mtu));
+                obj.set_val("mtu", json!(mtu));
             }
             if let Some(res_vals) = fields.get("reserved") {
                 let bytes: Vec<u8> = res_vals
@@ -1151,7 +1135,7 @@ pub(super) fn normalize_clash_proxy(
                     .filter_map(|v| v.trim().parse::<u8>().ok())
                     .collect();
                 if !bytes.is_empty() {
-                    obj.insert("reserved".into(), json!(bytes));
+                    obj.set_val("reserved", json!(bytes));
                 }
             }
             for awg_num_key in ["jc", "jmin", "jmax", "s1", "s2", "s3", "s4"] {
@@ -1186,12 +1170,10 @@ pub(super) fn normalize_clash_proxy(
         }
         "anytls" => {
             let password = clash_first_scalar(fields, &["password"]);
-            let mut obj = Map::new();
-            obj.insert("type".into(), json!("anytls"));
-            obj.insert("tag".into(), json!(tag));
-            obj.insert("server".into(), json!(host));
-            obj.insert("server_port".into(), json!(port));
-            obj.insert("password".into(), json!(password));
+            let mut obj = json_obj_typed("anytls", &tag);
+            obj.set_val("server", json!(host));
+            obj.set_val("server_port", json!(port));
+            obj.set_val("password", json!(password));
             if let Some(tls) = build_clash_tls(fields, &host, true) {
                 obj.insert("tls".into(), tls);
             }
@@ -1211,38 +1193,34 @@ pub(super) fn normalize_clash_proxy(
                     .ok()
                     .filter(|v| (4..=6).contains(v))?
             };
-            let mut obj = Map::new();
-            obj.insert("type".into(), json!("snell"));
-            obj.insert("tag".into(), json!(tag));
-            obj.insert("server".into(), json!(host));
-            obj.insert("server_port".into(), json!(port));
-            obj.insert("psk".into(), json!(psk));
-            obj.insert("version".into(), json!(version));
+            let mut obj = json_obj_typed("snell", &tag);
+            obj.set_val("server", json!(host));
+            obj.set_val("server_port", json!(port));
+            obj.set_val("psk", json!(psk));
+            obj.set_val("version", json!(version));
             let obfs_mode = clash_first_scalar(fields, &["obfs-opts.mode", "obfs"]);
             if version != 6 && matches!(obfs_mode.to_ascii_lowercase().as_str(), "http" | "tls") {
                 let mut om = Map::new();
-                om.insert("mode".into(), json!(obfs_mode.to_ascii_lowercase()));
+                om.set_val("mode", json!(obfs_mode.to_ascii_lowercase()));
                 let oh = clash_first_scalar(fields, &["obfs-opts.host", "host"]);
                 if !oh.is_empty() {
-                    om.insert("host".into(), json!(oh));
+                    om.set_val("host", json!(oh));
                 }
                 obj.insert("obfs".into(), Value::Object(om));
             }
             ("snell".to_string(), Value::Object(obj))
         }
         "naive" => {
-            let mut obj = Map::new();
-            obj.insert("type".into(), json!("naive"));
-            obj.insert("tag".into(), json!(tag));
-            obj.insert("server".into(), json!(host));
-            obj.insert("server_port".into(), json!(port));
+            let mut obj = json_obj_typed("naive", &tag);
+            obj.set_val("server", json!(host));
+            obj.set_val("server_port", json!(port));
             let u = clash_first_scalar(fields, &["username", "user"]);
             let p = clash_first_scalar(fields, &["password", "pass"]);
             if !u.is_empty() {
-                obj.insert("username".into(), json!(u));
+                obj.set_val("username", json!(u));
             }
             if !p.is_empty() {
-                obj.insert("password".into(), json!(p));
+                obj.set_val("password", json!(p));
             }
             if let Some(tls) = build_clash_tls(fields, &host, true) {
                 obj.insert("tls".into(), tls);
@@ -1258,19 +1236,19 @@ pub(super) fn normalize_clash_proxy(
                 "openconnect" | "anyconnect" | "globalprotect" | "gp" => "openconnect",
                 _ => "socks",
             };
-            obj.insert("type".into(), json!(mapped));
-            obj.insert("tag".into(), json!(tag));
-            obj.insert("server".into(), json!(host));
-            obj.insert("server_port".into(), json!(port));
+            obj.set_val("type", json!(mapped));
+            obj.set_val("tag", json!(tag));
+            obj.set_val("server", json!(host));
+            obj.set_val("server_port", json!(port));
             let u = clash_first_scalar(fields, &["username", "user"]);
             let p = clash_first_scalar(fields, &["password", "pass"]);
             if !u.is_empty() {
-                obj.insert("username".into(), json!(u));
+                obj.set_val("username", json!(u));
                 if !p.is_empty() {
-                    obj.insert("password".into(), json!(p));
+                    obj.set_val("password", json!(p));
                 }
             } else if !p.is_empty() {
-                obj.insert("password".into(), json!(p));
+                obj.set_val("password", json!(p));
             }
             if mapped == "openconnect" {
                 let raw_flavor = clash_first_scalar(fields, &["flavor"]);
@@ -1284,17 +1262,17 @@ pub(super) fn normalize_clash_proxy(
                 } else {
                     raw_flavor.as_str()
                 });
-                obj.insert("flavor".into(), json!(flavor));
+                obj.set_val("flavor", json!(flavor));
                 let cookie = clash_first_scalar(fields, &["cookie"]);
                 if !cookie.is_empty() {
-                    obj.insert("cookie".into(), json!(cookie));
+                    obj.set_val("cookie", json!(cookie));
                 }
                 let hip = clash_first_scalar(fields, &["hip_report", "hip-report"]);
                 if matches!(
                     hip.trim().to_ascii_lowercase().as_str(),
                     "1" | "true" | "yes"
                 ) {
-                    obj.insert("hip_report".into(), json!(true));
+                    obj.set_bool("hip_report", true);
                 }
             }
             let force_tls = matches!(
@@ -1315,13 +1293,11 @@ pub(super) fn normalize_clash_proxy(
                 .parse::<u64>()
                 .ok()
                 .unwrap_or(3);
-            let mut obj = Map::new();
-            obj.insert("type".into(), json!("shadowtls"));
-            obj.insert("tag".into(), json!(tag));
-            obj.insert("server".into(), json!(host));
-            obj.insert("server_port".into(), json!(port));
-            obj.insert("version".into(), json!(ver));
-            obj.insert("password".into(), json!(pw));
+            let mut obj = json_obj_typed("shadowtls", &tag);
+            obj.set_val("server", json!(host));
+            obj.set_val("server_port", json!(port));
+            obj.set_val("version", json!(ver));
+            obj.set_val("password", json!(pw));
             if let Some(tls) = build_clash_tls(fields, &host, true) {
                 obj.insert("tls".into(), tls);
             }
@@ -1334,20 +1310,18 @@ pub(super) fn normalize_clash_proxy(
                 return None;
             }
             let tr = clash_first_scalar(fields, &["transport"]);
-            let mut obj = Map::new();
-            obj.insert("type".into(), json!("mieru"));
-            obj.insert("tag".into(), json!(tag));
-            obj.insert("server".into(), json!(host));
-            obj.insert("server_port".into(), json!(port));
-            obj.insert("username".into(), json!(username));
-            obj.insert("password".into(), json!(password));
+            let mut obj = json_obj_typed("mieru", &tag);
+            obj.set_val("server", json!(host));
+            obj.set_val("server_port", json!(port));
+            obj.set_val("username", json!(username));
+            obj.set_val("password", json!(password));
             obj.insert(
                 "transport".into(),
                 json!(if tr.is_empty() { "TCP" } else { tr.as_str() }),
             );
             let mux = clash_first_scalar(fields, &["multiplexing"]);
             if !mux.is_empty() {
-                obj.insert("multiplexing".into(), json!(mux));
+                obj.set_val("multiplexing", json!(mux));
             }
             ("mieru".to_string(), Value::Object(obj))
         }
@@ -1356,12 +1330,10 @@ pub(super) fn normalize_clash_proxy(
             if secret.is_empty() {
                 return None;
             }
-            let mut obj = Map::new();
-            obj.insert("type".into(), json!("mtproto"));
-            obj.insert("tag".into(), json!(tag));
-            obj.insert("server".into(), json!(host));
-            obj.insert("server_port".into(), json!(port));
-            obj.insert("secret".into(), json!(secret));
+            let mut obj = json_obj_typed("mtproto", &tag);
+            obj.set_val("server", json!(host));
+            obj.set_val("server_port", json!(port));
+            obj.set_val("secret", json!(secret));
             ("mtproto".to_string(), Value::Object(obj))
         }
         "tewfai" => {
@@ -1369,15 +1341,13 @@ pub(super) fn normalize_clash_proxy(
             if uuid.is_empty() {
                 return None;
             }
-            let mut obj = Map::new();
-            obj.insert("type".into(), json!("tewfai"));
-            obj.insert("tag".into(), json!(tag));
-            obj.insert("server".into(), json!(host));
-            obj.insert("server_port".into(), json!(port));
-            obj.insert("uuid".into(), json!(uuid));
+            let mut obj = json_obj_typed("tewfai", &tag);
+            obj.set_val("server", json!(host));
+            obj.set_val("server_port", json!(port));
+            obj.set_val("uuid", json!(uuid));
             let pw = clash_first_scalar(fields, &["password", "pass"]);
             if !pw.is_empty() {
-                obj.insert("password".into(), json!(pw));
+                obj.set_val("password", json!(pw));
             }
             if let Some(tls) = build_clash_tls(fields, &host, true) {
                 obj.insert("tls".into(), tls);
@@ -1385,11 +1355,9 @@ pub(super) fn normalize_clash_proxy(
             ("tewfai".to_string(), Value::Object(obj))
         }
         "masque" => {
-            let mut obj = Map::new();
-            obj.insert("type".into(), json!("masque"));
-            obj.insert("tag".into(), json!(tag));
-            obj.insert("server".into(), json!(host));
-            obj.insert("server_port".into(), json!(port));
+            let mut obj = json_obj_typed("masque", &tag);
+            obj.set_val("server", json!(host));
+            obj.set_val("server_port", json!(port));
             for (k_src, k_dst) in [
                 ("profile", "profile"),
                 ("vhttp", "vhttp"),
@@ -1611,10 +1579,10 @@ pub(super) fn canonical_wireguard_outbound_dedup_key(node: &ParsedProxyNode) -> 
     let mut normalized = node.outbound_json.clone();
     if let Some(map) = normalized.as_object_mut() {
         if !map.contains_key("server") && !node.server.trim().is_empty() {
-            map.insert("server".to_string(), json!(node.server.trim()));
+            map.set_val("server", json!(node.server.trim()));
         }
         if !map.contains_key("server_port") && node.server_port > 0 {
-            map.insert("server_port".to_string(), json!(node.server_port));
+            map.set_val("server_port", json!(node.server_port));
         }
         normalize_wireguard_endpoint_map(map);
     }
@@ -2156,14 +2124,14 @@ pub(super) fn build_filtered_source_nodes(src: &OutboundSource) -> Vec<(String, 
                 m.remove("remark");
                 m.remove("__tachyon_hidden");
                 m.remove("__tachyon_allow_group");
-                m.insert("tag".into(), json!(final_tag));
+                m.set_val("tag", json!(final_tag));
                 if !src.urltest_idle_timeout.trim().is_empty() {
                     m.insert(
                         "idle_timeout".into(),
                         json!(src.urltest_idle_timeout.trim()),
                     );
                 } else if !m.contains_key("idle_timeout") {
-                    m.insert("idle_timeout".into(), json!("5m"));
+                    m.set_str("idle_timeout", "5m");
                 }
             }
             staged.push((final_tag, val, true, true));
@@ -2219,7 +2187,7 @@ pub(super) fn build_filtered_source_nodes(src: &OutboundSource) -> Vec<(String, 
             m.remove("remark");
             m.remove("__tachyon_hidden");
             m.remove("__tachyon_allow_group");
-            m.insert("tag".into(), json!(final_tag));
+            m.set_val("tag", json!(final_tag));
         }
         apply_outbound_common_opts(src, &mut val);
 
@@ -2275,12 +2243,12 @@ pub(super) fn build_filtered_source_nodes(src: &OutboundSource) -> Vec<(String, 
                 surviving_ut_members.insert(m.clone());
             }
             if let Some(m) = val.as_object_mut() {
-                m.insert("outbounds".into(), json!(kept_members));
+                m.set_val("outbounds", json!(kept_members));
             }
         } else if let Some(d_old) = val.get("detour").and_then(Value::as_str).map(String::from) {
             let d_resolved = renamed_tags.get(&d_old).cloned().unwrap_or(d_old);
             if let Some(m) = val.as_object_mut() {
-                m.insert("detour".into(), json!(&d_resolved));
+                m.set_val("detour", json!(&d_resolved));
             }
             if visible {
                 visible_detours.push(d_resolved);
@@ -2330,26 +2298,26 @@ pub(super) fn apply_outbound_common_opts(src: &OutboundSource, v: &mut Value) {
             && !src.outbound_detour_section.trim().is_empty()
             && !obj.contains_key("detour")
         {
-            obj.insert("detour".into(), json!(src.outbound_detour_section.trim()));
+            obj.set_val("detour", json!(src.outbound_detour_section.trim()));
         } else if !src.bind_interface.trim().is_empty()
             && !obj.contains_key("bind_interface")
             && !obj.contains_key("detour")
         {
-            obj.insert("bind_interface".into(), json!(src.bind_interface.trim()));
+            obj.set_val("bind_interface", json!(src.bind_interface.trim()));
         }
         return;
     }
     if src.tcp_fast_open {
-        obj.insert("tcp_fast_open".into(), json!(true));
+        obj.set_bool("tcp_fast_open", true);
     }
     if !src.bind_interface.trim().is_empty() && !obj.contains_key("bind_interface") {
-        obj.insert("bind_interface".into(), json!(src.bind_interface.trim()));
+        obj.set_val("bind_interface", json!(src.bind_interface.trim()));
     }
     if src.outbound_detour_enabled
         && !src.outbound_detour_section.trim().is_empty()
         && !obj.contains_key("detour")
     {
-        obj.insert("detour".into(), json!(src.outbound_detour_section.trim()));
+        obj.set_val("detour", json!(src.outbound_detour_section.trim()));
     }
     let frag_mode = src.tls_fragment_mode.trim().to_ascii_lowercase();
     let ob_type = obj.get("type").and_then(Value::as_str).unwrap_or("");
@@ -2393,7 +2361,7 @@ pub(super) fn apply_outbound_common_opts(src: &OutboundSource, v: &mut Value) {
                 .and_then(Value::as_str)
                 .is_none_or(|s| s.trim().is_empty());
         if src.tls_insecure || src.insecure || pin_without_sni {
-            tls_obj.insert("insecure".into(), json!(true));
+            tls_obj.set_bool("insecure", true);
         }
         if quic_no_utls {
             tls_obj.remove("utls");
@@ -2412,10 +2380,10 @@ pub(super) fn apply_outbound_common_opts(src: &OutboundSource, v: &mut Value) {
         if !skip_frag {
             match frag_mode.as_str() {
                 "tls_record" => {
-                    tls_obj.insert("record_fragment".into(), json!(true));
+                    tls_obj.set_bool("record_fragment", true);
                 }
                 "tls_fragment" => {
-                    tls_obj.insert("fragment".into(), json!(true));
+                    tls_obj.set_bool("fragment", true);
                 }
                 _ => {}
             }

@@ -403,7 +403,7 @@ fn diff_named_array<T: Serialize>(
         let mut order = Vec::with_capacity(items.len());
         let mut by_id = HashMap::with_capacity(items.len());
         for (idx, item) in items.iter().enumerate() {
-            if let Ok(Value::Object(obj)) = serde_json::to_value(item) {
+            if let Ok(Value::Object(obj)) = crate::store::to_json_value_via_compact(item) {
                 let id = obj
                     .get("id")
                     .and_then(Value::as_str)
@@ -461,9 +461,10 @@ fn diff_named_array<T: Serialize>(
 }
 
 fn diff_singular<T: Serialize>(acc: &mut DiffAccumulator, scope: &str, before: &T, after: &T) {
-    if let (Ok(Value::Object(b_obj)), Ok(Value::Object(a_obj))) =
-        (serde_json::to_value(before), serde_json::to_value(after))
-    {
+    if let (Ok(Value::Object(b_obj)), Ok(Value::Object(a_obj))) = (
+        crate::store::to_json_value_via_compact(before),
+        crate::store::to_json_value_via_compact(after),
+    ) {
         diff_object_fields(acc, scope, scope, &b_obj, &a_obj);
     }
 }
@@ -486,7 +487,7 @@ fn diff_device_registry(
             after.device_registry.get(ip),
         ) {
             (Some(b_dev), None) => {
-                if let Ok(Value::Object(b_obj)) = serde_json::to_value(b_dev) {
+                if let Ok(Value::Object(b_obj)) = crate::store::to_json_value_via_compact(b_dev) {
                     let target = readable_item_target(&b_obj, ip);
                     acc.push(ConfigDiffEntry {
                         scope: "device".to_string(),
@@ -499,7 +500,7 @@ fn diff_device_registry(
                 }
             }
             (None, Some(a_dev)) => {
-                if let Ok(Value::Object(a_obj)) = serde_json::to_value(a_dev) {
+                if let Ok(Value::Object(a_obj)) = crate::store::to_json_value_via_compact(a_dev) {
                     let target = readable_item_target(&a_obj, ip);
                     acc.push(ConfigDiffEntry {
                         scope: "device".to_string(),
@@ -512,9 +513,10 @@ fn diff_device_registry(
                 }
             }
             (Some(b_dev), Some(a_dev)) => {
-                if let (Ok(Value::Object(b_obj)), Ok(Value::Object(a_obj))) =
-                    (serde_json::to_value(b_dev), serde_json::to_value(a_dev))
-                {
+                if let (Ok(Value::Object(b_obj)), Ok(Value::Object(a_obj))) = (
+                    crate::store::to_json_value_via_compact(b_dev),
+                    crate::store::to_json_value_via_compact(a_dev),
+                ) {
                     let target = readable_item_target(&a_obj, ip);
                     diff_object_fields(acc, "device", &target, &b_obj, &a_obj);
                 }
@@ -574,7 +576,7 @@ pub fn compute_store_diff(
 
 fn read_revision_file(path: &Path) -> anyhow::Result<Box<ConfigRevisionFile>> {
     let raw = std::fs::read_to_string(path)?;
-    let parsed: Box<ConfigRevisionFile> = serde_json::from_str(&raw)?;
+    let parsed: Box<ConfigRevisionFile> = crate::store::from_json_str_via_value(&raw)?;
     Ok(parsed)
 }
 

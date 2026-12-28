@@ -141,7 +141,7 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 pub fn parse_catalog_json(bytes: &[u8]) -> Option<CatalogIndex> {
-    serde_json::from_slice::<CatalogIndex>(bytes).ok()
+    crate::store::from_json_slice_via_value::<CatalogIndex>(bytes).ok()
 }
 
 #[derive(Clone, Copy, Debug)]

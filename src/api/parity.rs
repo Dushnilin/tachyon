@@ -176,7 +176,7 @@ async fn dispatch_fuzzer_api(
             }
             ("POST", "/api/fuzzer/start") => {
                 let Ok(val) = parse_optional_json_object(body) else {
-                    send_json(stream, 400, &json!({"ok": false, "error": "invalid json"})).await?;
+                    send_err(stream, 400, "invalid json").await?;
                     return Ok(true);
                 };
                 let engine = json_str(&val, &["engine"]);
@@ -227,7 +227,7 @@ async fn dispatch_fuzzer_api(
             }
             ("POST", "/api/fuzzer/apply-device") => {
                 let Ok(val) = serde_json::from_slice::<Value>(body) else {
-                    send_json(stream, 400, &json!({"ok": false, "error": "invalid json"})).await?;
+                    send_err(stream, 400, "invalid json").await?;
                     return Ok(true);
                 };
                 let raw = serde_json::to_string(&val).unwrap_or_else(|_| "{}".to_string());
@@ -236,7 +236,7 @@ async fn dispatch_fuzzer_api(
             }
             ("POST", "/api/fuzzer/apply") => {
                 let Ok(val) = parse_optional_json_object(body) else {
-                    send_json(stream, 400, &json!({"ok": false, "error": "invalid json"})).await?;
+                    send_err(stream, 400, "invalid json").await?;
                     return Ok(true);
                 };
                 let engine = {
@@ -255,7 +255,7 @@ async fn dispatch_fuzzer_api(
             }
             ("POST", "/api/fuzzer/auto-apply") => {
                 let Ok(val) = parse_optional_json_object(body) else {
-                    send_json(stream, 400, &json!({"ok": false, "error": "invalid json"})).await?;
+                    send_err(stream, 400, "invalid json").await?;
                     return Ok(true);
                 };
                 let target_rule = json_str(&val, &["target_rule", "section"]);
@@ -264,7 +264,7 @@ async fn dispatch_fuzzer_api(
             }
             ("POST", "/api/fuzzer/ai-synthesize") => {
                 let Ok(val) = parse_optional_json_object(body) else {
-                    send_json(stream, 400, &json!({"ok": false, "error": "invalid json"})).await?;
+                    send_err(stream, 400, "invalid json").await?;
                     return Ok(true);
                 };
                 let target = {
@@ -288,7 +288,7 @@ async fn dispatch_fuzzer_api(
             }
             ("POST", "/api/fuzzer/patterns") => {
                 let Ok(val) = serde_json::from_slice::<Value>(body) else {
-                    send_json(stream, 400, &json!({"ok": false, "error": "invalid json"})).await?;
+                    send_err(stream, 400, "invalid json").await?;
                     return Ok(true);
                 };
                 let raw = serde_json::to_string(&val).unwrap_or_else(|_| "{}".to_string());
@@ -301,7 +301,7 @@ async fn dispatch_fuzzer_api(
             }
             ("POST", "/api/fuzzer/detect-dpi") => {
                 let Ok(val) = parse_optional_json_object(body) else {
-                    send_json(stream, 400, &json!({"ok": false, "error": "invalid json"})).await?;
+                    send_err(stream, 400, "invalid json").await?;
                     return Ok(true);
                 };
                 let target = {
@@ -326,7 +326,7 @@ async fn dispatch_fuzzer_api(
             }
             ("POST", "/api/fuzzer/inspect/start") => {
                 let Ok(val) = parse_optional_json_object(body) else {
-                    send_json(stream, 400, &json!({"ok": false, "error": "invalid json"})).await?;
+                    send_err(stream, 400, "invalid json").await?;
                     return Ok(true);
                 };
                 let target = {
@@ -409,7 +409,7 @@ pub(super) async fn dispatch_parity_api(
         }
         ("POST", "/api/dns/benchmark/apply") => {
             let Ok(val) = parse_optional_json_object(body) else {
-                send_json(stream, 400, &json!({"ok": false, "error": "invalid json"})).await?;
+                send_err(stream, 400, "invalid json").await?;
                 return Ok(true);
             };
             let args = build_dns_benchmark_apply_args(&val);
@@ -421,7 +421,7 @@ pub(super) async fn dispatch_parity_api(
         }
         ("POST", "/api/core/autostart") => {
             let Ok(val) = serde_json::from_slice::<Value>(body) else {
-                send_json(stream, 400, &json!({"ok": false, "error": "invalid json"})).await?;
+                send_err(stream, 400, "invalid json").await?;
                 return Ok(true);
             };
             let Some(enabled) = val.get("enabled").and_then(Value::as_bool) else {
@@ -530,7 +530,7 @@ pub(super) async fn dispatch_parity_api(
         }
         ("POST", "/api/diagnostics/server-probe") => {
             let Ok(val) = parse_optional_json_object(body) else {
-                send_json(stream, 400, &json!({"ok": false, "error": "invalid json"})).await?;
+                send_err(stream, 400, "invalid json").await?;
                 return Ok(true);
             };
             let target = json_str(&val, &["target", "server", "id", "tag"]);
@@ -550,7 +550,7 @@ pub(super) async fn dispatch_parity_api(
         }
         ("POST", "/api/diagnostics/service-check/targets") => {
             let Ok(val) = parse_optional_json_object(body) else {
-                send_json(stream, 400, &json!({"ok": false, "error": "invalid json"})).await?;
+                send_err(stream, 400, "invalid json").await?;
                 return Ok(true);
             };
             let all = val.get("all").and_then(Value::as_bool).unwrap_or(false);
@@ -565,7 +565,7 @@ pub(super) async fn dispatch_parity_api(
         }
         ("POST", "/api/diagnostics/service-check/domain") => {
             let Ok(val) = serde_json::from_slice::<Value>(body) else {
-                send_json(stream, 400, &json!({"ok": false, "error": "invalid json"})).await?;
+                send_err(stream, 400, "invalid json").await?;
                 return Ok(true);
             };
             let domain = json_str(&val, &["domain"]);
@@ -595,7 +595,7 @@ pub(super) async fn dispatch_parity_api(
         }
         ("POST", "/api/diagnostics/leak-check/start") => {
             let Ok(val) = parse_optional_json_object(body) else {
-                send_json(stream, 400, &json!({"ok": false, "error": "invalid json"})).await?;
+                send_err(stream, 400, "invalid json").await?;
                 return Ok(true);
             };
             let plus = val.get("plus").and_then(Value::as_bool).unwrap_or(false);
@@ -626,7 +626,7 @@ pub(super) async fn dispatch_parity_api(
         }
         ("POST", "/api/devices/bypass") => {
             let Ok(val) = serde_json::from_slice::<Value>(body) else {
-                send_json(stream, 400, &json!({"ok": false, "error": "invalid json"})).await?;
+                send_err(stream, 400, "invalid json").await?;
                 return Ok(true);
             };
             let mut ip = json_str(&val, &["ip"]).to_string();
@@ -679,7 +679,7 @@ pub(super) async fn dispatch_parity_api(
                 (t, wc)
             } else {
                 let Ok(val) = parse_optional_json_object(body) else {
-                    send_json(stream, 400, &json!({"ok": false, "error": "invalid json"})).await?;
+                    send_err(stream, 400, "invalid json").await?;
                     return Ok(true);
                 };
                 let t = {
@@ -700,7 +700,7 @@ pub(super) async fn dispatch_parity_api(
         }
         ("POST", "/api/updates/edition/switch") => {
             let Ok(val) = serde_json::from_slice::<Value>(body) else {
-                send_json(stream, 400, &json!({"ok": false, "error": "invalid json"})).await?;
+                send_err(stream, 400, "invalid json").await?;
                 return Ok(true);
             };
             let target = json_str(&val, &["target", "edition"]);
@@ -735,7 +735,7 @@ pub(super) async fn dispatch_parity_api(
         }
         ("POST", "/api/components/install-version") => {
             let Ok(val) = serde_json::from_slice::<Value>(body) else {
-                send_json(stream, 400, &json!({"ok": false, "error": "invalid json"})).await?;
+                send_err(stream, 400, "invalid json").await?;
                 return Ok(true);
             };
             let comp = {

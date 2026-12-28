@@ -82,7 +82,7 @@ pub(super) async fn assemble_support_bundle(state: &Arc<AppState>, doctor: Docto
     let (mut raw_store, effective_inbounds) = {
         let d = state.data.read().await;
         (
-            serde_json::to_value(&*d).unwrap_or_else(|_| json!({})),
+            crate::store::to_json_value_via_compact(&*d).unwrap_or_else(|_| json!({})),
             build_effective_inbounds_summary(&d),
         )
     };
@@ -158,7 +158,7 @@ pub async fn build_bugreport_yaml(state: &Arc<AppState>, core: &Arc<CoreManager>
     ) = {
         let d = state.data.read().await;
         (
-            serde_json::to_value(&*d).unwrap_or_else(|_| json!({})),
+            crate::store::to_json_value_via_compact(&*d).unwrap_or_else(|_| json!({})),
             build_effective_inbounds_summary(&d),
             CoreManager::effective_core_config_path_for(state, &d.settings),
             d.settings.routing_profile_mode.clone(),
@@ -577,7 +577,7 @@ pub async fn build_diag_report(
     let (raw_store, config_plan, platform_info) = {
         let d = state.data.read().await;
         (
-            serde_json::to_value(&*d).unwrap_or_else(|_| json!({})),
+            crate::store::to_json_value_via_compact(&*d).unwrap_or_else(|_| json!({})),
             crate::transaction::analyze_config_plan(&d),
             crate::ubus_bridge::build_platform_info_json(&d),
         )

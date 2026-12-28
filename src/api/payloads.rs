@@ -1,4 +1,5 @@
 use super::*;
+use crate::store::JsonMapExt;
 
 #[cfg(feature = "server-inbounds")]
 pub(super) fn is_usable_external_host(raw: &str) -> bool {
@@ -308,7 +309,8 @@ pub(super) fn apply_settings_save_payload(
         );
     }
 
-    let mut cur_json = serde_json::to_value(current).map_err(|e| e.to_string())?;
+    let mut cur_json =
+        crate::store::to_json_value_via_compact(current).map_err(|e| e.to_string())?;
     let sent_ipv6_mode = src.contains_key("ipv6_mode");
     let sent_enable_ipv6 = src.contains_key("enable_ipv6");
     if let Some(dst) = cur_json.as_object_mut() {
@@ -330,20 +332,20 @@ pub(super) fn apply_settings_save_payload(
                 if let Some(pw) = v.as_str().filter(|s| !s.trim().is_empty()) {
                     let salt = crypto_gen::generate_hex(8);
                     let hash = crypto_gen::hash_password(pw.trim(), &salt);
-                    dst.insert("admin_pass_salt".to_string(), json!(salt));
-                    dst.insert("admin_pass_hash".to_string(), json!(hash));
+                    dst.set_val("admin_pass_salt", json!(salt));
+                    dst.set_val("admin_pass_hash", json!(hash));
                 }
             } else if k == "luci_launcher_url" {
                 if let Some(url) = &validated_launcher_url {
-                    dst.insert("luci_launcher_url".to_string(), json!(url));
+                    dst.set_val("luci_launcher_url", json!(url));
                 }
             } else if k == "entware_dns_port" {
                 if let Some(p) = parsed_entware_dns_port {
-                    dst.insert("entware_dns_port".to_string(), json!(p));
+                    dst.set_val("entware_dns_port", json!(p));
                 }
             } else if k == "stream_port" {
                 if let Some(p) = parsed_stream_port {
-                    dst.insert("stream_port".to_string(), json!(p));
+                    dst.set_val("stream_port", json!(p));
                 }
             } else if k == "disable_quic" && quic_pair.is_some() {
                 // Normalized after the merge: the explicit enum wins over a stale mode.
@@ -420,7 +422,7 @@ pub(super) fn apply_settings_save_payload(
             }
         }
         if let Some((flag, mode)) = quic_pair {
-            dst.insert("disable_quic".to_string(), json!(flag));
+            dst.set_val("disable_quic", json!(flag));
             let eff_mode = match mode {
                 Some(m) => m.to_string(),
                 None => {
@@ -431,7 +433,7 @@ pub(super) fn apply_settings_save_payload(
                     crate::store::disable_quic_effective_mode(cur)
                 }
             };
-            dst.insert("disable_quic_mode".to_string(), json!(eff_mode));
+            dst.set_val("disable_quic_mode", json!(eff_mode));
         }
     }
     let mut updated: crate::store::GlobalSettings =
@@ -569,7 +571,7 @@ pub(super) fn prepare_telegram_save_config(
     prev: &TgBotConfig,
     body: &[u8],
 ) -> Result<TgBotConfig, String> {
-    let mut tg = serde_json::from_slice::<TgBotConfig>(body)
+    let mut tg = crate::store::from_json_slice_via_value::<TgBotConfig>(body)
         .map_err(|_| "invalid telegram config".to_string())?;
     if (!tg.quiet_hours_start.trim().is_empty() || tg.quiet_hours_enabled)
         && tg_bot::parse_hhmm(&tg.quiet_hours_start).is_none()
@@ -618,8 +620,8 @@ pub(super) fn apply_guest_mode_save_payload(
     let Some(src) = raw_val.as_object() else {
         return Err("invalid guest mode config".to_string());
     };
-    let mut cur_json =
-        serde_json::to_value(current).map_err(|_| "invalid guest mode config".to_string())?;
+    let mut cur_json = crate::store::to_json_value_via_compact(current)
+        .map_err(|_| "invalid guest mode config".to_string())?;
     if let Some(dst) = cur_json.as_object_mut() {
         for (k, v) in src {
             if k == "allow_proxy"
@@ -831,7 +833,7 @@ pub(super) fn preserve_redacted_store_secrets(
                             .flatten()
                             .filter(|s| !s.trim().is_empty())
                     }) {
-                        r_obj.insert("api_token".to_string(), json!(prev_tok));
+                        r_obj.set_val("api_token", json!(prev_tok));
                     }
                 }
             }
@@ -1683,7 +1685,7 @@ pub(super) fn build_ui_prefs_patch(val: &Value) -> Result<Value, String> {
     if let Some(pos) = src.get("sidebar_pos").and_then(Value::as_str) {
         let trimmed = pos.trim();
         if matches!(trimmed, "left" | "top" | "right") {
-            patch.insert("sidebar_pos".to_string(), json!(trimmed));
+            patch.set_val("sidebar_pos", json!(trimmed));
         }
     }
     if let Some(acc) = src
@@ -1693,7 +1695,7 @@ pub(super) fn build_ui_prefs_patch(val: &Value) -> Result<Value, String> {
     {
         let trimmed = acc.trim();
         if !trimmed.is_empty() && trimmed.len() <= 64 {
-            patch.insert("accent_theme".to_string(), json!(trimmed));
+            patch.set_val("accent_theme", json!(trimmed));
         }
     }
     if let Some(layout) = src.get("dashboard_layout")
@@ -1714,7 +1716,7 @@ pub(super) fn build_ui_prefs_patch(val: &Value) -> Result<Value, String> {
     if let Some(width) = src.get("layout_width").and_then(Value::as_str) {
         let trimmed = width.trim();
         if !trimmed.is_empty() && trimmed.len() <= 32 {
-            patch.insert("layout_width".to_string(), json!(trimmed));
+            patch.set_val("layout_width", json!(trimmed));
         }
     }
     for bool_key in [
@@ -1743,7 +1745,7 @@ pub(super) fn apply_draft_condition_to_store(
         .map(str::trim)
         .is_none_or(str::is_empty);
     if id_missing {
-        obj.insert("id".to_string(), json!("draft-condition"));
+        obj.set_str("id", "draft-condition");
     }
     let cond: TrafficCondition = serde_json::from_value(Value::Object(obj))
         .map_err(|e| format!("invalid draft_condition: {e}"))?;
@@ -1803,7 +1805,7 @@ pub(super) fn apply_config_batch_mutations(
                     json!({"ok": false, "error": "invalid telegram config"}),
                 ));
             };
-            let mut merged_tg = serde_json::to_value(&candidate.telegram)
+            let mut merged_tg = crate::store::to_json_value_via_compact(&candidate.telegram)
                 .map_err(|e| (400, json!({"ok": false, "error": e.to_string()})))?;
             if let Some(dst) = merged_tg.as_object_mut() {
                 for (k, v) in tg_patch {
@@ -1943,7 +1945,7 @@ pub(super) fn apply_config_batch_boxed<'a>(
             "plan": plan,
         });
         if let Some(err) = reload_error {
-            resp["reload_error"] = json!(err);
+            resp.set_val("reload_error", json!(err));
         }
         (200, resp)
     })
