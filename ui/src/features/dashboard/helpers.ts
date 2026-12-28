@@ -216,6 +216,7 @@ export interface AutoGroupInfo {
   kind: 'urltest' | 'priority';
   outbounds: string[];
   activeTag: string;
+  latencyMs?: number;
   selectionMode: 'auto' | 'manual';
   url?: string;
   testingUrls: string[];
@@ -319,6 +320,7 @@ export interface DashboardSectionItem {
   col3Label: string;
   strategyType: 'urltest' | 'priority' | 'selector' | 'direct' | 'desync' | 'dns' | 'block';
   strategyLabel: string;
+  activeSelectorTag?: string;
   activeTag: string;
   activeNodeLabel: string;
   download: number;
@@ -1615,6 +1617,17 @@ function normalizeProtoLabel(raw: string): string {
   return META_PROTOCOL_TYPES.has(upper) ? '' : upper;
 }
 
+function normalizeMemberProtoLabel(raw: string): string {
+  const base = normalizeProtoLabel(raw);
+  if (base) return base;
+  const clean = raw.trim().toLowerCase();
+  if (clean === 'urltest' || clean === 'url-test') return 'URLTest';
+  if (clean === 'priority') return 'Priority';
+  if (clean === 'selector') return 'Selector';
+  if (clean === 'fallback') return 'Fallback';
+  return '';
+}
+
 function parseLinkProtoAndTransport(link: string): { protocol: string; transport: string } {
   const trimmed = link.trim();
   const schemeMatch = /^([a-z0-9+.-]+):\/\//i.exec(trimmed);
@@ -1801,15 +1814,67 @@ export function buildDashboardSections(
     }
   }
 
+  const rawLive = asRecord(liveLatencies);
+  const liveLat =
+    rawLive.node_latencies_ms && typeof rawLive.node_latencies_ms === 'object'
+      ? asRecord(rawLive.node_latencies_ms)
+      : rawLive;
+
+  const liveGroupByTag = new Map<string, { selected?: string; rttMs?: number; kind?: string }>();
+  const mergeLiveGroup = (tag: string, patch: { selected?: string; rttMs?: number; kind?: string }) => {
+    const k = tag.trim();
+    if (!k) return;
+    const prev = liveGroupByTag.get(k);
+    liveGroupByTag.set(k, {
+      selected: prev?.selected || (patch.selected?.trim() || undefined),
+      rttMs:
+        prev?.rttMs && prev.rttMs > 0
+          ? prev.rttMs
+          : patch.rttMs && patch.rttMs > 0
+            ? Math.round(patch.rttMs)
+            : undefined,
+      kind: prev?.kind || (patch.kind?.trim() || undefined),
+    });
+  };
+
   const failoverRttByKey = new Map<string, number>();
   if (Array.isArray(failoverGroups)) {
     for (const fg of failoverGroups) {
       const rec = asRecord(fg);
       const rtt = asNumber(rec.current_rtt_ms ?? rec.rtt_ms ?? rec.latency_ms, 0);
+      const sel = asString(rec.current ?? rec.active_tag ?? rec.selected_tag).trim();
+      const kind = asString(rec.type ?? rec.kind).trim();
+      if (rec.tag) mergeLiveGroup(asString(rec.tag), { selected: sel, rttMs: rtt, kind });
+      if (rec.group) mergeLiveGroup(asString(rec.group), { selected: sel, rttMs: rtt, kind });
       if (rtt <= 0) continue;
       for (const k of [asString(rec.group), asString(rec.tag), asString(rec.section_id), asString(rec.active_tag)]) {
         if (k.trim()) failoverRttByKey.set(k.trim(), Math.round(rtt));
       }
+    }
+  }
+
+  if (Array.isArray(rawLive.outbound_health)) {
+    for (const item of rawLive.outbound_health) {
+      const rec = asRecord(item);
+      const tag = asString(rec.tag ?? rec.group).trim();
+      if (!tag) continue;
+      const sel = asString(rec.selected ?? rec.current ?? rec.active_tag).trim();
+      const rtt = asNumber(rec.ewma_handshake_ms ?? rec.current_rtt_ms ?? rec.rtt_ms ?? rec.latency_ms, 0);
+      const kind = asString(rec.kind ?? rec.type).trim();
+      mergeLiveGroup(tag, { selected: sel, rttMs: rtt, kind });
+    }
+  }
+
+  const groupSelHistory = asRecord(rawLive.group_selection_history);
+  for (const [k, v] of Object.entries(groupSelHistory)) {
+    const rec = asRecord(v);
+    const sel = asString(rec.last_selected ?? rec.selected ?? rec.current).trim();
+    if (sel) mergeLiveGroup(k, { selected: sel });
+  }
+
+  for (const [k, info] of liveGroupByTag.entries()) {
+    if (info.rttMs && info.rttMs > 0 && !failoverRttByKey.has(k)) {
+      failoverRttByKey.set(k, info.rttMs);
     }
   }
 
@@ -1829,7 +1894,6 @@ export function buildDashboardSections(
 
   const sectionCache = asRecord(runtimeState?.section_cache);
   const priorityMap = asRecord(runtimeState?.priority);
-  const liveLat = asRecord(liveLatencies);
 
   const resolveLatency = (tag: string, fallback = 0): number => {
     if (!tag) return fallback;
@@ -1858,6 +1922,8 @@ export function buildDashboardSections(
       const meta = asRecord(cache.outboundMetadata);
       const metaNames = asRecord(meta.names);
       const metaProtos = asRecord(meta.protocols);
+      const metaProtoLabels = asRecord(meta.protocol_labels);
+      const metaCountries = asRecord(meta.countries);
       const metaTransports = asRecord(meta.transports);
       const metaSources = asRecord(meta.sources);
       const metaSourceIds = asRecord(meta.source_ids);
@@ -2039,12 +2105,24 @@ export function buildDashboardSections(
           };
         }
         const rtMode = asString(rtPrio.mode).trim().toLowerCase();
+        const liveInfo = liveGroupByTag.get(gTag);
+        const agActiveTag =
+          asString(rtPrio.selected_tag ?? rtPrio.active_tag ?? rtPrio.now).trim() ||
+          liveInfo?.selected ||
+          outList[0] ||
+          '';
+        const agLatencyMs =
+          resolveLatency(gTag, 0) ||
+          resolveLatency(agActiveTag, 0) ||
+          liveInfo?.rttMs ||
+          0;
         autoGroups.push({
           groupTag: gTag,
           displayName: asString(grp.displayName, gTag),
           kind: 'priority',
           outbounds: outList,
-          activeTag: asString(rtPrio.selected_tag ?? rtPrio.active_tag ?? rtPrio.now ?? outList[0]),
+          activeTag: agActiveTag,
+          latencyMs: agLatencyMs > 0 ? Math.round(agLatencyMs) : undefined,
           selectionMode: rtMode === 'manual' ? 'manual' : 'auto',
           url: asString(grp.health_url).trim() || undefined,
           testingUrls: toStringList(grp.health_urls),
@@ -2073,12 +2151,25 @@ export function buildDashboardSections(
         for (const t of outList) memberTags.add(t);
         const rtUrl = asRecord(priorityMap[gTag]);
         const rtMode = asString(rtUrl.mode).trim().toLowerCase();
+        const liveInfo = liveGroupByTag.get(gTag);
+        const agActiveTag =
+          asString(rtUrl.selected_tag ?? rtUrl.active_tag ?? rtUrl.now).trim() ||
+          liveInfo?.selected ||
+          asString(cache.active_tag).trim() ||
+          outList[0] ||
+          '';
+        const agLatencyMs =
+          resolveLatency(gTag, 0) ||
+          resolveLatency(agActiveTag, 0) ||
+          liveInfo?.rttMs ||
+          0;
         autoGroups.push({
           groupTag: gTag,
           displayName: asString(grp.displayName, gTag),
           kind: 'urltest',
           outbounds: outList,
-          activeTag: asString(rtUrl.selected_tag ?? rtUrl.active_tag ?? rtUrl.now ?? cache.active_tag ?? outList[0]),
+          activeTag: agActiveTag,
+          latencyMs: agLatencyMs > 0 ? Math.round(agLatencyMs) : undefined,
           selectionMode: rtMode === 'manual' ? 'manual' : 'auto',
           url: asString(grp.url).trim() || undefined,
           testingUrls: toStringList(grp.testing_urls),
@@ -2105,11 +2196,16 @@ export function buildDashboardSections(
       if (memberTags.size > 0) {
         members = Array.from(memberTags).map((tag, idx) => {
           const fromSource = nodeByTag.get(tag);
-          const rawProto = normalizeProtoLabel(asString(metaProtos[tag])) || fromSource?.protocol || '';
-          const proto = rawProto || 'VLESS';
+          const rawSectionProto = normalizeProtoLabel(asString(metaProtos[tag])) || fromSource?.protocol || '';
+          if (rawSectionProto) protocols.add(rawSectionProto);
+          const proto =
+            asString(metaProtoLabels[tag]).trim() ||
+            normalizeMemberProtoLabel(asString(metaProtos[tag])) ||
+            normalizeMemberProtoLabel(liveGroupByTag.get(tag)?.kind ?? '') ||
+            fromSource?.protocol ||
+            'VLESS';
           const rawTr = (asString(metaTransports[tag]) || fromSource?.transport || '').trim().toUpperCase();
           const trLabel = rawTr && rawTr !== 'TCP' && rawTr !== 'RAW' ? rawTr : '';
-          if (rawProto) protocols.add(rawProto);
           if (trLabel) transports.add(trLabel);
           const dispLabel = asString(metaNames[tag]) || fromSource?.label || tag;
           const metaSrcKey = asString(metaSources[tag]).trim();
@@ -2133,7 +2229,10 @@ export function buildDashboardSections(
             prefixBg: rawPrefixBg,
             prefixColor: rawPrefixColor,
             hidden: hiddenTagsSet.has(tag),
-            exitCountry: extractCountryFromLabel(dispLabel) || undefined,
+            exitCountry:
+              asString(metaCountries[tag]).trim().toUpperCase() ||
+              extractCountryFromLabel(dispLabel) ||
+              undefined,
           };
           const pinned = getPinnedDomainsForMember(serverDomainRules, memberObj);
           if (pinned.length > 0) memberObj.pinnedDomains = pinned;
@@ -2145,11 +2244,11 @@ export function buildDashboardSections(
         members = rawOutbounds.map((ob, idx) => {
           const rec = asRecord(ob);
           const tag = asString(rec.tag ?? rec.code ?? rec.id, `node-${idx + 1}`).trim();
-          const rawProto = normalizeProtoLabel(asString(rec.protocol ?? rec.type));
-          const proto = rawProto || 'VLESS';
+          const rawSectionProto = normalizeProtoLabel(asString(rec.protocol ?? rec.type));
+          if (rawSectionProto) protocols.add(rawSectionProto);
+          const proto = normalizeMemberProtoLabel(asString(rec.protocol ?? rec.type)) || 'VLESS';
           const rawTr = asString(rec.transport).trim().toUpperCase();
           const trLabel = rawTr && rawTr !== 'TCP' && rawTr !== 'RAW' ? rawTr : '';
-          if (rawProto) protocols.add(rawProto);
           if (trLabel) transports.add(trLabel);
           const dispLabel = asString(rec.label ?? rec.name, tag);
           const memberObj: SectionMemberItem = {
@@ -2260,19 +2359,45 @@ export function buildDashboardSections(
         cacheGroupTag ||
         asString(raw.outbound_group ?? raw.selector ?? groupRefs[0] ?? balancerRefs[0], id).trim();
 
-      const activeTag =
+      const liveSelector = liveGroupByTag.get(`sel-${id}`) ?? liveGroupByTag.get(id);
+      const activeSelectorTag =
         selectedOverrides.get(id) ??
-        asString(
-          prio.selected_tag ||
-            raw.active_selected_tag ||
-            cache.active_tag ||
-            members[0]?.tag,
-        ).trim();
-      for (const m of members) {
-        m.active = Boolean(activeTag && m.tag === activeTag);
+        (asString(prio.selected_tag).trim() ||
+          liveSelector?.selected ||
+          asString(raw.active_selected_tag || cache.active_tag).trim());
+
+      const matchedAg = activeSelectorTag
+        ? autoGroups.find((ag) => ag.groupTag === activeSelectorTag)
+        : undefined;
+
+      let effectiveActiveTag = matchedAg?.activeTag || activeSelectorTag || '';
+      if (matchedAg || (activeSelectorTag && liveGroupByTag.has(activeSelectorTag))) {
+        const visited = new Set<string>();
+        let cur = matchedAg ? matchedAg.groupTag : activeSelectorTag;
+        let hops = 0;
+        while (cur && hops < 4 && !visited.has(cur)) {
+          visited.add(cur);
+          const nextSel =
+            liveGroupByTag.get(cur)?.selected ||
+            (cur === matchedAg?.groupTag ? matchedAg.activeTag : undefined);
+          if (!nextSel || nextSel === cur || visited.has(nextSel)) break;
+          cur = nextSel;
+          hops += 1;
+        }
+        if (cur && cur !== matchedAg?.groupTag) {
+          effectiveActiveTag = cur;
+        }
       }
 
-      const activeMember = members.find((m) => m.active) ?? members[0];
+      const activeTag = effectiveActiveTag || activeSelectorTag || members[0]?.tag || '';
+      for (const m of members) {
+        m.active = Boolean(activeSelectorTag && m.tag === activeSelectorTag);
+      }
+
+      const activeMember =
+        members.find((m) => m.active) ??
+        (activeTag ? members.find((m) => m.tag === activeTag) : undefined) ??
+        members[0];
       const strategyType: DashboardSectionItem['strategyType'] =
         category === 'dpi'
           ? 'desync'
@@ -2282,18 +2407,20 @@ export function buildDashboardSections(
               ? 'dns'
               : category === 'block'
                 ? 'block'
-                : hasPriorityCache ||
-                    selMode === 'priority' ||
-                    balancerType === 'priority' ||
-                    Object.keys(prio).length > 0
-                  ? 'priority'
-                  : hasUrltestCache ||
-                      selMode === 'urltest' ||
-                      balancerType === 'urltest' ||
-                      groupKey.includes('urltest') ||
-                      members.length > 1
-                    ? 'urltest'
-                    : 'selector';
+                : matchedAg
+                  ? matchedAg.kind
+                  : hasPriorityCache ||
+                      selMode === 'priority' ||
+                      balancerType === 'priority' ||
+                      Object.keys(prio).length > 0
+                    ? 'priority'
+                    : hasUrltestCache ||
+                        selMode === 'urltest' ||
+                        balancerType === 'urltest' ||
+                        groupKey.includes('urltest') ||
+                        members.length > 1
+                      ? 'urltest'
+                      : 'selector';
 
       const engineBadges: string[] = [];
       let engineLabel = '';
@@ -2363,8 +2490,9 @@ export function buildDashboardSections(
         col2Value = activeMember?.label || activeTag || mainProto;
         col3Label = tr('Селектор', 'Selector');
         const balName = asString(firstBalancer?.name || firstBalancer?.label).trim();
-        strategyLabel =
-          strategyType === 'urltest'
+        strategyLabel = matchedAg
+          ? `${matchedAg.displayName} (${matchedAg.kind === 'urltest' ? 'URLTest' : 'Priority'})`
+          : strategyType === 'urltest'
             ? balName
               ? `${balName} (URLTest)`
               : 'Stability (URLTest)'
@@ -2383,7 +2511,9 @@ export function buildDashboardSections(
 
       const sectionLatency =
         (latencyOverrides.get(id) ??
-          (activeTag ? resolveLatency(activeTag, 0) : 0)) ||
+          (matchedAg?.latencyMs ||
+            (activeSelectorTag ? resolveLatency(activeSelectorTag, 0) : 0) ||
+            (activeTag ? resolveLatency(activeTag, 0) : 0))) ||
         failoverRttByKey.get(groupKey) ||
         failoverRttByKey.get(id) ||
         asNumber(cache.latency_ms, activeMember?.latencyMs ?? 0);
@@ -2425,6 +2555,7 @@ export function buildDashboardSections(
         col3Label,
         strategyType,
         strategyLabel,
+        activeSelectorTag: activeSelectorTag || undefined,
         activeTag,
         activeNodeLabel: activeMember?.label || activeTag,
         download: chainTraffic.download,

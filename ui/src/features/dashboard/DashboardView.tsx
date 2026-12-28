@@ -76,6 +76,7 @@ export default function DashboardView(_props: ScreenProps) {
   const [statusData, setStatusData] = useState<JsonRecord | null>(null);
   const [snapshotLoaded, setSnapshotLoaded] = useState(false);
   const [telemetry, setTelemetry] = useState<JsonRecord | null>(null);
+  const [telemetrySnapshot, setTelemetrySnapshot] = useState<JsonRecord | null>(null);
   const [connectionsRaw, setConnectionsRaw] = useState<JsonRecord | null>(null);
   const [runtimeState, setRuntimeState] = useState<RuntimeSectionStateResponse | null>(null);
   const [exitCountry, setExitCountry] = useState<ExitCountryData | null>(null);
@@ -220,9 +221,10 @@ export default function DashboardView(_props: ScreenProps) {
   }, [edition]);
 
   const loadDashboardSnapshot = useCallback(async () => {
-    const [statusRes, telRes, connRes, modeRes, profRes, rtRes] = await Promise.allSettled([
+    const [statusRes, telRes, snapRes, connRes, modeRes, profRes, rtRes] = await Promise.allSettled([
       endpoints.core.status(),
       endpoints.monitoring.telemetry(),
+      endpoints.core.telemetrySnapshot(),
       endpoints.core.connections(),
       endpoints.core.mode(),
       endpoints.routingProfiles.list(),
@@ -238,6 +240,10 @@ export default function DashboardView(_props: ScreenProps) {
     const nextTelemetry = telRes.status === 'fulfilled' ? telRes.value : null;
     if (nextTelemetry) {
       setTelemetry(nextTelemetry);
+    }
+    const nextSnapshot = snapRes.status === 'fulfilled' ? snapRes.value : null;
+    if (nextSnapshot) {
+      setTelemetrySnapshot(nextSnapshot);
     }
     const nextConnsRaw = connRes.status === 'fulfilled' ? connRes.value : null;
     if (nextConnsRaw) {
@@ -265,7 +271,8 @@ export default function DashboardView(_props: ScreenProps) {
     }
 
     const liveObj = asRecord(nextTelemetry?.live ?? bootstrapLiveRef.current);
-    const failoverGroups = asRecord(nextTelemetry?.failover).groups;
+    const failoverGroups =
+      asRecord(nextSnapshot?.failover).groups ?? asRecord(nextTelemetry?.failover).groups;
     const parsedNow = parseConnectionsSnapshot(nextConnsRaw, storeRef.current, liveObj);
     const secsNow = buildDashboardSections(
       storeRef.current,
@@ -273,7 +280,7 @@ export default function DashboardView(_props: ScreenProps) {
       parsedNow,
       latencyOverridesRef.current,
       selectedOverridesRef.current,
-      asRecord(liveObj.node_latencies_ms),
+      liveObj,
       failoverGroups,
     );
     const latVals = secsNow.map((s) => s.latencyMs).filter((ms) => ms > 0);
@@ -352,10 +359,19 @@ export default function DashboardView(_props: ScreenProps) {
         parsedConns,
         latencyOverrides,
         selectedOverrides,
-        asRecord(liveObj.node_latencies_ms),
-        asRecord(telemetry?.failover).groups,
+        liveObj,
+        asRecord(telemetrySnapshot?.failover).groups ?? asRecord(telemetry?.failover).groups,
       ),
-    [store, runtimeState, parsedConns, latencyOverrides, selectedOverrides, liveObj, telemetry?.failover],
+    [
+      store,
+      runtimeState,
+      parsedConns,
+      latencyOverrides,
+      selectedOverrides,
+      liveObj,
+      telemetrySnapshot?.failover,
+      telemetry?.failover,
+    ],
   );
 
   const policyWarning = useMemo(() => computePolicySectionOrderWarning(store), [store]);
@@ -592,8 +608,7 @@ export default function DashboardView(_props: ScreenProps) {
         sections.some((s) => s.id === sectionId && s.autoGroups.some((ag) => ag.groupTag === tag));
       setSelectedOverrides((prev) => {
         const next = new Map(prev);
-        if (isAutoGroupTag) next.delete(sectionId);
-        else next.set(sectionId, tag);
+        next.set(sectionId, tag);
         return next;
       });
       setLatencyOverrides((prev) => {
@@ -603,12 +618,24 @@ export default function DashboardView(_props: ScreenProps) {
         return next;
       });
       if (isAutoGroupTag) {
-        void endpoints.runtime
-          .sectionState()
-          .then((rt) => {
-            if (mountedRef.current && rt) setRuntimeState(rt);
-          })
-          .catch(() => {});
+        void Promise.allSettled([
+          endpoints.runtime.sectionState(),
+          endpoints.core.telemetrySnapshot(),
+        ]).then(([rtRes, snapRes]) => {
+          if (!mountedRef.current) return;
+          const gotRt = rtRes.status === 'fulfilled' && Boolean(rtRes.value);
+          const gotSnap = snapRes.status === 'fulfilled' && Boolean(snapRes.value);
+          if (gotRt && rtRes.status === 'fulfilled') setRuntimeState(rtRes.value);
+          if (gotSnap && snapRes.status === 'fulfilled') setTelemetrySnapshot(snapRes.value);
+          if (gotRt || gotSnap) {
+            setSelectedOverrides((prev) => {
+              if (prev.get(sectionId) !== tag) return prev;
+              const next = new Map(prev);
+              next.delete(sectionId);
+              return next;
+            });
+          }
+        });
       }
       showToast(tr('Активный узел обновлён', 'Active node updated'), 'success');
     } catch (err) {

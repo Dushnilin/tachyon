@@ -1,6 +1,7 @@
 import { Fragment } from 'preact';
 import { useMemo, useState } from 'preact/hooks';
 import {
+  IconCheck,
   IconChevronDown,
   IconClock,
   IconCopy,
@@ -20,8 +21,10 @@ import {
   countryDisplayName,
   extractCountryFromLabel,
   formatRemainingTtl,
+  maskIp,
   nodeLatencyTone,
   prettyBytes,
+  readPrivacyMode,
   regionFromCountryCode,
   type AutoGroupInfo,
   type DashboardSectionItem,
@@ -30,19 +33,23 @@ import {
   type TempOverrideEntry,
 } from './helpers';
 
-export const NODES_VIEW_STORAGE_KEY = 'tachyon_dashboard_nodes_view_v1';
+export const NODES_VIEW_STORAGE_KEY = 'tachyon_dashboard_nodes_view_mode';
+const LEGACY_NODES_VIEW_STORAGE_KEY = 'tachyon_dashboard_nodes_view_v1';
 export type NodesViewMode = 'tiles' | 'table';
 type TableSortCol = 'name' | 'source' | 'protocol' | 'exit' | 'latency';
 
 function readNodesViewMode(): NodesViewMode {
   try {
     if (typeof localStorage !== 'undefined') {
-      return localStorage.getItem(NODES_VIEW_STORAGE_KEY) === 'table' ? 'table' : 'tiles';
+      const saved = localStorage.getItem(NODES_VIEW_STORAGE_KEY);
+      if (saved === 'tiles' || saved === 'table') return saved;
+      const legacy = localStorage.getItem(LEGACY_NODES_VIEW_STORAGE_KEY);
+      if (legacy === 'tiles' || legacy === 'table') return legacy;
     }
   } catch {
     // ignore storage errors
   }
-  return 'tiles';
+  return 'table';
 }
 
 function writeNodesViewMode(mode: NodesViewMode): void {
@@ -169,9 +176,20 @@ export function SectionAccordion({
   const [activeRegion, setActiveRegion] = useState('ALL');
   const [activeCountry, setActiveCountry] = useState('ALL');
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(() => new Set());
-  const [sortCol, setSortCol] = useState<TableSortCol>('latency');
+  const [sortCol, setSortCol] = useState<TableSortCol | null>(null);
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
   const [hoverFrozen, setHoverFrozen] = useState(false);
+
+  const isAutoGroupActive = (ag: AutoGroupInfo) =>
+    ag.groupTag === section.activeSelectorTag || ag.groupTag === section.activeTag;
+
+  const isMemberActive = (member: SectionMemberItem) =>
+    member.active ||
+    (section.activeSelectorTag !== undefined
+      ? member.tag === section.activeSelectorTag
+      : member.tag === section.activeTag);
+
+  const hasActiveCountryOrRegionFilter = activeCountry !== 'ALL' || activeRegion !== 'ALL';
 
   const visibleMembers = useMemo(
     () => section.members.filter((m) => showHidden || !m.hidden),
@@ -234,18 +252,30 @@ export function SectionAccordion({
       }
       bucket.items.push(m);
     }
-    return Array.from(groups.values()).filter((g) => g.items.length > 0 || (g.meta && !g.meta.hidden));
-  }, [filteredMembers, section.subscriptionMeta]);
+    const orderNum = (k: string) => (k.startsWith('sub:') ? Number(k.slice(4)) || 0 : 9999);
+    return Array.from(groups.values())
+      .filter((g) =>
+        hasActiveCountryOrRegionFilter
+          ? g.items.length > 0
+          : g.items.length > 0 || Boolean(g.meta && !g.meta.hidden),
+      )
+      .sort((a, b) => {
+        const na = orderNum(a.key);
+        const nb = orderNum(b.key);
+        return na !== nb ? na - nb : a.key.localeCompare(b.key);
+      });
+  }, [filteredMembers, section.subscriptionMeta, hasActiveCountryOrRegionFilter]);
 
-  const sortedTableMembers = useMemo(() => {
-    const copy = [...filteredMembers];
+  const sortMembersForTable = (items: SectionMemberItem[]): SectionMemberItem[] => {
+    if (!sortCol) return items;
+    const copy = [...items];
     const dir = sortDir === 'asc' ? 1 : -1;
     copy.sort((a, b) => {
       switch (sortCol) {
         case 'name':
           return a.label.localeCompare(b.label) * dir;
         case 'source':
-          return (a.sourceName || a.sourceKey || '').localeCompare(b.sourceName || b.sourceKey || '') * dir;
+          return (a.prefix || a.sourceName || a.sourceKey || '').localeCompare(b.prefix || b.sourceName || b.sourceKey || '') * dir;
         case 'protocol':
           return a.protocol.localeCompare(b.protocol) * dir;
         case 'exit': {
@@ -262,7 +292,7 @@ export function SectionAccordion({
       }
     });
     return copy;
-  }, [filteredMembers, sortCol, sortDir, exitProbes]);
+  };
 
   const toggleGroupCollapse = (key: string) => {
     setCollapsedGroups((prev) => {
@@ -275,10 +305,15 @@ export function SectionAccordion({
 
   const toggleSort = (col: TableSortCol) => {
     if (sortCol === col) {
-      setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'));
+      if (sortDir === 'asc') {
+        setSortDir('desc');
+      } else {
+        setSortCol(null);
+        setSortDir('asc');
+      }
     } else {
       setSortCol(col);
-      setSortDir(col === 'latency' ? 'asc' : 'asc');
+      setSortDir('asc');
     }
   };
 
@@ -346,7 +381,7 @@ export function SectionAccordion({
   };
 
   const renderOutboundTile = (member: SectionMemberItem) => {
-    const isActive = member.active || member.tag === section.activeTag;
+    const isActive = isMemberActive(member);
     const isSwitching = selectorSwitchingTag === member.tag;
     const pinnedCount = member.pinnedDomains?.length ?? 0;
     const protoBadge = [member.protocol, member.transport].filter(Boolean).join(' ');
@@ -432,7 +467,7 @@ export function SectionAccordion({
   ) => {
     const isManual = groupKey === 'manual';
     const isCollapsed = collapsedGroups.has(groupKey);
-    const activeInGroup = items.find((m) => m.active || m.tag === section.activeTag);
+    const activeInGroup = items.find(isMemberActive);
 
     if (isManual) {
       return (
@@ -496,7 +531,7 @@ export function SectionAccordion({
               <span class="tachyon_dashboard-page__subscription-meta__title">{meta.title}</span>
               {meta.hidden && <span class="badge badge-off">{tr('Скрыт', 'Hidden')}</span>}
               <span class="tachyon_dashboard-page__source-group__count tabnum">
-                {meta.nodeCount || items.length}
+                {hasActiveCountryOrRegionFilter ? items.length : meta.nodeCount || items.length}
               </span>
               {meta.hiddenCount > 0 && (
                 <span class="tachyon_dashboard-page__source-group__count tabnum">
@@ -655,8 +690,14 @@ export function SectionAccordion({
     );
   };
 
-  const renderNodesTable = () => {
-    const arrow = (col: TableSortCol) => (sortCol === col ? (sortDir === 'asc' ? ' ▲' : ' ▼') : '');
+  const renderNodesTable = (items: SectionMemberItem[]) => {
+    const privacyEnabled = readPrivacyMode();
+    const sortedItems = sortMembersForTable(items);
+    const renderSortIndicator = (col: TableSortCol) => (
+      <span style={{ opacity: sortCol === col ? 1 : 0.4 }}>
+        {sortCol === col ? (sortDir === 'asc' ? ' ↑' : ' ↓') : ' ↕'}
+      </span>
+    );
     return (
       <div class="tachyon-dashboard-nodes-table-wrap">
         <table class="tachyon-dashboard-nodes-table">
@@ -667,35 +708,35 @@ export function SectionAccordion({
                 onClick={() => toggleSort('name')}
               >
                 {tr('Сервер', 'Server')}
-                {arrow('name')}
+                {renderSortIndicator('name')}
               </th>
               <th
                 class="tachyon-dashboard-nodes-table__th tachyon-dashboard-nodes-table__th--sortable"
                 onClick={() => toggleSort('source')}
               >
                 {tr('Источник', 'Source')}
-                {arrow('source')}
+                {renderSortIndicator('source')}
               </th>
               <th
                 class="tachyon-dashboard-nodes-table__th tachyon-dashboard-nodes-table__th--sortable"
                 onClick={() => toggleSort('protocol')}
               >
                 {tr('Протокол', 'Protocol')}
-                {arrow('protocol')}
+                {renderSortIndicator('protocol')}
               </th>
               <th
                 class="tachyon-dashboard-nodes-table__th tachyon-dashboard-nodes-table__th--sortable"
                 onClick={() => toggleSort('exit')}
               >
                 {tr('Страна выхода', 'Exit country')}
-                {arrow('exit')}
+                {renderSortIndicator('exit')}
               </th>
               <th
                 class="tachyon-dashboard-nodes-table__th tachyon-dashboard-nodes-table__th--sortable tachyon-dashboard-nodes-table__th--latency"
                 onClick={() => toggleSort('latency')}
               >
                 {tr('Задержка', 'Latency')}
-                {arrow('latency')}
+                {renderSortIndicator('latency')}
               </th>
               <th class="tachyon-dashboard-nodes-table__th tachyon-dashboard-nodes-table__th--actions">
                 {tr('Действия', 'Actions')}
@@ -703,14 +744,49 @@ export function SectionAccordion({
             </tr>
           </thead>
           <tbody>
-            {sortedTableMembers.map((member) => {
-              const isActive = member.active || member.tag === section.activeTag;
+            {sortedItems.map((member) => {
+              const isActive = isMemberActive(member);
               const probe = exitProbes?.get(member.tag);
-              const exitCode = probe?.country || member.exitCountry || '';
+              const exitCode = (probe?.country || member.exitCountry || '').trim().toUpperCase();
               const exitFlag = exitCode ? countryCodeToFlag(exitCode) : '';
+              const isExitLoading = Boolean(probe?.loading && !exitCode);
+              const isExitErr = Boolean(!isExitLoading && !exitCode && probe?.error);
+              const exitState = isExitLoading
+                ? 'loading'
+                : exitCode
+                  ? 'ok'
+                  : isExitErr
+                    ? 'error'
+                    : 'idle';
+              const exitTitle = isExitLoading
+                ? tr('Определение страны выхода...', 'Checking exit country...')
+                : exitCode
+                  ? [
+                      `${countryDisplayName(exitCode)} (${exitCode})`,
+                      probe?.ip
+                        ? `IP: ${maskIp(probe.ip, privacyEnabled)}${
+                            privacyEnabled ? ` (${tr('скрыт Alt+P', 'masked Alt+P')})` : ''
+                          }`
+                        : '',
+                      tr('Нажмите для обновления', 'Click to refresh'),
+                    ]
+                      .filter(Boolean)
+                      .join('\n')
+                  : isExitErr
+                    ? [
+                        tr('Не удалось определить страну выхода', 'Failed to detect exit country'),
+                        probe?.error ? `${tr('Ошибка', 'Error')}: ${probe.error}` : '',
+                        tr('Нажмите для повторной проверки', 'Click to retry'),
+                      ]
+                        .filter(Boolean)
+                        .join('\n')
+                    : tr('Нажмите для проверки', 'Click to check');
+              const pinnedCount = member.pinnedDomains?.length ?? 0;
+
               return (
                 <tr
                   key={member.tag}
+                  data-outbound-tag={member.tag}
                   class={`tachyon-dashboard-nodes-table__row${isActive ? ' is-active' : ''}${
                     member.hidden ? ' is-dashboard-hidden' : ''
                   }`}
@@ -724,17 +800,50 @@ export function SectionAccordion({
                       <span class="tachyon-dashboard-nodes-table__name-text" title={member.label}>
                         {member.label}
                       </span>
-                      {member.pinnedDomains && member.pinnedDomains.length > 0 && (
-                        <span class="badge badge-proto tachyon-outbound-mini-badge">
-                          {member.pinnedDomains.length}
+                      {isActive && (
+                        <span class="badge badge-ok tachyon-outbound-mini-badge">
+                          <IconCheck size={10} />
+                          <span>{tr('Активен', 'Active')}</span>
                         </span>
+                      )}
+                      {member.hidden && (
+                        <span class="badge badge-off tachyon-outbound-mini-badge">
+                          {tr('Скрыт', 'Hidden')}
+                        </span>
+                      )}
+                      {pinnedCount > 0 && (
+                        <button
+                          type="button"
+                          class="badge badge-proto tachyon-outbound-mini-badge tachyon-outbound-pinned-btn"
+                          title={member.pinnedDomains?.join(', ')}
+                          onClick={(ev) => {
+                            ev.stopPropagation();
+                            onPinSites(section, member);
+                          }}
+                        >
+                          {pinnedCount} {tr('сайт.', 'pin')}
+                        </button>
                       )}
                     </div>
                   </td>
                   <td class="tachyon-dashboard-nodes-table__cell--source">
-                    <span class="ty-muted" style={{ fontSize: '11.5px' }}>
-                      {member.sourceName || (member.sourceKey === 'manual' ? tr('Вручную', 'Manual') : member.sourceKey || '—')}
-                    </span>
+                    {member.prefix ? (
+                      <span
+                        class="tachyon-outbound-prefix-badge"
+                        style={{
+                          background: member.prefixBg || undefined,
+                          color: member.prefixColor || undefined,
+                        }}
+                      >
+                        {member.prefix}
+                      </span>
+                    ) : member.sourceName ? (
+                      <span class="ty-muted" style={{ fontSize: '11.5px' }}>
+                        {member.sourceName}
+                      </span>
+                    ) : (
+                      <span style={{ opacity: 0.45 }}>—</span>
+                    )}
                   </td>
                   <td>
                     <span class="badge badge-proto">
@@ -743,28 +852,29 @@ export function SectionAccordion({
                   </td>
                   <td
                     class="tachyon-dashboard-nodes-table__cell--exit-country tachyon-dashboard-nodes-table__cell--exit-country-clickable"
-                    title={
-                      probe?.ip
-                        ? `IP: ${probe.ip}`
-                        : probe?.error || tr('Нажмите для проверки страны выхода', 'Click to probe exit country')
-                    }
+                    title={exitTitle}
                     onClick={(ev) => {
                       ev.stopPropagation();
                       onProbeExitCountry(member.tag);
                     }}
                   >
                     <span
-                      class={`tachyon-dashboard-nodes-table__exit-country-value${
-                        probe?.error ? ' is-error' : !exitCode ? ' is-idle' : ''
+                      class={`tachyon-dashboard-nodes-table__exit-country-value ${
+                        isExitLoading
+                          ? 'is-loading'
+                          : exitCode
+                            ? 'is-ready'
+                            : isExitErr
+                              ? 'is-error'
+                              : 'is-idle'
                       }`}
+                      data-exit-country-state={exitState}
                     >
-                      {probe?.loading
+                      {isExitLoading
                         ? '...'
                         : exitCode
                           ? `${exitFlag ? `${exitFlag} ` : ''}${exitCode}`
-                          : probe?.error
-                            ? tr('Ошибка', 'Error')
-                            : tr('Проверить', 'Check')}
+                          : '—'}
                     </span>
                   </td>
                   <td class="tachyon-dashboard-nodes-table__cell--latency">
@@ -831,10 +941,14 @@ export function SectionAccordion({
       );
     }
 
-    const firstAg = section.autoGroups[0];
-    const firstAgActive = firstAg
-      ? section.members.find((m) => m.tag === firstAg.activeTag)
+    const displayAg = section.autoGroups.find(isAutoGroupActive) ?? section.autoGroups[0];
+    const displayAgActive = displayAg
+      ? section.members.find((m) => m.tag === displayAg.activeTag)
       : undefined;
+    const displayAgLatency =
+      displayAg && displayAg.latencyMs && displayAg.latencyMs > 0
+        ? displayAg.latencyMs
+        : displayAgActive?.latencyMs ?? 0;
 
     return (
       <div class="tachyon-sec-modal__nodes-pane">
@@ -861,10 +975,10 @@ export function SectionAccordion({
                   {section.autoGroups.length}
                 </span>
               </span>
-              {autoGroupsCollapsed && firstAg && (
+              {autoGroupsCollapsed && displayAg && (
                 <span class="tachyon_dashboard-page__source-group__active-badge">
-                  ● {firstAg.displayName} → {firstAgActive?.label || firstAg.activeTag || '—'}
-                  {firstAgActive && firstAgActive.latencyMs > 0 ? ` • ${firstAgActive.latencyMs}ms` : ''}
+                  ● {displayAg.displayName} → {displayAgActive?.label || displayAg.activeTag || '—'}
+                  {displayAgLatency > 0 ? ` • ${displayAgLatency}ms` : ''}
                 </span>
               )}
             </button>
@@ -872,13 +986,27 @@ export function SectionAccordion({
             {!autoGroupsCollapsed && (
               <div class="tachyon_dashboard-page__auto-groups-grid">
                 {section.autoGroups.map((ag) => {
-                  const isActiveGroup = ag.groupTag === section.activeTag || section.strategyType === ag.kind;
+                  const isActiveGroup = isAutoGroupActive(ag);
+                  const isSwitching = selectorSwitchingTag === ag.groupTag;
                   const activeMember = section.members.find((m) => m.tag === ag.activeTag);
+                  const agLatency =
+                    ag.latencyMs && ag.latencyMs > 0 ? ag.latencyMs : activeMember?.latencyMs ?? 0;
                   return (
                     <div
                       key={ag.groupTag}
+                      role="button"
+                      tabIndex={0}
+                      data-auto-group-tag={ag.groupTag}
                       class={`tachyon_dashboard-page__auto-group-card${isActiveGroup ? ' is-active' : ''}`}
+                      onClick={() => onSelectNode(section.id, ag.groupTag)}
+                      onKeyDown={(ev) => {
+                        if (ev.key === 'Enter' || ev.key === ' ') {
+                          ev.preventDefault();
+                          onSelectNode(section.id, ag.groupTag);
+                        }
+                      }}
                     >
+                      {isSwitching && <SnakeBorderSvg />}
                       <div class="tachyon-sec-modal__card-head">
                         <div class="tachyon-sec-modal__card-title-row">
                           <span class="tachyon-sec-modal__badge-type">
@@ -888,11 +1016,20 @@ export function SectionAccordion({
                           <strong class="tachyon-sec-modal__card-title" title={ag.displayName}>
                             {ag.displayName}
                           </strong>
+                          {isActiveGroup && (
+                            <span class="badge badge-ok tachyon-outbound-mini-badge">
+                              <IconCheck size={10} />
+                              <span>{tr('Активен', 'Active')}</span>
+                            </span>
+                          )}
                         </div>
                         <button
                           type="button"
                           class="btn btn-sm"
-                          onClick={() => onOpenAutoGroupDetails(section, ag)}
+                          onClick={(ev) => {
+                            ev.stopPropagation();
+                            onOpenAutoGroupDetails(section, ag);
+                          }}
                         >
                           <IconInfo size={12} />
                           <span>{tr('Детали', 'Details')}</span>
@@ -907,9 +1044,9 @@ export function SectionAccordion({
                           <span class="tachyon-sec-modal__fact-k">{tr('Узлов', 'Nodes')}: </span>
                           <strong>{ag.outbounds.length}</strong>
                         </span>
-                        {activeMember && activeMember.latencyMs > 0 && (
-                          <span class={latencyPillClass(activeMember.latencyMs)}>
-                            {activeMember.latencyMs} ms
+                        {agLatency > 0 && (
+                          <span class={latencyPillClass(agLatency)}>
+                            {agLatency} ms
                           </span>
                         )}
                       </div>
@@ -1087,8 +1224,6 @@ export function SectionAccordion({
           <div class="ty-muted" style={{ fontSize: '12.5px', padding: '8px 0' }}>
             {tr('Нет доступных серверов в этой секции', 'No servers available in this section')}
           </div>
-        ) : nodesView === 'table' ? (
-          renderNodesTable()
         ) : (
           <div class="ty-stack" style={{ gap: '8px' }}>
             {groupedMembers.map((grp) => {
@@ -1097,17 +1232,21 @@ export function SectionAccordion({
               return (
                 <div key={grp.key} class="tachyon_dashboard-page__source-group">
                   {showHeader && renderSubscriptionHeader(grp.key, grp.meta, grp.items)}
-                  {!isCollapsed && (
-                    <div
-                      class={`tachyon_dashboard-page__outbound-grid${
-                        hoverFrozen ? ' is-hover-frozen' : ''
-                      }`}
-                      onMouseEnter={() => setHoverFrozen(true)}
-                      onMouseLeave={() => setHoverFrozen(false)}
-                    >
-                      {grp.items.map(renderOutboundTile)}
-                    </div>
-                  )}
+                  {!isCollapsed &&
+                    grp.items.length > 0 &&
+                    (nodesView === 'table' ? (
+                      renderNodesTable(grp.items)
+                    ) : (
+                      <div
+                        class={`tachyon_dashboard-page__outbound-grid${
+                          hoverFrozen ? ' is-hover-frozen' : ''
+                        }`}
+                        onMouseEnter={() => setHoverFrozen(true)}
+                        onMouseLeave={() => setHoverFrozen(false)}
+                      >
+                        {grp.items.map(renderOutboundTile)}
+                      </div>
+                    ))}
                 </div>
               );
             })}
@@ -1221,7 +1360,7 @@ export function SectionAccordion({
             {section.autoGroups.length > 0
               ? section.autoGroups.map((ag) => {
                   const activeMember = section.members.find((m) => m.tag === ag.activeTag);
-                  const isSelected = section.strategyType === ag.kind || section.activeTag === ag.groupTag;
+                  const isSelected = isAutoGroupActive(ag);
                   return (
                     <div
                       key={ag.groupTag}

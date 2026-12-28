@@ -12,6 +12,7 @@ import { dismissToast, getToasts } from '../../store/toastStore';
 import { openDashboardCustomizeModal } from './DashboardCustomizeModal';
 import { openPriorityDetailsModal, openServerShareQrModal } from './DashboardModals';
 import {
+  buildDashboardSections,
   buildInboundSummary,
   computePolicySectionOrderWarning,
   createInboundRateTracker,
@@ -30,6 +31,7 @@ import {
 } from './priorityUtils';
 import { AdguardCard } from './AdguardCard';
 import { InboundServersStrip } from './InboundServersStrip';
+import { NODES_VIEW_STORAGE_KEY, SectionAccordion } from './SectionAccordion';
 import DashboardView from './DashboardView';
 
 const mountedRoots: HTMLElement[] = [];
@@ -218,6 +220,11 @@ function setupRealBackendMocks() {
     },
     priority: {},
     errors: {},
+  });
+
+  vi.spyOn(endpoints.core, 'telemetrySnapshot').mockResolvedValue({
+    ok: true,
+    failover: { groups: [] },
   });
 
   const exitSpy = vi.spyOn(endpoints.core, 'exitCountry').mockResolvedValue({
@@ -1211,13 +1218,23 @@ describe('DashboardView (1-to-1 with v2.0.5-beta.8)', () => {
     expect(acc.textContent).toContain('empty response');
     expect(acc.querySelector('.tachyon_dashboard-page__auto-groups')).not.toBeNull();
     expect(acc.querySelector('.tachyon_dashboard-page__country-chips-container')).not.toBeNull();
+
+    // Default view matches v2.0.5-beta.8 ('table')
+    const initialTable = acc.querySelector('.tachyon-dashboard-nodes-table') as HTMLTableElement;
+    expect(initialTable).not.toBeNull();
+    expect(initialTable.querySelectorAll('thead th').length).toBe(6);
+
+    // Switch to Tiles view and back to Table view, verify persistence under new key
+    act(() => {
+      (acc.querySelector('[data-nodes-view-btn="tiles"]') as HTMLButtonElement).click();
+    });
+    expect(localStorage.getItem('tachyon_dashboard_nodes_view_mode')).toBe('tiles');
     expect(acc.querySelectorAll('.tachyon_dashboard-page__outbound-grid__item').length).toBeGreaterThanOrEqual(3);
 
-    // Switch to Table view and verify persistence + exit country click
     act(() => {
       (acc.querySelector('[data-nodes-view-btn="table"]') as HTMLButtonElement).click();
     });
-    expect(localStorage.getItem('tachyon_dashboard_nodes_view_v1')).toBe('table');
+    expect(localStorage.getItem('tachyon_dashboard_nodes_view_mode')).toBe('table');
     const table = acc.querySelector('.tachyon-dashboard-nodes-table') as HTMLTableElement;
     expect(table).not.toBeNull();
     expect(table.querySelectorAll('thead th').length).toBe(6);
@@ -1901,5 +1918,282 @@ describe('DashboardView (1-to-1 with v2.0.5-beta.8)', () => {
       render(null, host);
       host.remove();
     }
+  });
+
+  it('groups subscriptions in table mode, highlights only active selector, resolves nested URLTest protocols, and renders muted exit-country error', () => {
+    const store = {
+      sections: [
+        {
+          id: 'Main',
+          name: 'Main',
+          label: 'Main',
+          enabled: true,
+          connection_type: 'proxy',
+          outbound_source_refs: [],
+          server_domain_rules: [],
+        },
+      ],
+      outbound_sources: [],
+      outbound_groups: [],
+      balancers: [],
+      conditions: [],
+    };
+    const runtimeState = {
+      ok: true,
+      priority: {},
+      errors: {},
+      section_cache: {
+        Main: {
+          subscriptionMetadata: [
+            {
+              sourceId: 'sub10',
+              sourceIndex: 10,
+              title: 'Tachyon',
+              nodeCount: 1,
+              hiddenCount: 0,
+              totalCount: 1,
+              traffic: { upload: 0, download: 0, used: 1024, total: 10240, remaining: 9216, isUnlimited: false },
+            },
+            {
+              sourceId: 'sub2',
+              sourceIndex: 2,
+              title: 'SoftPortal',
+              nodeCount: 1,
+              hiddenCount: 0,
+              totalCount: 1,
+              traffic: { upload: 0, download: 0, used: 2048, total: 10240, remaining: 8192, isUnlimited: false },
+            },
+            {
+              sourceId: 'sub1',
+              sourceIndex: 1,
+              title: 'Cloud VPN',
+              nodeCount: 2,
+              hiddenCount: 0,
+              totalCount: 2,
+              traffic: { upload: 0, download: 0, used: 512, total: 0, remaining: 0, isUnlimited: true },
+            },
+          ],
+          outboundMetadata: {
+            names: {
+              'clouds-auto-fast': 'Clouds ⚡ Авто — Быстрый',
+              'cloud-fi': '🇫🇮 WireGuard',
+              'sp-de': '🇩🇪 DE Soft',
+              'ty-nl': '🇳🇱 NL Tachyon',
+              'manual-us': '🇺🇸 US Manual',
+              'manual-raw': 'Relay Node',
+            },
+            protocols: {
+              'clouds-auto-fast': 'urltest',
+              'cloud-fi': 'vless',
+              'sp-de': 'vless',
+              'ty-nl': 'vless',
+              'manual-us': 'vless',
+              'manual-raw': 'vless',
+            },
+            countries: {
+              'clouds-auto-fast': 'FI',
+            },
+            sources: {
+              'clouds-auto-fast': 'sub:1',
+              'cloud-fi': 'sub:1',
+              'sp-de': 'sub:2',
+              'ty-nl': 'sub:10',
+            },
+            source_names: {
+              'clouds-auto-fast': 'Cloud VPN',
+              'cloud-fi': 'Cloud VPN',
+              'sp-de': 'SoftPortal',
+              'ty-nl': 'Tachyon',
+            },
+          },
+          priorityGroups: {
+            'bal-Main-Priority': {
+              displayName: 'Priority',
+              outbounds: ['cloud-fi', 'sp-de'],
+            },
+          },
+          urltestGroups: {
+            'bal-Main-Stability': {
+              displayName: 'Stability',
+              outbounds: ['clouds-auto-fast', 'ty-nl'],
+            },
+          },
+        },
+      },
+    };
+    const liveObj = {
+      node_latencies_ms: {},
+      outbound_health: [
+        { tag: 'sel-Main', selected: 'bal-Main-Stability', kind: 'Selector' },
+        { tag: 'bal-Main-Stability', selected: 'clouds-auto-fast', ewma_handshake_ms: 53, kind: 'URLTest' },
+        { tag: 'bal-Main-Priority', selected: 'cloud-fi', ewma_handshake_ms: 41, kind: 'Priority' },
+        { tag: 'clouds-auto-fast', selected: 'cloud-fi', ewma_handshake_ms: 53, kind: 'URLTest' },
+      ],
+      group_selection_history: {
+        'bal-Main-Priority': { last_selected: 'sp-de' },
+      },
+    };
+    const failoverGroups = [
+      { tag: 'sel-Main', current: 'bal-Main-Stability', type: 'Selector' },
+      { tag: 'bal-Main-Stability', current: 'clouds-auto-fast', current_rtt_ms: 53, type: 'URLTest' },
+    ];
+
+    const sections = buildDashboardSections(
+      store,
+      runtimeState,
+      parseConnectionsSnapshot(null, store, liveObj),
+      new Map(),
+      new Map(),
+      liveObj,
+      failoverGroups,
+    );
+    expect(sections).toHaveLength(1);
+    const main = sections[0];
+
+    expect(main.activeSelectorTag).toBe('bal-Main-Stability');
+    expect(main.strategyType).toBe('urltest');
+    expect(main.strategyLabel).toBe('Stability (URLTest)');
+    expect(main.activeTag).toBe('cloud-fi');
+    expect(main.protocolBadge).toBe('VLESS');
+    expect(main.members.every((m) => !m.active)).toBe(true);
+
+    const nestedAuto = main.members.find((m) => m.tag === 'clouds-auto-fast')!;
+    expect(nestedAuto.protocol).toBe('URLTest');
+    expect(nestedAuto.exitCountry).toBe('FI');
+    expect(nestedAuto.latencyMs).toBe(53);
+
+    const stabilityAg = main.autoGroups.find((g) => g.groupTag === 'bal-Main-Stability')!;
+    const priorityAg = main.autoGroups.find((g) => g.groupTag === 'bal-Main-Priority')!;
+    expect(stabilityAg.activeTag).toBe('clouds-auto-fast');
+    expect(stabilityAg.latencyMs).toBe(53);
+    expect(priorityAg.activeTag).toBe('cloud-fi');
+    expect(priorityAg.latencyMs).toBe(41);
+
+    // Legacy view key fallback respected when new key is absent
+    localStorage.setItem('tachyon_dashboard_nodes_view_v1', 'tiles');
+    localStorage.removeItem(NODES_VIEW_STORAGE_KEY);
+    const onSelectNode = vi.fn();
+    const onOpenAutoGroupDetails = vi.fn();
+    const exitProbes = new Map<string, { loading?: boolean; country?: string; ip?: string; error?: string }>([
+      ['manual-raw', { error: 'timeout' }],
+    ]);
+
+    const rootLegacy = mount(
+      <SectionAccordion
+        section={main}
+        exitProbes={exitProbes}
+        onSelectNode={onSelectNode}
+        onTestSectionLatency={vi.fn()}
+        onTestNodeLatency={vi.fn()}
+        onRefreshSubs={vi.fn()}
+        onCopyNodeLink={vi.fn()}
+        onPinSites={vi.fn()}
+        onProbeExitCountry={vi.fn()}
+        onOpenAutoGroupDetails={onOpenAutoGroupDetails}
+        onOpenRoutes={vi.fn()}
+      />,
+    );
+    expect(rootLegacy.querySelector('[data-nodes-view-btn="tiles"]')?.classList.contains('is-active')).toBe(true);
+
+    // Switch to table mode and verify numeric subscription grouping + independent tables
+    act(() => {
+      (rootLegacy.querySelector('[data-nodes-view-btn="table"]') as HTMLButtonElement).click();
+    });
+    expect(localStorage.getItem(NODES_VIEW_STORAGE_KEY)).toBe('table');
+
+    const headers = Array.from(rootLegacy.querySelectorAll('.tachyon_dashboard-page__subscription-meta'));
+    expect(headers.map((h) => h.textContent)).toHaveLength(4);
+    expect(headers[0].textContent).toContain('Cloud VPN');
+    expect(headers[1].textContent).toContain('SoftPortal');
+    expect(headers[2].textContent).toContain('Tachyon');
+    expect(headers[3].textContent).toContain('Отдельные серверы');
+
+    const tablesBefore = rootLegacy.querySelectorAll('.tachyon-dashboard-nodes-table');
+    expect(tablesBefore.length).toBe(4);
+
+    // Native order preserved initially (matches main.members order, not forced latency sort) and inactive headers show ↕
+    const firstTableHeaders = Array.from(tablesBefore[0].querySelectorAll('thead th'));
+    expect(firstTableHeaders[0].textContent).toContain('↕');
+    const sub1Members = main.members.filter((m) => m.sourceKey === 'sub:1');
+    const sub1Rows = Array.from(tablesBefore[0].querySelectorAll('tbody tr'));
+    expect(sub1Rows[0].getAttribute('data-outbound-tag')).toBe(sub1Members[0].tag);
+    expect(sub1Rows[1].getAttribute('data-outbound-tag')).toBe(sub1Members[1].tag);
+    expect(tablesBefore[0].textContent).toContain('URLTest');
+
+    // Sort indicator cycles ↑ -> ↓ -> ↕ (reset to native order)
+    act(() => {
+      (firstTableHeaders[0] as HTMLElement).click();
+    });
+    expect(firstTableHeaders[0].textContent).toContain('↑');
+    act(() => {
+      (firstTableHeaders[0] as HTMLElement).click();
+    });
+    expect(firstTableHeaders[0].textContent).toContain('↓');
+    act(() => {
+      (firstTableHeaders[0] as HTMLElement).click();
+    });
+    expect(firstTableHeaders[0].textContent).toContain('↕');
+    expect(tablesBefore[0].querySelector('tbody tr')?.getAttribute('data-outbound-tag')).toBe(sub1Members[0].tag);
+
+    // Muted '—' with error tooltip for failed exit-country probe (never bright red 'Ошибка' text)
+    const errCell = rootLegacy.querySelector('[data-exit-country-state="error"]') as HTMLElement;
+    expect(errCell).not.toBeNull();
+    expect(errCell.textContent).toBe('—');
+    expect(errCell.classList.contains('is-error')).toBe(true);
+    expect(errCell.closest('td')?.getAttribute('title')).toContain('timeout');
+
+    // Auto-groups: ONLY Stability is active (never both Priority and Stability)
+    const activeAutoCards = rootLegacy.querySelectorAll('.tachyon_dashboard-page__auto-group-card.is-active');
+    expect(activeAutoCards.length).toBe(1);
+    expect(activeAutoCards[0].getAttribute('data-auto-group-tag')).toBe('bal-Main-Stability');
+
+    // Click Priority auto-group card selects it; clicking Details stops propagation
+    const prioCard = rootLegacy.querySelector('[data-auto-group-tag="bal-Main-Priority"]') as HTMLElement;
+    act(() => {
+      prioCard.click();
+    });
+    expect(onSelectNode).toHaveBeenCalledWith('Main', 'bal-Main-Priority');
+    onSelectNode.mockClear();
+    const detailsBtn = prioCard.querySelector('button') as HTMLButtonElement;
+    act(() => {
+      detailsBtn.click();
+    });
+    expect(onOpenAutoGroupDetails).toHaveBeenCalledTimes(1);
+    expect(onSelectNode).not.toHaveBeenCalled();
+
+    // Conditions tab also highlights ONLY Stability
+    act(() => {
+      (rootLegacy.querySelector('[data-accordion-tab="conditions"]') as HTMLButtonElement).click();
+    });
+    const activeCondCards = rootLegacy.querySelectorAll('.tachyon-sec-modal__card.is-active');
+    expect(activeCondCards.length).toBe(1);
+    expect(activeCondCards[0].textContent).toContain('Stability');
+
+    // Back to nodes tab -> collapse SoftPortal only hides SoftPortal's table
+    act(() => {
+      (rootLegacy.querySelector('[data-accordion-tab="nodes"]') as HTMLButtonElement).click();
+    });
+    const subHeaders = Array.from(rootLegacy.querySelectorAll('.tachyon_dashboard-page__subscription-meta'));
+    act(() => {
+      (subHeaders[1] as HTMLElement).click();
+    });
+    expect(rootLegacy.querySelectorAll('.tachyon-dashboard-nodes-table').length).toBe(3);
+
+    // Filter by country DE -> only SoftPortal group remains (empty groups omitted)
+    act(() => {
+      (subHeaders[1] as HTMLElement).click();
+    });
+    act(() => {
+      (rootLegacy.querySelector('.tachyon_dashboard-page__country-chips__header') as HTMLElement).click();
+    });
+    const deChip = Array.from(rootLegacy.querySelectorAll('.tachyon_dashboard-page__country-chip')).find((c) =>
+      c.textContent?.includes('DE') || c.textContent?.includes('Германия'),
+    ) as HTMLButtonElement;
+    expect(deChip).toBeDefined();
+    act(() => {
+      deChip.click();
+    });
+    expect(rootLegacy.querySelectorAll('.tachyon_dashboard-page__subscription-meta').length).toBe(1);
+    expect(rootLegacy.querySelector('.tachyon_dashboard-page__subscription-meta')?.textContent).toContain('SoftPortal');
   });
 });
