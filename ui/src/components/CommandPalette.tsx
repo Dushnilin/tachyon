@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
-import type { StoreSnapshot, UiMode } from '../api/types';
+import { endpoints } from '../api/endpoints';
+import type { RuntimeSectionStateResponse, StoreSnapshot, UiMode } from '../api/types';
 import { tr } from '../i18n';
 import type { NavItemDef, NavKey } from '../shell/navConfig';
 import { BUILTIN_THEMES, loadCustomThemes } from '../theme/catalog';
 import { IconSearch } from './Icons';
-import { applyAndBroadcastTheme } from './ThemeModal';
+import { applyAndBroadcastTheme, useActiveTheme } from './ThemeModal';
 
 export interface CommandPaletteItem {
   id: string;
@@ -26,6 +27,7 @@ export interface CommandPaletteProps {
   onOpenThemes?: () => void;
   onOpenThemeBuilder?: () => void;
   store?: StoreSnapshot | null;
+  runtimeState?: RuntimeSectionStateResponse | null;
   ecoActive?: boolean;
   onToggleEco?: () => void;
   uiMode: UiMode;
@@ -45,6 +47,7 @@ export function CommandPalette({
   onOpenThemes,
   onOpenThemeBuilder,
   store,
+  runtimeState,
   ecoActive,
   onToggleEco,
   uiMode,
@@ -55,9 +58,30 @@ export function CommandPalette({
 }: CommandPaletteProps) {
   const [query, setQuery] = useState('');
   const [selectedIdx, setSelectedIdx] = useState(0);
+  const [fetchedRuntime, setFetchedRuntime] =
+    useState<RuntimeSectionStateResponse | null>(null);
+  const activeTheme = useActiveTheme();
   const inputRef = useRef<HTMLInputElement>(null);
   const prevFocusRef = useRef<HTMLElement | null>(null);
   const executedActionRef = useRef(false);
+
+  useEffect(() => {
+    if (!open || runtimeState) return;
+    let alive = true;
+    endpoints.runtime
+      .sectionState()
+      .then((res) => {
+        if (alive && res) setFetchedRuntime(res);
+      })
+      .catch(() => {
+        // Optional runtime snapshot should not break command search.
+      });
+    return () => {
+      alive = false;
+    };
+  }, [open, runtimeState]);
+
+  const effectiveRuntime = runtimeState ?? fetchedRuntime;
 
   const items = useMemo<CommandPaletteItem[]>(() => {
     const out: CommandPaletteItem[] = [];
@@ -229,6 +253,64 @@ export function CommandPalette({
       });
     }
 
+    const runtimeGroup = tr(
+      'Секции и узлы (Runtime)',
+      'Routing Sections & Live Nodes',
+    );
+    const rtSections = Array.isArray(effectiveRuntime?.sections)
+      ? (effectiveRuntime?.sections as Array<Record<string, unknown>>)
+      : [];
+    const seenRt = new Set<string>();
+    for (const grp of rtSections) {
+      if (!grp || typeof grp !== 'object') continue;
+      const grpCode = String(grp.code ?? grp.id ?? grp.section ?? '').trim();
+      const grpTitle = String(grp.displayName ?? grp.label ?? grp.sectionName ?? grpCode).trim();
+      if (!grpTitle) continue;
+      const grpKey = `rt-grp:${grpCode || grpTitle}`;
+      if (!seenRt.has(grpKey)) {
+        seenRt.add(grpKey);
+        out.push({
+          id: grpKey,
+          group: runtimeGroup,
+          title: grpTitle,
+          subtitle: tr('Активная секция маршрутизации', 'Live routing section'),
+          badge: String(grp.action ?? 'route'),
+          keywords: `runtime ${grpCode} ${grpTitle}`,
+          run: () => onNavigate('dashboard'),
+        });
+      }
+      const outbounds = Array.isArray(grp.outbounds)
+        ? (grp.outbounds as Array<Record<string, unknown>>)
+        : [];
+      for (const ob of outbounds) {
+        if (!ob || typeof ob !== 'object') continue;
+        const obCode = String(ob.code ?? ob.tag ?? ob.id ?? '').trim();
+        const obTitle = String(ob.displayName ?? ob.label ?? ob.name ?? obCode).trim();
+        if (!obTitle) continue;
+        const obKey = `rt-ob:${obCode || obTitle}:${grpCode}`;
+        if (seenRt.has(obKey)) continue;
+        seenRt.add(obKey);
+        const latency = Number(ob.latency ?? ob.delay_ms ?? ob.delay ?? 0);
+        const latText = Number.isFinite(latency) && latency > 0 ? `${Math.round(latency)} ms` : '';
+        const selected = Boolean(ob.selected || ob.active);
+        out.push({
+          id: obKey,
+          group: runtimeGroup,
+          title: obTitle,
+          subtitle: [
+            grpTitle,
+            ob.sourceName ? String(ob.sourceName) : '',
+            selected ? tr('выбран сейчас', 'selected') : '',
+          ]
+            .filter(Boolean)
+            .join(' · '),
+          badge: latText || String(ob.type ?? ob.protocol ?? 'node'),
+          keywords: `runtime node ping ${obCode} ${obTitle} ${String(ob.sourceName ?? '')}`,
+          run: () => onNavigate('dashboard'),
+        });
+      }
+    }
+
     if (store) {
       const entityGroup = tr('Объекты конфигурации', 'Configured Objects');
       const pushEntities = (
@@ -282,6 +364,7 @@ export function CommandPalette({
     const themeGroup = tr('Цветовые темы', 'Color Themes');
     const allThemes = [...loadCustomThemes(), ...BUILTIN_THEMES];
     for (const theme of allThemes) {
+      const isCurrent = theme.id === activeTheme.id;
       out.push({
         id: `theme:${theme.id}`,
         group: themeGroup,
@@ -290,11 +373,12 @@ export function CommandPalette({
           theme.scheme === 'light'
             ? tr('Светлая тема оформления', 'Light color theme')
             : tr('Тёмная тема оформления', 'Dark color theme'),
-        badge:
-          theme.scheme === 'light'
+        badge: isCurrent
+          ? tr('Активна', 'Active')
+          : theme.scheme === 'light'
             ? tr('Светлая', 'Light')
             : tr('Тёмная', 'Dark'),
-        keywords: `theme тема ${theme.id} ${theme.name} ${theme.scheme}`,
+        keywords: `theme тема ${theme.id} ${theme.name} ${theme.scheme}${isCurrent ? ' active активна' : ''}`,
         run: () => {
           void applyAndBroadcastTheme({ mode: 'manual', themeId: theme.id });
         },
@@ -311,6 +395,8 @@ export function CommandPalette({
     query,
     navItems,
     store,
+    effectiveRuntime,
+    activeTheme.id,
     ecoActive,
     uiMode,
     layoutWidth,

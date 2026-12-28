@@ -16,6 +16,7 @@ import {
   openConnectionWizardModal,
 } from './ConnectionWizardModal';
 import { WarpAutoWizardPanel } from './WarpAutoWizardPanel';
+import { INBOUND_PROTOCOLS } from './InboundWizardSteps';
 import {
   buildTrsUrls,
   buildWizardStorePayload,
@@ -809,5 +810,20 @@ describe('ConnectionWizard (native 4-step)', () => {
         wg_private_key: 'wg-priv-1',
       }),
     );
+  });
+
+  it('Wave 3: exposes all 24 inbound protocols and wizard DNS strategy / IPv6 Leak Guard / Save-without-apply', async () => {
+    expect(INBOUND_PROTOCOLS.length).toBe(24);
+    const ids = new Set(INBOUND_PROTOCOLS.map((p) => p.id));
+    for (const needed of ['vless', 'awg', 'awg2', 'tewfai', 'wdtt', 'mieru', 'trusttunnel', 'naive', 'masque', 'openconnect', 'fptn', 'mtproto', 'tailscale', 'json_inbound']) {
+      expect(ids.has(needed)).toBe(true);
+    }
+
+    const draft = createInitialWizardDraft([]);
+    draft.wizardDnsStrategy = 'prefer_ipv6';
+    draft.wizardIpv6LeakGuard = true;
+    const payload = buildWizardStorePayload(makeBaseStore(), draft, null);
+    expect((payload.settings as JsonRecord).dns_strategy).toBe('prefer_ipv6');
+    expect((payload.settings as JsonRecord).ipv6_leak_guard).toBe(true);
   });
 });

@@ -133,6 +133,9 @@ export interface WizardDraft {
   connName: string;
 
   subUrl: string;
+  subAutoUpdate?: boolean;
+  subUpdateInterval?: string;
+  subPrefixNodes?: string;
   proxyLinksText: string;
   amneziaText: string;
 
@@ -151,6 +154,7 @@ export interface WizardDraft {
   warpServerPort: string;
   warpReserved: string;
   warpMtu: number;
+  warpFakePackets?: string;
   warpDeviceId: string;
   warpAwgVersion: string;
   warpAwgOptions: Record<string, string>;
@@ -170,6 +174,11 @@ export interface WizardDraft {
   desyncMode: string;
   desyncFooling: string;
   desyncQuicFake: boolean;
+  desyncTtl?: number;
+  desyncRepeats?: number;
+  desyncSplitPos?: string;
+  desyncTlsrecFirst?: boolean;
+  desyncSeqovl?: number;
 
   customProto: string;
   customServer: string;
@@ -182,6 +191,7 @@ export interface WizardDraft {
   customMasqueUri: string;
   customOpenconnectProtocol: string;
   customOpenvpnConfig: string;
+  customExtra?: Record<string, string | boolean | number>;
 
   targetMode: WizardTargetMode;
   targetExistingSection: string;
@@ -192,6 +202,8 @@ export interface WizardDraft {
   enableAutoUrlTest: boolean;
   enableDirectBypass: boolean;
   directBypassLists: string[];
+  directBypassDnsPreset?: 'yandex_udp' | 'yandex_dot' | 'yandex_doh' | 'adguard_udp' | 'custom';
+  directBypassCustomDns?: string;
   enableAdBlockSection: boolean;
   globalDnsPreset: string;
   autotuneDnsType: 'udp' | 'doh' | 'dot' | '';
@@ -201,6 +213,8 @@ export interface WizardDraft {
   customGlobalDnsServer: string;
   enableDnsDetour: boolean;
   ipv6Mode: 'off' | 'auto' | 'dual_stack' | 'tunnel_over_v4';
+  wizardDnsStrategy?: 'prefer_ipv4' | 'prefer_ipv6' | 'ipv4_only' | 'ipv6_only';
+  wizardIpv6LeakGuard?: boolean;
 }
 
 export interface DnsBenchmarkMeasurement {
@@ -340,6 +354,17 @@ export const WIZARD_GLOBAL_DNS_PRESETS: DnsPreset[] = [
     dnsType: 'doh',
     servers: ['https://common.dot.dns.yandex.net/dns-query'],
     bootstrap: ['77.88.8.8', '77.88.8.1'],
+  },
+  {
+    id: 'cloudflare_udp',
+    shortRu: 'Cloudflare (UDP)',
+    shortEn: 'Cloudflare (UDP)',
+    badge: '1.1.1.1',
+    descRu: 'Быстрый незашифрованный UDP-резолвер Cloudflare 1.1.1.1',
+    descEn: 'Fast plain UDP resolver Cloudflare 1.1.1.1',
+    dnsType: 'udp',
+    servers: ['1.1.1.1', '1.0.0.1'],
+    bootstrap: [],
   },
   {
     id: 'cloudflare_doh',
@@ -1285,7 +1310,13 @@ export function buildWizardStorePayload(
   if (sourceType === 'subscription') {
     const cleanUrl = draft.subUrl.trim();
     source.subscription_urls = cleanUrl ? [cleanUrl] : [];
-    source.subscription_update_interval = '6h';
+    source.subscription_update_interval = draft.subUpdateInterval || '6h';
+    if (draft.subAutoUpdate !== undefined) {
+      source.subscription_update_enabled = draft.subAutoUpdate;
+    }
+    if (draft.subPrefixNodes?.trim()) {
+      source.node_prefix = draft.subPrefixNodes.trim();
+    }
     if (preview && preview.nodes.length > 0) {
       source.cached_nodes = preview.nodes;
       if (preview.title) source.sub_title = preview.title;
@@ -1331,6 +1362,7 @@ export function buildWizardStorePayload(
     source.warp_server_port = parseOptionalU16(draft.warpServerPort) || 2408;
     source.warp_reserved = draft.warpReserved.trim();
     source.warp_mtu = draft.warpMtu || 1280;
+    if (draft.warpFakePackets?.trim()) source.warp_fake_packets = draft.warpFakePackets.trim();
     source.wg_private_key = draft.warpPrivateKey.trim();
     source.wg_peer_public_key = draft.warpPeerPublicKey.trim();
     source.wg_local_address = draft.warpLocalAddress.trim();
@@ -1364,6 +1396,11 @@ export function buildWizardStorePayload(
     source.desync_mode = draft.desyncMode || 'fake_split';
     source.desync_fooling = draft.desyncFooling.trim();
     source.desync_quic_fake = draft.desyncQuicFake;
+    if (draft.desyncTtl !== undefined) source.desync_fake_ttl = draft.desyncTtl;
+    if (draft.desyncRepeats !== undefined) source.desync_repeats = draft.desyncRepeats;
+    if (draft.desyncSplitPos?.trim()) source.desync_split_pos = draft.desyncSplitPos.trim();
+    if (draft.desyncTlsrecFirst !== undefined) source.desync_tlsrec_first = draft.desyncTlsrecFirst;
+    if (draft.desyncSeqovl !== undefined) source.desync_seqovl = draft.desyncSeqovl;
   } else if (draft.method === 'custom_proto') {
     source.server = draft.customServer.trim();
     source.server_port = parseOptionalU16(draft.customPort);
@@ -1371,6 +1408,11 @@ export function buildWizardStorePayload(
     source.password = draft.customPassword;
     source.sni = draft.customSni.trim();
     source.tls_sni = draft.customSni.trim();
+    if (draft.customExtra) {
+      for (const [k, v] of Object.entries(draft.customExtra)) {
+        if (v !== '' && v !== undefined) source[k] = v;
+      }
+    }
     if (draft.customProto === 'interface') {
       source.interface_name = draft.customInterfaceName.trim();
     } else if (draft.customProto === 'outbound_json') {
@@ -1483,6 +1525,21 @@ export function buildWizardStorePayload(
       rule_set_urls: buildTrsUrls(bypassLists),
       user_domains: [],
     };
+    if (draft.directBypassDnsPreset === 'yandex_udp') {
+      bypassSection.routed_dns_type = 'udp';
+      bypassSection.routed_dns_server = '77.88.8.8';
+    } else if (draft.directBypassDnsPreset === 'yandex_dot') {
+      bypassSection.routed_dns_type = 'dot';
+      bypassSection.routed_dns_server = 'tls://common.dot.dns.yandex.net';
+    } else if (draft.directBypassDnsPreset === 'yandex_doh') {
+      bypassSection.routed_dns_type = 'doh';
+      bypassSection.routed_dns_server = 'https://common.dot.dns.yandex.net/dns-query';
+    } else if (draft.directBypassDnsPreset === 'adguard_udp') {
+      bypassSection.routed_dns_type = 'udp';
+      bypassSection.routed_dns_server = '94.140.14.14';
+    } else if (draft.directBypassDnsPreset === 'custom' && draft.directBypassCustomDns?.trim()) {
+      bypassSection.routed_dns_server = draft.directBypassCustomDns.trim();
+    }
     const idx = sections.findIndex((s) => String(s.id ?? '') === bypassId);
     if (idx >= 0) {
       sections[idx] = { ...sections[idx], ...bypassSection };
@@ -1552,6 +1609,12 @@ export function buildWizardStorePayload(
   if (draft.ipv6Mode) {
     settings.ipv6_mode = draft.ipv6Mode;
     settings.enable_ipv6 = draft.ipv6Mode === 'dual_stack';
+  }
+  if (draft.wizardDnsStrategy) {
+    settings.dns_strategy = draft.wizardDnsStrategy;
+  }
+  if (draft.wizardIpv6LeakGuard !== undefined) {
+    settings.ipv6_leak_guard = draft.wizardIpv6LeakGuard;
   }
 
   cloned.settings = settings;

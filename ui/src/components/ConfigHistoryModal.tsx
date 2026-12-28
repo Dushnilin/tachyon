@@ -78,6 +78,34 @@ function formatTimestamp(ts: number): string {
   return d.toLocaleString();
 }
 
+export function isSensitiveFieldName(field: string): boolean {
+  const k = String(field || '')
+    .trim()
+    .toLowerCase();
+  if (!k) return false;
+  if (k === 'awg_disable_cookies') return false;
+  return (
+    k === 'key' ||
+    k.includes('password') ||
+    k.includes('secret') ||
+    k.includes('token') ||
+    k.includes('private_key') ||
+    k.includes('preshared_key') ||
+    k.includes('header_protection_key') ||
+    k.includes('psk') ||
+    k.includes('uuid') ||
+    k.includes('auth_key') ||
+    k.includes('api_key') ||
+    k.includes('cookie') ||
+    k.includes('short_id')
+  );
+}
+
+function maskDiffValue(field: string, value: string): string {
+  if (!value) return '—';
+  return isSensitiveFieldName(field) ? '***' : value;
+}
+
 export interface ConfigHistoryModalContentProps {
   initialTab?: 'unsaved' | 'revisions';
   onApplied?: () => void;
@@ -203,7 +231,7 @@ export function ConfigHistoryModalContent({
     if (!ok) return;
     setBusy(true);
     try {
-      const res = await apiClient.post<{ ok?: boolean; error?: string }>('/api/lkg/rollback', {});
+      const res = await endpoints.history.rollback('', 'before', 'lkg');
       if (res?.ok === false) {
         showToast(
           res.error || tr('Не удалось выполнить откат', 'Failed to rollback config'),
@@ -231,20 +259,35 @@ export function ConfigHistoryModalContent({
     }
   };
 
-  const handleRollbackRevision = async (revId: string) => {
+  const handleRollbackRevision = async (
+    revId: string,
+    mode: 'before' | 'after' = 'before',
+  ) => {
     const ok = await confirmDialog({
-      title: tr('Откат к ревизии', 'Rollback to revision'),
-      message: tr(
-        `Восстановить конфигурацию из ревизии ${revId}?`,
-        `Restore configuration from revision ${revId}?`,
-      ),
-      confirmLabel: tr('Откатить', 'Rollback'),
+      title:
+        mode === 'before'
+          ? tr('Отменить последнее изменение', 'Undo latest change')
+          : tr('Откат к ревизии', 'Rollback to revision'),
+      message:
+        mode === 'before'
+          ? tr(
+              `Откатить состояние перед ревизией ${revId}?`,
+              `Revert configuration to the state before revision ${revId}?`,
+            )
+          : tr(
+              `Восстановить конфигурацию из ревизии ${revId}?`,
+              `Restore configuration from revision ${revId}?`,
+            ),
+      confirmLabel:
+        mode === 'before'
+          ? tr('Отменить', 'Undo')
+          : tr('Откатить', 'Rollback'),
       danger: true,
     });
     if (!ok) return;
     setBusy(true);
     try {
-      const res = await endpoints.history.rollback(revId);
+      const res = await endpoints.history.rollback(revId, mode);
       if (res?.ok === false) {
         showToast(
           res.error || tr('Не удалось откатить конфигурацию', 'Failed to rollback config'),
@@ -326,8 +369,8 @@ export function ConfigHistoryModalContent({
                     <tr key={`${item.scope}:${item.key}`}>
                       <td>{formatScopeLabel(item.scope)}</td>
                       <td class="mono">{item.key}</td>
-                      <td class="mono ty-muted">{item.beforeDisplay || '—'}</td>
-                      <td class="mono">{item.afterDisplay || '—'}</td>
+                      <td class="mono ty-muted">{maskDiffValue(item.key, item.beforeDisplay)}</td>
+                      <td class="mono">{maskDiffValue(item.key, item.afterDisplay)}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -360,8 +403,13 @@ export function ConfigHistoryModalContent({
         <div class="ty-stack">
           {history?.last_auto_rollback_reason && (
             <div class="tachyon-auth-warn" role="status">
-              {tr('Выполнен автооткат:', 'Auto-rollback triggered:')}{' '}
+              <strong>{tr('Выполнен автооткат:', 'Auto-rollback triggered:')}</strong>{' '}
               {history.last_auto_rollback_reason}
+              {Boolean(history.last_auto_rollback_ts) && (
+                <span class="ty-subtle ty-tabnum" style={{ marginLeft: '8px', fontSize: '11.5px' }}>
+                  ({formatTimestamp(Number(history.last_auto_rollback_ts))})
+                </span>
+              )}
             </div>
           )}
 
@@ -426,12 +474,13 @@ export function ConfigHistoryModalContent({
             </div>
           ) : (
             <div class="tachyon-history-list">
-              {revisions.map((rev) => {
+              {revisions.map((rev, revIdx) => {
                 const isActive =
                   Boolean(history?.active_revision_id) &&
                   rev.id === history?.active_revision_id;
                 const isExpanded = Boolean(expandedIds[rev.id]);
                 const changes = Array.isArray(rev.changes) ? rev.changes : [];
+                const rollbackMode: 'before' | 'after' = revIdx === 0 ? 'before' : 'after';
                 const statusBadge =
                   rev.status === 'working'
                     ? { cls: 'badge-ok', label: tr('Рабочий', 'Working') }
@@ -484,13 +533,26 @@ export function ConfigHistoryModalContent({
                           type="button"
                           class="btn"
                           data-rollback-id={rev.id}
+                          data-rollback-mode={rollbackMode}
                           disabled={busy}
-                          onClick={() => void handleRollbackRevision(rev.id)}
+                          onClick={() => void handleRollbackRevision(rev.id, rollbackMode)}
                         >
-                          {tr('Откатить', 'Rollback')}
+                          {rollbackMode === 'before'
+                            ? tr('Отменить', 'Undo')
+                            : tr('Восстановить', 'Restore')}
                         </button>
                       </div>
                     </div>
+
+                    {rev.status_reason && (
+                      <div
+                        class={`ty-hint${rev.status === 'failed' ? ' ty-bad' : ''}`}
+                        style={{ marginTop: '4px', fontSize: '12px' }}
+                        data-status-reason={rev.id}
+                      >
+                        {rev.status_reason}
+                      </div>
+                    )}
 
                     {isExpanded && changes.length > 0 && (
                       <div class="table-wrap" style={{ marginTop: '8px' }}>
@@ -510,12 +572,20 @@ export function ConfigHistoryModalContent({
                                 <td class="mono">
                                   {ch.target ? `${ch.target}.${ch.field}` : ch.field}
                                 </td>
-                                <td class="mono ty-muted">{ch.before || '—'}</td>
-                                <td class="mono">{ch.after || '—'}</td>
+                                <td class="mono ty-muted">{maskDiffValue(ch.field, ch.before)}</td>
+                                <td class="mono">{maskDiffValue(ch.field, ch.after)}</td>
                               </tr>
                             ))}
                           </tbody>
                         </table>
+                        {rev.truncated > 0 && (
+                          <div class="ty-subtle" style={{ padding: '6px 8px', fontSize: '11.5px' }}>
+                            {tr(
+                              `+ ещё ${rev.truncated} изменений скрыто`,
+                              `+${rev.truncated} more changes hidden`,
+                            )}
+                          </div>
+                        )}
                       </div>
                     )}
                   </div>

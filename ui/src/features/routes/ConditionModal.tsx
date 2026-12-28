@@ -106,8 +106,37 @@ export function ConditionModal({
       l4_proto: asString(base.l4_proto, ''),
       dscp: parseStringList(base.dscp),
       time_window: asString(base.time_window, ''),
+      operator: asString(base.operator, 'all'),
+      rule_set_with_subnets: parseStringList(base.rule_set_with_subnets),
+      domain_ip_lists: parseStringList(base.domain_ip_lists),
+      ip_cidr: parseStringList(base.ip_cidr),
+      fully_routed_ips: parseStringList(base.fully_routed_ips),
+      excluded_ips: parseStringList(base.excluded_ips),
+      source_ip_cidr: parseStringList(base.source_ip_cidr),
+      source_policies: parseStringList(base.source_policies),
+      clash_modes: parseStringList(base.clash_modes),
+      use_inline_ruleset: asBool(base.use_inline_ruleset, false),
+      override_address: asString(base.override_address, ''),
+      override_port: asString(base.override_port, ''),
+      udp_timeout: asString(base.udp_timeout, ''),
+      protocol: parseStringList(base.protocol),
+      excluded_protocol: parseStringList(base.excluded_protocol),
+      geoip_mode: asString(base.geoip_mode, 'include'),
+      geoip_country: parseStringList(base.geoip_country),
     };
   });
+
+  const deduplicateLines = (arr: string[]): string[] => {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const line of arr) {
+      const k = line.trim();
+      if (!k || seen.has(k)) continue;
+      seen.add(k);
+      out.push(k);
+    }
+    return out;
+  };
 
   const patch = (partial: JsonRecord) => setDraft((prev) => ({ ...prev, ...partial }));
   const ctype = asString(draft.condition_type, 'atomic').toLowerCase();
@@ -290,6 +319,20 @@ export function ConditionModal({
 
           {isComposite && (
             <div class="ty-stack">
+              <label class="ty-stack" style={{ gap: '4px' }}>
+                <span style={{ fontSize: '12px', fontWeight: 500 }}>
+                  {tr('Оператор объединения', 'Logical operator')}
+                </span>
+                <Select
+                  value={asString(draft.operator, 'all')}
+                  onChange={(val) => patch({ operator: val })}
+                  options={[
+                    { value: 'all', label: 'ALL (AND)' },
+                    { value: 'any', label: 'ANY (OR)' },
+                    { value: 'not', label: 'NOT' },
+                  ]}
+                />
+              </label>
               <div class="ty-stack" style={{ gap: '4px' }}>
                 <span style={{ fontSize: '12px', fontWeight: 500 }}>
                   {tr('Вложенные условия (children)', 'Member conditions (children)')}
@@ -363,14 +406,35 @@ export function ConditionModal({
             )}
           </div>
 
-          <label class="ty-stack" style={{ gap: '4px' }}>
-            <span style={{ fontSize: '12px', fontWeight: 500 }}>{tr('Свои домены / суффиксы (по строке)', 'Custom domains / suffixes')}</span>
+          <div class="ty-stack" style={{ gap: '4px' }}>
+            <div class="ty-row" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
+              <span style={{ fontSize: '12px', fontWeight: 500 }}>{tr('Свои домены / суффиксы (по строке)', 'Custom domains / suffixes')}</span>
+              <button
+                type="button"
+                class="btn btn-sm"
+                data-cond-dedupe-domains
+                onClick={() => patch({ domains: deduplicateLines(parseStringList(draft.domains)) })}
+              >
+                {tr('Убрать дубликаты', 'Deduplicate')}
+              </button>
+            </div>
             <textarea
               class="ty-input"
               rows={3}
               value={parseStringList(draft.domains).join('\n')}
               placeholder="example.com"
               onInput={(e) => patch({ domains: parseLineList((e.currentTarget as HTMLTextAreaElement).value) })}
+            />
+          </div>
+
+          <label class="ty-stack" style={{ gap: '4px' }}>
+            <span style={{ fontSize: '12px', fontWeight: 500 }}>{tr('Пользовательские домены (user_domains)', 'User domains (user_domains)')}</span>
+            <textarea
+              class="ty-input mono"
+              rows={2}
+              data-field="user_domains"
+              value={parseStringList(draft.user_domains).join('\n')}
+              onInput={(e) => patch({ user_domains: parseLineList((e.currentTarget as HTMLTextAreaElement).value) })}
             />
           </label>
 
@@ -383,6 +447,72 @@ export function ConditionModal({
               onInput={(e) => patch({ exclude_domains: parseLineList((e.currentTarget as HTMLTextAreaElement).value) })}
             />
           </label>
+
+          <div class="ty-stack" style={{ gap: '4px' }}>
+            <span style={{ fontSize: '12px', fontWeight: 500 }}>{tr('Rule-sets (rule_set)', 'Rule-sets (rule_set)')}</span>
+            <DynamicList
+              values={parseStringList(draft.rule_set)}
+              placeholder="https://.../list.trs"
+              onChange={(next) => patch({ rule_set: next })}
+            />
+          </div>
+
+          <div class="ty-stack" style={{ gap: '4px' }}>
+            <span style={{ fontSize: '12px', fontWeight: 500 }}>{tr('Удалённые списки подсетей', 'Remote subnet lists')}</span>
+            <DynamicList
+              values={parseStringList(draft.remote_subnet_lists)}
+              placeholder="https://.../subnets.txt"
+              onChange={(next) => patch({ remote_subnet_lists: next })}
+            />
+          </div>
+
+          <div class="ty-stack" style={{ gap: '4px' }}>
+            <span style={{ fontSize: '12px', fontWeight: 500 }}>{tr('Списки domain_ip_lists', 'domain_ip_lists')}</span>
+            <DynamicList
+              values={parseStringList(draft.domain_ip_lists)}
+              placeholder="https://.../list.txt"
+              onChange={(next) => patch({ domain_ip_lists: next })}
+            />
+          </div>
+
+          <div class="ty-stack" style={{ gap: '4px' }}>
+            <span style={{ fontSize: '12px', fontWeight: 500 }}>{tr('Rule-set с подсетями (rule_set_with_subnets)', 'Rule-set with subnets')}</span>
+            <DynamicList
+              values={parseStringList(draft.rule_set_with_subnets)}
+              placeholder="https://.../list.trs"
+              onChange={(next) => patch({ rule_set_with_subnets: next })}
+            />
+          </div>
+
+          <Switch
+            checked={asBool(draft.use_inline_ruleset, false)}
+            label={tr('Встроенный rule-set (use_inline_ruleset)', 'Use inline ruleset')}
+            onChange={(next) => patch({ use_inline_ruleset: next })}
+          />
+
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '8px' }}>
+            <label class="ty-stack" style={{ gap: '4px' }}>
+              <span style={{ fontSize: '12px' }}>GeoIP Mode</span>
+              <Select
+                value={asString(draft.geoip_mode, 'include')}
+                onChange={(val) => patch({ geoip_mode: val })}
+                options={[
+                  { value: 'include', label: 'include' },
+                  { value: 'exclude', label: 'exclude' },
+                ]}
+              />
+            </label>
+            <label class="ty-stack" style={{ gap: '4px' }}>
+              <span style={{ fontSize: '12px' }}>GeoIP Countries</span>
+              <input
+                type="text"
+                class="ty-input mono"
+                value={parseStringList(draft.geoip_country).join(', ')}
+                placeholder="ru, de"
+                onInput={(e) => patch({ geoip_country: parseStringList((e.currentTarget as HTMLInputElement).value) })}
+              />
+            </label>
+          </div>
 
           <div class="ty-stack" style={{ gap: '4px' }}>
             <span style={{ fontSize: '12px', fontWeight: 500 }}>{tr('Удалённые списки доменов (.trs / URL)', 'Remote domain lists (.trs / URL)')}</span>
@@ -500,6 +630,77 @@ export function ConditionModal({
                 placeholder="22:00-08:00"
                 onInput={(e) => patch({ time_window: (e.currentTarget as HTMLInputElement).value })}
               />
+            </label>
+          </div>
+
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '8px' }}>
+            <label class="ty-stack" style={{ gap: '4px' }}>
+              <span style={{ fontSize: '12px' }}>ip_cidr</span>
+              <input type="text" class="ty-input mono" data-field="ip_cidr" value={parseStringList(draft.ip_cidr).join(', ')} placeholder="1.1.1.0/24" onInput={(e) => patch({ ip_cidr: parseStringList((e.currentTarget as HTMLInputElement).value) })} />
+            </label>
+            <label class="ty-stack" style={{ gap: '4px' }}>
+              <span style={{ fontSize: '12px' }}>fully_routed_ips</span>
+              <input type="text" class="ty-input mono" data-field="fully_routed_ips" value={parseStringList(draft.fully_routed_ips).join(', ')} onInput={(e) => patch({ fully_routed_ips: parseStringList((e.currentTarget as HTMLInputElement).value) })} />
+            </label>
+            <label class="ty-stack" style={{ gap: '4px' }}>
+              <span style={{ fontSize: '12px' }}>exclude_subnets</span>
+              <input type="text" class="ty-input mono" data-field="exclude_subnets" value={parseStringList(draft.exclude_subnets).join(', ')} onInput={(e) => patch({ exclude_subnets: parseStringList((e.currentTarget as HTMLInputElement).value) })} />
+            </label>
+            <label class="ty-stack" style={{ gap: '4px' }}>
+              <span style={{ fontSize: '12px' }}>excluded_ips</span>
+              <input type="text" class="ty-input mono" data-field="excluded_ips" value={parseStringList(draft.excluded_ips).join(', ')} onInput={(e) => patch({ excluded_ips: parseStringList((e.currentTarget as HTMLInputElement).value) })} />
+            </label>
+            <label class="ty-stack" style={{ gap: '4px' }}>
+              <span style={{ fontSize: '12px' }}>exclude_client_ips</span>
+              <input type="text" class="ty-input mono" value={parseStringList(draft.exclude_client_ips).join(', ')} onInput={(e) => patch({ exclude_client_ips: parseStringList((e.currentTarget as HTMLInputElement).value) })} />
+            </label>
+            <label class="ty-stack" style={{ gap: '4px' }}>
+              <span style={{ fontSize: '12px' }}>source_ip_cidr</span>
+              <input type="text" class="ty-input mono" value={parseStringList(draft.source_ip_cidr).join(', ')} onInput={(e) => patch({ source_ip_cidr: parseStringList((e.currentTarget as HTMLInputElement).value) })} />
+            </label>
+            <label class="ty-stack" style={{ gap: '4px' }}>
+              <span style={{ fontSize: '12px' }}>source_hostnames</span>
+              <input type="text" class="ty-input mono" data-field="source_hostnames" value={parseStringList(draft.source_hostnames).join(', ')} onInput={(e) => patch({ source_hostnames: parseStringList((e.currentTarget as HTMLInputElement).value) })} />
+            </label>
+            <label class="ty-stack" style={{ gap: '4px' }}>
+              <span style={{ fontSize: '12px' }}>source_inbounds</span>
+              <input type="text" class="ty-input mono" data-field="source_inbounds" value={parseStringList(draft.source_inbounds).join(', ')} onInput={(e) => patch({ source_inbounds: parseStringList((e.currentTarget as HTMLInputElement).value) })} />
+            </label>
+            <label class="ty-stack" style={{ gap: '4px' }}>
+              <span style={{ fontSize: '12px' }}>exclude_ports</span>
+              <input type="text" class="ty-input mono" value={parseStringList(draft.exclude_ports).join(', ')} onInput={(e) => patch({ exclude_ports: parseStringList((e.currentTarget as HTMLInputElement).value) })} />
+            </label>
+            <label class="ty-stack" style={{ gap: '4px' }}>
+              <span style={{ fontSize: '12px' }}>dscp</span>
+              <input type="text" class="ty-input mono" data-field="dscp" value={parseStringList(draft.dscp).join(', ')} placeholder="ef, af41" onInput={(e) => patch({ dscp: parseStringList((e.currentTarget as HTMLInputElement).value) })} />
+            </label>
+            <label class="ty-stack" style={{ gap: '4px' }}>
+              <span style={{ fontSize: '12px' }}>source_policies</span>
+              <input type="text" class="ty-input mono" data-field="source_policies" value={parseStringList(draft.source_policies).join(', ')} onInput={(e) => patch({ source_policies: parseStringList((e.currentTarget as HTMLInputElement).value) })} />
+            </label>
+            <label class="ty-stack" style={{ gap: '4px' }}>
+              <span style={{ fontSize: '12px' }}>clash_modes</span>
+              <input type="text" class="ty-input mono" data-field="clash_modes" value={parseStringList(draft.clash_modes).join(', ')} onInput={(e) => patch({ clash_modes: parseStringList((e.currentTarget as HTMLInputElement).value) })} />
+            </label>
+            <label class="ty-stack" style={{ gap: '4px' }}>
+              <span style={{ fontSize: '12px' }}>protocol</span>
+              <input type="text" class="ty-input mono" value={parseStringList(draft.protocol).join(', ')} placeholder="tls, quic, http" onInput={(e) => patch({ protocol: parseStringList((e.currentTarget as HTMLInputElement).value) })} />
+            </label>
+            <label class="ty-stack" style={{ gap: '4px' }}>
+              <span style={{ fontSize: '12px' }}>excluded_protocol</span>
+              <input type="text" class="ty-input mono" value={parseStringList(draft.excluded_protocol).join(', ')} onInput={(e) => patch({ excluded_protocol: parseStringList((e.currentTarget as HTMLInputElement).value) })} />
+            </label>
+            <label class="ty-stack" style={{ gap: '4px' }}>
+              <span style={{ fontSize: '12px' }}>override_address</span>
+              <input type="text" class="ty-input mono" value={asString(draft.override_address)} onInput={(e) => patch({ override_address: (e.currentTarget as HTMLInputElement).value })} />
+            </label>
+            <label class="ty-stack" style={{ gap: '4px' }}>
+              <span style={{ fontSize: '12px' }}>override_port</span>
+              <input type="text" class="ty-input mono" value={asString(draft.override_port)} onInput={(e) => patch({ override_port: (e.currentTarget as HTMLInputElement).value })} />
+            </label>
+            <label class="ty-stack" style={{ gap: '4px' }}>
+              <span style={{ fontSize: '12px' }}>udp_timeout</span>
+              <input type="text" class="ty-input mono" value={asString(draft.udp_timeout)} placeholder="5m" onInput={(e) => patch({ udp_timeout: (e.currentTarget as HTMLInputElement).value })} />
             </label>
           </div>
         </div>

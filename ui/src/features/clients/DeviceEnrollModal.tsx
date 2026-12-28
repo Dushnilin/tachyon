@@ -2,13 +2,13 @@ import { useEffect, useState } from 'preact/hooks';
 import { endpoints } from '../../api/endpoints';
 import type { JsonRecord } from '../../api/types';
 import { confirmDialog } from '../../components/ConfirmDialog';
-import { IconCopy, IconRefresh, IconTrash } from '../../components/Icons';
+import { IconCopy, IconDownload, IconRefresh, IconTrash, IconUpload } from '../../components/Icons';
 import { ModalActions } from '../../components/Modal';
 import { qrSvgDataUri } from '../../helpers/qr';
 import { tr } from '../../i18n';
 import { showToast } from '../../store/toastStore';
 import { asBool, asString } from '../dashboard/helpers';
-import { copyToClipboard } from './types';
+import { copyToClipboard, downloadTextFile } from './types';
 
 export interface DeviceEnrollModalProps {
   onClose: () => void;
@@ -273,6 +273,11 @@ export function DeviceEnrollModal({ onClose }: DeviceEnrollModalProps) {
             <span>{tr('ID устройства', 'Device ID')}: {asString(status?.device_id, '-')}</span>
             <span>{tr('Панель', 'Panel')}: {asString(status?.panel_url, '-')}</span>
             <span>{tr('Версия профиля', 'Profile version')}: {asString(status?.installed_version, '-')}</span>
+            {asString(status?.panel_fp) && (
+              <span class="mono" data-enroll-panel-fp="true">
+                {tr('Отпечаток панели', 'Panel fingerprint')}: {asString(status?.panel_fp)}
+              </span>
+            )}
           </div>
           <div class="ty-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
             <button type="button" class="btn btn-sm btn-primary" disabled={busy} onClick={() => void handleSync()}>
@@ -399,13 +404,65 @@ export function DeviceEnrollModal({ onClose }: DeviceEnrollModalProps) {
                     : JSON.stringify(offlineResult.request_json ?? offlineResult, null, 2)
                 }
               />
+              <div class="ty-row" style={{ gap: '6px', flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  class="btn btn-sm btn-primary"
+                  data-download-enroll-req="true"
+                  onClick={() => {
+                    const content =
+                      typeof offlineResult.request_json === 'string'
+                        ? offlineResult.request_json
+                        : JSON.stringify(offlineResult.request_json ?? offlineResult, null, 2);
+                    downloadTextFile('router-enroll.tachyon-req', content);
+                  }}
+                >
+                  <IconDownload size={13} />
+                  <span>{tr('Скачать router-enroll.tachyon-req', 'Download router-enroll.tachyon-req')}</span>
+                </button>
+              </div>
             </div>
           )}
 
           <div class="ty-form-row">
-            <label class="ty-form-row__label" for="ty-enroll-bundle">
-              {tr('Импорт зашифрованного пакета (JSON)', 'Import encrypted bundle (JSON)')}
-            </label>
+            <div class="ty-row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: '6px' }}>
+              <label class="ty-form-row__label" for="ty-enroll-bundle">
+                {tr('Импорт зашифрованного пакета (JSON)', 'Import encrypted bundle (JSON)')}
+              </label>
+              <label class="btn btn-sm" style={{ cursor: 'pointer' }} data-upload-bundle-label="true">
+                <IconUpload size={13} />
+                <span>{tr('Загрузить .tachyon-bundle', 'Load .tachyon-bundle')}</span>
+                <input
+                  type="file"
+                  accept=".tachyon-bundle,.json,application/json"
+                  data-enroll-bundle-file="true"
+                  style={{ display: 'none' }}
+                  onChange={(ev) => {
+                    const input = ev.currentTarget as HTMLInputElement;
+                    const file = input.files?.[0];
+                    if (!file) return;
+                    void file
+                      .text()
+                      .then((text) => {
+                        setBundleText(text);
+                        showToast(
+                          tr(`Файл ${file.name} загружен`, `Loaded ${file.name}`),
+                          'success',
+                        );
+                      })
+                      .catch(() => {
+                        showToast(
+                          tr('Не удалось прочитать файл', 'Failed to read file'),
+                          'error',
+                        );
+                      })
+                      .finally(() => {
+                        input.value = '';
+                      });
+                  }}
+                />
+              </label>
+            </div>
             <div class="ty-form-row__control">
               <textarea
                 id="ty-enroll-bundle"

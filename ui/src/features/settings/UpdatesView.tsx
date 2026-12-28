@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useState } from 'preact/hooks';
+import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
 import { endpoints } from '../../api/endpoints';
 import { confirmDialog } from '../../components/ConfirmDialog';
+import { closeModal } from '../../store/modalStore';
 import { tr, useLang } from '../../i18n';
 import { useAppSelector } from '../../store/appStore';
 import { draftStore, useDraft } from '../../store/draftStore';
@@ -153,6 +154,7 @@ export default function UpdatesView(_props: ScreenProps) {
 
   const [checking, setChecking] = useState(false);
   const [busyComp, setBusyComp] = useState<string | null>(null);
+  const activeProgressModalIdRef = useRef<string>('');
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
   const [editionBusy, setEditionBusy] = useState(false);
   const [editionMeta, setEditionMeta] = useState<Record<string, unknown> | null>(null);
@@ -505,14 +507,26 @@ export default function UpdatesView(_props: ScreenProps) {
       );
 
       let completedOk = true;
+      let settled = false;
       let resolveWait: (ok: boolean) => void = () => undefined;
+      const settle = (ok: boolean) => {
+        if (settled) return;
+        settled = true;
+        completedOk = ok;
+        resolveWait(ok);
+      };
       const waitPromise = opts?.waitForCompletion
         ? new Promise<boolean>((resolve) => {
             resolveWait = resolve;
           })
         : null;
 
-      openUpdateProgressModal({
+      if (activeProgressModalIdRef.current) {
+        closeModal(activeProgressModalIdRef.current);
+        activeProgressModalIdRef.current = '';
+      }
+
+      activeProgressModalIdRef.current = openUpdateProgressModal({
         component: comp.id,
         componentTitle: comp.title,
         action,
@@ -533,16 +547,14 @@ export default function UpdatesView(_props: ScreenProps) {
             ? () => void runAction(comp, 'update')
             : undefined,
         onComplete: (ok) => {
-          completedOk = ok;
           void loadCachedUpdates();
           void refreshSafeUpdate();
-          resolveWait(ok);
+          settle(ok);
         },
       });
       await refreshSafeUpdate();
       if (unwrappedResult) {
-        completedOk = unwrappedResult.ok !== false;
-        resolveWait(completedOk);
+        settle(unwrappedResult.ok !== false);
       } else if (waitPromise) {
         completedOk = await waitPromise;
       }

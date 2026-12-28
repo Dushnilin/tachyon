@@ -175,6 +175,7 @@ function UpdateProgressBody({
   const autoCloseRef = useRef<number | null>(null);
   const reloadActiveRef = useRef(false);
   const logPreRef = useRef<HTMLPreElement | null>(null);
+  const settledRef = useRef(hasSyncResult);
   const targetVersionRef = useRef(initialTargetVersion);
   const targetShaRef = useRef(initialTargetSha);
   const onCompleteRef = useRef(onComplete);
@@ -183,6 +184,12 @@ function UpdateProgressBody({
   onInstallRef.current = onInstall;
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+
+  const notifyComplete = (ok: boolean, data: Record<string, unknown>) => {
+    if (settledRef.current) return;
+    settledRef.current = true;
+    onCompleteRef.current?.(ok, data);
+  };
 
   useEffect(() => {
     if (done) return;
@@ -204,6 +211,10 @@ function UpdateProgressBody({
       if (autoCloseRef.current !== null) {
         window.clearTimeout(autoCloseRef.current);
         autoCloseRef.current = null;
+      }
+      if (!settledRef.current) {
+        settledRef.current = true;
+        onCompleteRef.current?.(false, { cancelled: true });
       }
     };
   }, []);
@@ -366,7 +377,7 @@ function UpdateProgressBody({
                 : tr('Операция завершена', 'Operation complete')),
           ),
         );
-        onCompleteRef.current?.(!isFailed, st);
+        notifyComplete(!isFailed, st);
         if (!isFailed) {
           setProgressPct(100);
           const foundUpdate = isCheckAction && isOutdatedCheckStatus(statusStr);
@@ -445,7 +456,7 @@ function UpdateProgressBody({
                   : tr('Операция завершена', 'Operation complete')),
             ),
           );
-          onCompleteRef.current?.(!isFailed, resObj);
+          notifyComplete(!isFailed, resObj);
           if (!isFailed) {
             if (reloadOnComplete) {
               triggerReloadProbe(targetVersionRef.current, targetShaRef.current);
@@ -464,9 +475,10 @@ function UpdateProgressBody({
         setDone(true);
         setFailed(true);
         setPhaseRaw('failed');
-        setStatusText(
-          err instanceof Error ? err.message : tr('Ошибка чтения статуса', 'Failed to read status'),
-        );
+        const msg =
+          err instanceof Error ? err.message : tr('Ошибка чтения статуса', 'Failed to read status');
+        setStatusText(msg);
+        notifyComplete(false, { ok: false, error: msg });
       }
     };
 

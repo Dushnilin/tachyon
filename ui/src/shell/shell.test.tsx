@@ -615,7 +615,7 @@ describe('native AppShell & chrome', () => {
     });
     await flushPromises();
 
-    expect(rollbackSpy).toHaveBeenCalledWith('rev-1');
+    expect(rollbackSpy).toHaveBeenCalledWith('rev-1', 'after');
   });
 
   it('uses beta.8 status labels per layout, filters factory router names, and nests left-mode topbar inside workspace', () => {

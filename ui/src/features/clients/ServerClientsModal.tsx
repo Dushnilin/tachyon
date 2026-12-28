@@ -31,8 +31,10 @@ export function ServerClientsModal({
   const [error, setError] = useState('');
   const [data, setData] = useState<JsonRecord | null>(null);
   const [qrOpenId, setQrOpenId] = useState<string | null>(null);
+  const [qrModeById, setQrModeById] = useState<Record<string, 'conf' | 'vpn'>>({});
 
   const [newName, setNewName] = useState('');
+  const [newSecret, setNewSecret] = useState('');
   const [newLimitMb, setNewLimitMb] = useState('0');
   const [newIpLimit, setNewIpLimit] = useState('0');
   const [newExpiry, setNewExpiry] = useState('');
@@ -111,8 +113,17 @@ export function ServerClientsModal({
       if (isWgProto && newWgIp.trim()) {
         client.wg_client_ip = newWgIp.trim();
       }
+      if (newSecret.trim()) {
+        if (isWgProto) client.wg_private_key = newSecret.trim();
+        else if (protocol === 'vless' || protocol === 'vmess' || protocol === 'tuic') {
+          client.uuid = newSecret.trim();
+        } else {
+          client.password = newSecret.trim();
+        }
+      }
       await endpoints.servers.saveClient({ server_id: serverId, client });
       setNewName('');
+      setNewSecret('');
       setNewWgIp('');
       setNewExpiry('');
       showToast(
@@ -347,6 +358,7 @@ export function ServerClientsModal({
                 : prettyBytes(used);
             const uri = asString(cli.uri).trim();
             const wgConf = asString(cli.wg_conf).trim();
+            const vpnUri = asString(cli.vpn_uri || cli.amnezia_vpn_uri).trim();
             const wgIp = asString(cli.wg_client_ip).trim();
             const wgPub = asString(cli.wg_public_key).trim();
             const subUrl = asString(cli.sub_url).trim();
@@ -354,7 +366,12 @@ export function ServerClientsModal({
               subUrl && typeof window !== 'undefined' && window.location?.origin
                 ? `${window.location.origin}${subUrl}`
                 : subUrl;
-            const qrPayload = isWgProto ? wgConf || uri : uri;
+            const qrMode = qrModeById[cliId] ?? 'conf';
+            const qrPayload = isWgProto
+              ? qrMode === 'vpn' && (vpnUri || uri)
+                ? vpnUri || uri
+                : wgConf || vpnUri || uri
+              : uri;
             const isQrOpen = qrOpenId === cliId;
 
             return (
@@ -537,7 +554,26 @@ export function ServerClientsModal({
                 )}
 
                 {isQrOpen && qrPayload && (
-                  <div class="ty-row" style={{ justifyContent: 'center', marginTop: '6px' }}>
+                  <div class="ty-stack" style={{ alignItems: 'center', marginTop: '6px', gap: '6px' }}>
+                    {isWgProto && wgConf && (vpnUri || uri) && (
+                      <div class="ty-row" style={{ gap: '6px' }}>
+                        <button
+                          type="button"
+                          class={`btn btn-sm ${qrMode === 'conf' ? 'btn-primary' : ''}`}
+                          onClick={() => setQrModeById((prev) => ({ ...prev, [cliId]: 'conf' }))}
+                        >
+                          .conf
+                        </button>
+                        <button
+                          type="button"
+                          class={`btn btn-sm ${qrMode === 'vpn' ? 'btn-primary' : ''}`}
+                          data-client-qr-vpn={cliId}
+                          onClick={() => setQrModeById((prev) => ({ ...prev, [cliId]: 'vpn' }))}
+                        >
+                          vpn://
+                        </button>
+                      </div>
+                    )}
                     <div class="ty-qr-frame">
                       <img src={qrSvgDataUri(qrPayload)} alt="QR" width={180} height={180} />
                     </div>
@@ -596,6 +632,21 @@ export function ServerClientsModal({
             </>
           )}
           <input
+            type="text"
+            class="ty-input mono"
+            style={{ flex: 1, minWidth: '140px' }}
+            data-new-client-secret="true"
+            placeholder={
+              isWgProto
+                ? tr('Приватный ключ (авто)', 'Private key (auto)')
+                : protocol === 'vless' || protocol === 'vmess' || protocol === 'tuic'
+                  ? tr('UUID (авто)', 'UUID (auto)')
+                  : tr('Пароль (авто)', 'Password (auto)')
+            }
+            value={newSecret}
+            onInput={(ev) => setNewSecret((ev.currentTarget as HTMLInputElement).value)}
+          />
+          <input
             type="datetime-local"
             class="ty-input"
             style={{ width: 'auto' }}
@@ -614,6 +665,36 @@ export function ServerClientsModal({
             <IconPlus size={13} />
             <span>{tr('Добавить', 'Add')}</span>
           </button>
+        </div>
+
+        <div class="ty-row" style={{ gap: '4px', flexWrap: 'wrap' }}>
+          <span class="ty-subtle" style={{ fontSize: '11.5px' }}>
+            {tr('Срок:', 'Expiry:')}
+          </span>
+          {([
+            [0, tr('Бессрочно', 'No expiry')],
+            [7, tr('7 д', '7d')],
+            [30, tr('30 д', '30d')],
+            [90, tr('90 д', '90d')],
+            [365, tr('365 д', '365d')],
+          ] as const).map(([days, label]) => (
+            <button
+              key={days}
+              type="button"
+              class="btn btn-sm"
+              data-expiry-preset={days}
+              onClick={() => {
+                if (days === 0) {
+                  setNewExpiry('');
+                  return;
+                }
+                const targetUnix = Math.floor(Date.now() / 1000) + days * 86400;
+                setNewExpiry(toExpiryInput(targetUnix));
+              }}
+            >
+              {label}
+            </button>
+          ))}
         </div>
 
         <div class="ty-row" style={{ gap: '6px', flexWrap: 'wrap' }}>

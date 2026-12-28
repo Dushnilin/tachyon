@@ -13,6 +13,7 @@ import { closeModal, openModal } from '../../store/modalStore';
 import { showToast } from '../../store/toastStore';
 import { asBool, asNumber, asRecord, asString } from '../dashboard/helpers';
 import { AmneziaPremiumPanel } from '../routes/AmneziaPremiumPanel';
+import { ClientHelloPreview } from '../routes/ClientHelloPreview';
 import { getDesyncFoolingOptions, getDesyncModes, getDesyncPresets } from '../routes/types';
 import './wizard.css';
 import {
@@ -161,6 +162,8 @@ function readExistingSections(store: StoreSnapshot | null): WizardSectionRef[] {
 
 export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizardContentProps) {
   const store = useAppSelector((s) => s.store);
+  const statusInfo = useAppSelector((s) => s.status ?? {});
+  const sysInfo = useAppSelector((s) => s.bootstrap?.system ?? {});
   const edition = useAppSelector((s) => s.edition);
   const capabilities = useAppSelector((s) => s.capabilities);
 
@@ -199,6 +202,7 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
   const [stepError, setStepError] = useState('');
   const [dnsBenchBusy, setDnsBenchBusy] = useState(false);
   const [dnsBenchError, setDnsBenchError] = useState('');
+  const [dnsBenchProgress, setDnsBenchProgress] = useState<{ pct: number; server: string } | null>(null);
   const [dnsBenchResult, setDnsBenchResult] = useState<DnsBenchmarkMeasurement | null>(null);
 
   const patchDraft = (patch: Partial<WizardDraft>) => {
@@ -399,7 +403,7 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
     }
   };
 
-  const applyWizardDraft = async (nextDraft: WizardDraft) => {
+  const applyWizardDraft = async (nextDraft: WizardDraft, saveOnly = false) => {
     setApplyBusy(true);
     setStepError('');
     try {
@@ -417,7 +421,9 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
       }
 
       const payload = buildWizardStorePayload(baseStore, nextDraft, previewResult);
-      const res = await endpoints.wizard.apply(payload);
+      const res = saveOnly
+        ? await endpoints.store.put(payload as unknown as JsonRecord)
+        : await endpoints.wizard.apply(payload);
       if (res && res.ok === false) {
         setStepError(
           asString(res.error, tr('Не удалось применить настройки', 'Failed to apply configuration')),
@@ -429,7 +435,9 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
         draftStore.initBaseline(nextBootstrap.store);
       }
       showToast(
-        tr('Подключение добавлено и применено', 'Connection added and applied'),
+        saveOnly
+          ? tr('Настройки сохранены без применения', 'Settings saved without applying')
+          : tr('Подключение добавлено и применено', 'Connection added and applied'),
         'success',
       );
       onApplied?.();
@@ -455,9 +463,29 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
   const handleRunDnsBenchmark = async () => {
     setDnsBenchBusy(true);
     setDnsBenchError('');
+    setDnsBenchProgress({ pct: 0, server: '' });
     patchDraft({ globalDnsPreset: 'autotune' });
     try {
-      const resp = await endpoints.dns.benchmark();
+      let resp: JsonRecord | null = null;
+      try {
+        await endpoints.dns.benchmarkStart();
+        for (let i = 0; i < 25; i++) {
+          const st = await endpoints.dns.benchmarkStatus();
+          const curSrv = asString(st.current_server);
+          const pct = Math.max(0, Math.min(100, asNumber(st.progress_pct ?? st.progress, 0)));
+          setDnsBenchProgress({ pct, server: curSrv });
+          if (st.running === false || st.completed === true || Array.isArray(st.results)) {
+            resp = st;
+            break;
+          }
+          await new Promise((r) => window.setTimeout(r, 400));
+        }
+      } catch {
+        resp = await endpoints.dns.benchmark();
+      }
+      if (!resp) {
+        resp = await endpoints.dns.benchmark();
+      }
       const measured = resolveMeasuredDnsPreset(resp);
       if (!measured) {
         setDnsBenchError(
@@ -483,15 +511,16 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
       setDnsBenchError(err instanceof Error ? err.message : String(err));
     } finally {
       setDnsBenchBusy(false);
+      setDnsBenchProgress(null);
     }
   };
 
-  const handleApply = async () => {
+  const handleApply = async (saveOnly = false) => {
     if (!validateStep2()) {
       setStep(2);
       return;
     }
-    await applyWizardDraft(draft);
+    await applyWizardDraft(draft, saveOnly);
   };
 
   const toggleTrafficPreset = (lists: string[]) => {
@@ -832,19 +861,54 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
             </label>
 
             {draft.method === 'subscription' && (
-              <div class="ty-wizard__field">
-                <label class="ty-wizard__label">
-                  {tr('Ссылка на подписку (URL)', 'Subscription URL')}
-                </label>
-                <input
-                  type="url"
-                  class="ty-input"
-                  data-wizard-sub-url
-                  value={draft.subUrl}
-                  placeholder="https://example.com/sub"
-                  onInput={(e) =>
-                    patchDraft({ subUrl: (e.currentTarget as HTMLInputElement).value })
-                  }
+              <div class="ty-stack" style={{ gap: '8px' }}>
+                <div class="ty-wizard__field">
+                  <label class="ty-wizard__label">
+                    {tr('Ссылка на подписку (URL)', 'Subscription URL')}
+                  </label>
+                  <input
+                    type="url"
+                    class="ty-input"
+                    data-wizard-sub-url
+                    value={draft.subUrl}
+                    placeholder="https://example.com/sub"
+                    onInput={(e) =>
+                      patchDraft({ subUrl: (e.currentTarget as HTMLInputElement).value })
+                    }
+                  />
+                </div>
+                <div class="ty-wizard__row-2">
+                  <label class="ty-wizard__field">
+                    <span class="ty-wizard__label">{tr('Интервал обновления', 'Update interval')}</span>
+                    <Select
+                      value={draft.subUpdateInterval ?? '6h'}
+                      options={[
+                        { value: '1h', label: '1h' },
+                        { value: '3h', label: '3h' },
+                        { value: '6h', label: '6h' },
+                        { value: '12h', label: '12h' },
+                        { value: '24h', label: '24h' },
+                      ]}
+                      onChange={(val) => patchDraft({ subUpdateInterval: val })}
+                    />
+                  </label>
+                  <label class="ty-wizard__field">
+                    <span class="ty-wizard__label">{tr('Префикс узлов (опц.)', 'Node prefix (opt.)')}</span>
+                    <input
+                      type="text"
+                      class="ty-input"
+                      value={draft.subPrefixNodes ?? ''}
+                      placeholder="EU"
+                      onInput={(e) =>
+                        patchDraft({ subPrefixNodes: (e.currentTarget as HTMLInputElement).value })
+                      }
+                    />
+                  </label>
+                </div>
+                <Switch
+                  checked={draft.subAutoUpdate !== false}
+                  onChange={(next) => patchDraft({ subAutoUpdate: next })}
+                  label={tr('Автообновление подписки', 'Auto-update subscription')}
                 />
               </div>
             )}
@@ -1021,6 +1085,33 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
                       }
                     />
                   </label>
+                  <label class="ty-wizard__field">
+                    <span class="ty-wizard__label">MTU</span>
+                    <input
+                      type="number"
+                      class="ty-input tabnum"
+                      value={String(draft.warpMtu || 1280)}
+                      onInput={(e) =>
+                        patchDraft({
+                          warpMtu: Number((e.currentTarget as HTMLInputElement).value) || 1280,
+                        })
+                      }
+                    />
+                  </label>
+                  <label class="ty-wizard__field">
+                    <span class="ty-wizard__label">Fake packets</span>
+                    <input
+                      type="text"
+                      class="ty-input mono"
+                      placeholder="1-3"
+                      value={draft.warpFakePackets ?? ''}
+                      onInput={(e) =>
+                        patchDraft({
+                          warpFakePackets: (e.currentTarget as HTMLInputElement).value,
+                        })
+                      }
+                    />
+                  </label>
                 </div>
               </div>
             )}
@@ -1134,7 +1225,73 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
                       onChange={(val) => patchDraft({ desyncFooling: val })}
                     />
                   </label>
+                  <label class="ty-wizard__field">
+                    <span class="ty-wizard__label">TTL</span>
+                    <input
+                      type="number"
+                      class="ty-input tabnum"
+                      value={String(draft.desyncTtl ?? '')}
+                      placeholder="auto"
+                      onInput={(e) =>
+                        patchDraft({
+                          desyncTtl: Number((e.currentTarget as HTMLInputElement).value) || undefined,
+                        })
+                      }
+                    />
+                  </label>
+                  <label class="ty-wizard__field">
+                    <span class="ty-wizard__label">{tr('Повторы (repeats)', 'Repeats')}</span>
+                    <input
+                      type="number"
+                      class="ty-input tabnum"
+                      value={String(draft.desyncRepeats ?? '')}
+                      placeholder="1"
+                      onInput={(e) =>
+                        patchDraft({
+                          desyncRepeats: Number((e.currentTarget as HTMLInputElement).value) || undefined,
+                        })
+                      }
+                    />
+                  </label>
+                  <label class="ty-wizard__field">
+                    <span class="ty-wizard__label">Split pos</span>
+                    <input
+                      type="text"
+                      class="ty-input mono"
+                      value={draft.desyncSplitPos ?? ''}
+                      placeholder="1,midsld"
+                      onInput={(e) =>
+                        patchDraft({ desyncSplitPos: (e.currentTarget as HTMLInputElement).value })
+                      }
+                    />
+                  </label>
+                  <label class="ty-wizard__field">
+                    <span class="ty-wizard__label">SeqOvl</span>
+                    <input
+                      type="number"
+                      class="ty-input tabnum"
+                      value={String(draft.desyncSeqovl ?? '')}
+                      placeholder="0"
+                      onInput={(e) =>
+                        patchDraft({
+                          desyncSeqovl: Number((e.currentTarget as HTMLInputElement).value) || undefined,
+                        })
+                      }
+                    />
+                  </label>
                 </div>
+                <Switch
+                  checked={Boolean(draft.desyncTlsrecFirst)}
+                  onChange={(next) => patchDraft({ desyncTlsrecFirst: next })}
+                  label={tr('Разделение TLS Record до фрагментации (tlsrec_first)', 'Split TLS Record first (tlsrec_first)')}
+                />
+                <ClientHelloPreview
+                  sampleHost={draft.desyncFakeSni || 'www.google.com'}
+                  mode={draft.desyncMode}
+                  splitPos={draft.desyncSplitPos || '1,midsld'}
+                  seqovl={draft.desyncSeqovl ?? 0}
+                  tlsrecFirst={Boolean(draft.desyncTlsrecFirst)}
+                />
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                   <Switch
                     checked={draft.desyncQuicFake}
@@ -1198,11 +1355,47 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
                     />
                   </label>
                 ) : draft.customProto === 'openvpn' ? (
-                  <label class="ty-wizard__field">
-                    <span class="ty-wizard__label">{tr('Конфигурация OpenVPN (.ovpn)', 'OpenVPN configuration (.ovpn)')}</span>
+                  <div class="ty-stack" style={{ gap: '8px' }}>
+                    <div class="ty-row" style={{ justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap' }}>
+                      <span class="ty-wizard__label">{tr('Конфигурация OpenVPN (.ovpn)', 'OpenVPN configuration (.ovpn)')}</span>
+                      <label class="btn btn-sm" style={{ cursor: 'pointer' }}>
+                        {tr('Загрузить .ovpn', 'Load .ovpn')}
+                        <input
+                          type="file"
+                          accept=".ovpn,.conf,.txt"
+                          data-wizard-ovpn-file="true"
+                          hidden
+                          onChange={(e) => {
+                            const inp = e.currentTarget as HTMLInputElement;
+                            const file = inp.files?.[0];
+                            if (!file) return;
+                            void file.text().then((text) => patchDraft({ customOpenvpnConfig: text }));
+                            inp.value = '';
+                          }}
+                        />
+                      </label>
+                    </div>
+                    <div class="ty-wizard__row-2">
+                      <label class="ty-wizard__field">
+                        <span class="ty-wizard__label">{tr('Сервер', 'Server')}</span>
+                        <input type="text" class="ty-input" value={draft.customServer} onInput={(e) => patchDraft({ customServer: (e.currentTarget as HTMLInputElement).value })} />
+                      </label>
+                      <label class="ty-wizard__field">
+                        <span class="ty-wizard__label">{tr('Порт', 'Port')}</span>
+                        <input type="text" class="ty-input" value={draft.customPort} onInput={(e) => patchDraft({ customPort: (e.currentTarget as HTMLInputElement).value })} />
+                      </label>
+                      <label class="ty-wizard__field">
+                        <span class="ty-wizard__label">{tr('Логин', 'Username')}</span>
+                        <input type="text" class="ty-input" value={draft.customUsername} onInput={(e) => patchDraft({ customUsername: (e.currentTarget as HTMLInputElement).value })} />
+                      </label>
+                      <label class="ty-wizard__field">
+                        <span class="ty-wizard__label">{tr('Пароль', 'Password')}</span>
+                        <input type="password" class="ty-input" value={draft.customPassword} onInput={(e) => patchDraft({ customPassword: (e.currentTarget as HTMLInputElement).value })} />
+                      </label>
+                    </div>
                     <textarea
                       class="ty-textarea"
-                      rows={6}
+                      rows={5}
                       data-custom-openvpn-config
                       value={draft.customOpenvpnConfig}
                       placeholder="client\ndev tun\nremote ..."
@@ -1212,7 +1405,7 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
                         })
                       }
                     />
-                  </label>
+                  </div>
                 ) : draft.customProto === 'outbound_json' ? (
                   <label class="ty-wizard__field">
                     <span class="ty-wizard__label">JSON Outbound</span>
@@ -1300,6 +1493,111 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
                           ]}
                           onChange={(val) => patchDraft({ customOpenconnectProtocol: val })}
                         />
+                      </label>
+                    )}
+                    {draft.customProto === 'anytls' && (
+                      <>
+                        <label class="ty-wizard__field">
+                          <span class="ty-wizard__label">ALPN</span>
+                          <input type="text" class="ty-input mono" placeholder="h2,http/1.1" value={String(draft.customExtra?.anytls_alpn ?? '')} onInput={(e) => patchDraft({ customExtra: { ...(draft.customExtra ?? {}), anytls_alpn: (e.currentTarget as HTMLInputElement).value } })} />
+                        </label>
+                        <label class="ty-wizard__field">
+                          <span class="ty-wizard__label">Padding scheme</span>
+                          <input type="text" class="ty-input mono" value={String(draft.customExtra?.anytls_padding_scheme ?? '')} onInput={(e) => patchDraft({ customExtra: { ...(draft.customExtra ?? {}), anytls_padding_scheme: (e.currentTarget as HTMLInputElement).value } })} />
+                        </label>
+                      </>
+                    )}
+                    {draft.customProto === 'naive' && (
+                      <>
+                        <label class="ty-wizard__field">
+                          <span class="ty-wizard__label">QUIC</span>
+                          <Select value={String(Boolean(draft.customExtra?.naive_quic))} options={[{ value: 'false', label: 'HTTP/2' }, { value: 'true', label: 'QUIC / HTTP/3' }]} onChange={(val) => patchDraft({ customExtra: { ...(draft.customExtra ?? {}), naive_quic: val === 'true' } })} />
+                        </label>
+                        <label class="ty-wizard__field">
+                          <span class="ty-wizard__label">Congestion control</span>
+                          <input type="text" class="ty-input mono" placeholder="bbr" value={String(draft.customExtra?.naive_quic_congestion_control ?? '')} onInput={(e) => patchDraft({ customExtra: { ...(draft.customExtra ?? {}), naive_quic_congestion_control: (e.currentTarget as HTMLInputElement).value } })} />
+                        </label>
+                      </>
+                    )}
+                    {draft.customProto === 'mieru' && (
+                      <>
+                        <label class="ty-wizard__field">
+                          <span class="ty-wizard__label">Transport</span>
+                          <Select value={String(draft.customExtra?.mieru_transport ?? 'TCP')} options={[{ value: 'TCP', label: 'TCP' }, { value: 'UDP', label: 'UDP' }]} onChange={(val) => patchDraft({ customExtra: { ...(draft.customExtra ?? {}), mieru_transport: val } })} />
+                        </label>
+                        <label class="ty-wizard__field">
+                          <span class="ty-wizard__label">Multiplexing</span>
+                          <input type="text" class="ty-input mono" placeholder="MULTIPLEXING_LOW" value={String(draft.customExtra?.mieru_multiplexing ?? '')} onInput={(e) => patchDraft({ customExtra: { ...(draft.customExtra ?? {}), mieru_multiplexing: (e.currentTarget as HTMLInputElement).value } })} />
+                        </label>
+                      </>
+                    )}
+                    {draft.customProto === 'snell' && (
+                      <>
+                        <label class="ty-wizard__field">
+                          <span class="ty-wizard__label">Snell Version</span>
+                          <Select value={String(draft.customExtra?.snell_version ?? '4')} options={[{ value: '4', label: 'v4' }, { value: '5', label: 'v5' }, { value: '6', label: 'v6' }]} onChange={(val) => patchDraft({ customExtra: { ...(draft.customExtra ?? {}), snell_version: val } })} />
+                        </label>
+                        <label class="ty-wizard__field">
+                          <span class="ty-wizard__label">Obfs</span>
+                          <input type="text" class="ty-input mono" placeholder="http / tls" value={String(draft.customExtra?.snell_obfs ?? '')} onInput={(e) => patchDraft({ customExtra: { ...(draft.customExtra ?? {}), snell_obfs: (e.currentTarget as HTMLInputElement).value } })} />
+                        </label>
+                      </>
+                    )}
+                    {draft.customProto === 'trusttunnel' && (
+                      <label class="ty-wizard__field">
+                        <span class="ty-wizard__label">QUIC / HTTP3</span>
+                        <Select value={String(Boolean(draft.customExtra?.trusttunnel_quic))} options={[{ value: 'false', label: 'HTTP/2' }, { value: 'true', label: 'HTTP/3 QUIC' }]} onChange={(val) => patchDraft({ customExtra: { ...(draft.customExtra ?? {}), trusttunnel_quic: val === 'true' } })} />
+                      </label>
+                    )}
+                    {draft.customProto === 'tewfai' && (
+                      <>
+                        <label class="ty-wizard__field">
+                          <span class="ty-wizard__label">Transport</span>
+                          <input type="text" class="ty-input mono" placeholder="auto / quic / h2" value={String(draft.customExtra?.tewfai_transport ?? '')} onInput={(e) => patchDraft({ customExtra: { ...(draft.customExtra ?? {}), tewfai_transport: (e.currentTarget as HTMLInputElement).value } })} />
+                        </label>
+                        <label class="ty-wizard__field">
+                          <span class="ty-wizard__label">Morph Profile</span>
+                          <input type="text" class="ty-input mono" value={String(draft.customExtra?.tewfai_morph_profile ?? '')} onInput={(e) => patchDraft({ customExtra: { ...(draft.customExtra ?? {}), tewfai_morph_profile: (e.currentTarget as HTMLInputElement).value } })} />
+                        </label>
+                      </>
+                    )}
+                    {draft.customProto === 'csqtt' && (
+                      <>
+                        <label class="ty-wizard__field">
+                          <span class="ty-wizard__label">CSQTT Hashes</span>
+                          <input type="text" class="ty-input mono" value={String(draft.customExtra?.csqtt_hashes ?? '')} onInput={(e) => patchDraft({ customExtra: { ...(draft.customExtra ?? {}), csqtt_hashes: (e.currentTarget as HTMLInputElement).value } })} />
+                        </label>
+                        <label class="ty-wizard__field">
+                          <span class="ty-wizard__label">TURN Server</span>
+                          <input type="text" class="ty-input mono" value={String(draft.customExtra?.csqtt_turn_server ?? '')} onInput={(e) => patchDraft({ customExtra: { ...(draft.customExtra ?? {}), csqtt_turn_server: (e.currentTarget as HTMLInputElement).value } })} />
+                        </label>
+                        <label class="ty-wizard__field">
+                          <span class="ty-wizard__label">VK Endpoint</span>
+                          <input type="text" class="ty-input mono" value={String(draft.customExtra?.csqtt_vk_endpoint ?? '')} onInput={(e) => patchDraft({ customExtra: { ...(draft.customExtra ?? {}), csqtt_vk_endpoint: (e.currentTarget as HTMLInputElement).value } })} />
+                        </label>
+                      </>
+                    )}
+                    {draft.customProto === 'shadowtls' && (
+                      <label class="ty-wizard__field">
+                        <span class="ty-wizard__label">ShadowTLS Version</span>
+                        <Select value={String(draft.customExtra?.shadowtls_version ?? '3')} options={[{ value: '1', label: 'v1' }, { value: '2', label: 'v2' }, { value: '3', label: 'v3' }]} onChange={(val) => patchDraft({ customExtra: { ...(draft.customExtra ?? {}), shadowtls_version: Number(val) } })} />
+                      </label>
+                    )}
+                    {draft.customProto === 'tailscale' && (
+                      <>
+                        <label class="ty-wizard__field">
+                          <span class="ty-wizard__label">Exit Node</span>
+                          <input type="text" class="ty-input mono" value={String(draft.customExtra?.tailscale_exit_node ?? '')} onInput={(e) => patchDraft({ customExtra: { ...(draft.customExtra ?? {}), tailscale_exit_node: (e.currentTarget as HTMLInputElement).value } })} />
+                        </label>
+                        <div class="ty-wizard__field">
+                          <Switch checked={Boolean(draft.customExtra?.tailscale_accept_routes)} onChange={(next) => patchDraft({ customExtra: { ...(draft.customExtra ?? {}), tailscale_accept_routes: next } })} label="Accept routes" />
+                        </div>
+                      </>
+                    )}
+                    {draft.customProto === 'tor' && (
+                      <label class="ty-wizard__field">
+                        <span class="ty-wizard__label">Tor Bridges</span>
+                        <input type="text" class="ty-input mono" placeholder="obfs4 ..." value={String(draft.customExtra?.tor_bridges ?? '')} onInput={(e) => patchDraft({ customExtra: { ...(draft.customExtra ?? {}), tor_bridges: (e.currentTarget as HTMLInputElement).value } })} />
                       </label>
                     )}
                   </div>
@@ -1617,8 +1915,13 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
                 let badge = preset.badge;
                 if (isAuto) {
                   if (dnsBenchBusy) {
-                    desc = tr('Замер задержки DNS-серверов...', 'Benchmarking DNS servers...');
-                    badge = '...';
+                    desc = dnsBenchProgress?.server
+                      ? tr(
+                          `Проверка ${dnsBenchProgress.server} (${dnsBenchProgress.pct}%)`,
+                          `Testing ${dnsBenchProgress.server} (${dnsBenchProgress.pct}%)`,
+                        )
+                      : tr('Замер задержки DNS-серверов...', 'Benchmarking DNS servers...');
+                    badge = dnsBenchProgress ? `${dnsBenchProgress.pct}%` : '...';
                   } else if (dnsBenchError) {
                     desc = dnsBenchError;
                     badge = tr('Ошибка', 'Error');
@@ -1733,6 +2036,14 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
 
             <div class="ty-wizard__field" style={{ marginTop: '8px' }}>
               <span class="ty-wizard__label">{tr('Режим работы IPv6', 'IPv6 Mode')}</span>
+              <div class="ty-row" style={{ gap: '6px', marginBottom: '4px', flexWrap: 'wrap' }}>
+                <span class={`badge ${asBool((statusInfo as JsonRecord).wan6_up ?? sysInfo.wan6_ip, false) ? 'badge-ok' : 'badge-off'}`} data-wizard-wan6-pill>
+                  WAN6: {asBool((statusInfo as JsonRecord).wan6_up ?? sysInfo.wan6_ip, false) ? tr('активен', 'active') : tr('нет', 'off')}
+                </span>
+                <span class="badge badge-proto" data-wizard-fakeipv6-pill>
+                  FakeIPv6: {asString((statusInfo as JsonRecord).fakeip_ipv6_range ?? (store?.settings as JsonRecord | undefined)?.fakeip_ipv6_range, 'fdfe:dcba:9876::/48')}
+                </span>
+              </div>
               <Select
                 value={draft.ipv6Mode}
                 options={[
@@ -1748,6 +2059,85 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
                 }
               />
             </div>
+
+            <div class="ty-wizard__row-2" style={{ marginTop: '8px' }}>
+              <label class="ty-wizard__field">
+                <span class="ty-wizard__label">{tr('Приоритет DNS IPv4/IPv6', 'DNS IPv4/IPv6 Priority')}</span>
+                <Select
+                  value={draft.wizardDnsStrategy ?? 'prefer_ipv4'}
+                  options={[
+                    { value: 'prefer_ipv4', label: 'prefer_ipv4' },
+                    { value: 'prefer_ipv6', label: 'prefer_ipv6' },
+                    { value: 'ipv4_only', label: 'ipv4_only' },
+                    { value: 'ipv6_only', label: 'ipv6_only' },
+                  ]}
+                  onChange={(val) =>
+                    patchDraft({
+                      wizardDnsStrategy: val as 'prefer_ipv4' | 'prefer_ipv6' | 'ipv4_only' | 'ipv6_only',
+                    })
+                  }
+                />
+              </label>
+              <div class="ty-wizard__field" style={{ justifyContent: 'flex-end' }}>
+                <Switch
+                  checked={draft.wizardIpv6LeakGuard !== false}
+                  onChange={(next) => patchDraft({ wizardIpv6LeakGuard: next })}
+                  label={tr('Защита от утечек IPv6 (Leak Guard)', 'IPv6 Leak Guard')}
+                />
+              </div>
+            </div>
+
+            {(draft.wizardDnsStrategy === 'prefer_ipv6' || draft.wizardDnsStrategy === 'ipv6_only') && (
+              <div class="tachyon-auth-warn" role="status" style={{ marginTop: '6px' }}>
+                {tr(
+                  'При выборе приоритета IPv6 запросы AAAA будут использоваться в первую очередь — убедитесь, что провайдер и туннель поддерживают IPv6.',
+                  'With IPv6 DNS priority enabled, AAAA responses are preferred — ensure your ISP and tunnel support IPv6.',
+                )}
+              </div>
+            )}
+
+            {draft.enableDirectBypass && (
+              <div class="ty-stack" style={{ gap: '6px', marginTop: '8px' }}>
+                <label class="ty-wizard__field">
+                  <span class="ty-wizard__label">{tr('DNS для прямого обхода (Direct Bypass)', 'Direct Bypass DNS Preset')}</span>
+                  <Select
+                    value={draft.directBypassDnsPreset ?? 'yandex_udp'}
+                    options={[
+                      { value: 'yandex_udp', label: tr('Яндекс UDP (77.88.8.8)', 'Yandex UDP (77.88.8.8)') },
+                      { value: 'yandex_dot', label: tr('Яндекс DoT', 'Yandex DoT') },
+                      { value: 'yandex_doh', label: tr('Яндекс DoH', 'Yandex DoH') },
+                      { value: 'adguard_udp', label: tr('AdGuard UDP', 'AdGuard UDP') },
+                      { value: 'custom', label: tr('Свой', 'Custom') },
+                    ]}
+                    onChange={(val) =>
+                      patchDraft({
+                        directBypassDnsPreset: val as 'yandex_udp' | 'yandex_dot' | 'yandex_doh' | 'adguard_udp' | 'custom',
+                      })
+                    }
+                  />
+                </label>
+                {draft.directBypassDnsPreset === 'custom' && (
+                  <input
+                    type="text"
+                    class="ty-input mono"
+                    placeholder="77.88.8.8"
+                    value={draft.directBypassCustomDns ?? ''}
+                    onInput={(e) =>
+                      patchDraft({ directBypassCustomDns: (e.currentTarget as HTMLInputElement).value })
+                    }
+                  />
+                )}
+                {draft.directBypassLists.includes('ru_whitelist') &&
+                  draft.directBypassLists.includes('ru_only_inside') && (
+                    <div class="tachyon-auth-warn" role="status" data-wizard-subsumption-warn>
+                      {tr(
+                        'Список ru_whitelist уже включает значительную часть доменов из ru_only_inside.',
+                        'ru_whitelist already subsumes most domains from ru_only_inside.',
+                      )}
+                    </div>
+                  )}
+              </div>
+            )}
           </div>
 
           <div class="ty-wizard__panel">
@@ -1833,16 +2223,27 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
               {tr('Далее →', 'Next →')}
             </button>
           ) : (
-            <button
-              type="button"
-              class="btn btn-primary"
-              disabled={applyBusy}
-              onClick={() => void handleApply()}
-            >
-              {applyBusy
-                ? tr('Применение...', 'Applying...')
-                : tr('Применить и запустить', 'Apply & Launch')}
-            </button>
+            <>
+              <button
+                type="button"
+                class="btn"
+                disabled={applyBusy}
+                data-wizard-save-only="true"
+                onClick={() => void handleApply(true)}
+              >
+                {tr('Сохранить без применения', 'Save without applying')}
+              </button>
+              <button
+                type="button"
+                class="btn btn-primary"
+                disabled={applyBusy}
+                onClick={() => void handleApply(false)}
+              >
+                {applyBusy
+                  ? tr('Применение...', 'Applying...')
+                  : tr('Применить и запустить', 'Apply & Launch')}
+              </button>
+            </>
           )}
         </div>
       </div>

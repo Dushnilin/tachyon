@@ -14,6 +14,9 @@ import ProfilesView from './ProfilesView';
 import SchedulesView from './SchedulesView';
 import GuestModeView from './GuestModeView';
 import ServersView from './ServersView';
+import { ServerModal } from './ServerModal';
+import { ServerShareModal } from './ServerShareModal';
+import { DeviceEnrollModal } from './DeviceEnrollModal';
 
 const mountedRoots: HTMLElement[] = [];
 
@@ -1101,5 +1104,57 @@ describe('GuestModeView allowed_ports validation', () => {
       root.querySelectorAll('[data-server-id="srv_vless_1"] .tachyon-studio-badge--transport'),
     ).map((el) => el.textContent?.trim());
     expect(vlessBadges).toContain('TCP');
+  });
+
+  it('Wave 3: exposes extended ServerModal fields (MTProto/Tailscale/AWG/isolation), ServerShareModal CGNAT warning, and DeviceEnrollModal offline download', async () => {
+    const srvMt = mount(
+      <ServerModal initial={{ id: 's_mt', label: 'TG', protocol: 'mtproto', listen_port: 443 }} sections={[]} onClose={() => undefined} onSaved={() => undefined} />,
+    );
+    expect(srvMt.querySelector('[data-server-mtproto-block]')).not.toBeNull();
+    expect(srvMt.querySelector('[data-server-isolation-block]')).not.toBeNull();
+
+    const srvTs = mount(
+      <ServerModal initial={{ id: 's_ts', label: 'TS', protocol: 'tailscale' }} sections={[]} onClose={() => undefined} onSaved={() => undefined} />,
+    );
+    expect(srvTs.querySelector('[data-server-ts-control-url]')).not.toBeNull();
+
+    vi.spyOn(endpoints.servers, 'share').mockResolvedValue({
+      ok: true,
+      public_host: '100.64.1.5',
+      uri: 'vless://u@100.64.1.5:443',
+      fptn_token: 'fptn:tok',
+      host_choices: [{ value: '100.64.1.5', label: 'CGNAT WAN' }],
+    });
+    const shareRoot = mount(
+      <ServerShareModal serverId="s1" serverLabel="S1" protocol="fptn" onClose={() => undefined} />,
+    );
+    await flushPromises();
+    expect(shareRoot.querySelector('[data-share-cgnat-warn]')).not.toBeNull();
+    expect(shareRoot.querySelector('[data-share-mode-token]')).not.toBeNull();
+
+    vi.spyOn(endpoints.devices, 'enrollStatus').mockResolvedValue({
+      ok: true,
+      enrolled: true,
+      panel_fp: 'sha256:deadbeef',
+    });
+    vi.spyOn(endpoints.devices, 'enrollOfflineRequest').mockResolvedValue({
+      ok: true,
+      user_code: 'ABCD-1234',
+      request_json: '{"req":1}',
+    });
+    const enrollRoot = mount(<DeviceEnrollModal onClose={() => undefined} />);
+    await flushPromises();
+    expect(enrollRoot.querySelector('[data-enroll-panel-fp]')?.textContent).toContain('sha256:deadbeef');
+    const offlineTab = Array.from(enrollRoot.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Офлайн'),
+    ) as HTMLButtonElement;
+    act(() => offlineTab.click());
+    expect(enrollRoot.querySelector('[data-enroll-bundle-file]')).not.toBeNull();
+    const genBtn = Array.from(enrollRoot.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Сформировать офлайн-запрос'),
+    ) as HTMLButtonElement;
+    await act(async () => genBtn.click());
+    await flushPromises();
+    expect(enrollRoot.querySelector('[data-download-enroll-req]')).not.toBeNull();
   });
 });

@@ -92,6 +92,8 @@ export function ServerSubscriptionModal({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
+  const UNSUPPORTED_SUB_PROTOS = new Set(['json_inbound', 'tailscale', 'mtproto']);
+
   const availableServers = useMemo(
     () => servers.filter((s) => Boolean(entityId(s))),
     [servers],
@@ -306,6 +308,8 @@ export function ServerSubscriptionModal({
           </strong>
           {availableServers.map((srv) => {
             const srvId = entityId(srv);
+            const srvProto = asString(srv.protocol).toLowerCase();
+            const unsupported = UNSUPPORTED_SUB_PROTOS.has(srvProto);
             const active = asBool(srv.enabled, true);
             const checked = selectedIds.includes(srvId);
             return (
@@ -319,6 +323,9 @@ export function ServerSubscriptionModal({
                 <span>
                   {entityLabel(srv)} — {asString(srv.protocol).toUpperCase()}
                   {!active ? ` (${tr('отключён', 'disabled')})` : ''}
+                  {unsupported
+                    ? ` [${tr('не поддерживается в подписке', 'unsupported in subscription')}]`
+                    : ''}
                 </span>
               </label>
             );

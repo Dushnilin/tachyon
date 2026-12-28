@@ -515,10 +515,11 @@ export const endpoints = {
 
   history: {
     list: () => apiClient.get<JsonRecord>('/api/config/history'),
-    rollback: (revisionId: string) =>
-      apiClient.post<ApiOkResponse>('/api/config/history/rollback', {
-        revision_id: revisionId,
-      }),
+    rollback: (revisionId: string, mode: 'before' | 'after' = 'before', target?: 'lkg') =>
+      apiClient.post<ApiOkResponse>(
+        '/api/config/history/rollback',
+        target === 'lkg' ? { target: 'lkg' } : { id: revisionId, mode },
+      ),
     resetSettings: () => apiClient.post<ApiOkResponse>('/api/settings/reset'),
     backup: () => apiClient.get<JsonRecord>('/api/backup'),
     restore: (payload: JsonRecord) => apiClient.post<ApiOkResponse>('/api/restore', payload),

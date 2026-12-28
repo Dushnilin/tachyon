@@ -1,15 +1,19 @@
 import { useState } from 'preact/hooks';
 import { endpoints } from '../../api/endpoints';
 import type { JsonRecord } from '../../api/types';
-import { IconCheck } from '../../components/Icons';
+import { IconCheck, IconCopy } from '../../components/Icons';
+import { qrSvgDataUri } from '../../helpers/qr';
 import { tr } from '../../i18n';
 import { appStore, useAppSelector } from '../../store/appStore';
 import { showToast } from '../../store/toastStore';
+import { copyToClipboard } from '../clients/types';
 import { asString } from '../dashboard/helpers';
 import { makeId } from '../routes/types';
 
 export interface InboundProtocolOption {
   id: string;
+  apiProtocol?: string;
+  awgVersion?: string;
   title: string;
   badge: string;
   defaultPort: number;
@@ -30,17 +34,30 @@ export const INBOUND_PROTOCOLS: readonly InboundProtocolOption[] = [
   },
   {
     id: 'awg',
-    title: 'AmneziaWG',
-    badge: 'UDP',
+    apiProtocol: 'awg',
+    awgVersion: '3.1',
+    title: 'AmneziaWG 3.1',
+    badge: 'AWG 3.1 VPN',
     defaultPort: 51820,
     security: 'none',
-    descRu: 'Совместим с приложением AmneziaWG и WireGuard с параметрами обфускации.',
-    descEn: 'Compatible with AmneziaWG and WireGuard clients with obfuscation.',
+    descRu: 'Версия 3.1 с защитой заголовков, паддингом и адаптивными таймерами.',
+    descEn: 'AmneziaWG 3.1 with header protection, content padding and adaptive timers.',
+  },
+  {
+    id: 'awg2',
+    apiProtocol: 'awg',
+    awgVersion: '2.0',
+    title: 'AmneziaWG 2.0',
+    badge: 'AWG 2.0 VPN',
+    defaultPort: 51820,
+    security: 'none',
+    descRu: 'Совместимый режим AWG 2.0 для клиентов предыдущих версий.',
+    descEn: 'Compatible AWG 2.0 mode for legacy clients.',
   },
   {
     id: 'hysteria2',
-    title: 'Hysteria2',
-    badge: 'QUIC',
+    title: 'Hysteria 2 (QUIC)',
+    badge: 'TURBO UDP',
     defaultPort: 8443,
     security: 'tls',
     descRu: 'Высокая скорость на каналах с потерями пакетов (UDP/QUIC).',
@@ -48,16 +65,124 @@ export const INBOUND_PROTOCOLS: readonly InboundProtocolOption[] = [
   },
   {
     id: 'tuic',
-    title: 'TUIC v5',
-    badge: 'QUIC',
-    defaultPort: 8444,
+    title: 'TUIC v5 (QUIC BBR)',
+    badge: 'QUIC 0-RTT',
+    defaultPort: 8443,
     security: 'tls',
-    descRu: 'Мультиплексированный прокси-протокол поверх QUIC.',
-    descEn: 'Multiplexed proxy protocol over QUIC.',
+    descRu: 'Низкая задержка и мультиплексирование потоков поверх QUIC с BBR.',
+    descEn: 'Low-latency 0-RTT stream multiplexing over QUIC with BBR.',
+  },
+  {
+    id: 'tewfai',
+    title: 'TewFai (PQC + Shaper)',
+    badge: 'PQC CORE',
+    defaultPort: 8443,
+    security: 'tls',
+    descRu: 'Постквантовое шифрование, адаптивный шейпинг и хэндовер.',
+    descEn: 'Post-quantum cryptography, adaptive traffic shaper and handover.',
+  },
+  {
+    id: 'wdtt',
+    title: 'CSQTT / WDTT v3',
+    badge: 'UDP / AUDIO',
+    defaultPort: 46000,
+    security: 'none',
+    descRu: 'Туннель поверх UDP/DTLS с профилями audio, rtp, dtls и raw.',
+    descEn: 'UDP/DTLS tunnel with audio, rtp, dtls and raw framing profiles.',
+  },
+  {
+    id: 'anytls',
+    title: 'AnyTLS',
+    badge: 'TLS PADDING',
+    defaultPort: 443,
+    security: 'tls',
+    descRu: 'Гибкое выравнивание размеров пакетов поверх TLS.',
+    descEn: 'Flexible packet padding scheme over TLS.',
+  },
+  {
+    id: 'shadowtls',
+    title: 'ShadowTLS v3',
+    badge: 'TLS CAMOUFLAGE',
+    defaultPort: 443,
+    security: 'none',
+    descRu: 'Маскировка под внешний TLS 1.3 handshake с выбранным SNI.',
+    descEn: 'TLS 1.3 handshake camouflage paired with stream cipher.',
+  },
+  {
+    id: 'mieru',
+    title: 'Mieru Multi-Port',
+    badge: 'MULTI-PORT',
+    defaultPort: 2012,
+    security: 'none',
+    descRu: 'Мультипортовый протокол (TCP/UDP) с обфускацией и мультиплексированием.',
+    descEn: 'Multi-port TCP/UDP proxy with AEAD obfuscation and mux.',
+  },
+  {
+    id: 'trusttunnel',
+    title: 'TrustTunnel',
+    badge: 'HTTP/2 + H3',
+    defaultPort: 443,
+    security: 'tls',
+    descRu: 'Туннель поверх стандартного HTTPS / HTTP/3.',
+    descEn: 'Tunnel over standard HTTPS / HTTP/3.',
+  },
+  {
+    id: 'naive',
+    title: 'NaiveProxy',
+    badge: 'HTTPS / H3',
+    defaultPort: 443,
+    security: 'tls',
+    descRu: 'Стандартный HTTPS/HTTP2/HTTP3 прокси с браузерным фреймингом.',
+    descEn: 'Standard HTTPS/HTTP2/HTTP3 proxy with browser-like framing.',
+  },
+  {
+    id: 'masque',
+    title: 'MASQUE (Connect-IP)',
+    badge: 'HTTP/3 VPN',
+    defaultPort: 8443,
+    security: 'tls',
+    descRu: 'IP/UDP-туннель стандарта RFC 9298/9484 поверх HTTP/3 QUIC.',
+    descEn: 'RFC 9298/9484 IP/UDP tunnel over HTTP/3 QUIC.',
+  },
+  {
+    id: 'openconnect',
+    title: 'OpenConnect VPN',
+    badge: 'SSL VPN',
+    defaultPort: 443,
+    security: 'tls',
+    descRu: 'Поддержка AnyConnect, GlobalProtect, Juniper NC, F5 и Fortinet.',
+    descEn: 'AnyConnect, GlobalProtect, Juniper NC, F5 and Fortinet server.',
+  },
+  {
+    id: 'fptn',
+    title: 'FPTN',
+    badge: 'PINNED TLS',
+    defaultPort: 443,
+    security: 'tls',
+    descRu: 'TLS-туннель с пиннингом сертификата и доступом по токену.',
+    descEn: 'TLS tunnel with certificate pinning and token access.',
+  },
+  {
+    id: 'trojan',
+    title: 'Trojan TLS',
+    badge: 'CLASSIC TLS',
+    defaultPort: 443,
+    security: 'tls',
+    descRu: 'Классический TLS-прокси с авторизацией по паролю.',
+    descEn: 'Classic TLS proxy with password auth.',
+  },
+  {
+    id: 'vmess',
+    title: 'VMess (TLS / WS)',
+    badge: 'WS / GRPC',
+    defaultPort: 443,
+    security: 'tls',
+    descRu: 'Универсальный протокол с поддержкой WebSocket, gRPC и XHTTP.',
+    descEn: 'Versatile proxy supporting WebSocket, gRPC and XHTTP.',
   },
   {
     id: 'shadowsocks',
-    title: 'Shadowsocks',
+    title: 'Shadowsocks 2022 / AEAD',
     badge: 'AEAD',
     defaultPort: 8388,
     security: 'none',
@@ -65,22 +190,58 @@ export const INBOUND_PROTOCOLS: readonly InboundProtocolOption[] = [
     descEn: 'Lightweight AEAD proxy server.',
   },
   {
-    id: 'trojan',
-    title: 'Trojan TLS',
-    badge: 'TLS',
+    id: 'mtproto',
+    title: 'MTProto (Telegram)',
+    badge: 'TELEGRAM',
     defaultPort: 443,
-    security: 'tls',
-    descRu: 'Классический TLS-прокси с авторизацией по паролю.',
-    descEn: 'Classic TLS proxy with password auth.',
+    security: 'none',
+    descRu: 'Специализированный прокси-сервер для Telegram с FakeTLS.',
+    descEn: 'Dedicated Telegram proxy server with FakeTLS support.',
   },
   {
     id: 'mixed',
     title: 'Mixed (HTTP + SOCKS5)',
-    badge: 'LAN',
+    badge: 'LAN / WAN',
     defaultPort: 10808,
     security: 'none',
-    descRu: 'Локальный HTTP/SOCKS5-прокси для устройств в домашней сети.',
-    descEn: 'Local HTTP/SOCKS5 listener for LAN clients.',
+    descRu: 'Локальный HTTP/SOCKS5-прокси на одном порту.',
+    descEn: 'Combined SOCKS5 and HTTP/HTTPS proxy on a single port.',
+  },
+  {
+    id: 'socks',
+    title: 'SOCKS5 Proxy',
+    badge: 'SOCKS5',
+    defaultPort: 1080,
+    security: 'none',
+    descRu: 'Универсальный SOCKS5-прокси с авторизацией.',
+    descEn: 'Universal SOCKS5 proxy with username and password auth.',
+  },
+  {
+    id: 'http',
+    title: 'HTTP / HTTPS Proxy',
+    badge: 'HTTP',
+    defaultPort: 8080,
+    security: 'none',
+    descRu: 'Классический HTTP CONNECT-прокси для браузеров и приложений.',
+    descEn: 'Classic HTTP/HTTPS forward proxy for browsers and apps.',
+  },
+  {
+    id: 'tailscale',
+    title: 'Tailscale (Mesh VPN)',
+    badge: 'TAILNET',
+    defaultPort: 0,
+    security: 'none',
+    descRu: 'Узел Tailscale в вашем tailnet с поддержкой Exit Node и LAN-маршрутов.',
+    descEn: 'Tailscale node with Exit Node and LAN subnet routing.',
+  },
+  {
+    id: 'json_inbound',
+    title: 'JSON Inbound',
+    badge: 'CUSTOM JSON',
+    defaultPort: 8444,
+    security: 'none',
+    descRu: 'Произвольный входящий инбаунд ядра в формате JSON.',
+    descEn: 'Custom raw JSON inbound configuration for the core engine.',
   },
 ];
 
@@ -106,24 +267,40 @@ export function InboundWizardSteps({
   const [listenPort, setListenPort] = useState('443');
   const [publicHost, setPublicHost] = useState('');
   const [sni, setSni] = useState('www.microsoft.com');
+  const [transport, setTransport] = useState('tcp');
+  const [awgVersion, setAwgVersion] = useState('3.1');
+  const [tewfaiTransport, setTewfaiTransport] = useState('auto');
+  const [wdttMode, setWdttMode] = useState('csqtt');
+  const [mtprotoFaketls, setMtprotoFaketls] = useState('');
+  const [tailscaleHostname, setTailscaleHostname] = useState('');
+  const [inboundJson, setInboundJson] = useState('');
   const [routingMode, setRoutingMode] = useState<'rules' | 'direct' | 'section'>('rules');
   const [targetSection, setTargetSection] = useState('');
   const [country, setCountry] = useState('');
   const [openFirewall, setOpenFirewall] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  const [createdShare, setCreatedShare] = useState<{
+    id: string;
+    label: string;
+    uri: string;
+    wgConf: string;
+  } | null>(null);
 
   const selectedProto = INBOUND_PROTOCOLS.find((p) => p.id === protocol) ?? INBOUND_PROTOCOLS[0];
+  const resolvedApiProto = selectedProto.apiProtocol ?? selectedProto.id;
 
   const handlePickProtocol = (opt: InboundProtocolOption) => {
     setProtocol(opt.id);
     setLabel(`Home ${opt.title}`);
-    setListenPort(String(opt.defaultPort));
+    setListenPort(opt.defaultPort > 0 ? String(opt.defaultPort) : '');
+    if (opt.awgVersion) setAwgVersion(opt.awgVersion);
   };
 
   const handleCreateServer = async () => {
     const portNum = Number(listenPort);
-    if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) {
+    const needsPort = resolvedApiProto !== 'tailscale' && resolvedApiProto !== 'json_inbound';
+    if (needsPort && (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535)) {
       setError(tr('Укажите порт от 1 до 65535.', 'Enter a port between 1 and 65535.'));
       return;
     }
@@ -132,27 +309,45 @@ export function InboundWizardSteps({
     try {
       let autoDefaults: JsonRecord = {};
       try {
-        const autoRes = await endpoints.servers.autoConfigure({ protocol: selectedProto.id });
+        const autoRes = await endpoints.servers.autoConfigure({ protocol: resolvedApiProto });
         if (autoRes && typeof autoRes === 'object') autoDefaults = autoRes;
       } catch {
         // Fallback to manual fields if auto-configure is unavailable
       }
+      const srvId = makeId('srv');
+      const finalLabel = label.trim() || `Home ${selectedProto.title}`;
       const payload: JsonRecord = {
         ...autoDefaults,
-        id: makeId('srv'),
+        id: srvId,
         enabled: true,
-        label: label.trim() || `Home ${selectedProto.title}`,
-        protocol: selectedProto.id,
+        label: finalLabel,
+        protocol: resolvedApiProto,
         listen: asString(autoDefaults.listen, '0.0.0.0'),
-        listen_port: portNum,
+        listen_port: needsPort ? portNum : 0,
         public_host: publicHost.trim() || asString(autoDefaults.public_host),
-        public_port: portNum,
+        public_port: needsPort ? portNum : 0,
         security: selectedProto.security || asString(autoDefaults.security, 'none'),
         country: country.trim().toUpperCase(),
         open_firewall_port: openFirewall,
         routing_mode: routingMode,
         routing_section: routingMode === 'section' ? targetSection : '',
       };
+      if (resolvedApiProto === 'vless' || resolvedApiProto === 'vmess' || resolvedApiProto === 'trojan') {
+        payload.transport = transport;
+      }
+      if (resolvedApiProto === 'awg') {
+        payload.awg_version = awgVersion || selectedProto.awgVersion || '3.1';
+      } else if (resolvedApiProto === 'tewfai') {
+        payload.tewfai_inbound_transport = tewfaiTransport;
+      } else if (resolvedApiProto === 'wdtt') {
+        payload.wdtt_mode = wdttMode;
+      } else if (resolvedApiProto === 'mtproto') {
+        payload.mtproto_faketls = mtprotoFaketls.trim();
+      } else if (resolvedApiProto === 'tailscale') {
+        payload.tailscale_hostname = tailscaleHostname.trim();
+      } else if (resolvedApiProto === 'json_inbound') {
+        payload.inbound_json = inboundJson.trim();
+      }
       if (selectedProto.security === 'reality') {
         payload.reality_handshake_server = sni.trim() || 'www.microsoft.com';
         payload.reality_handshake_server_port = 443;
@@ -178,6 +373,17 @@ export function InboundWizardSteps({
       appStore.setState({ store: snap });
       showToast(tr('Входящий сервер создан', 'Inbound server created'), 'success');
       onApplied();
+      try {
+        const shareRes = await endpoints.servers.share({ id: srvId });
+        const uri = asString(shareRes.uri).trim();
+        const wgConf = asString(shareRes.wg_conf).trim();
+        if (uri || wgConf) {
+          setCreatedShare({ id: srvId, label: finalLabel, uri, wgConf });
+          return;
+        }
+      } catch {
+        // If share generation is unavailable, simply close the wizard.
+      }
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -185,6 +391,53 @@ export function InboundWizardSteps({
       setSaving(false);
     }
   };
+
+  if (createdShare) {
+    const qrPayload = createdShare.wgConf || createdShare.uri;
+    return (
+      <div class="ty-wizard__body" data-inbound-created-share>
+        <div class="ty-wizard__panel ty-stack" style={{ alignItems: 'center', textAlign: 'center' }}>
+          <div class="ty-wizard__section-title">
+            {tr('Сервер создан и готов к подключению', 'Server created and ready')}
+          </div>
+          <strong>{createdShare.label}</strong>
+          {qrPayload && (
+            <div class="ty-qr-frame">
+              <img src={qrSvgDataUri(qrPayload)} alt="QR" width={200} height={200} />
+            </div>
+          )}
+          {createdShare.uri && (
+            <div class="ty-row" style={{ gap: '6px', width: '100%' }}>
+              <input type="text" class="ty-input mono" readOnly value={createdShare.uri} />
+              <button
+                type="button"
+                class="btn btn-sm"
+                onClick={() =>
+                  void copyToClipboard(createdShare.uri).then((ok) =>
+                    showToast(ok ? tr('Ссылка скопирована', 'URI copied') : tr('Ошибка копирования', 'Copy failed'), ok ? 'success' : 'error'),
+                  )
+                }
+              >
+                <IconCopy size={13} />
+                <span>{tr('Копировать', 'Copy')}</span>
+              </button>
+            </div>
+          )}
+          {createdShare.wgConf && (
+            <textarea class="ty-textarea mono" rows={5} readOnly value={createdShare.wgConf} style={{ width: '100%' }} />
+          )}
+        </div>
+        <div class="tachyon-wizard__footer">
+          <div />
+          <div class="tachyon-wizard__footer-right">
+            <button type="button" class="btn btn-primary" onClick={onClose}>
+              {tr('Готово', 'Done')}
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div class="ty-wizard__body" data-inbound-wizard>
@@ -222,7 +475,7 @@ export function InboundWizardSteps({
       {subStep === 2 ? (
         <div class="ty-wizard__panel">
           <div class="ty-wizard__section-title">
-            {tr('Выберите протокол входящего сервера', 'Choose inbound server protocol')}
+            {tr('Выберите протокол входящего сервера', 'Choose inbound server protocol')} ({INBOUND_PROTOCOLS.length})
           </div>
           <div class="tachyon-wizard__methods-grid">
             {INBOUND_PROTOCOLS.map((opt) => (
@@ -258,18 +511,20 @@ export function InboundWizardSteps({
                 onInput={(e) => setLabel((e.currentTarget as HTMLInputElement).value)}
               />
             </label>
-            <label class="ty-wizard__field">
-              <span class="ty-wizard__label">{tr('Порт', 'Port')}</span>
-              <input
-                type="number"
-                min={1}
-                max={65535}
-                class="ty-input tabnum"
-                data-inbound-port
-                value={listenPort}
-                onInput={(e) => setListenPort((e.currentTarget as HTMLInputElement).value)}
-              />
-            </label>
+            {resolvedApiProto !== 'tailscale' && resolvedApiProto !== 'json_inbound' && (
+              <label class="ty-wizard__field">
+                <span class="ty-wizard__label">{tr('Порт', 'Port')}</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={65535}
+                  class="ty-input tabnum"
+                  data-inbound-port
+                  value={listenPort}
+                  onInput={(e) => setListenPort((e.currentTarget as HTMLInputElement).value)}
+                />
+              </label>
+            )}
             <label class="ty-wizard__field">
               <span class="ty-wizard__label">{tr('Внешний хост / DDNS (опц.)', 'Public host / DDNS (opt.)')}</span>
               <input
@@ -336,7 +591,102 @@ export function InboundWizardSteps({
                 />
               </label>
             )}
+            {(resolvedApiProto === 'vless' || resolvedApiProto === 'vmess' || resolvedApiProto === 'trojan') && (
+              <label class="ty-wizard__field">
+                <span class="ty-wizard__label">{tr('Транспорт', 'Transport')}</span>
+                <select
+                  class="ty-select"
+                  value={transport}
+                  onChange={(e) => setTransport((e.currentTarget as HTMLSelectElement).value)}
+                >
+                  <option value="tcp">TCP</option>
+                  <option value="ws">WebSocket</option>
+                  <option value="grpc">gRPC</option>
+                  <option value="httpupgrade">HTTPUpgrade</option>
+                  <option value="xhttp">XHTTP</option>
+                </select>
+              </label>
+            )}
+            {resolvedApiProto === 'awg' && (
+              <label class="ty-wizard__field">
+                <span class="ty-wizard__label">{tr('Версия AWG', 'AWG version')}</span>
+                <select
+                  class="ty-select"
+                  value={awgVersion}
+                  onChange={(e) => setAwgVersion((e.currentTarget as HTMLSelectElement).value)}
+                >
+                  <option value="3.1">3.1</option>
+                  <option value="3.0">3.0</option>
+                  <option value="2.0">2.0</option>
+                </select>
+              </label>
+            )}
+            {resolvedApiProto === 'tewfai' && (
+              <label class="ty-wizard__field">
+                <span class="ty-wizard__label">TewFai Transport</span>
+                <select
+                  class="ty-select"
+                  value={tewfaiTransport}
+                  onChange={(e) => setTewfaiTransport((e.currentTarget as HTMLSelectElement).value)}
+                >
+                  <option value="auto">auto</option>
+                  <option value="quic">QUIC</option>
+                  <option value="h2">HTTP/2</option>
+                  <option value="tcp">TCP</option>
+                </select>
+              </label>
+            )}
+            {resolvedApiProto === 'wdtt' && (
+              <label class="ty-wizard__field">
+                <span class="ty-wizard__label">WDTT Mode</span>
+                <select
+                  class="ty-select"
+                  value={wdttMode}
+                  onChange={(e) => setWdttMode((e.currentTarget as HTMLSelectElement).value)}
+                >
+                  <option value="csqtt">csqtt</option>
+                  <option value="dtls">dtls</option>
+                  <option value="raw">raw</option>
+                </select>
+              </label>
+            )}
+            {resolvedApiProto === 'mtproto' && (
+              <label class="ty-wizard__field">
+                <span class="ty-wizard__label">FakeTLS domain</span>
+                <input
+                  type="text"
+                  class="ty-input mono"
+                  placeholder="www.cloudflare.com"
+                  value={mtprotoFaketls}
+                  onInput={(e) => setMtprotoFaketls((e.currentTarget as HTMLInputElement).value)}
+                />
+              </label>
+            )}
+            {resolvedApiProto === 'tailscale' && (
+              <label class="ty-wizard__field">
+                <span class="ty-wizard__label">Hostname</span>
+                <input
+                  type="text"
+                  class="ty-input mono"
+                  placeholder="tachyon-router"
+                  value={tailscaleHostname}
+                  onInput={(e) => setTailscaleHostname((e.currentTarget as HTMLInputElement).value)}
+                />
+              </label>
+            )}
           </div>
+          {resolvedApiProto === 'json_inbound' && (
+            <label class="ty-wizard__field">
+              <span class="ty-wizard__label">Inbound JSON</span>
+              <textarea
+                class="ty-textarea mono"
+                rows={6}
+                placeholder='{"type": "mixed", "listen": "0.0.0.0", "listen_port": 8444}'
+                value={inboundJson}
+                onInput={(e) => setInboundJson((e.currentTarget as HTMLTextAreaElement).value)}
+              />
+            </label>
+          )}
           <div class="tachyon-wizard__toggle-box">
             <label class="tachyon-wizard__checkbox-label">
               <input

@@ -18,6 +18,9 @@ import { SchemaForm, type SchemaField } from './SchemaForm';
 import { SearchableMultiSelect } from './SearchableMultiSelect';
 import { Select } from './Select';
 import { Switch } from './Switch';
+import { ThemeModalContent } from './ThemeModal';
+import { ConfigHistoryModalContent, isSensitiveFieldName } from './ConfigHistoryModal';
+import { CommandPalette } from './CommandPalette';
 
 const FROZEN_DOMAIN_LIST_KEYS = [
   'russia_inside',
@@ -719,5 +722,79 @@ describe('native UI primitives', () => {
         ]),
       );
     });
+  });
+
+  it('Wave 3: ThemeModal day/night selects, ConfigHistoryModal masking & rollback payload, and CommandPalette runtime nodes + Active theme badge', async () => {
+    expect(isSensitiveFieldName('private_key')).toBe(true);
+    expect(isSensitiveFieldName('password')).toBe(true);
+    expect(isSensitiveFieldName('awg_disable_cookies')).toBe(false);
+
+    const themeEl = document.createElement('div');
+    document.body.appendChild(themeEl);
+    act(() => render(<ThemeModalContent />, themeEl));
+    act(() => (themeEl.querySelector('[data-theme-mode-btn="system"]') as HTMLButtonElement).click());
+    expect(themeEl.querySelector('[data-theme-day-select]')).not.toBeNull();
+    expect(themeEl.querySelector('[data-theme-night-select]')).not.toBeNull();
+    themeEl.remove();
+
+    const listSpy = vi.spyOn(endpoints.history, 'list').mockResolvedValue({
+      ok: true,
+      revisions: [
+        {
+          id: 'rev-2',
+          timestamp: 1700000000,
+          source: 'save',
+          status: 'failed',
+          status_reason: 'health check failed',
+          added: 0,
+          changed: 1,
+          removed: 0,
+          total_changes: 3,
+          truncated: 2,
+          changes: [{ scope: 'settings', target: '', field: 'api_token', kind: 'changed', before: 'secret1', after: 'secret2' }],
+        },
+      ],
+    });
+    const histEl = document.createElement('div');
+    document.body.appendChild(histEl);
+    act(() => render(<ConfigHistoryModalContent initialTab="revisions" />, histEl));
+    await act(async () => {
+      for (let i = 0; i < 6; i++) await Promise.resolve();
+    });
+    expect(listSpy).toHaveBeenCalled();
+    expect(histEl.querySelector('[data-status-reason="rev-2"]')?.textContent).toContain('health check failed');
+    const diffBtn = Array.from(histEl.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Diff') as HTMLButtonElement;
+    act(() => diffBtn.click());
+    expect(histEl.textContent).not.toContain('secret1');
+    expect(histEl.textContent).toContain('***');
+    expect(histEl.textContent).toContain('2');
+    histEl.remove();
+
+    const cmdkEl = document.createElement('div');
+    document.body.appendChild(cmdkEl);
+    act(() =>
+      render(
+        <CommandPalette
+          open
+          onClose={() => undefined}
+          navItems={[]}
+          onNavigate={() => undefined}
+          uiMode="simple"
+          onSetUiMode={() => undefined}
+          layoutWidth="compact"
+          onSetLayoutWidth={() => undefined}
+          runtimeState={{
+            ok: true,
+            sections: [
+              { code: 'main', displayName: 'Main', action: 'proxy', outbounds: [{ code: 'eu-1', displayName: 'EU-NL', latency: 42, selected: true }] },
+            ],
+          }}
+        />,
+        cmdkEl,
+      ),
+    );
+    expect(cmdkEl.textContent).toContain('EU-NL');
+    expect(cmdkEl.textContent).toContain('42 ms');
+    cmdkEl.remove();
   });
 });

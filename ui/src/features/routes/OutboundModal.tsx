@@ -1,4 +1,4 @@
-import { useState } from 'preact/hooks';
+import { useEffect, useState } from 'preact/hooks';
 import { endpoints } from '../../api/endpoints';
 import type { JsonRecord } from '../../api/types';
 import { DynamicList } from '../../components/DynamicList';
@@ -10,6 +10,7 @@ import { tr } from '../../i18n';
 import { showToast } from '../../store/toastStore';
 import { asBool, asNumber, asString } from '../dashboard/helpers';
 import { AmneziaPremiumPanel } from './AmneziaPremiumPanel';
+import { ClientHelloPreview } from './ClientHelloPreview';
 import {
   entityId,
   getDesyncFoolingOptions,
@@ -44,8 +45,104 @@ const DIRECT_PROTOCOLS = new Set([
   'tewfai',
 ]);
 
+/* @tachyon-full-only:start */
+type WarpAutoPanelComp = typeof import('../wizard/WarpAutoWizardPanel').WarpAutoWizardPanel;
+
+function LazyWarpAutoSlotsPanel(props: { sourceId: string }) {
+  const [Comp, setComp] = useState<WarpAutoPanelComp | null>(null);
+  useEffect(() => {
+    let alive = true;
+    import('../wizard/WarpAutoWizardPanel')
+      .then((m) => {
+        if (alive) setComp(() => m.WarpAutoWizardPanel);
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, []);
+  if (!Comp) return null;
+  return (
+    <Comp
+      sourceId={props.sourceId}
+      draft={{
+        step: 2,
+        selectedQuickPresetId: '',
+        quickInputText: '',
+        method: 'warp_auto',
+        connName: '',
+        subUrl: '',
+        proxyLinksText: '',
+        amneziaText: '',
+        amneziaPremiumKey: '',
+        amneziaPremiumEndpoint: '',
+        amneziaPremiumPublicKey: '',
+        amneziaPremiumProtocol: 'auto',
+        amneziaPremiumCountries: [],
+        amneziaPremiumMeta: null,
+        warpPrivateKey: '',
+        warpPeerPublicKey: '',
+        warpLocalAddress: '',
+        warpIpv6: '',
+        warpServer: '',
+        warpServerPort: '2408',
+        warpReserved: '',
+        warpMtu: 1280,
+        warpDeviceId: '',
+        warpAwgVersion: '2.0',
+        warpAwgOptions: {},
+        warpAutoProtocol: 'auto',
+        warpAutoCount: 3,
+        warpAutoServices: [],
+        warpAutoMatchMode: 'all',
+        fptnToken: '',
+        fptnSni: '',
+        fptnBypassMethod: 'obfuscation',
+        fptnPreferredServer: '',
+        desyncPreset: 'auto',
+        desyncFakeSni: '',
+        desyncMode: 'fake_split',
+        desyncFooling: '',
+        desyncQuicFake: true,
+        customProto: 'anytls',
+        customServer: '',
+        customPort: '443',
+        customUsername: '',
+        customPassword: '',
+        customSni: '',
+        customInterfaceName: '',
+        customJson: '',
+        customMasqueUri: '',
+        customOpenconnectProtocol: 'anyconnect',
+        customOpenvpnConfig: '',
+        targetMode: 'pool_only',
+        targetExistingSection: '',
+        appendListsToExisting: false,
+        newSectionName: '',
+        selectedLists: [],
+        customDomainsText: '',
+        enableAutoUrlTest: false,
+        enableDirectBypass: false,
+        directBypassLists: [],
+        enableAdBlockSection: false,
+        globalDnsPreset: 'keep',
+        autotuneDnsType: '',
+        autotuneDnsServers: [],
+        autotuneDnsBootstrap: [],
+        customGlobalDnsType: 'doh',
+        customGlobalDnsServer: '',
+        enableDnsDetour: false,
+        ipv6Mode: 'auto',
+      }}
+      onPatch={() => undefined}
+    />
+  );
+}
+/* @tachyon-full-only:end */
+
 export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps) {
   const isNew = !initial || !entityId(initial);
+  const [modalTab, setModalTab] = useState<'general' | 'advanced'>('general');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [warpBusy, setWarpBusy] = useState(false);
@@ -82,21 +179,109 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
       amnezia_premium_protocol: asString(base.amnezia_premium_protocol, 'auto'),
       amnezia_premium_countries: parseStringList(base.amnezia_premium_countries).slice(0, 3),
       amnezia_premium_meta: base.amnezia_premium_meta ?? null,
-      wg_endpoint: asString(base.wg_endpoint, ''),
-      wg_private_key: asString(base.wg_private_key, ''),
-      wg_peer_public_key: asString(base.wg_peer_public_key, ''),
-      wg_preshared_key: asString(base.wg_preshared_key, ''),
-      wg_local_address: asString(base.wg_local_address, ''),
-      wg_mtu: asNumber(base.wg_mtu, 0),
+      awg_local_address: asString(base.awg_local_address ?? base.wg_local_address, ''),
+      awg_private_key: asString(base.awg_private_key ?? base.wg_private_key, ''),
+      awg_peer_public_key: asString(base.awg_peer_public_key ?? base.wg_peer_public_key, ''),
+      awg_preshared_key: asString(base.awg_preshared_key ?? base.wg_preshared_key, ''),
+      awg_server_address: asString(base.awg_server_address, ''),
+      awg_server_port: asNumber(base.awg_server_port, 51820),
+      awg_mtu: asNumber(base.awg_mtu ?? base.wg_mtu, 1280),
+      awg_keepalive: asNumber(base.awg_keepalive, 25),
+      awg_reserved: asString(base.awg_reserved, ''),
+      awg_version: asString(base.awg_version, '2.0'),
       awg_jc: asNumber(base.awg_jc, 0),
       awg_jmin: asNumber(base.awg_jmin, 0),
       awg_jmax: asNumber(base.awg_jmax, 0),
       awg_s1: asNumber(base.awg_s1, 0),
       awg_s2: asNumber(base.awg_s2, 0),
+      awg_s3: asNumber(base.awg_s3, 0),
+      awg_s4: asNumber(base.awg_s4, 0),
       awg_h1: asString(base.awg_h1, ''),
       awg_h2: asString(base.awg_h2, ''),
       awg_h3: asString(base.awg_h3, ''),
       awg_h4: asString(base.awg_h4, ''),
+      awg_i1: asString(base.awg_i1, ''),
+      awg_i2: asString(base.awg_i2, ''),
+      awg_i3: asString(base.awg_i3, ''),
+      awg_i4: asString(base.awg_i4, ''),
+      awg_i5: asString(base.awg_i5, ''),
+      awg_random_trailers: asBool(base.awg_random_trailers, false),
+      awg_disable_cookies: asBool(base.awg_disable_cookies, false),
+      warp_reserved: asString(base.warp_reserved, ''),
+      warp_mtu: asNumber(base.warp_mtu, 1280),
+      warp_fake_packets: asString(base.warp_fake_packets, ''),
+      warp_fake_packets_size: asString(base.warp_fake_packets_size, ''),
+      warp_fake_packets_delay: asString(base.warp_fake_packets_delay, ''),
+      warp_fake_packets_mode: asString(base.warp_fake_packets_mode, ''),
+      merged_subscription_ids: parseStringList(base.merged_subscription_ids),
+      node_prefix_bg: asString(base.node_prefix_bg, '#2563eb'),
+      node_prefix_color: asString(base.node_prefix_color, '#ffffff'),
+      subscription_update_enabled: base.subscription_update_enabled === undefined ? true : asBool(base.subscription_update_enabled, true),
+      subscription_update_jitter: asString(base.subscription_update_jitter, ''),
+      download_via_proxy_enabled: asBool(base.download_via_proxy_enabled, false),
+      download_via_proxy_section: asString(base.download_via_proxy_section, ''),
+      custom_device_headers: asString(base.custom_device_headers, ''),
+      show_dashboard_metadata: asBool(base.show_dashboard_metadata, true),
+      include_urltest_groups: asBool(base.include_urltest_groups, false),
+      hide_urltest_group_outbounds: asBool(base.hide_urltest_group_outbounds, false),
+      urltest_idle_timeout: asString(base.urltest_idle_timeout, ''),
+      hide_detour_outbounds: asBool(base.hide_detour_outbounds, false),
+      tls_insecure: asBool(base.tls_insecure, false),
+      tls_fingerprint: asString(base.tls_fingerprint, ''),
+      tls_fragment_mode: asString(base.tls_fragment_mode, ''),
+      tcp_fragment_length: asString(base.tcp_fragment_length, ''),
+      tcp_fragment_delay: asString(base.tcp_fragment_delay, ''),
+      subscription_filter_include_keywords: parseStringList(base.subscription_filter_include_keywords),
+      subscription_filter_exclude_keywords: parseStringList(base.subscription_filter_exclude_keywords),
+      include_protocols: parseStringList(base.include_protocols),
+      exclude_protocols: parseStringList(base.exclude_protocols),
+      outbound_detour_enabled: asBool(base.outbound_detour_enabled, false),
+      outbound_detour_section: asString(base.outbound_detour_section, ''),
+      bind_interface: asString(base.bind_interface, ''),
+      server_interfaces: parseStringList(base.server_interfaces),
+      desync_repeats: asNumber(base.desync_repeats, 0),
+      desync_split_delay_ms: asNumber(base.desync_split_delay_ms, 0),
+      desync_tlsrec_first: asBool(base.desync_tlsrec_first, false),
+      desync_seqovl: asNumber(base.desync_seqovl, 0),
+      desync_syndata: asBool(base.desync_syndata, false),
+      desync_wsize: asNumber(base.desync_wsize, 0),
+      desync_ipfrag: asBool(base.desync_ipfrag, false),
+      desync_udplen: asNumber(base.desync_udplen, 0),
+      desync_udp_fake: asBool(base.desync_udp_fake, true),
+      desync_udp_repeats: asNumber(base.desync_udp_repeats, 0),
+      desync_udp_fake_payload: asString(base.desync_udp_fake_payload, ''),
+      desync_udp_out_range: asString(base.desync_udp_out_range, ''),
+      desync_udp_keep_socket: asBool(base.desync_udp_keep_socket, false),
+      desync_udp_fake_ttl: asNumber(base.desync_udp_fake_ttl, 0),
+      desync_opts: asString(base.desync_opts, ''),
+      desync_fake_ttl: asNumber(base.desync_fake_ttl ?? base.desync_ttl, 0),
+      /* @tachyon-full-only:start */
+      warp_auto_resource_tier: asString(base.warp_auto_resource_tier, ''),
+      warp_auto_scanner: asString(base.warp_auto_scanner, ''),
+      warp_auto_conservative: asBool(base.warp_auto_conservative, false),
+      warp_auto_include_colos: parseStringList(base.warp_auto_include_colos),
+      warp_auto_exclude_colos: parseStringList(base.warp_auto_exclude_colos),
+      warp_auto_include_colo_countries: parseStringList(base.warp_auto_include_colo_countries),
+      warp_auto_exclude_colo_countries: parseStringList(base.warp_auto_exclude_colo_countries),
+      warp_auto_include_exit_countries: parseStringList(base.warp_auto_include_exit_countries),
+      warp_auto_exclude_exit_countries: parseStringList(base.warp_auto_exclude_exit_countries),
+      warp_auto_min_data_kb: asNumber(base.warp_auto_min_data_kb, 0),
+      warp_auto_sni: asString(base.warp_auto_sni, ''),
+      /* @tachyon-full-only:end */
+      openvpn_server: asString(base.openvpn_server, ''),
+      openvpn_server_port: asNumber(base.openvpn_server_port, 1194),
+      openvpn_proto: asString(base.openvpn_proto, 'udp'),
+      openvpn_username: asString(base.openvpn_username, ''),
+      openvpn_password: asString(base.openvpn_password, ''),
+      openvpn_cipher: asString(base.openvpn_cipher, ''),
+      openvpn_auth: asString(base.openvpn_auth, ''),
+      openvpn_mtu: asNumber(base.openvpn_mtu, 0),
+      openvpn_ca: asString(base.openvpn_ca, ''),
+      openvpn_cert: asString(base.openvpn_cert, ''),
+      openvpn_key: asString(base.openvpn_key, ''),
+      openvpn_tls_auth: asString(base.openvpn_tls_auth, ''),
+      openvpn_tls_crypt: asString(base.openvpn_tls_crypt, ''),
+      openvpn_key_direction: asString(base.openvpn_key_direction, ''),
       warp_device_id: asString(base.warp_device_id, ''),
       warp_private_key: asString(base.warp_private_key, ''),
       warp_peer_public_key: asString(base.warp_peer_public_key, ''),
@@ -257,14 +442,26 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
         name,
         source_type: sourceType,
         server_port: Number(draft.server_port) || 0,
-        wg_mtu: Number(draft.wg_mtu) || 0,
+        awg_mtu: Number(draft.awg_mtu) || 0,
+        awg_server_port: Number(draft.awg_server_port) || 0,
+        awg_keepalive: Number(draft.awg_keepalive) || 0,
+        warp_mtu: Number(draft.warp_mtu) || 0,
         warp_server_port: Number(draft.warp_server_port) || 0,
+        openvpn_server_port: Number(draft.openvpn_server_port) || 0,
+        openvpn_mtu: Number(draft.openvpn_mtu) || 0,
         tor_socks_port: Number(draft.tor_socks_port) || 0,
         masque_mtu: Number(draft.masque_mtu) || 0,
         csqtt_server_port: Number(draft.csqtt_server_port) || 0,
         csqtt_workers: Number(draft.csqtt_workers) || 0,
         csqtt_mtu: Number(draft.csqtt_mtu) || 0,
-        desync_ttl: Number(draft.desync_ttl) || 0,
+        desync_fake_ttl: Number(draft.desync_fake_ttl) || 0,
+        desync_ttl: Number(draft.desync_fake_ttl || draft.desync_ttl) || 0,
+        desync_repeats: Number(draft.desync_repeats) || 0,
+        desync_seqovl: Number(draft.desync_seqovl) || 0,
+        desync_wsize: Number(draft.desync_wsize) || 0,
+        desync_udplen: Number(draft.desync_udplen) || 0,
+        desync_udp_repeats: Number(draft.desync_udp_repeats) || 0,
+        desync_udp_fake_ttl: Number(draft.desync_udp_fake_ttl) || 0,
         amnezia_premium_countries: parseStringList(draft.amnezia_premium_countries).slice(0, 3),
       };
       if (payload.amnezia_premium_meta === null) {
@@ -290,6 +487,29 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
 
   return (
     <div class="ty-stack">
+      <div class="ty-tabs" role="tablist">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={modalTab === 'general'}
+          class={`ty-tab${modalTab === 'general' ? ' is-active' : ''}`}
+          data-outbound-tab="general"
+          onClick={() => setModalTab('general')}
+        >
+          {tr('Основное', 'General')}
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={modalTab === 'advanced'}
+          class={`ty-tab${modalTab === 'advanced' ? ' is-active' : ''}`}
+          data-outbound-tab="advanced"
+          onClick={() => setModalTab('advanced')}
+        >
+          {tr('Расширенные и подписки', 'Advanced & Subscriptions')}
+        </button>
+      </div>
+
       {error && (
         <div
           role="alert"
@@ -306,6 +526,47 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
         </div>
       )}
 
+      {modalTab === 'advanced' && (
+        <div class="ty-stack" data-outbound-advanced-tab>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: '8px' }}>
+            <label class="ty-stack" style={{ gap: '4px' }}><span class="mono" style={{ fontSize: '11px' }}>merged_subscription_ids</span><input type="text" class="ty-input mono" value={parseStringList(draft.merged_subscription_ids).join(', ')} onInput={(e) => patch({ merged_subscription_ids: parseStringList((e.currentTarget as HTMLInputElement).value) })} /></label>
+            <label class="ty-stack" style={{ gap: '4px' }}><span class="mono" style={{ fontSize: '11px' }}>subscription_update_jitter</span><input type="text" class="ty-input mono" value={asString(draft.subscription_update_jitter)} placeholder="15m" onInput={(e) => patch({ subscription_update_jitter: (e.currentTarget as HTMLInputElement).value })} /></label>
+            <label class="ty-stack" style={{ gap: '4px' }}><span class="mono" style={{ fontSize: '11px' }}>urltest_idle_timeout</span><input type="text" class="ty-input mono" value={asString(draft.urltest_idle_timeout)} placeholder="30m" onInput={(e) => patch({ urltest_idle_timeout: (e.currentTarget as HTMLInputElement).value })} /></label>
+            <label class="ty-stack" style={{ gap: '4px' }}><span class="mono" style={{ fontSize: '11px' }}>tls_fingerprint (uTLS)</span><input type="text" class="ty-input mono" value={asString(draft.tls_fingerprint)} placeholder="chrome" onInput={(e) => patch({ tls_fingerprint: (e.currentTarget as HTMLInputElement).value })} /></label>
+            <label class="ty-stack" style={{ gap: '4px' }}><span class="mono" style={{ fontSize: '11px' }}>tls_fragment_mode</span><input type="text" class="ty-input mono" value={asString(draft.tls_fragment_mode)} onInput={(e) => patch({ tls_fragment_mode: (e.currentTarget as HTMLInputElement).value })} /></label>
+            <label class="ty-stack" style={{ gap: '4px' }}><span class="mono" style={{ fontSize: '11px' }}>tcp_fragment_length</span><input type="text" class="ty-input mono" value={asString(draft.tcp_fragment_length)} onInput={(e) => patch({ tcp_fragment_length: (e.currentTarget as HTMLInputElement).value })} /></label>
+            <label class="ty-stack" style={{ gap: '4px' }}><span class="mono" style={{ fontSize: '11px' }}>tcp_fragment_delay</span><input type="text" class="ty-input mono" value={asString(draft.tcp_fragment_delay)} onInput={(e) => patch({ tcp_fragment_delay: (e.currentTarget as HTMLInputElement).value })} /></label>
+            <label class="ty-stack" style={{ gap: '4px' }}><span class="mono" style={{ fontSize: '11px' }}>subscription_filter_include_keywords</span><input type="text" class="ty-input mono" value={parseStringList(draft.subscription_filter_include_keywords).join(', ')} onInput={(e) => patch({ subscription_filter_include_keywords: parseStringList((e.currentTarget as HTMLInputElement).value) })} /></label>
+            <label class="ty-stack" style={{ gap: '4px' }}><span class="mono" style={{ fontSize: '11px' }}>subscription_filter_exclude_keywords</span><input type="text" class="ty-input mono" value={parseStringList(draft.subscription_filter_exclude_keywords).join(', ')} onInput={(e) => patch({ subscription_filter_exclude_keywords: parseStringList((e.currentTarget as HTMLInputElement).value) })} /></label>
+            <label class="ty-stack" style={{ gap: '4px' }}><span class="mono" style={{ fontSize: '11px' }}>include_protocols</span><input type="text" class="ty-input mono" value={parseStringList(draft.include_protocols).join(', ')} onInput={(e) => patch({ include_protocols: parseStringList((e.currentTarget as HTMLInputElement).value) })} /></label>
+            <label class="ty-stack" style={{ gap: '4px' }}><span class="mono" style={{ fontSize: '11px' }}>exclude_protocols</span><input type="text" class="ty-input mono" value={parseStringList(draft.exclude_protocols).join(', ')} onInput={(e) => patch({ exclude_protocols: parseStringList((e.currentTarget as HTMLInputElement).value) })} /></label>
+            <label class="ty-stack" style={{ gap: '4px' }}><span class="mono" style={{ fontSize: '11px' }}>bind_interface</span><input type="text" class="ty-input mono" value={asString(draft.bind_interface)} onInput={(e) => patch({ bind_interface: (e.currentTarget as HTMLInputElement).value })} /></label>
+            <label class="ty-stack" style={{ gap: '4px' }}><span class="mono" style={{ fontSize: '11px' }}>server_interfaces</span><input type="text" class="ty-input mono" value={parseStringList(draft.server_interfaces).join(', ')} onInput={(e) => patch({ server_interfaces: parseStringList((e.currentTarget as HTMLInputElement).value) })} /></label>
+            <label class="ty-stack" style={{ gap: '4px' }}><span class="mono" style={{ fontSize: '11px' }}>download_via_proxy_section</span><input type="text" class="ty-input mono" value={asString(draft.download_via_proxy_section)} onInput={(e) => patch({ download_via_proxy_section: (e.currentTarget as HTMLInputElement).value })} /></label>
+            <label class="ty-stack" style={{ gap: '4px' }}><span class="mono" style={{ fontSize: '11px' }}>outbound_detour_section</span><input type="text" class="ty-input mono" value={asString(draft.outbound_detour_section)} onInput={(e) => patch({ outbound_detour_section: (e.currentTarget as HTMLInputElement).value })} /></label>
+          </div>
+          <div class="ty-row" style={{ gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
+            <label class="ty-row" style={{ gap: '4px', fontSize: '12px' }}><span>node_prefix_bg</span><input type="color" value={asString(draft.node_prefix_bg, '#2563eb')} onInput={(e) => patch({ node_prefix_bg: (e.currentTarget as HTMLInputElement).value })} /></label>
+            <label class="ty-row" style={{ gap: '4px', fontSize: '12px' }}><span>node_prefix_color</span><input type="color" value={asString(draft.node_prefix_color, '#ffffff')} onInput={(e) => patch({ node_prefix_color: (e.currentTarget as HTMLInputElement).value })} /></label>
+            <button type="button" class="btn btn-sm" onClick={() => patch({ hwid: `tachyon-${Math.random().toString(16).slice(2, 10)}` })}>{tr('Сгенерировать HWID', 'Generate HWID')}</button>
+            <button type="button" class="btn btn-sm" onClick={() => void endpoints.sources.benchmark({ source_id: entityId(draft) }).then(() => showToast(tr('Замер запущен', 'Benchmark started'), 'success')).catch(() => showToast(tr('Ошибка замера', 'Benchmark failed'), 'error'))}>{tr('Замерить узлы', 'Benchmark nodes')}</button>
+          </div>
+          <textarea class="ty-input mono" rows={2} placeholder="custom_device_headers" value={asString(draft.custom_device_headers)} onInput={(e) => patch({ custom_device_headers: (e.currentTarget as HTMLTextAreaElement).value })} />
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '12px' }}>
+            <Switch checked={asBool(draft.subscription_update_enabled, true)} label="subscription_update_enabled" onChange={(n) => patch({ subscription_update_enabled: n })} />
+            <Switch checked={asBool(draft.download_via_proxy_enabled, false)} label="download_via_proxy_enabled" onChange={(n) => patch({ download_via_proxy_enabled: n })} />
+            <Switch checked={asBool(draft.show_dashboard_metadata, true)} label="show_dashboard_metadata" onChange={(n) => patch({ show_dashboard_metadata: n })} />
+            <Switch checked={asBool(draft.include_urltest_groups, false)} label="include_urltest_groups" onChange={(n) => patch({ include_urltest_groups: n })} />
+            <Switch checked={asBool(draft.hide_urltest_group_outbounds, false)} label="hide_urltest_group_outbounds" onChange={(n) => patch({ hide_urltest_group_outbounds: n })} />
+            <Switch checked={asBool(draft.hide_detour_outbounds, false)} label="hide_detour_outbounds" onChange={(n) => patch({ hide_detour_outbounds: n })} />
+            <Switch checked={asBool(draft.tls_insecure, false)} label="tls_insecure" onChange={(n) => patch({ tls_insecure: n })} />
+            <Switch checked={asBool(draft.outbound_detour_enabled, false)} label="outbound_detour_enabled" onChange={(n) => patch({ outbound_detour_enabled: n })} />
+          </div>
+        </div>
+      )}
+
+      {modalTab === 'general' && (
+        <div class="ty-stack">
       <div style={{ display: 'flex', gap: '16px', flexWrap: 'wrap' }}>
         <Switch
           checked={asBool(draft.enabled, true)}
@@ -448,6 +709,25 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
 
       {sourceType === 'amnezia_config' && (
         <div class="ty-stack">
+          <label class="btn btn-sm" style={{ cursor: 'pointer', alignSelf: 'flex-start' }}>
+            {tr('Загрузить файлы .conf', 'Load .conf files')}
+            <input
+              type="file"
+              multiple
+              accept=".conf,.txt"
+              hidden
+              onChange={(e) => {
+                const inp = e.currentTarget as HTMLInputElement;
+                const files = Array.from(inp.files ?? []);
+                if (!files.length) return;
+                void Promise.all(files.map((f) => f.text())).then((texts) => {
+                  const prev = Array.isArray(draft.amnezia_configs) ? (draft.amnezia_configs as string[]) : [];
+                  patch({ amnezia_configs: [...prev, ...texts.filter((t) => t.trim())] });
+                });
+                inp.value = '';
+              }}
+            />
+          </label>
           <label class="ty-stack" style={{ gap: '4px' }}>
             <span style={{ fontSize: '12px', fontWeight: 500 }}>
               {tr('Конфигурация AmneziaWG / WireGuard (.conf или vpn://)', 'AmneziaWG / WireGuard config (.conf or vpn://)')}
@@ -474,83 +754,87 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
       )}
 
       {(sourceType === 'awg' || sourceType === 'wireguard') && (
-        <div class="ty-stack">
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '8px' }}>
-            <label class="ty-stack" style={{ gap: '4px' }}>
-              <span style={{ fontSize: '12px' }}>Endpoint</span>
+        <div class="ty-stack" data-outbound-awg-block>
+          <div class="ty-row" style={{ gap: '6px', flexWrap: 'wrap' }}>
+            <label class="btn btn-sm" style={{ cursor: 'pointer' }}>
+              {tr('Загрузить .conf', 'Load .conf')}
               <input
-                type="text"
-                class="ty-input"
-                value={asString(draft.wg_endpoint)}
-                placeholder="host:51820"
-                onInput={(e) => patch({ wg_endpoint: (e.currentTarget as HTMLInputElement).value })}
+                type="file"
+                accept=".conf,.txt"
+                hidden
+                onChange={(e) => {
+                  const inp = e.currentTarget as HTMLInputElement;
+                  const file = inp.files?.[0];
+                  if (!file) return;
+                  void file.text().then((txt) => patch({ amnezia_conf_text: txt }));
+                  inp.value = '';
+                }}
               />
             </label>
+            <button type="button" class="btn btn-sm" disabled={warpBusy} onClick={() => void handleWarpRegister()}>
+              {tr('Сгенерировать WARP', 'Generate WARP')}
+            </button>
+          </div>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '8px' }}>
             <label class="ty-stack" style={{ gap: '4px' }}>
-              <span style={{ fontSize: '12px' }}>Local Address</span>
-              <input
-                type="text"
-                class="ty-input"
-                value={asString(draft.wg_local_address)}
-                placeholder="10.0.0.2/32"
-                onInput={(e) => patch({ wg_local_address: (e.currentTarget as HTMLInputElement).value })}
-              />
+              <span style={{ fontSize: '12px' }}>awg_server_address</span>
+              <input type="text" class="ty-input mono" data-field="awg_server_address" value={asString(draft.awg_server_address)} placeholder="1.2.3.4" onInput={(e) => patch({ awg_server_address: (e.currentTarget as HTMLInputElement).value })} />
             </label>
             <label class="ty-stack" style={{ gap: '4px' }}>
-              <span style={{ fontSize: '12px' }}>Private Key</span>
-              <input
-                type="text"
-                class="ty-input"
-                value={asString(draft.wg_private_key)}
-                onInput={(e) => patch({ wg_private_key: (e.currentTarget as HTMLInputElement).value })}
-              />
+              <span style={{ fontSize: '12px' }}>awg_server_port</span>
+              <input type="number" class="ty-input ty-tabnum" data-field="awg_server_port" value={asNumber(draft.awg_server_port, 51820)} onInput={(e) => patch({ awg_server_port: Number((e.currentTarget as HTMLInputElement).value) || 0 })} />
             </label>
             <label class="ty-stack" style={{ gap: '4px' }}>
-              <span style={{ fontSize: '12px' }}>Peer Public Key</span>
-              <input
-                type="text"
-                class="ty-input"
-                value={asString(draft.wg_peer_public_key)}
-                onInput={(e) => patch({ wg_peer_public_key: (e.currentTarget as HTMLInputElement).value })}
-              />
+              <span style={{ fontSize: '12px' }}>awg_local_address</span>
+              <input type="text" class="ty-input mono" data-field="awg_local_address" value={asString(draft.awg_local_address)} placeholder="10.0.0.2/32" onInput={(e) => patch({ awg_local_address: (e.currentTarget as HTMLInputElement).value })} />
             </label>
             <label class="ty-stack" style={{ gap: '4px' }}>
-              <span style={{ fontSize: '12px' }}>MTU</span>
-              <input
-                type="number"
-                class="ty-input"
-                value={asNumber(draft.wg_mtu, 0) || ''}
-                onInput={(e) => patch({ wg_mtu: Number((e.currentTarget as HTMLInputElement).value) || 0 })}
-              />
+              <span style={{ fontSize: '12px' }}>awg_private_key</span>
+              <input type="text" class="ty-input mono" data-field="awg_private_key" value={asString(draft.awg_private_key)} onInput={(e) => patch({ awg_private_key: (e.currentTarget as HTMLInputElement).value })} />
+            </label>
+            <label class="ty-stack" style={{ gap: '4px' }}>
+              <span style={{ fontSize: '12px' }}>awg_peer_public_key</span>
+              <input type="text" class="ty-input mono" data-field="awg_peer_public_key" value={asString(draft.awg_peer_public_key)} onInput={(e) => patch({ awg_peer_public_key: (e.currentTarget as HTMLInputElement).value })} />
+            </label>
+            <label class="ty-stack" style={{ gap: '4px' }}>
+              <span style={{ fontSize: '12px' }}>awg_preshared_key</span>
+              <input type="text" class="ty-input mono" value={asString(draft.awg_preshared_key)} onInput={(e) => patch({ awg_preshared_key: (e.currentTarget as HTMLInputElement).value })} />
+            </label>
+            <label class="ty-stack" style={{ gap: '4px' }}>
+              <span style={{ fontSize: '12px' }}>awg_mtu</span>
+              <input type="number" class="ty-input" value={asNumber(draft.awg_mtu, 1280)} onInput={(e) => patch({ awg_mtu: Number((e.currentTarget as HTMLInputElement).value) || 0 })} />
+            </label>
+            <label class="ty-stack" style={{ gap: '4px' }}>
+              <span style={{ fontSize: '12px' }}>awg_keepalive</span>
+              <input type="number" class="ty-input" value={asNumber(draft.awg_keepalive, 25)} onInput={(e) => patch({ awg_keepalive: Number((e.currentTarget as HTMLInputElement).value) || 0 })} />
+            </label>
+            <label class="ty-stack" style={{ gap: '4px' }}>
+              <span style={{ fontSize: '12px' }}>awg_reserved</span>
+              <input type="text" class="ty-input mono" value={asString(draft.awg_reserved)} onInput={(e) => patch({ awg_reserved: (e.currentTarget as HTMLInputElement).value })} />
             </label>
           </div>
           {sourceType === 'awg' && (
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(110px, 1fr))', gap: '8px' }}>
-              {(['awg_jc', 'awg_jmin', 'awg_jmax', 'awg_s1', 'awg_s2'] as const).map((field) => (
-                <label key={field} class="ty-stack" style={{ gap: '4px' }}>
-                  <span style={{ fontSize: '11.5px' }}>{field.replace('awg_', '').toUpperCase()}</span>
-                  <input
-                    type="number"
-                    class="ty-input"
-                    value={asNumber(draft[field], 0) || ''}
-                    onInput={(e) =>
-                      patch({ [field]: Number((e.currentTarget as HTMLInputElement).value) || 0 })
-                    }
-                  />
-                </label>
-              ))}
-              {(['awg_h1', 'awg_h2', 'awg_h3', 'awg_h4'] as const).map((field) => (
-                <label key={field} class="ty-stack" style={{ gap: '4px' }}>
-                  <span style={{ fontSize: '11.5px' }}>{field.replace('awg_', '').toUpperCase()}</span>
-                  <input
-                    type="text"
-                    class="ty-input"
-                    value={asString(draft[field])}
-                    onInput={(e) => patch({ [field]: (e.currentTarget as HTMLInputElement).value })}
-                  />
-                </label>
-              ))}
-            </div>
+            <>
+              <div class="ty-row" style={{ gap: '12px', flexWrap: 'wrap', alignItems: 'center' }}>
+                <Select value={asString(draft.awg_version, '2.0')} onChange={(v) => patch({ awg_version: v })} options={[{ value: '2.0', label: 'AWG 2.0' }, { value: '3.0', label: 'AWG 3.0' }, { value: '3.1', label: 'AWG 3.1' }]} />
+                <Switch checked={asBool(draft.awg_random_trailers, false)} label="awg_random_trailers" onChange={(n) => patch({ awg_random_trailers: n })} />
+                <Switch checked={asBool(draft.awg_disable_cookies, false)} label="awg_disable_cookies" onChange={(n) => patch({ awg_disable_cookies: n })} />
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(100px, 1fr))', gap: '8px' }}>
+                {(['awg_jc', 'awg_jmin', 'awg_jmax', 'awg_s1', 'awg_s2', 'awg_s3', 'awg_s4'] as const).map((field) => (
+                  <label key={field} class="ty-stack" style={{ gap: '4px' }}>
+                    <span style={{ fontSize: '11.5px' }}>{field.replace('awg_', '').toUpperCase()}</span>
+                    <input type="number" class="ty-input" value={asNumber(draft[field], 0) || ''} onInput={(e) => patch({ [field]: Number((e.currentTarget as HTMLInputElement).value) || 0 })} />
+                  </label>
+                ))}
+                {(['awg_h1', 'awg_h2', 'awg_h3', 'awg_h4', 'awg_i1', 'awg_i2', 'awg_i3', 'awg_i4', 'awg_i5'] as const).map((field) => (
+                  <label key={field} class="ty-stack" style={{ gap: '4px' }}>
+                    <span style={{ fontSize: '11.5px' }}>{field.replace('awg_', '').toUpperCase()}</span>
+                    <input type="text" class="ty-input mono" value={asString(draft[field])} onInput={(e) => patch({ [field]: (e.currentTarget as HTMLInputElement).value })} />
+                  </label>
+                ))}
+              </div>
+            </>
           )}
         </div>
       )}
@@ -602,6 +886,10 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
                 onInput={(e) => patch({ warp_server_port: Number((e.currentTarget as HTMLInputElement).value) || 0 })}
               />
             </label>
+            {(['warp_reserved', 'warp_fake_packets', 'warp_fake_packets_size', 'warp_fake_packets_delay', 'warp_fake_packets_mode'] as const).map((k) => (
+              <label key={k} class="ty-stack" style={{ gap: '4px' }}><span class="mono" style={{ fontSize: '11px' }}>{k}</span><input type="text" class="ty-input mono" value={asString(draft[k])} onInput={(e) => patch({ [k]: (e.currentTarget as HTMLInputElement).value })} /></label>
+            ))}
+            <label class="ty-stack" style={{ gap: '4px' }}><span class="mono" style={{ fontSize: '11px' }}>warp_mtu</span><input type="number" class="ty-input" value={asNumber(draft.warp_mtu, 1280)} onInput={(e) => patch({ warp_mtu: Number((e.currentTarget as HTMLInputElement).value) || 0 })} /></label>
           </div>
         </div>
       )}
@@ -714,7 +1002,22 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
               label={tr('Заменять деградировавшие слоты', 'Replace degraded slots')}
               onChange={(next) => patch({ warp_auto_replace_degraded: next })}
             />
+            <Switch
+              checked={asBool(draft.warp_auto_conservative, false)}
+              label="warp_auto_conservative"
+              onChange={(next) => patch({ warp_auto_conservative: next })}
+            />
           </div>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '8px' }}>
+            <label class="ty-stack" style={{ gap: '4px' }}><span class="mono" style={{ fontSize: '11px' }}>warp_auto_resource_tier</span><input type="text" class="ty-input mono" value={asString(draft.warp_auto_resource_tier)} onInput={(e) => patch({ warp_auto_resource_tier: (e.currentTarget as HTMLInputElement).value })} /></label>
+            <label class="ty-stack" style={{ gap: '4px' }}><span class="mono" style={{ fontSize: '11px' }}>warp_auto_scanner</span><input type="text" class="ty-input mono" value={asString(draft.warp_auto_scanner)} onInput={(e) => patch({ warp_auto_scanner: (e.currentTarget as HTMLInputElement).value })} /></label>
+            <label class="ty-stack" style={{ gap: '4px' }}><span class="mono" style={{ fontSize: '11px' }}>warp_auto_min_data_kb</span><input type="number" class="ty-input" value={asNumber(draft.warp_auto_min_data_kb, 0) || ''} onInput={(e) => patch({ warp_auto_min_data_kb: Number((e.currentTarget as HTMLInputElement).value) || 0 })} /></label>
+            <label class="ty-stack" style={{ gap: '4px' }}><span class="mono" style={{ fontSize: '11px' }}>warp_auto_sni</span><input type="text" class="ty-input mono" value={asString(draft.warp_auto_sni)} onInput={(e) => patch({ warp_auto_sni: (e.currentTarget as HTMLInputElement).value })} /></label>
+            {(['warp_auto_include_colos', 'warp_auto_exclude_colos', 'warp_auto_include_colo_countries', 'warp_auto_exclude_colo_countries', 'warp_auto_include_exit_countries', 'warp_auto_exclude_exit_countries'] as const).map((k) => (
+              <label key={k} class="ty-stack" style={{ gap: '4px' }}><span class="mono" style={{ fontSize: '11px' }}>{k}</span><input type="text" class="ty-input mono" value={parseStringList(draft[k]).join(', ')} onInput={(e) => patch({ [k]: parseStringList((e.currentTarget as HTMLInputElement).value) })} /></label>
+            ))}
+          </div>
+          <LazyWarpAutoSlotsPanel sourceId={entityId(draft)} />
         </div>
       )}
       {/* @tachyon-full-only:end */}
@@ -751,6 +1054,26 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
               placeholder={tr('SNI (необязательно)', 'SNI (optional)')}
               value={asString(draft.fptn_sni)}
               onInput={(e) => patch({ fptn_sni: (e.currentTarget as HTMLInputElement).value })}
+            />
+            <Select
+              value={asString(draft.bypass_method || draft.fptn_bypass_method, 'obfuscation')}
+              onChange={(val) => patch({ bypass_method: val, fptn_bypass_method: val })}
+              options={[
+                { value: 'obfuscation', label: 'Obfuscation' },
+                { value: 'sni_reality', label: 'SNI Reality' },
+                { value: 'none', label: 'Direct TLS' },
+              ]}
+            />
+            <input
+              type="text"
+              class="ty-input mono"
+              style={{ flex: '1 1 150px' }}
+              placeholder="preferred_server"
+              value={asString(draft.preferred_server || draft.fptn_preferred_server)}
+              onInput={(e) => {
+                const v = (e.currentTarget as HTMLInputElement).value;
+                patch({ preferred_server: v, fptn_preferred_server: v });
+              }}
             />
           </div>
           {fptnServers.length > 0 && (
@@ -913,6 +1236,60 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
             label={tr('Пропускать проверку TLS (insecure)', 'Allow insecure TLS')}
             onChange={(next) => patch({ insecure: next })}
           />
+          {sourceType === 'anytls' && (
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '8px' }}>
+              {(['anytls_alpn', 'anytls_idle_session_check_interval', 'anytls_idle_session_timeout', 'anytls_min_idle_session'] as const).map((k) => (
+                <label key={k} class="ty-stack" style={{ gap: '4px' }}><span class="mono" style={{ fontSize: '11px' }}>{k}</span><input type="text" class="ty-input mono" value={Array.isArray(draft[k]) ? (draft[k] as string[]).join(', ') : asString(draft[k])} onInput={(e) => patch({ [k]: k === 'anytls_alpn' ? parseStringList((e.currentTarget as HTMLInputElement).value) : (e.currentTarget as HTMLInputElement).value })} /></label>
+              ))}
+            </div>
+          )}
+          {sourceType === 'snell' && (
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: '8px' }}>
+              <label class="ty-stack" style={{ gap: '4px' }}><span class="mono" style={{ fontSize: '11px' }}>snell_version</span><input type="number" class="ty-input" value={asNumber(draft.snell_version, 4)} onInput={(e) => patch({ snell_version: Number((e.currentTarget as HTMLInputElement).value) || 4 })} /></label>
+              <label class="ty-stack" style={{ gap: '4px' }}><span class="mono" style={{ fontSize: '11px' }}>snell_obfs</span><input type="text" class="ty-input mono" value={asString(draft.snell_obfs)} onInput={(e) => patch({ snell_obfs: (e.currentTarget as HTMLInputElement).value })} /></label>
+              <label class="ty-stack" style={{ gap: '4px' }}><span class="mono" style={{ fontSize: '11px' }}>snell_obfs_host</span><input type="text" class="ty-input mono" value={asString(draft.snell_obfs_host)} onInput={(e) => patch({ snell_obfs_host: (e.currentTarget as HTMLInputElement).value })} /></label>
+              <Switch checked={asBool(draft.snell_uot, false)} label="snell_uot" onChange={(n) => patch({ snell_uot: n })} />
+            </div>
+          )}
+          {sourceType === 'mieru' && (
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: '8px' }}>
+              {(['mieru_transport', 'mieru_multiplexing', 'mieru_handshake_mode'] as const).map((k) => (
+                <label key={k} class="ty-stack" style={{ gap: '4px' }}><span class="mono" style={{ fontSize: '11px' }}>{k}</span><input type="text" class="ty-input mono" value={asString(draft[k])} onInput={(e) => patch({ [k]: (e.currentTarget as HTMLInputElement).value })} /></label>
+              ))}
+            </div>
+          )}
+          {sourceType === 'naive' && (
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: '8px' }}>
+              <Switch checked={asBool(draft.naive_quic, false)} label="naive_quic" onChange={(n) => patch({ naive_quic: n })} />
+              <Switch checked={asBool(draft.naive_udp_over_tcp, false)} label="naive_udp_over_tcp" onChange={(n) => patch({ naive_udp_over_tcp: n })} />
+              {(['naive_quic_congestion_control', 'naive_insecure_concurrency', 'naive_extra_headers'] as const).map((k) => (
+                <label key={k} class="ty-stack" style={{ gap: '4px' }}><span class="mono" style={{ fontSize: '11px' }}>{k}</span><input type="text" class="ty-input mono" value={asString(draft[k])} onInput={(e) => patch({ [k]: (e.currentTarget as HTMLInputElement).value })} /></label>
+              ))}
+            </div>
+          )}
+          {sourceType === 'shadowtls' && (
+            <label class="ty-stack" style={{ gap: '4px', maxWidth: '160px' }}><span class="mono" style={{ fontSize: '11px' }}>shadowtls_version</span><input type="number" class="ty-input" value={asNumber(draft.shadowtls_version, 3)} onInput={(e) => patch({ shadowtls_version: Number((e.currentTarget as HTMLInputElement).value) || 3 })} /></label>
+          )}
+          {sourceType === 'trusttunnel' && (
+            <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap' }}>
+              <Switch checked={asBool(draft.trusttunnel_quic, false)} label="trusttunnel_quic" onChange={(n) => patch({ trusttunnel_quic: n })} />
+              <Switch checked={asBool(draft.trusttunnel_health_check, false)} label="trusttunnel_health_check" onChange={(n) => patch({ trusttunnel_health_check: n })} />
+            </div>
+          )}
+          {sourceType === 'tewfai' && (
+            <div class="ty-stack" style={{ gap: '8px' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: '8px' }}>
+                {(['tewfai_transport', 'tewfai_inner_cipher', 'tewfai_morph_profile'] as const).map((k) => (
+                  <label key={k} class="ty-stack" style={{ gap: '4px' }}><span class="mono" style={{ fontSize: '11px' }}>{k}</span><input type="text" class="ty-input mono" value={asString(draft[k])} onInput={(e) => patch({ [k]: (e.currentTarget as HTMLInputElement).value })} /></label>
+                ))}
+              </div>
+              <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap' }}>
+                {(['tewfai_desync_enabled', 'tewfai_pqc_enabled', 'tewfai_handover_enabled', 'tewfai_fec_enabled'] as const).map((k) => (
+                  <Switch key={k} checked={asBool(draft[k], false)} label={k} onChange={(n) => patch({ [k]: n })} />
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -1082,6 +1459,9 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
               onInput={(e) => patch({ csqtt_mtu: Number((e.currentTarget as HTMLInputElement).value) || 0 })}
             />
           </label>
+          {(['csqtt_raw_port', 'csqtt_wg_port', 'csqtt_local_port', 'csqtt_hashes', 'csqtt_turn_server', 'csqtt_vk_endpoint', 'warp_flow_uri'] as const).map((k) => (
+            <label key={k} class="ty-stack" style={{ gap: '4px' }}><span class="mono" style={{ fontSize: '11px' }}>{k}</span><input type="text" class="ty-input mono" value={Array.isArray(draft[k]) ? (draft[k] as string[]).join(', ') : asString(draft[k])} onInput={(e) => patch({ [k]: k === 'csqtt_hashes' ? parseStringList((e.currentTarget as HTMLInputElement).value) : (e.currentTarget as HTMLInputElement).value })} /></label>
+          ))}
         </div>
       )}
 
@@ -1163,47 +1543,79 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
       )}
 
       {sourceType === 'openvpn' && (
-        <label class="ty-stack" style={{ gap: '4px' }}>
-          <span style={{ fontSize: '12px' }}>OpenVPN (.ovpn)</span>
+        <div class="ty-stack">
+          <label class="btn btn-sm" style={{ cursor: 'pointer', alignSelf: 'flex-start' }}>
+            {tr('Загрузить .ovpn', 'Load .ovpn')}
+            <input
+              type="file"
+              accept=".ovpn,.conf,.txt"
+              hidden
+              onChange={(e) => {
+                const inp = e.currentTarget as HTMLInputElement;
+                const file = inp.files?.[0];
+                if (!file) return;
+                void file.text().then((txt) => patch({ openvpn_config: txt }));
+                inp.value = '';
+              }}
+            />
+          </label>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: '8px' }}>
+            {(['openvpn_server', 'openvpn_proto', 'openvpn_username', 'openvpn_password', 'openvpn_cipher', 'openvpn_auth', 'openvpn_key_direction'] as const).map((k) => (
+              <label key={k} class="ty-stack" style={{ gap: '4px' }}><span class="mono" style={{ fontSize: '11px' }}>{k}</span><input type={k === 'openvpn_password' ? 'password' : 'text'} class="ty-input mono" value={asString(draft[k])} onInput={(e) => patch({ [k]: (e.currentTarget as HTMLInputElement).value })} /></label>
+            ))}
+            <label class="ty-stack" style={{ gap: '4px' }}><span class="mono" style={{ fontSize: '11px' }}>openvpn_server_port</span><input type="number" class="ty-input" value={asNumber(draft.openvpn_server_port, 1194)} onInput={(e) => patch({ openvpn_server_port: Number((e.currentTarget as HTMLInputElement).value) || 0 })} /></label>
+            <label class="ty-stack" style={{ gap: '4px' }}><span class="mono" style={{ fontSize: '11px' }}>openvpn_mtu</span><input type="number" class="ty-input" value={asNumber(draft.openvpn_mtu, 0) || ''} onInput={(e) => patch({ openvpn_mtu: Number((e.currentTarget as HTMLInputElement).value) || 0 })} /></label>
+          </div>
           <textarea
             class="ty-input"
-            rows={6}
+            rows={5}
             style={{ fontFamily: 'var(--mono)' }}
             value={asString(draft.openvpn_config)}
             onInput={(e) => patch({ openvpn_config: (e.currentTarget as HTMLTextAreaElement).value })}
           />
-        </label>
+        </div>
       )}
 
       {sourceType === 'masque' && (
         <div class="ty-stack">
+          <label class="btn btn-sm" style={{ cursor: 'pointer', alignSelf: 'flex-start' }}>
+            {tr('Импорт usque JSON', 'Import usque JSON')}
+            <input
+              type="file"
+              accept=".json,application/json"
+              hidden
+              onChange={(e) => {
+                const inp = e.currentTarget as HTMLInputElement;
+                const file = inp.files?.[0];
+                if (!file) return;
+                void file.text().then((txt) => {
+                  try {
+                    const obj = JSON.parse(txt) as Record<string, unknown>;
+                    patch({
+                      masque_private_key: asString(obj.private_key),
+                      masque_public_key: asString(obj.endpoint_pub_key || obj.public_key),
+                      masque_local_address: asString(obj.ipv4 || obj.local_address),
+                      masque_ipv6: asString(obj.ipv6),
+                    });
+                    showToast(tr('usque JSON импортирован', 'usque JSON imported'), 'success');
+                  } catch {
+                    showToast(tr('Некорректный JSON', 'Invalid JSON'), 'error');
+                  }
+                });
+                inp.value = '';
+              }}
+            />
+          </label>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: '8px' }}>
-            <label class="ty-stack" style={{ gap: '4px' }}>
-              <span style={{ fontSize: '12px' }}>MASQUE URI</span>
-              <input
-                type="text"
-                class="ty-input"
-                value={asString(draft.masque_uri)}
-                onInput={(e) => patch({ masque_uri: (e.currentTarget as HTMLInputElement).value })}
-              />
-            </label>
-            <label class="ty-stack" style={{ gap: '4px' }}>
-              <span style={{ fontSize: '12px' }}>SNI</span>
-              <input
-                type="text"
-                class="ty-input"
-                value={asString(draft.masque_sni)}
-                onInput={(e) => patch({ masque_sni: (e.currentTarget as HTMLInputElement).value })}
-              />
-            </label>
+            {(['masque_uri', 'masque_sni', 'masque_profile', 'masque_vhttp_mode', 'masque_private_key', 'masque_public_key', 'masque_local_address', 'masque_ipv6'] as const).map((k) => (
+              <label key={k} class="ty-stack" style={{ gap: '4px' }}>
+                <span style={{ fontSize: '12px' }} class="mono">{k}</span>
+                <input type="text" class="ty-input mono" value={asString(draft[k])} onInput={(e) => patch({ [k]: (e.currentTarget as HTMLInputElement).value })} />
+              </label>
+            ))}
             <label class="ty-stack" style={{ gap: '4px' }}>
               <span style={{ fontSize: '12px' }}>MTU</span>
-              <input
-                type="number"
-                class="ty-input"
-                value={asNumber(draft.masque_mtu, 0) || ''}
-                onInput={(e) => patch({ masque_mtu: Number((e.currentTarget as HTMLInputElement).value) || 0 })}
-              />
+              <input type="number" class="ty-input" value={asNumber(draft.masque_mtu, 0) || ''} onInput={(e) => patch({ masque_mtu: Number((e.currentTarget as HTMLInputElement).value) || 0 })} />
             </label>
           </div>
           <div class="ty-stack" style={{ gap: '4px' }}>
@@ -1218,34 +1630,26 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
       )}
 
       {sourceType === 'tailscale' && (
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: '8px' }}>
-          <label class="ty-stack" style={{ gap: '4px' }}>
-            <span style={{ fontSize: '12px' }}>Auth Key</span>
-            <input
-              type="text"
-              class="ty-input"
-              value={asString(draft.tailscale_auth_key)}
-              onInput={(e) => patch({ tailscale_auth_key: (e.currentTarget as HTMLInputElement).value })}
-            />
-          </label>
-          <label class="ty-stack" style={{ gap: '4px' }}>
-            <span style={{ fontSize: '12px' }}>Hostname</span>
-            <input
-              type="text"
-              class="ty-input"
-              value={asString(draft.tailscale_hostname)}
-              onInput={(e) => patch({ tailscale_hostname: (e.currentTarget as HTMLInputElement).value })}
-            />
-          </label>
-          <label class="ty-stack" style={{ gap: '4px' }}>
-            <span style={{ fontSize: '12px' }}>Exit Node</span>
-            <input
-              type="text"
-              class="ty-input"
-              value={asString(draft.tailscale_use_exit_node)}
-              onInput={(e) => patch({ tailscale_use_exit_node: (e.currentTarget as HTMLInputElement).value })}
-            />
-          </label>
+        <div class="ty-stack">
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: '8px' }}>
+            <label class="ty-stack" style={{ gap: '4px' }}>
+              <span style={{ fontSize: '12px' }}>Auth Key</span>
+              <input type="text" class="ty-input" value={asString(draft.tailscale_auth_key)} onInput={(e) => patch({ tailscale_auth_key: (e.currentTarget as HTMLInputElement).value })} />
+            </label>
+            <label class="ty-stack" style={{ gap: '4px' }}>
+              <span style={{ fontSize: '12px' }}>Hostname</span>
+              <input type="text" class="ty-input" value={asString(draft.tailscale_hostname)} onInput={(e) => patch({ tailscale_hostname: (e.currentTarget as HTMLInputElement).value })} />
+            </label>
+            <label class="ty-stack" style={{ gap: '4px' }}>
+              <span style={{ fontSize: '12px' }}>Exit Node</span>
+              <input type="text" class="ty-input" value={asString(draft.tailscale_use_exit_node)} onInput={(e) => patch({ tailscale_use_exit_node: (e.currentTarget as HTMLInputElement).value })} />
+            </label>
+          </div>
+          <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap' }}>
+            {(['tailscale_accept_routes', 'tailscale_accept_dns', 'tailscale_exit_node_allow_lan_access', 'tailscale_ephemeral'] as const).map((k) => (
+              <Switch key={k} checked={asBool(draft[k], false)} label={k} onChange={(n) => patch({ [k]: n })} />
+            ))}
+          </div>
         </div>
       )}
 
@@ -1325,12 +1729,40 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
                 onInput={(e) => patch({ desync_fake_sni: (e.currentTarget as HTMLInputElement).value })}
               />
             </label>
+            {(['desync_repeats', 'desync_split_delay_ms', 'desync_seqovl', 'desync_wsize', 'desync_udplen', 'desync_udp_repeats', 'desync_udp_fake_ttl'] as const).map((k) => (
+              <label key={k} class="ty-stack" style={{ gap: '4px' }}>
+                <span class="mono" style={{ fontSize: '11px' }}>{k}</span>
+                <input type="number" min={0} class="ty-input" value={asNumber(draft[k], 0) || ''} onInput={(e) => patch({ [k]: Number((e.currentTarget as HTMLInputElement).value) || 0 })} />
+              </label>
+            ))}
+            <label class="ty-stack" style={{ gap: '4px' }}><span class="mono" style={{ fontSize: '11px' }}>desync_udp_fake_payload</span><input type="text" class="ty-input mono" value={asString(draft.desync_udp_fake_payload)} onInput={(e) => patch({ desync_udp_fake_payload: (e.currentTarget as HTMLInputElement).value })} /></label>
+            <label class="ty-stack" style={{ gap: '4px' }}><span class="mono" style={{ fontSize: '11px' }}>desync_udp_out_range</span><input type="text" class="ty-input mono" value={asString(draft.desync_udp_out_range)} onInput={(e) => patch({ desync_udp_out_range: (e.currentTarget as HTMLInputElement).value })} /></label>
+            <label class="ty-stack" style={{ gap: '4px' }}><span class="mono" style={{ fontSize: '11px' }}>desync_opts</span><input type="text" class="ty-input mono" value={asString(draft.desync_opts)} onInput={(e) => patch({ desync_opts: (e.currentTarget as HTMLInputElement).value })} /></label>
           </div>
-          <Switch
-            checked={asBool(draft.desync_auto_tune, false)}
-            label={tr('Adaptive автообучение (desync_auto_tune)', 'Adaptive auto-tune')}
-            onChange={(next) => patch({ desync_auto_tune: next })}
-          />
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '12px' }}>
+            <Switch checked={asBool(draft.desync_auto_tune, false)} label={tr('Adaptive автообучение (desync_auto_tune)', 'Adaptive auto-tune')} onChange={(next) => patch({ desync_auto_tune: next })} />
+            <Switch checked={asBool(draft.desync_tlsrec_first, false)} label="desync_tlsrec_first" onChange={(next) => patch({ desync_tlsrec_first: next })} />
+            <Switch checked={asBool(draft.desync_syndata, false)} label="desync_syndata" onChange={(next) => patch({ desync_syndata: next })} />
+            <Switch checked={asBool(draft.desync_ipfrag, false)} label="desync_ipfrag" onChange={(next) => patch({ desync_ipfrag: next })} />
+            <Switch checked={asBool(draft.desync_udp_fake, true)} label="desync_udp_fake" onChange={(next) => patch({ desync_udp_fake: next })} />
+            <Switch checked={asBool(draft.desync_udp_keep_socket, false)} label="desync_udp_keep_socket" onChange={(next) => patch({ desync_udp_keep_socket: next })} />
+          </div>
+          <ClientHelloPreview mode={asString(draft.desync_mode, 'fake_split')} splitPos={asString(draft.desync_split_pos, 'midsld')} seqovl={asNumber(draft.desync_seqovl, 0)} tlsrecFirst={asBool(draft.desync_tlsrec_first, false)} />
+          {/* @tachyon-full-only:start */}
+          <div>
+            <button
+              type="button"
+              class="btn btn-sm"
+              onClick={() =>
+                void import('../analytics/diagnostic/StrategyFuzzerModal').then((m) =>
+                  m.openStrategyFuzzerModal(),
+                )
+              }
+            >
+              {tr('Открыть Strategy Fuzzer', 'Open Strategy Fuzzer')}
+            </button>
+          </div>
+          {/* @tachyon-full-only:end */}
         </div>
       )}
 
@@ -1359,6 +1791,8 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
             onInput={(e) => patch({ custom_json: (e.currentTarget as HTMLTextAreaElement).value })}
           />
         </label>
+      )}
+        </div>
       )}
 
       <ModalActions>

@@ -14,6 +14,15 @@ import ConditionsView from './ConditionsView';
 import BalancersView from './BalancersView';
 import { ClientHelloPreview } from './ClientHelloPreview';
 import { RuleTracerCard } from './RuleTracerCard';
+import { OutboundModal } from './OutboundModal';
+import { ConditionModal } from './ConditionModal';
+import { BalancerModal } from './BalancerModal';
+import { SectionModal } from './SectionModal';
+import {
+  BALANCER_QUICK_TEMPLATES,
+  CONDITION_QUICK_TEMPLATES,
+  SECTION_QUICK_TEMPLATES,
+} from './QuickCreateModal';
 
 const mountedRoots: HTMLElement[] = [];
 
@@ -1161,5 +1170,80 @@ describe('Task 7: Маршруты (StudioDeck, SectionModal, AmneziaPremium, Ru
     await flushPromises();
     const sel = outRoot.querySelector('[data-url-prober] select') as HTMLSelectElement;
     expect(sel.value).toBe('all');
+  });
+
+  it('Wave 3: exposes AWG canonical keys, Advanced tab, 24 Section actions, Condition/Balancer extended fields and quick templates', async () => {
+    expect(SECTION_QUICK_TEMPLATES.some((t) => t.id === 'cs2_udp_desync')).toBe(true);
+    expect(SECTION_QUICK_TEMPLATES.some((t) => t.id === 'warp_auto')).toBe(true);
+    expect(CONDITION_QUICK_TEMPLATES.length).toBeGreaterThanOrEqual(3);
+    expect(BALANCER_QUICK_TEMPLATES.length).toBeGreaterThanOrEqual(6);
+
+    const saveSrc = vi.spyOn(endpoints.sources, 'save').mockResolvedValue({ ok: true });
+    const obRoot = mount(
+      <OutboundModal
+        initial={{ id: 'src_awg', name: 'AWG Test', source_type: 'awg', awg_server_address: '1.2.3.4', awg_server_port: 51820 }}
+        onClose={() => undefined}
+        onSaved={() => undefined}
+      />,
+    );
+    expect(obRoot.querySelector('[data-outbound-awg-block]')).not.toBeNull();
+    expect(obRoot.querySelector('[data-field="awg_local_address"]')).not.toBeNull();
+    act(() => (obRoot.querySelector('[data-outbound-tab="advanced"]') as HTMLButtonElement).click());
+    expect(obRoot.querySelector('[data-outbound-advanced-tab]')).not.toBeNull();
+    act(() => (obRoot.querySelector('button.btn-primary') as HTMLButtonElement).click());
+    await flushPromises();
+    expect(saveSrc).toHaveBeenCalledWith(
+      expect.objectContaining({
+        awg_server_address: '1.2.3.4',
+        awg_server_port: 51820,
+      }),
+    );
+
+    const secRoot = mount(
+      <SectionModal
+        initial={{ id: 'sec_t', label: 'Test', action: 'desync', fail_policy: 'direct' }}
+        allSections={[]}
+        conditions={[]}
+        sources={[]}
+        balancers={[]}
+        groups={[]}
+        onClose={() => undefined}
+        onSaved={() => undefined}
+      />,
+    );
+    expect(secRoot.querySelector('[data-section-fail-policy-tuning]')).not.toBeNull();
+    expect(secRoot.querySelector('[data-field="desync_opts"]')).not.toBeNull();
+    const awgTabBtn = Array.from(secRoot.querySelectorAll('[role="tab"]')).find((el) =>
+      el.textContent?.includes('AWG'),
+    ) as HTMLButtonElement;
+    act(() => awgTabBtn.click());
+    expect(secRoot.querySelector('[data-section-awg-manual]')).not.toBeNull();
+
+    const condRoot = mount(
+      <ConditionModal
+        initial={{ id: 'c_1', name: 'Rule', condition_type: 'atomic', domains: ['a.com', 'a.com'] }}
+        allConditions={[]}
+        onClose={() => undefined}
+        onSaved={() => undefined}
+      />,
+    );
+    const tabs = Array.from(condRoot.querySelectorAll('[role="tab"]')) as HTMLButtonElement[];
+    act(() => tabs[1].click());
+    expect(condRoot.querySelector('[data-field="user_domains"]')).not.toBeNull();
+    expect(condRoot.querySelector('[data-cond-dedupe-domains]')).not.toBeNull();
+    act(() => tabs[2].click());
+    expect(condRoot.querySelector('[data-field="source_policies"]')).not.toBeNull();
+    expect(condRoot.querySelector('[data-field="clash_modes"]')).not.toBeNull();
+
+    const balRoot = mount(
+      <BalancerModal
+        initial={{ id: 'b_1', name: 'Bal', balancer_type: 'priority', priority_levels: [{ name: 'T1' }] }}
+        onClose={() => undefined}
+        onSaved={() => undefined}
+      />,
+    );
+    expect(balRoot.querySelector('[data-field="sticky_hash"]')).not.toBeNull();
+    expect(balRoot.querySelector('[data-field="early_abort_quarantine"]')).not.toBeNull();
+    expect(balRoot.querySelector('[data-field="expected_status_by_url"]')).not.toBeNull();
   });
 });

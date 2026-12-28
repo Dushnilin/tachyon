@@ -105,6 +105,9 @@ export function ThemeModalContent() {
   };
 
   const activeTheme = getActiveThemeDef(cfg);
+  const allThemes = [...BUILTIN_THEMES, ...customThemes];
+  const lightThemes = allThemes.filter((t) => t.scheme === 'light');
+  const darkThemes = allThemes.filter((t) => t.scheme === 'dark');
 
   const autoModes: Array<{ id: ThemeAutoMode; ru: string; en: string }> = [
     { id: 'manual', ru: 'Вручную', en: 'Manual' },
@@ -133,6 +136,55 @@ export function ThemeModalContent() {
             ))}
           </div>
         </div>
+
+        {(cfg.mode === 'system' || cfg.mode === 'schedule') && (
+          <div class="tachyon-theme-typo-grid" style={{ marginTop: '8px' }}>
+            <div class="tachyon-auth-field">
+              <label class="tachyon-theme-meta-lbl" for="tachyon-theme-day-select">
+                {tr('Светлая (дневная) тема', 'Light (day) theme')}
+              </label>
+              <select
+                id="tachyon-theme-day-select"
+                class="ty-select"
+                data-theme-day-select
+                value={cfg.lightThemeId}
+                onChange={(ev) =>
+                  update({
+                    lightThemeId: (ev.currentTarget as HTMLSelectElement).value,
+                  })
+                }
+              >
+                {(lightThemes.length ? lightThemes : allThemes).map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div class="tachyon-auth-field">
+              <label class="tachyon-theme-meta-lbl" for="tachyon-theme-night-select">
+                {tr('Тёмная (ночная) тема', 'Dark (night) theme')}
+              </label>
+              <select
+                id="tachyon-theme-night-select"
+                class="ty-select"
+                data-theme-night-select
+                value={cfg.darkThemeId}
+                onChange={(ev) =>
+                  update({
+                    darkThemeId: (ev.currentTarget as HTMLSelectElement).value,
+                  })
+                }
+              >
+                {(darkThemes.length ? darkThemes : allThemes).map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+        )}
 
         {cfg.mode === 'schedule' && (
           <div class="ty-row ty-row--wrap" style={{ marginTop: '8px' }}>

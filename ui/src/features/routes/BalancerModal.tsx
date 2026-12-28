@@ -78,9 +78,21 @@ export function BalancerModal({ initial, onClose, onSaved }: BalancerModalProps)
       check_interval: asNumber(base.check_interval, 180),
       check_timeout: asString(base.check_timeout, ''),
       recovery_check_interval: asString(base.recovery_check_interval, ''),
+      active_check_interval: asString(base.active_check_interval, ''),
+      fastest_check_interval: asString(base.fastest_check_interval, ''),
+      idle_timeout: asString(base.idle_timeout, ''),
+      check_interval_jitter: asString(base.check_interval_jitter, ''),
+      expected_status_by_url:
+        base.expected_status_by_url && typeof base.expected_status_by_url === 'object'
+          ? base.expected_status_by_url
+          : {},
+      sticky_hash: asString(base.sticky_hash, ''),
+      balancer_pool: parseStringList(base.balancer_pool),
+      quota_mib: asNumber(base.quota_mib, 0),
       tolerance: asNumber(base.tolerance, 50),
       passive_check: base.passive_check === undefined ? true : asBool(base.passive_check, true),
       early_abort_threshold: asNumber(base.early_abort_threshold, 0),
+      early_abort_quarantine: asString(base.early_abort_quarantine, ''),
       interrupt_exist_connections: asBool(base.interrupt_exist_connections, false),
       pick_fastest: asBool(base.pick_fastest, false),
       switch_to_faster_same_priority: asBool(base.switch_to_faster_same_priority, false),
@@ -92,8 +104,13 @@ export function BalancerModal({ initial, onClose, onSaved }: BalancerModalProps)
       include_protocols: parseStringList(base.include_protocols),
       exclude_protocols: parseStringList(base.exclude_protocols),
       include_transports: parseStringList(base.include_transports),
+      exclude_transports: parseStringList(base.exclude_transports),
       include_security_types: parseStringList(base.include_security_types),
+      exclude_security_types: parseStringList(base.exclude_security_types),
       include_ports: parseStringList(base.include_ports),
+      exclude_ports: parseStringList(base.exclude_ports),
+      include_prefixes: parseStringList(base.include_prefixes),
+      exclude_prefixes: parseStringList(base.exclude_prefixes),
       include_name_regex: asString(base.include_name_regex, ''),
       exclude_name_regex: asString(base.exclude_name_regex, ''),
     };
@@ -117,6 +134,7 @@ export function BalancerModal({ initial, onClose, onSaved }: BalancerModalProps)
         balancer_type: btype,
         check_interval: Number(draft.check_interval) || 180,
         tolerance: Number(draft.tolerance) || 50,
+        quota_mib: Math.max(0, Math.floor(Number(draft.quota_mib) || 0)),
         early_abort_threshold: Number(draft.early_abort_threshold) || 0,
       };
       const resp = await endpoints.balancers.save(payload);
@@ -280,6 +298,86 @@ export function BalancerModal({ initial, onClose, onSaved }: BalancerModalProps)
           />
         </label>
         <label class="ty-stack" style={{ gap: '4px' }}>
+          <span style={{ fontSize: '12px' }}>{tr('Карантин раннего сброса', 'Early-abort quarantine')}</span>
+          <input
+            type="text"
+            class="ty-input mono"
+            data-field="early_abort_quarantine"
+            value={asString(draft.early_abort_quarantine)}
+            placeholder="5m"
+            onInput={(e) => patch({ early_abort_quarantine: (e.currentTarget as HTMLInputElement).value })}
+          />
+        </label>
+        <label class="ty-stack" style={{ gap: '4px' }}>
+          <span style={{ fontSize: '12px' }}>{tr('Активный интервал', 'Active check interval')}</span>
+          <input
+            type="text"
+            class="ty-input mono"
+            data-field="active_check_interval"
+            value={asString(draft.active_check_interval)}
+            placeholder="60s"
+            onInput={(e) => patch({ active_check_interval: (e.currentTarget as HTMLInputElement).value })}
+          />
+        </label>
+        <label class="ty-stack" style={{ gap: '4px' }}>
+          <span style={{ fontSize: '12px' }}>{tr('Быстрый интервал', 'Fastest check interval')}</span>
+          <input
+            type="text"
+            class="ty-input mono"
+            data-field="fastest_check_interval"
+            value={asString(draft.fastest_check_interval)}
+            placeholder="30s"
+            onInput={(e) => patch({ fastest_check_interval: (e.currentTarget as HTMLInputElement).value })}
+          />
+        </label>
+        <label class="ty-stack" style={{ gap: '4px' }}>
+          <span style={{ fontSize: '12px' }}>{tr('Таймаут простоя (idle)', 'Idle timeout')}</span>
+          <input
+            type="text"
+            class="ty-input mono"
+            data-field="idle_timeout"
+            value={asString(draft.idle_timeout)}
+            placeholder="30m"
+            onInput={(e) => patch({ idle_timeout: (e.currentTarget as HTMLInputElement).value })}
+          />
+        </label>
+        <label class="ty-stack" style={{ gap: '4px' }}>
+          <span style={{ fontSize: '12px' }}>{tr('Разброс интервала (jitter)', 'Check interval jitter')}</span>
+          <Select
+            value={asString(draft.check_interval_jitter)}
+            onChange={(val) => patch({ check_interval_jitter: val })}
+            options={[
+              { value: '', label: tr('Без разброса', 'None') },
+              { value: '15%', label: '15%' },
+              { value: '25%', label: '25%' },
+              { value: '40%', label: '40%' },
+            ]}
+          />
+        </label>
+        <label class="ty-stack" style={{ gap: '4px' }}>
+          <span style={{ fontSize: '12px' }}>Sticky Hash</span>
+          <input
+            type="text"
+            class="ty-input mono"
+            data-field="sticky_hash"
+            value={asString(draft.sticky_hash)}
+            placeholder="source_ip,domain"
+            onInput={(e) => patch({ sticky_hash: (e.currentTarget as HTMLInputElement).value })}
+          />
+        </label>
+        <label class="ty-stack" style={{ gap: '4px' }}>
+          <span style={{ fontSize: '12px' }}>{tr('Квота (MiB)', 'Quota (MiB)')}</span>
+          <input
+            type="number"
+            min={0}
+            class="ty-input ty-tabnum"
+            data-field="quota_mib"
+            value={asNumber(draft.quota_mib, 0) || ''}
+            placeholder="0"
+            onInput={(e) => patch({ quota_mib: Number((e.currentTarget as HTMLInputElement).value) || 0 })}
+          />
+        </label>
+        <label class="ty-stack" style={{ gap: '4px' }}>
           <span style={{ fontSize: '12px' }}>{tr('Стратегия нескольких URL', 'Multi-URL strategy')}</span>
           <Select
             value={asString(draft.multi_url_strategy)}
@@ -333,6 +431,47 @@ export function BalancerModal({ initial, onClose, onSaved }: BalancerModalProps)
             />
           </div>
         </div>
+        <div class="ty-stack" style={{ gap: '4px' }}>
+          <span style={{ fontSize: '12px', fontWeight: 500 }}>
+            {tr('Пул балансировщика (balancer_pool)', 'Balancer pool (balancer_pool)')}
+          </span>
+          <div data-field="balancer_pool">
+            <DynamicList
+              values={parseStringList(draft.balancer_pool)}
+              placeholder="src_main"
+              onChange={(next) => patch({ balancer_pool: next })}
+            />
+          </div>
+        </div>
+        <label class="ty-stack" style={{ gap: '4px' }}>
+          <span style={{ fontSize: '12px', fontWeight: 500 }}>
+            {tr('Коды ответа по URL (expected_status_by_url)', 'Expected status by URL')}
+          </span>
+          <textarea
+            class="ty-textarea mono"
+            rows={2}
+            data-field="expected_status_by_url"
+            placeholder="https://www.gstatic.com/generate_204=200,204"
+            value={Object.entries((draft.expected_status_by_url ?? {}) as Record<string, unknown>)
+              .map(([u, codes]) => `${u}=${Array.isArray(codes) ? codes.join(',') : String(codes ?? '')}`)
+              .join('\n')}
+            onInput={(e) => {
+              const map: Record<string, number[]> = {};
+              for (const line of (e.currentTarget as HTMLTextAreaElement).value.split(/\r?\n/)) {
+                const idx = line.indexOf('=');
+                if (idx <= 0) continue;
+                const url = line.slice(0, idx).trim();
+                const codes = line
+                  .slice(idx + 1)
+                  .split(',')
+                  .map((c) => Number(c.trim()))
+                  .filter((n) => Number.isInteger(n) && n >= 100 && n <= 599);
+                if (url && codes.length) map[url] = codes;
+              }
+              patch({ expected_status_by_url: map });
+            }}
+          />
+        </label>
       </div>
 
       {btype === 'priority' && (
@@ -440,6 +579,46 @@ export function BalancerModal({ initial, onClose, onSaved }: BalancerModalProps)
                         return next;
                       });
                     }}
+                  />
+                  <input
+                    type="text"
+                    class="ty-input"
+                    style={{ flex: '1 1 110px' }}
+                    value={tier.exclude_countries.join(', ')}
+                    placeholder={tr('Искл: RU', 'Excl: RU')}
+                    onInput={(e) => updateTier({ exclude_countries: parseStringList((e.currentTarget as HTMLInputElement).value) })}
+                  />
+                  <input
+                    type="text"
+                    class="ty-input mono"
+                    style={{ flex: '1 1 120px' }}
+                    value={tier.include_servers.join(', ')}
+                    placeholder={tr('Вкл серверы', 'Incl servers')}
+                    onInput={(e) => updateTier({ include_servers: parseStringList((e.currentTarget as HTMLInputElement).value) })}
+                  />
+                  <input
+                    type="text"
+                    class="ty-input mono"
+                    style={{ flex: '1 1 120px' }}
+                    value={tier.exclude_servers.join(', ')}
+                    placeholder={tr('Искл серверы', 'Excl servers')}
+                    onInput={(e) => updateTier({ exclude_servers: parseStringList((e.currentTarget as HTMLInputElement).value) })}
+                  />
+                  <input
+                    type="text"
+                    class="ty-input mono"
+                    style={{ flex: '1 1 110px' }}
+                    value={tier.include_regex}
+                    placeholder="Incl regex"
+                    onInput={(e) => updateTier({ include_regex: (e.currentTarget as HTMLInputElement).value })}
+                  />
+                  <input
+                    type="text"
+                    class="ty-input mono"
+                    style={{ flex: '1 1 110px' }}
+                    value={tier.exclude_regex}
+                    placeholder="Excl regex"
+                    onInput={(e) => updateTier({ exclude_regex: (e.currentTarget as HTMLInputElement).value })}
                   />
                   <Switch
                     checked={tier.direct}

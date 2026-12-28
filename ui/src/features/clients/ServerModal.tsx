@@ -56,6 +56,8 @@ const NUMERIC_U16_U32_U64_FIELDS = [
   'awg_s4',
   'awg_itime',
   'awg_keepalive',
+  'mtproto_concurrency',
+  'mtproto_domain_fronting_port',
 ] as const;
 
 export function ServerModal({
@@ -603,6 +605,72 @@ export function ServerModal({
         </div>
       </div>
 
+      <div class="ty-form-row ty-form-row--switch">
+        <label class="ty-form-row__label" for="ty-srv-rproxy">
+          {tr('За обратным прокси (reverse proxy)', 'Behind reverse proxy')}
+        </label>
+        <div class="ty-form-row__control">
+          <Switch
+            id="ty-srv-rproxy"
+            data-server-reverse-proxy="true"
+            checked={asBool(draft.behind_reverse_proxy, false)}
+            onChange={(next) => patch({ behind_reverse_proxy: next })}
+          />
+        </div>
+      </div>
+
+      <div class="ty-device-card" data-server-isolation-block="true">
+        <div class="ty-form-row ty-form-row--switch">
+          <label class="ty-form-row__label" for="ty-srv-isolate-lan">
+            {tr('Изолировать локальную сеть (LAN) для клиентов', 'Isolate LAN for users')}
+          </label>
+          <div class="ty-form-row__control">
+            <Switch
+              id="ty-srv-isolate-lan"
+              checked={asBool(draft.isolate_lan_for_users, false)}
+              onChange={(next) => patch({ isolate_lan_for_users: next })}
+            />
+          </div>
+        </div>
+        {asBool(draft.isolate_lan_for_users, false) && (
+          <div class="ty-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
+            <div class="ty-form-row" style={{ flex: 1, minWidth: '160px' }}>
+              <label class="ty-form-row__label">
+                {tr('Изолированные пользователи (через запятую)', 'Isolated users (comma-separated)')}
+              </label>
+              <input
+                type="text"
+                class="ty-input mono"
+                data-server-isolated-users="true"
+                placeholder="alice, bob"
+                value={parseStringList(draft.isolated_users).join(', ')}
+                onInput={(ev) =>
+                  patch({
+                    isolated_users: parseStringList((ev.currentTarget as HTMLInputElement).value),
+                  })
+                }
+              />
+            </div>
+            <div class="ty-form-row" style={{ flex: 1, minWidth: '160px' }}>
+              <label class="ty-form-row__label">
+                {tr('Изолированные подсети (CIDR)', 'Isolated subnets (CIDR)')}
+              </label>
+              <input
+                type="text"
+                class="ty-input mono"
+                placeholder="192.168.1.0/24"
+                value={parseStringList(draft.isolated_subnets).join(', ')}
+                onInput={(ev) =>
+                  patch({
+                    isolated_subnets: parseStringList((ev.currentTarget as HTMLInputElement).value),
+                  })
+                }
+              />
+            </div>
+          </div>
+        )}
+      </div>
+
       {isVlessFamily && (
         <>
           <div class="ty-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
@@ -914,6 +982,23 @@ export function ServerModal({
                   value={asString(draft.reality_short_id)}
                   onInput={(ev) =>
                     patch({ reality_short_id: (ev.currentTarget as HTMLInputElement).value })
+                  }
+                />
+              </div>
+              <div class="ty-form-row">
+                <label class="ty-form-row__label">
+                  {tr('Макс. расхождение времени (max_time_difference)', 'Max time difference')}
+                </label>
+                <input
+                  type="text"
+                  class="ty-input mono"
+                  data-server-reality-max-time="true"
+                  placeholder="1m"
+                  value={asString(draft.reality_max_time_difference)}
+                  onInput={(ev) =>
+                    patch({
+                      reality_max_time_difference: (ev.currentTarget as HTMLInputElement).value,
+                    })
                   }
                 />
               </div>
@@ -1815,7 +1900,28 @@ export function ServerModal({
                 }
               />
             </div>
-            <div class="ty-form-row" style={{ flex: 1, minWidth: '100px' }}>
+            <div class="ty-form-row" style={{ flex: 1, minWidth: '140px' }}>
+              <label class="ty-form-row__label">{tr('Адрес клиента (по умолч.)', 'Default client address')}</label>
+              <input
+                type="text"
+                class="ty-input mono"
+                data-server-awg-client-addr="true"
+                value={asString(draft.awg_client_address, '10.8.0.2/32')}
+                onInput={(ev) =>
+                  patch({ awg_client_address: (ev.currentTarget as HTMLInputElement).value })
+                }
+              />
+            </div>
+            <div class="ty-form-row" style={{ flex: 1, minWidth: '120px' }}>
+              <label class="ty-form-row__label">DNS</label>
+              <input
+                type="text"
+                class="ty-input mono"
+                value={asString(draft.awg_dns, '1.1.1.1')}
+                onInput={(ev) => patch({ awg_dns: (ev.currentTarget as HTMLInputElement).value })}
+              />
+            </div>
+            <div class="ty-form-row" style={{ flex: 1, minWidth: '90px' }}>
               <label class="ty-form-row__label">MTU</label>
               <input
                 type="number"
@@ -1826,7 +1932,48 @@ export function ServerModal({
                 }
               />
             </div>
+            <div class="ty-form-row" style={{ flex: 1, minWidth: '90px' }}>
+              <label class="ty-form-row__label">Keepalive</label>
+              <input
+                type="number"
+                class="ty-input ty-tabnum"
+                value={String(asNumber(draft.awg_keepalive, 25))}
+                onInput={(ev) =>
+                  patch({ awg_keepalive: Number((ev.currentTarget as HTMLInputElement).value) || 0 })
+                }
+              />
+            </div>
           </div>
+          {proto === 'awg' && (
+            <div class="ty-row" style={{ gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
+              <div class="ty-form-row" style={{ flex: '0 1 160px' }}>
+                <label class="ty-form-row__label">{tr('Версия AWG', 'AWG version')}</label>
+                <Select
+                  value={asString(draft.awg_version, '2.0')}
+                  options={[
+                    { value: '2.0', label: '2.0' },
+                    { value: '3.0', label: '3.0' },
+                    { value: '3.1', label: '3.1' },
+                  ]}
+                  onChange={(next) => patch({ awg_version: next })}
+                />
+              </div>
+              <label class="ty-row" style={{ gap: '6px' }}>
+                <Switch
+                  checked={asBool(draft.awg_random_trailers, false)}
+                  onChange={(next) => patch({ awg_random_trailers: next })}
+                />
+                <span>{tr('Случайные трейлеры', 'Random trailers')}</span>
+              </label>
+              <label class="ty-row" style={{ gap: '6px' }}>
+                <Switch
+                  checked={asBool(draft.awg_disable_cookies, false)}
+                  onChange={(next) => patch({ awg_disable_cookies: next })}
+                />
+                <span>{tr('Отключить cookies', 'Disable cookies')}</span>
+              </label>
+            </div>
+          )}
           <div class="ty-form-row">
             <label class="ty-form-row__label">{tr('Приватный ключ сервера', 'Server private key')}</label>
             {renderSecretInput('awg_private_key')}
@@ -1841,6 +1988,23 @@ export function ServerModal({
                 patch({ awg_server_public_key: (ev.currentTarget as HTMLInputElement).value })
               }
             />
+          </div>
+          <div class="ty-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
+            <div class="ty-form-row" style={{ flex: 1, minWidth: '180px' }}>
+              <label class="ty-form-row__label">{tr('Приватный ключ клиента (legacy)', 'Client private key (legacy)')}</label>
+              {renderSecretInput('awg_client_private_key')}
+            </div>
+            <div class="ty-form-row" style={{ flex: 1, minWidth: '180px' }}>
+              <label class="ty-form-row__label">{tr('Публичный ключ пира (legacy)', 'Peer public key (legacy)')}</label>
+              <input
+                type="text"
+                class="ty-input mono"
+                value={asString(draft.awg_peer_public_key)}
+                onInput={(ev) =>
+                  patch({ awg_peer_public_key: (ev.currentTarget as HTMLInputElement).value })
+                }
+              />
+            </div>
           </div>
           <div class="ty-form-row">
             <label class="ty-form-row__label">Preshared Key</label>
@@ -1881,15 +2045,19 @@ export function ServerModal({
                   </div>
                 ))}
               </div>
-              <div class="ty-form-row">
-                <label class="ty-form-row__label mono">I1</label>
-                <input
-                  type="text"
-                  class="ty-input mono"
-                  placeholder="<r 32><t>"
-                  value={asString(draft.awg_i1)}
-                  onInput={(ev) => patch({ awg_i1: (ev.currentTarget as HTMLInputElement).value })}
-                />
+              <div class="ty-row" style={{ gap: '6px', flexWrap: 'wrap' }}>
+                {(['awg_i1', 'awg_i2', 'awg_i3', 'awg_i4', 'awg_i5'] as const).map((k) => (
+                  <div key={k} class="ty-form-row" style={{ flex: 1, minWidth: '110px' }}>
+                    <label class="ty-form-row__label mono">{k.replace('awg_', '').toUpperCase()}</label>
+                    <input
+                      type="text"
+                      class="ty-input mono"
+                      placeholder={k === 'awg_i1' ? '<r 32><t>' : ''}
+                      value={asString(draft[k])}
+                      onInput={(ev) => patch({ [k]: (ev.currentTarget as HTMLInputElement).value })}
+                    />
+                  </div>
+                ))}
               </div>
             </>
           )}
@@ -1897,7 +2065,7 @@ export function ServerModal({
       )}
 
       {isMtproto && (
-        <div class="ty-device-card">
+        <div class="ty-device-card" data-server-mtproto-block="true">
           <div class="ty-form-row">
             <label class="ty-form-row__label">MTProto Secret</label>
             <div class="ty-row" style={{ gap: '6px' }}>
@@ -1912,52 +2080,248 @@ export function ServerModal({
               </button>
             </div>
           </div>
-          <div class="ty-form-row">
-            <label class="ty-form-row__label">FakeTLS domain</label>
-            <input
-              type="text"
-              class="ty-input mono"
-              value={asString(draft.mtproto_faketls)}
-              onInput={(ev) =>
-                patch({ mtproto_faketls: (ev.currentTarget as HTMLInputElement).value })
-              }
-            />
+          <div class="ty-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
+            <div class="ty-form-row" style={{ flex: 1, minWidth: '140px' }}>
+              <label class="ty-form-row__label">FakeTLS domain</label>
+              <input
+                type="text"
+                class="ty-input mono"
+                value={asString(draft.mtproto_faketls)}
+                onInput={(ev) =>
+                  patch({ mtproto_faketls: (ev.currentTarget as HTMLInputElement).value })
+                }
+              />
+            </div>
+            <div class="ty-form-row" style={{ flex: 1, minWidth: '140px' }}>
+              <label class="ty-form-row__label">AdTag</label>
+              <input
+                type="text"
+                class="ty-input mono"
+                value={asString(draft.mtproto_adtag)}
+                onInput={(ev) =>
+                  patch({ mtproto_adtag: (ev.currentTarget as HTMLInputElement).value })
+                }
+              />
+            </div>
+          </div>
+          <div class="ty-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
+            <div class="ty-form-row" style={{ flex: 1, minWidth: '110px' }}>
+              <label class="ty-form-row__label">Concurrency</label>
+              <input
+                type="number"
+                min={0}
+                class="ty-input ty-tabnum"
+                value={String(asNumber(draft.mtproto_concurrency, 0))}
+                onInput={(ev) =>
+                  patch({
+                    mtproto_concurrency: Number((ev.currentTarget as HTMLInputElement).value) || 0,
+                  })
+                }
+              />
+            </div>
+            <div class="ty-form-row" style={{ flex: 1, minWidth: '110px' }}>
+              <label class="ty-form-row__label">Prefer IP</label>
+              <Select
+                value={asString(draft.mtproto_prefer_ip, '')}
+                options={[
+                  { value: '', label: tr('Авто', 'Auto') },
+                  { value: 'ipv4', label: 'IPv4' },
+                  { value: 'ipv6', label: 'IPv6' },
+                ]}
+                onChange={(next) => patch({ mtproto_prefer_ip: next })}
+              />
+            </div>
+            <div class="ty-form-row" style={{ flex: 1, minWidth: '120px' }}>
+              <label class="ty-form-row__label">Domain fronting IP</label>
+              <input
+                type="text"
+                class="ty-input mono"
+                value={asString(draft.mtproto_domain_fronting_ip)}
+                onInput={(ev) =>
+                  patch({
+                    mtproto_domain_fronting_ip: (ev.currentTarget as HTMLInputElement).value,
+                  })
+                }
+              />
+            </div>
+            <div class="ty-form-row" style={{ flex: 1, minWidth: '100px' }}>
+              <label class="ty-form-row__label">DF Port</label>
+              <input
+                type="number"
+                min={0}
+                max={65535}
+                class="ty-input ty-tabnum"
+                value={String(asNumber(draft.mtproto_domain_fronting_port, 0))}
+                onInput={(ev) =>
+                  patch({
+                    mtproto_domain_fronting_port:
+                      Number((ev.currentTarget as HTMLInputElement).value) || 0,
+                  })
+                }
+              />
+            </div>
+          </div>
+          <div class="ty-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
+            <div class="ty-form-row" style={{ flex: 1, minWidth: '130px' }}>
+              <label class="ty-form-row__label">Idle timeout</label>
+              <input
+                type="text"
+                class="ty-input mono"
+                placeholder="30s"
+                value={asString(draft.mtproto_idle_timeout)}
+                onInput={(ev) =>
+                  patch({ mtproto_idle_timeout: (ev.currentTarget as HTMLInputElement).value })
+                }
+              />
+            </div>
+            <div class="ty-form-row" style={{ flex: 1, minWidth: '130px' }}>
+              <label class="ty-form-row__label">Handshake timeout</label>
+              <input
+                type="text"
+                class="ty-input mono"
+                placeholder="15s"
+                value={asString(draft.mtproto_handshake_timeout)}
+                onInput={(ev) =>
+                  patch({
+                    mtproto_handshake_timeout: (ev.currentTarget as HTMLInputElement).value,
+                  })
+                }
+              />
+            </div>
+          </div>
+          <div class="ty-row" style={{ gap: '12px', flexWrap: 'wrap' }}>
+            {([
+              ['mtproto_telegram_ws', 'Telegram WS'],
+              ['mtproto_padding', 'Padding'],
+              ['mtproto_domain_fronting_proxy_protocol', 'DF Proxy Protocol'],
+              ['mtproto_auto_update', 'Auto Update'],
+              ['mtproto_allow_fallback_on_unknown_dc', 'Unknown DC Fallback'],
+              ['mtproto_tolerate_time_skewness', 'Tolerate Time Skew'],
+            ] as const).map(([key, label]) => (
+              <label key={key} class="ty-row" style={{ gap: '6px' }}>
+                <Switch
+                  checked={asBool(draft[key], false)}
+                  onChange={(next) => patch({ [key]: next })}
+                />
+                <span>{label}</span>
+              </label>
+            ))}
           </div>
         </div>
       )}
 
       {isTailscale && (
-        <div class="ty-device-card">
-          <div class="ty-form-row">
-            <label class="ty-form-row__label">Hostname</label>
-            <input
-              type="text"
-              class="ty-input mono"
-              value={asString(draft.tailscale_hostname)}
-              onInput={(ev) =>
-                patch({ tailscale_hostname: (ev.currentTarget as HTMLInputElement).value })
-              }
-            />
+        <div class="ty-device-card" data-server-tailscale-block="true">
+          <div class="ty-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
+            <div class="ty-form-row" style={{ flex: 1, minWidth: '150px' }}>
+              <label class="ty-form-row__label">Hostname</label>
+              <input
+                type="text"
+                class="ty-input mono"
+                value={asString(draft.tailscale_hostname)}
+                onInput={(ev) =>
+                  patch({ tailscale_hostname: (ev.currentTarget as HTMLInputElement).value })
+                }
+              />
+            </div>
+            <div class="ty-form-row" style={{ flex: 1, minWidth: '180px' }}>
+              <label class="ty-form-row__label">Control URL</label>
+              <input
+                type="text"
+                class="ty-input mono"
+                data-server-ts-control-url="true"
+                placeholder="https://controlplane.tailscale.com"
+                value={asString(draft.tailscale_control_url)}
+                onInput={(ev) =>
+                  patch({ tailscale_control_url: (ev.currentTarget as HTMLInputElement).value })
+                }
+              />
+            </div>
           </div>
           <div class="ty-form-row">
             <label class="ty-form-row__label">Auth Key</label>
             {renderSecretInput('tailscale_auth_key')}
           </div>
-          <div class="ty-form-row">
-            <label class="ty-form-row__label">Advertise routes</label>
-            <input
-              type="text"
-              class="ty-input mono"
-              placeholder="192.168.1.0/24"
-              value={parseStringList(draft.tailscale_advertise_routes).join(', ')}
-              onInput={(ev) =>
-                patch({
-                  tailscale_advertise_routes: parseStringList(
-                    (ev.currentTarget as HTMLInputElement).value,
-                  ),
-                })
-              }
-            />
+          <div class="ty-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
+            <div class="ty-form-row" style={{ flex: 1, minWidth: '160px' }}>
+              <label class="ty-form-row__label">Advertise routes</label>
+              <input
+                type="text"
+                class="ty-input mono"
+                placeholder="192.168.1.0/24"
+                value={parseStringList(draft.tailscale_advertise_routes).join(', ')}
+                onInput={(ev) =>
+                  patch({
+                    tailscale_advertise_routes: parseStringList(
+                      (ev.currentTarget as HTMLInputElement).value,
+                    ),
+                  })
+                }
+              />
+            </div>
+            <div class="ty-form-row" style={{ flex: 1, minWidth: '160px' }}>
+              <label class="ty-form-row__label">Use Exit Node</label>
+              <input
+                type="text"
+                class="ty-input mono"
+                value={asString(draft.tailscale_use_exit_node || draft.tailscale_exit_node)}
+                onInput={(ev) =>
+                  patch({
+                    tailscale_use_exit_node: (ev.currentTarget as HTMLInputElement).value,
+                  })
+                }
+              />
+            </div>
+          </div>
+          <div class="ty-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
+            <div class="ty-form-row" style={{ flex: 1, minWidth: '120px' }}>
+              <label class="ty-form-row__label">Relay server port</label>
+              <input
+                type="text"
+                class="ty-input mono"
+                value={asString(draft.tailscale_relay_server_port)}
+                onInput={(ev) =>
+                  patch({
+                    tailscale_relay_server_port: (ev.currentTarget as HTMLInputElement).value,
+                  })
+                }
+              />
+            </div>
+            <div class="ty-form-row" style={{ flex: 2, minWidth: '180px' }}>
+              <label class="ty-form-row__label">Relay static endpoints</label>
+              <input
+                type="text"
+                class="ty-input mono"
+                placeholder="203.0.113.10:40000"
+                value={parseStringList(draft.tailscale_relay_server_static_endpoints).join(', ')}
+                onInput={(ev) =>
+                  patch({
+                    tailscale_relay_server_static_endpoints: parseStringList(
+                      (ev.currentTarget as HTMLInputElement).value,
+                    ),
+                  })
+                }
+              />
+            </div>
+          </div>
+          <div class="ty-row" style={{ gap: '12px', flexWrap: 'wrap' }}>
+            {([
+              ['tailscale_advertise_exit_node', 'Advertise Exit Node', false],
+              ['tailscale_accept_routes', 'Accept Routes', false],
+              ['tailscale_ephemeral', 'Ephemeral', false],
+              ['tailscale_accept_dns', 'Accept DNS', true],
+              ['tailscale_accept_default_resolvers', 'Default Resolvers', true],
+              ['tailscale_exit_node_allow_lan_access', 'Exit Node LAN Access', false],
+              ['tailscale_auto_firewall', 'Auto Firewall', false],
+            ] as const).map(([key, label, defVal]) => (
+              <label key={key} class="ty-row" style={{ gap: '6px' }}>
+                <Switch
+                  checked={asBool(draft[key], defVal)}
+                  onChange={(next) => patch({ [key]: next })}
+                />
+                <span>{label}</span>
+              </label>
+            ))}
           </div>
         </div>
       )}
