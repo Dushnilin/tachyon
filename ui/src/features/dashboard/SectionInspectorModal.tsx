@@ -27,6 +27,7 @@ export interface SectionInspectorModalProps {
   onClearTempOverride?: (sectionId: string) => void;
   onProbeExitCountry: (tag: string) => void;
   onOpenAutoGroupDetails: (section: DashboardSectionItem, group: AutoGroupInfo) => void;
+  onOpenCondition?: (condId: string) => void;
   onOpenRoutes: () => void;
 }
 
@@ -47,6 +48,7 @@ function SectionInspectorModalBody({
   onClearTempOverride,
   onProbeExitCountry,
   onOpenAutoGroupDetails,
+  onOpenCondition,
   onOpenRoutes,
 }: SectionInspectorModalProps) {
   const [activeId, setActiveId] = useState(initialSectionId);
@@ -92,6 +94,7 @@ function SectionInspectorModalBody({
         onClearTempOverride={onClearTempOverride}
         onProbeExitCountry={onProbeExitCountry}
         onOpenAutoGroupDetails={onOpenAutoGroupDetails}
+        onOpenCondition={onOpenCondition}
         onOpenRoutes={onOpenRoutes}
       />
 

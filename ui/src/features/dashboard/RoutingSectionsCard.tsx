@@ -1,3 +1,4 @@
+import { Fragment } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
 import {
   IconEye,
@@ -794,9 +795,8 @@ export function RoutingSectionsCard({
               {visibleSections.map((section) => {
                 const expanded = Boolean(expandedIds?.has(section.id));
                 return (
-                  <>
+                  <Fragment key={section.id}>
                     <tr
-                      key={section.id}
                       class={`${section.hidden ? 'is-hidden' : ''}${expanded ? ' is-expanded' : ''}`.trim() || undefined}
                       style={{ cursor: 'pointer' }}
                       data-section-id={section.id}
@@ -822,13 +822,13 @@ export function RoutingSectionsCard({
                       <td style={{ textAlign: 'right' }}>{renderLatencyBtn(section)}</td>
                     </tr>
                     {expanded && (
-                      <tr key={`${section.id}-acc`}>
+                      <tr>
                         <td colSpan={6} style={{ padding: 0, borderTop: 'none' }}>
                           {renderAccordion(section)}
                         </td>
                       </tr>
                     )}
-                  </>
+                  </Fragment>
                 );
               })}
             </tbody>

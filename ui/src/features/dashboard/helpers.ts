@@ -1548,12 +1548,40 @@ export function buildInboundSummary(
   };
 }
 
+function parseHiddenTags(raw: unknown): string[] {
+  if (Array.isArray(raw)) {
+    return raw.map((v) => asString(v).trim()).filter(Boolean);
+  }
+  if (raw && typeof raw === 'object') {
+    return Object.entries(raw as Record<string, unknown>)
+      .filter(([, v]) => Boolean(v))
+      .map(([k]) => k.trim())
+      .filter(Boolean);
+  }
+  return [];
+}
+
 function toStringList(value: unknown): string[] {
   if (Array.isArray(value)) {
     return value.map((v) => asString(v).trim()).filter(Boolean);
   }
   const single = asString(value).trim();
   return single ? [single] : [];
+}
+
+function toUniqueStrings(...sources: unknown[]): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const src of sources) {
+    for (const item of toStringList(src)) {
+      const key = item.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        out.push(item);
+      }
+    }
+  }
+  return out;
 }
 
 const META_PROTOCOL_TYPES = new Set([
@@ -1806,7 +1834,7 @@ export function buildDashboardSections(
   const resolveLatency = (tag: string, fallback = 0): number => {
     if (!tag) return fallback;
     const override = latencyOverrides.get(tag);
-    if (override !== undefined && override > 0) return override;
+    if (override !== undefined && override !== 0) return override;
     const fromLive = asNumber(liveLat[tag], 0);
     if (fromLive > 0) return fromLive;
     const fromFg = failoverRttByKey.get(tag);
@@ -1832,9 +1860,24 @@ export function buildDashboardSections(
       const metaProtos = asRecord(meta.protocols);
       const metaTransports = asRecord(meta.transports);
       const metaSources = asRecord(meta.sources);
+      const metaSourceIds = asRecord(meta.source_ids);
       const metaSourceNames = asRecord(meta.source_names);
       const metaPrefixes = asRecord(meta.prefixes);
-      const hiddenTagsSet = new Set(toStringList(cache.hiddenOutboundTags));
+      const hiddenTagsSet = new Set<string>([
+        ...parseHiddenTags(cache.hiddenOutboundTags),
+        ...parseHiddenTags(meta.hidden),
+      ]);
+      for (const [k, v] of Object.entries(meta)) {
+        if (v && typeof v === 'object' && !Array.isArray(v) && asBool(asRecord(v).hidden, false)) {
+          hiddenTagsSet.add(k);
+        }
+      }
+      const metaNamesKeys = Object.keys(metaNames).filter((k) => k.trim());
+      const metaCoveredSourceIds = new Set<string>(
+        Object.values(metaSourceIds)
+          .map((v) => asString(v).trim())
+          .filter(Boolean),
+      );
       const urltestGroups = asRecord(cache.urltestGroups);
       const priorityGroups = asRecord(cache.priorityGroups);
       const prio = asRecord(priorityMap[id]);
@@ -1904,10 +1947,22 @@ export function buildDashboardSections(
           for (const p of sm.protocols) protocols.add(p);
           for (const t of sm.transports) transports.add(t);
         }
+        // When section_cache outboundMetadata already provides authoritative (e.g. prefixed)
+        // tags for this source, skip raw unprefixed cached_nodes tags to avoid duplicates.
+        if (metaCoveredSourceIds.has(sid)) return;
+        const nodePrefix = asString(src.node_prefix).trim();
         const cachedNodes = Array.isArray(src.cached_nodes) ? src.cached_nodes : [];
         for (const cn of cachedNodes) {
           const tag = asString(asRecord(cn).tag).trim();
-          if (tag) memberTags.add(tag);
+          if (!tag) continue;
+          const alreadyPrefixed =
+            metaNamesKeys.length > 0 &&
+            (metaNames[tag] !== undefined ||
+              (nodePrefix
+                ? metaNamesKeys.some((mk) => mk.startsWith(nodePrefix) && mk.endsWith(tag))
+                : metaNamesKeys.some((mk) => mk !== tag && mk.endsWith(` ${tag}`))));
+          if (alreadyPrefixed) continue;
+          memberTags.add(tag);
         }
       };
 
@@ -1989,7 +2044,7 @@ export function buildDashboardSections(
           displayName: asString(grp.displayName, gTag),
           kind: 'priority',
           outbounds: outList,
-          activeTag: asString(rtPrio.selected_tag ?? rtPrio.active_tag ?? outList[0]),
+          activeTag: asString(rtPrio.selected_tag ?? rtPrio.active_tag ?? rtPrio.now ?? outList[0]),
           selectionMode: rtMode === 'manual' ? 'manual' : 'auto',
           url: asString(grp.health_url).trim() || undefined,
           testingUrls: toStringList(grp.health_urls),
@@ -2023,7 +2078,7 @@ export function buildDashboardSections(
           displayName: asString(grp.displayName, gTag),
           kind: 'urltest',
           outbounds: outList,
-          activeTag: asString(rtUrl.selected_tag ?? rtUrl.active_tag ?? cache.active_tag ?? outList[0]),
+          activeTag: asString(rtUrl.selected_tag ?? rtUrl.active_tag ?? rtUrl.now ?? cache.active_tag ?? outList[0]),
           selectionMode: rtMode === 'manual' ? 'manual' : 'auto',
           url: asString(grp.url).trim() || undefined,
           testingUrls: toStringList(grp.testing_urls),
@@ -2120,38 +2175,53 @@ export function buildDashboardSections(
           const cond = conditionsById.get(cid);
           if (!cond) return null;
           const chips: string[] = [];
-          const pushChips = (prefix: string, arr: unknown) => {
-            for (const v of toStringList(arr)) chips.push(`${prefix}: ${v}`);
+          const pushChips = (prefix: string, ...sources: unknown[]) => {
+            for (const v of toUniqueStrings(...sources)) chips.push(`${prefix}: ${v}`);
           };
-          pushChips('List', cond.domains ?? cond.domain_list ?? cond.custom_domains);
-          pushChips('GeoSite', cond.geosite ?? cond.geosite_categories);
-          pushChips('GeoIP', cond.geoip ?? cond.geoip_categories);
-          pushChips('RuleSet', cond.rule_sets ?? cond.rulesets);
-          pushChips('Client', cond.client_ips ?? cond.source_ip_cidr);
-          pushChips('MAC', cond.client_macs ?? cond.source_mac);
-          pushChips('Port', cond.dst_ports ?? cond.ports);
-          pushChips('Member', cond.members ?? cond.member_refs);
-          const opRaw = asString(cond.logic ?? cond.operator ?? cond.match_mode, 'OR').toUpperCase();
+          pushChips(
+            'List',
+            cond.community_lists,
+            cond.user_domains,
+            cond.domains,
+            cond.domain_list,
+            cond.custom_domains,
+            cond.remote_domain_lists,
+            cond.remote_subnet_lists,
+            cond.user_subnets,
+          );
+          pushChips('GeoSite', cond.geosite_codes, cond.geosite, cond.geosite_categories);
+          pushChips('GeoIP', cond.geoip_codes, cond.geoip, cond.geoip_categories);
+          pushChips('RuleSet', cond.rule_set, cond.rule_set_with_subnets, cond.rule_sets, cond.rulesets);
+          pushChips('Client', cond.source_ips, cond.client_ips, cond.fully_routed_ips, cond.source_ip_cidr);
+          pushChips('MAC', cond.source_macs, cond.client_macs, cond.source_mac);
+          pushChips('Port', cond.dst_ports, cond.ports, cond.source_ports);
+          pushChips('Member', cond.children, cond.members, cond.member_refs);
+          const rawCondType = asString(cond.condition_type ?? cond.type, 'atomic').trim().toLowerCase();
+          const opRaw = asString(cond.logic ?? cond.operator ?? cond.match_mode, '').trim().toUpperCase();
+          const isAll = rawCondType === 'all' || opRaw === 'AND';
+          const isNot = rawCondType === 'not' || asBool(cond.invert ?? cond.negate, false);
           return {
             id: cid,
             name: asString(cond.name || cond.label, cid),
-            type: asString(cond.condition_type ?? cond.type, 'rule'),
-            op: opRaw === 'AND' ? 'AND' : 'OR',
-            negated: asBool(cond.negate ?? cond.invert, false),
+            type: rawCondType || 'rule',
+            op: isAll ? 'AND' : 'OR',
+            negated: isNot,
             chips,
           };
         })
         .filter((x): x is ConditionSummaryItem => x !== null);
 
       const directRuleGroups: DirectRuleGroup[] = [];
-      const addDirectGroup = (grpLabel: string, arr: unknown) => {
-        const list = toStringList(arr);
+      const addDirectGroup = (grpLabel: string, ...sources: unknown[]) => {
+        const list = toUniqueStrings(...sources);
         if (list.length > 0) directRuleGroups.push({ label: grpLabel, items: list });
       };
-      addDirectGroup(tr('Домены', 'Domains'), raw.domains ?? raw.custom_domains);
-      addDirectGroup('GeoSite', raw.geosite ?? raw.geosite_categories);
-      addDirectGroup('GeoIP', raw.geoip ?? raw.geoip_categories);
-      addDirectGroup(tr('Подсети / IP', 'Subnets / IP'), raw.subnets ?? raw.ip_cidr);
+      addDirectGroup(tr('Домены', 'Domains'), raw.user_domains, raw.domains, raw.custom_domains);
+      addDirectGroup(tr('Списки', 'Lists'), raw.community_lists);
+      addDirectGroup('GeoSite', raw.geosite_codes, raw.geosite, raw.geosite_categories);
+      addDirectGroup('GeoIP', raw.geoip_codes, raw.geoip, raw.geoip_categories);
+      addDirectGroup('RuleSet', raw.rule_set, raw.rule_set_with_subnets, raw.rule_set_urls);
+      addDirectGroup(tr('Подсети / IP', 'Subnets / IP'), raw.user_subnets, raw.subnets, raw.ip_cidr);
       addDirectGroup(tr('Закрепления', 'Pinned sites'), serverDomainRules);
 
       const balancerSummaries: BalancerSummaryItem[] = balancerRefs

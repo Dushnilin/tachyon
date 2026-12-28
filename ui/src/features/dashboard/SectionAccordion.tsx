@@ -1,3 +1,4 @@
+import { Fragment } from 'preact';
 import { useMemo, useState } from 'preact/hooks';
 import {
   IconChevronDown,
@@ -1038,16 +1039,14 @@ export function SectionAccordion({
                           : '';
                       const showDivider = chipsMode === 'smart_top' && idx === 3 && arr.length > 4;
                       return (
-                        <>
+                        <Fragment key={g.code}>
                           {showDivider && (
                             <span
-                              key={`div-${g.code}`}
                               class="tachyon_dashboard-page__country-chip-divider"
                               title={tr('Остальные страны', 'Other countries')}
                             />
                           )}
                           <button
-                            key={g.code}
                             type="button"
                             class={`tachyon_dashboard-page__country-chip${
                               activeCountry === g.code
@@ -1073,7 +1072,7 @@ export function SectionAccordion({
                               </span>
                             )}
                           </button>
-                        </>
+                        </Fragment>
                       );
                     })}
                 </div>
@@ -1217,71 +1216,118 @@ export function SectionAccordion({
           </div>
         ) : (
           <div class="ty-stack" style={{ gap: '8px' }}>
-            {section.autoGroups.map((ag) => {
-              const activeMember = section.members.find((m) => m.tag === ag.activeTag);
-              const isSelected = section.strategyType === ag.kind || section.activeTag === ag.groupTag;
-              return (
-                <div
-                  key={ag.groupTag}
-                  class={`tachyon-sec-modal__card${isSelected ? ' is-active' : ''}`}
-                >
-                  <div class="tachyon-sec-modal__card-head">
-                    <div class="tachyon-sec-modal__card-title-row">
-                      <span class="tachyon-sec-modal__badge-type">
-                        {ag.kind === 'urltest' ? <IconZap size={11} /> : <IconShield size={11} />}
-                        <span>{ag.kind === 'urltest' ? 'URLTest' : 'Priority'}</span>
-                      </span>
-                      <strong class="tachyon-sec-modal__card-title">{ag.displayName}</strong>
-                      {isSelected && (
-                        <span class="tachyon-sec-modal__badge-active">
-                          {tr('Активен', 'Active')}
+            {section.autoGroups.length > 0
+              ? section.autoGroups.map((ag) => {
+                  const activeMember = section.members.find((m) => m.tag === ag.activeTag);
+                  const isSelected = section.strategyType === ag.kind || section.activeTag === ag.groupTag;
+                  return (
+                    <div
+                      key={ag.groupTag}
+                      class={`tachyon-sec-modal__card${isSelected ? ' is-active' : ''}`}
+                    >
+                      <div class="tachyon-sec-modal__card-head">
+                        <div class="tachyon-sec-modal__card-title-row">
+                          <span class="tachyon-sec-modal__badge-type">
+                            {ag.kind === 'urltest' ? <IconZap size={11} /> : <IconShield size={11} />}
+                            <span>{ag.kind === 'urltest' ? 'URLTest' : 'Priority'}</span>
+                          </span>
+                          <strong class="tachyon-sec-modal__card-title">{ag.displayName}</strong>
+                          {isSelected && (
+                            <span class="tachyon-sec-modal__badge-active">
+                              {tr('Активен', 'Active')}
+                            </span>
+                          )}
+                        </div>
+                        <div class="tachyon-sec-modal__card-actions">
+                          {!isSelected && (
+                            <button
+                              type="button"
+                              class="btn btn-sm"
+                              onClick={() => onSelectNode(section.id, ag.groupTag)}
+                            >
+                              {tr('Выбрать', 'Select')}
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            class="btn btn-sm"
+                            onClick={() => onOpenAutoGroupDetails(section, ag)}
+                          >
+                            {tr('Детали и узлы →', 'Details & nodes →')}
+                          </button>
+                        </div>
+                      </div>
+                      <div class="tachyon-sec-modal__facts">
+                        <span class="tachyon-sec-modal__fact">
+                          <span class="tachyon-sec-modal__fact-k">{tr('Выбранный узел', 'Selected node')}: </span>
+                          <strong>{activeMember?.label || ag.activeTag || '—'}</strong>
                         </span>
-                      )}
+                        <span class="tachyon-sec-modal__fact tabnum">
+                          <span class="tachyon-sec-modal__fact-k">{tr('Узлов в группе', 'Group nodes')}: </span>
+                          <strong>{ag.outbounds.length}</strong>
+                        </span>
+                        {ag.interval && (
+                          <span class="tachyon-sec-modal__fact">
+                            <span class="tachyon-sec-modal__fact-k">{tr('Интервал', 'Interval')}: </span>
+                            <strong>{ag.interval}</strong>
+                          </span>
+                        )}
+                        {ag.tolerance !== undefined && (
+                          <span class="tachyon-sec-modal__fact tabnum">
+                            <span class="tachyon-sec-modal__fact-k">{tr('Допуск', 'Tolerance')}: </span>
+                            <strong>{ag.tolerance} ms</strong>
+                          </span>
+                        )}
+                      </div>
                     </div>
-                    <div class="tachyon-sec-modal__card-actions">
-                      {!isSelected && (
+                  );
+                })
+              : section.balancerSummaries.map((bal) => (
+                  <div key={bal.id} class="tachyon-sec-modal__card" data-balancer-summary={bal.id}>
+                    <div class="tachyon-sec-modal__card-head">
+                      <div class="tachyon-sec-modal__card-title-row">
+                        <span class="tachyon-sec-modal__badge-type">
+                          <IconShield size={11} />
+                          <span>{bal.type}</span>
+                        </span>
+                        <strong class="tachyon-sec-modal__card-title">{bal.name}</strong>
+                      </div>
+                      <div class="tachyon-sec-modal__card-actions">
                         <button
                           type="button"
                           class="btn btn-sm"
-                          onClick={() => onSelectNode(section.id, ag.groupTag)}
+                          onClick={onOpenRoutes}
                         >
-                          {tr('Выбрать', 'Select')}
+                          {tr('Настроить →', 'Configure →')}
                         </button>
+                      </div>
+                    </div>
+                    <div class="tachyon-sec-modal__facts">
+                      {bal.activeTag && (
+                        <span class="tachyon-sec-modal__fact">
+                          <span class="tachyon-sec-modal__fact-k">{tr('Выбранный узел', 'Selected node')}: </span>
+                          <strong>{bal.activeTag}</strong>
+                        </span>
                       )}
-                      <button
-                        type="button"
-                        class="btn btn-sm"
-                        onClick={() => onOpenAutoGroupDetails(section, ag)}
-                      >
-                        {tr('Детали и узлы →', 'Details & nodes →')}
-                      </button>
+                      <span class="tachyon-sec-modal__fact tabnum">
+                        <span class="tachyon-sec-modal__fact-k">{tr('Узлов в группе', 'Group nodes')}: </span>
+                        <strong>{bal.nodesCount}</strong>
+                      </span>
+                      {bal.interval && (
+                        <span class="tachyon-sec-modal__fact">
+                          <span class="tachyon-sec-modal__fact-k">{tr('Интервал', 'Interval')}: </span>
+                          <strong>{bal.interval}</strong>
+                        </span>
+                      )}
+                      {bal.tolerance !== undefined && (
+                        <span class="tachyon-sec-modal__fact tabnum">
+                          <span class="tachyon-sec-modal__fact-k">{tr('Допуск', 'Tolerance')}: </span>
+                          <strong>{bal.tolerance} ms</strong>
+                        </span>
+                      )}
                     </div>
                   </div>
-                  <div class="tachyon-sec-modal__facts">
-                    <span class="tachyon-sec-modal__fact">
-                      <span class="tachyon-sec-modal__fact-k">{tr('Выбранный узел', 'Selected node')}: </span>
-                      <strong>{activeMember?.label || ag.activeTag || '—'}</strong>
-                    </span>
-                    <span class="tachyon-sec-modal__fact tabnum">
-                      <span class="tachyon-sec-modal__fact-k">{tr('Узлов в группе', 'Group nodes')}: </span>
-                      <strong>{ag.outbounds.length}</strong>
-                    </span>
-                    {ag.interval && (
-                      <span class="tachyon-sec-modal__fact">
-                        <span class="tachyon-sec-modal__fact-k">{tr('Интервал', 'Interval')}: </span>
-                        <strong>{ag.interval}</strong>
-                      </span>
-                    )}
-                    {ag.tolerance !== undefined && (
-                      <span class="tachyon-sec-modal__fact tabnum">
-                        <span class="tachyon-sec-modal__fact-k">{tr('Допуск', 'Tolerance')}: </span>
-                        <strong>{ag.tolerance} ms</strong>
-                      </span>
-                    )}
-                  </div>
-                </div>
-              );
-            })}
+                ))}
           </div>
         )}
       </div>

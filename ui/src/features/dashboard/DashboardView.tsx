@@ -472,7 +472,14 @@ export default function DashboardView(_props: ScreenProps) {
       }
       return delay;
     } catch {
-      return 0;
+      if (mountedRef.current) {
+        setLatencyOverrides((prev) => {
+          const next = new Map(prev);
+          next.set(tag, -1);
+          return next;
+        });
+      }
+      return -1;
     }
   }, []);
 
@@ -580,9 +587,13 @@ export default function DashboardView(_props: ScreenProps) {
     try {
       await endpoints.sections.selectNode({ section_id: sectionId, tag });
       if (!mountedRef.current) return;
+      const isAutoGroupTag =
+        tag.startsWith('bal-') ||
+        sections.some((s) => s.id === sectionId && s.autoGroups.some((ag) => ag.groupTag === tag));
       setSelectedOverrides((prev) => {
         const next = new Map(prev);
-        next.set(sectionId, tag);
+        if (isAutoGroupTag) next.delete(sectionId);
+        else next.set(sectionId, tag);
         return next;
       });
       setLatencyOverrides((prev) => {
@@ -591,18 +602,26 @@ export default function DashboardView(_props: ScreenProps) {
         next.delete(sectionId);
         return next;
       });
+      if (isAutoGroupTag) {
+        void endpoints.runtime
+          .sectionState()
+          .then((rt) => {
+            if (mountedRef.current && rt) setRuntimeState(rt);
+          })
+          .catch(() => {});
+      }
       showToast(tr('Активный узел обновлён', 'Active node updated'), 'success');
     } catch (err) {
       showToast(err instanceof Error ? err.message : tr('Ошибка переключения', 'Switch failed'), 'error');
     } finally {
       if (mountedRef.current) setSelectorSwitchingTag((cur) => (cur === tag ? null : cur));
     }
-  }, []);
+  }, [sections]);
 
   const handleRefreshSubs = useCallback(async (sectionId: string, sourceId?: string) => {
     setSubRefreshingId(sourceId ?? sectionId);
     try {
-      await endpoints.sources.refresh(sourceId ? { id: sourceId } : { section_id: sectionId });
+      await endpoints.sources.refresh({ id: sourceId ?? sectionId });
       const freshStore = await endpoints.store.get();
       if (!mountedRef.current) return;
       appStore.setState({ store: freshStore });
@@ -732,11 +751,34 @@ export default function DashboardView(_props: ScreenProps) {
       try {
         const res = await endpoints.diagnostics.previewSectionReorder(warning.moves);
         const plan = asRecord(res.plan ?? res);
+        const formatFinding = (raw: unknown): string => {
+          if (typeof raw === 'string') return raw.trim();
+          const obj = asRecord(raw);
+          const msg = asString(obj.message).trim();
+          if (msg) return msg;
+          return [asString(obj.section_id), asString(obj.shadowed_by), asString(obj.sample)]
+            .map((v) => v.trim())
+            .filter(Boolean)
+            .join(' · ');
+        };
+        const formatRegression = (raw: unknown): string => {
+          if (typeof raw === 'string') return raw.trim();
+          const obj = asRecord(raw);
+          const target = asString(obj.target).trim();
+          const before = asString(obj.before_section).trim();
+          const after = asString(obj.after_section).trim();
+          const reason = asString(obj.reason).trim();
+          if (target || before || after) {
+            const core = `${target || 'route'}: ${before || '—'} → ${after || '—'}`;
+            return reason ? `${core} (${reason})` : core;
+          }
+          return asString(obj.message).trim();
+        };
         const warnings = Array.isArray(plan.route_warnings)
-          ? plan.route_warnings.map((w) => asString(w)).filter(Boolean)
+          ? plan.route_warnings.map(formatFinding).filter(Boolean)
           : [];
         const regressions = Array.isArray(plan.route_regressions)
-          ? plan.route_regressions.map((r) => asString(r)).filter(Boolean)
+          ? plan.route_regressions.map(formatRegression).filter(Boolean)
           : [];
         if (warnings.length > 0 || regressions.length > 0) {
           openPolicyReorderConflictModal(warnings, regressions, () => {
@@ -788,6 +830,7 @@ export default function DashboardView(_props: ScreenProps) {
           onClearTempOverride: edition === 'full' ? (secId) => void handleClearTempOverride(secId) : undefined,
           onProbeExitCountry: (tag) => void handleProbeExitCountry(tag),
           onOpenAutoGroupDetails: handleOpenStrategyModal,
+          onOpenCondition: () => navigateTo('section:conditions'),
           onOpenRoutes: () => navigateTo('section:sections'),
         });
       });

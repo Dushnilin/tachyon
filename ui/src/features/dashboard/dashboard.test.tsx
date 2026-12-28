@@ -1533,4 +1533,270 @@ describe('DashboardView (1-to-1 with v2.0.5-beta.8)', () => {
     expect(cust.querySelectorAll('.tachyon-layout-view-btn').length).toBeGreaterThan(20);
     expect(root).not.toBeNull();
   });
+
+  it('matches real Rust contracts: schema fields, object findings/regressions, hiddenOutboundTags map, source refresh id, prefixed dedup, balancerSummaries, failed probe ERR, switch-to-auto, and customize revert', async () => {
+    setupRealBackendMocks();
+    const curStore = appStore.getState().store!;
+    appStore.setState({
+      store: {
+        ...curStore,
+        sections: [
+          {
+            id: 'sec_rust',
+            name: 'RustSec',
+            label: 'RustSec',
+            enabled: true,
+            connection_type: 'proxy',
+            outbound_source_refs: ['src_prefixed'],
+            condition_refs: ['cond_all', 'cond_not'],
+            balancer_refs: ['bal_only'],
+            user_domains: ['direct.example'],
+            community_lists: ['ru-blocked'],
+            geosite_codes: ['youtube'],
+            geoip_codes: ['us'],
+            user_subnets: ['10.10.0.0/16'],
+            rule_set: ['rs-inline'],
+            rule_set_urls: ['https://example.com/list.trs'],
+          },
+          {
+            id: 'sec_block',
+            name: 'Block',
+            label: 'Block',
+            enabled: true,
+            connection_type: 'block',
+          },
+        ],
+        conditions: [
+          {
+            id: 'cond_all',
+            name: 'All Rule',
+            condition_type: 'all',
+            community_lists: ['openai'],
+            user_domains: ['api.openai.com'],
+            geosite_codes: ['openai'],
+            geoip_codes: ['eu'],
+            rule_set: ['rs-a'],
+            rule_set_with_subnets: ['rs-b'],
+            source_ips: ['192.168.1.25'],
+            source_macs: ['AA:BB:CC:DD:EE:FF'],
+            dst_ports: ['443'],
+            children: ['child_1'],
+          },
+          {
+            id: 'cond_not',
+            name: 'Negated Rule',
+            condition_type: 'not',
+            invert: false,
+            user_subnets: ['192.168.99.0/24'],
+          },
+        ],
+        balancers: [
+          { id: 'bal_only', name: 'Static Bal', balancer_type: 'priority', check_interval: 30, tolerance: 50 },
+        ],
+        outbound_sources: [
+          {
+            id: 'src_prefixed',
+            name: 'Prefixed Sub',
+            source_type: 'subscription',
+            node_prefix: '[EU] ',
+            cached_nodes: [
+              { tag: 'raw-de-1', name: 'DE-1', protocol: 'vless' },
+            ],
+          },
+        ],
+      },
+    });
+    vi.spyOn(endpoints.runtime, 'sectionState').mockResolvedValue({
+      ok: true,
+      priority: {},
+      section_cache: {
+        sec_rust: {
+          subscriptionMetadata: [
+            {
+              sourceId: 'src_prefixed',
+              sourceIndex: 1,
+              title: 'Prefixed Sub',
+              nodeCount: 2,
+              hiddenCount: 1,
+              totalCount: 3,
+              traffic: { upload: 0, download: 0, used: 0, total: 0, remaining: 0, isUnlimited: true },
+            },
+          ],
+          outboundMetadata: {
+            names: { '[EU] raw-de-1': '🇩🇪 EU DE-1', 'node-hidden': 'Hidden A', 'node-meta-hidden': 'Hidden B' },
+            protocols: { '[EU] raw-de-1': 'vless', 'node-hidden': 'vless', 'node-meta-hidden': 'vless' },
+            source_ids: { '[EU] raw-de-1': 'src_prefixed', 'node-hidden': 'src_prefixed', 'node-meta-hidden': 'src_prefixed' },
+            sources: { '[EU] raw-de-1': 'sub:1', 'node-hidden': 'sub:1', 'node-meta-hidden': 'sub:1' },
+            hidden: { 'node-meta-hidden': true },
+          },
+          hiddenOutboundTags: { 'node-hidden': true },
+        },
+      },
+      errors: {},
+    });
+    const refreshSpy = vi.spyOn(endpoints.sources, 'refresh').mockResolvedValue({ ok: true });
+    vi.spyOn(endpoints.core, 'nodeDelay').mockRejectedValue(new Error('timeout'));
+    vi.spyOn(endpoints.diagnostics, 'previewSectionReorder').mockResolvedValue({
+      ok: true,
+      plan: {
+        route_warnings: [{ code: 'shadow', severity: 'warn', section_id: 'sec_block', shadowed_by: 'sec_rust', sample: 'ads.example', message: 'Block shadowed by RustSec' }],
+        route_regressions: [{ target: 'example.com', before_section: 'sec_rust', before_outbound: 'p', after_section: 'sec_block', after_outbound: 'reject', undetermined: false, reason: 'order' }],
+      },
+    });
+
+    const root = mount(
+      <>
+        <DashboardView navKey="dashboard" />
+        <ModalHost />
+        <ToastHost />
+      </>,
+    );
+    await flushPromises();
+
+    // 1. Real RouteGuardFinding & RouteRegressionDiff objects formatted in conflict modal
+    await act(async () => {
+      (root.querySelector('[data-section-order-move-above="1"]') as HTMLButtonElement).click();
+    });
+    await flushPromises();
+    const conflictModal = document.querySelector('[data-modal-id="policy-reorder-confirm"]') as HTMLElement;
+    expect(conflictModal.textContent).toContain('Block shadowed by RustSec');
+    expect(conflictModal.textContent).toContain('example.com: sec_rust → sec_block (order)');
+    act(() => closeAllModals());
+
+    // 2. Expand accordion: verify prefixed dedup + hiddenOutboundTags object map
+    act(() => {
+      (root.querySelector('[data-section-id="sec_rust"]') as HTMLElement).click();
+    });
+    const acc = root.querySelector('[data-section-accordion="sec_rust"]') as HTMLElement;
+    await vi.waitFor(() => {
+      expect(acc.querySelectorAll('[data-outbound-tag]').length).toBeGreaterThan(0);
+    });
+    const tags = Array.from(acc.querySelectorAll('[data-outbound-tag]')).map((el) => el.getAttribute('data-outbound-tag'));
+    expect(tags).toContain('[EU] raw-de-1');
+    expect(tags).not.toContain('raw-de-1');
+    expect(tags).not.toContain('node-hidden');
+    expect(tags).not.toContain('node-meta-hidden');
+
+    // 3. Refresh subscriptions sends { id: 'sec_rust' } (not { section_id })
+    const refBtn = Array.from(acc.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Обновить подписки'),
+    ) as HTMLButtonElement;
+    await act(async () => {
+      refBtn.click();
+    });
+    await flushPromises();
+    expect(refreshSpy).toHaveBeenCalledWith({ id: 'sec_rust' });
+
+    // 4. Failed latency probe marks node as ERR (-1) instead of staying '—'
+    const latBtn = acc.querySelector('.tachyon-outbound-latency') as HTMLButtonElement;
+    await act(async () => {
+      latBtn.click();
+    });
+    await flushPromises();
+    expect(acc.querySelector('.tachyon-outbound-latency')?.textContent).toBe('ERR');
+
+    // 5. Conditions tab renders real Rust TrafficCondition, RoutingSection & balancerSummaries fallback
+    act(() => {
+      (acc.querySelector('[data-accordion-tab="conditions"]') as HTMLButtonElement).click();
+    });
+    expect(acc.textContent).toContain('AND');
+    expect(acc.textContent).toContain('NOT (!)');
+    expect(acc.textContent).toContain('List: openai');
+    expect(acc.textContent).toContain('List: api.openai.com');
+    expect(acc.textContent).toContain('GeoSite: openai');
+    expect(acc.textContent).toContain('GeoIP: eu');
+    expect(acc.textContent).toContain('RuleSet: rs-a');
+    expect(acc.textContent).toContain('RuleSet: rs-b');
+    expect(acc.textContent).toContain('Client: 192.168.1.25');
+    expect(acc.textContent).toContain('MAC: AA:BB:CC:DD:EE:FF');
+    expect(acc.textContent).toContain('Port: 443');
+    expect(acc.textContent).toContain('Member: child_1');
+    expect(acc.textContent).toContain('direct.example');
+    expect(acc.textContent).toContain('ru-blocked');
+    expect(acc.textContent).toContain('10.10.0.0/16');
+    expect(acc.textContent).toContain('https://example.com/list.trs');
+    expect(acc.querySelector('[data-balancer-summary="bal_only"]')).not.toBeNull();
+    expect(acc.textContent).toContain('Static Bal');
+
+    // 6. Switch to auto resolves effective active member instead of raw bal-... tag
+    const autoGroup = {
+      groupTag: 'bal-sec_rust-p1',
+      displayName: 'Auto Group',
+      kind: 'priority' as const,
+      outbounds: ['[EU] raw-de-1'],
+      activeTag: '[EU] raw-de-1',
+      selectionMode: 'manual' as const,
+      testingUrls: [],
+      levels: [],
+    };
+    const selSpy = vi.fn(async () => {});
+    act(() => {
+      openPriorityDetailsModal(
+        {
+          id: 'sec_rust',
+          name: 'RustSec',
+          label: 'RustSec',
+          category: 'proxy',
+          engineLabel: 'VLESS',
+          engineBadges: [],
+          protocolBadge: 'VLESS',
+          extraCount: 0,
+          transportBadges: [],
+          protocolSummary: 'VLESS',
+          subtitle: '',
+          col2Label: 'Server',
+          col2Value: 'DE-1',
+          col3Label: 'Selector',
+          strategyType: 'priority',
+          strategyLabel: 'Priority',
+          activeTag: '[EU] raw-de-1',
+          activeNodeLabel: '🇩🇪 EU DE-1',
+          download: 0,
+          upload: 0,
+          connections: 0,
+          latencyMs: 0,
+          hidden: false,
+          hideTrafficAndConns: false,
+          members: [{ tag: '[EU] raw-de-1', label: '🇩🇪 EU DE-1', protocol: 'VLESS', latencyMs: 40, level: 1, active: true }],
+          subscriptionMeta: [],
+          subscriptionSourceCount: 0,
+          autoGroups: [autoGroup],
+          conditionRefs: [],
+          conditionSummaries: [],
+          directRuleGroups: [],
+          balancerSummaries: [],
+          serverDomainRules: [],
+          sectionOrderIndex: 0,
+        },
+        selSpy,
+        async () => 40,
+        autoGroup,
+      );
+    });
+    const pModal = document.querySelector('[data-modal-id="priority-details"]') as HTMLElement;
+    const autoBtn = Array.from(pModal.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Перейти на автовыбор'),
+    ) as HTMLButtonElement;
+    await act(async () => {
+      autoBtn.click();
+    });
+    await flushPromises();
+    expect(selSpy).toHaveBeenCalledWith('sec_rust', 'bal-sec_rust-p1');
+    expect(pModal.querySelector('dd strong')?.textContent).toBe('🇩🇪 EU DE-1');
+    act(() => closeAllModals());
+
+    // 7. DashboardCustomizeModal reverts preview layout on backdrop/closeAllModals without saving
+    const initialPrefs = { dashboard_layout: { preset: 'standard', widgets: [] } };
+    appStore.setState({ uiPrefs: initialPrefs });
+    act(() => {
+      openDashboardCustomizeModal(parseDashboardLayout(initialPrefs));
+    });
+    const custModal = document.querySelector('[data-dashboard-customize-modal]') as HTMLElement;
+    act(() => {
+      (custModal.querySelector('[data-customize-preset="minimal_zen"]') as HTMLButtonElement).click();
+    });
+    expect((appStore.getState().uiPrefs.dashboard_layout as Record<string, unknown>)?.preset).toBe('minimal_zen');
+    act(() => closeAllModals());
+    expect((appStore.getState().uiPrefs.dashboard_layout as Record<string, unknown>)?.preset).toBe('standard');
+  });
 });

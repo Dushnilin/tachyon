@@ -1,4 +1,4 @@
-import { useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { endpoints } from '../../api/endpoints';
 import type { JsonRecord } from '../../api/types';
 import { DashboardLayoutEditor } from '../../components/DashboardLayoutEditor';
@@ -23,6 +23,8 @@ function DashboardCustomizeBody({ initialLayout }: { initialLayout: DashboardLay
     initialLayout.widgets.map((w) => ({ ...w })),
   );
   const [saving, setSaving] = useState(false);
+  const savedRef = useRef(false);
+  const initialLayoutRef = useRef(initialLayout);
 
   const applyLive = (nextLayout: DashboardLayoutConfig) => {
     appStore.setState({
@@ -32,6 +34,14 @@ function DashboardCustomizeBody({ initialLayout }: { initialLayout: DashboardLay
       },
     });
   };
+
+  useEffect(() => {
+    return () => {
+      if (!savedRef.current) {
+        applyLive(initialLayoutRef.current);
+      }
+    };
+  }, []);
 
   const pickPreset = (id: Exclude<CatalogPresetId, 'custom'>) => {
     const def = DASHBOARD_PRESETS.find((p) => p.id === id) ?? DASHBOARD_PRESETS[0];
@@ -54,6 +64,7 @@ function DashboardCustomizeBody({ initialLayout }: { initialLayout: DashboardLay
       await endpoints.prefs.save({
         dashboard_layout: nextLayout as unknown as Record<string, unknown>,
       });
+      savedRef.current = true;
       showToast(tr('Раскладка сохранена', 'Layout saved'), 'success');
       closeModal('dashboard-customize');
     } catch (err) {

@@ -350,9 +350,15 @@ function NodeDetailsModal({
     setBusyTag(tag);
     try {
       await onSelectNode(section.id, tag);
-      setSelectedTag(tag);
+      const effectiveTag =
+        nextMode === 'auto' && group && tag === group.groupTag
+          ? (group.activeTag && group.activeTag !== group.groupTag
+              ? group.activeTag
+              : group.outbounds[0] || tag)
+          : tag;
+      setSelectedTag(effectiveTag);
       setSelectionMode(nextMode);
-      setMembers((prev) => prev.map((m) => ({ ...m, active: m.tag === tag })));
+      setMembers((prev) => prev.map((m) => ({ ...m, active: m.tag === effectiveTag })));
     } finally {
       setBusyTag(null);
     }
@@ -392,7 +398,13 @@ function NodeDetailsModal({
         });
   }, [members, sortBy, sortDir, isPriority]);
 
-  const activeMember = members.find((m) => m.tag === selectedTag);
+  const effectiveSelectedTag =
+    group && selectedTag === group.groupTag
+      ? (group.activeTag && group.activeTag !== group.groupTag
+          ? group.activeTag
+          : group.outbounds[0] || selectedTag)
+      : selectedTag;
+  const activeMember = members.find((m) => m.tag === effectiveSelectedTag);
   const arrow = (col: 'name' | 'protocol' | 'latency') => (sortBy === col ? (sortDir === 'asc' ? ' ▲' : ' ▼') : '');
   const algoLabel = isPriority
     ? tr('Приоритет (EWMA + RFC 3550 Jitter + штраф потерь)', 'Priority (EWMA + RFC 3550 Jitter + Loss Penalty)')
@@ -519,7 +531,7 @@ function NodeDetailsModal({
             </thead>
             <tbody>
               {sorted.map((member) => {
-                const isActive = member.tag === selectedTag;
+                const isActive = member.tag === effectiveSelectedTag;
                 const tone = nodeLatencyTone(member.latencyMs);
                 const levelBadge = isPriority
                   ? resolvePriorityLevelBadge(
