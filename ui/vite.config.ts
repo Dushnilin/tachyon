@@ -1,6 +1,6 @@
-import fs from 'node:fs';
 import path from 'node:path';
 import { defineConfig, type Plugin } from 'vite';
+import { tachyonI18nExtractPlugin } from './scripts/i18nExtractPlugin';
 
 function tachyonEditionStripPlugin(edition: 'full' | 'light'): Plugin {
   return {
@@ -44,22 +44,16 @@ export default defineConfig(({ mode }) => {
     (process.env.TACHYON_EDITION || 'full').toLowerCase() === 'light'
       ? 'light'
       : 'full';
-  const ruDictPath = path.resolve(process.cwd(), 'public/i18n/ru.json');
-  const ruDictEmpty =
-    !process.env.VITEST && fs.existsSync(ruDictPath)
-      ? fs.readFileSync(ruDictPath, 'utf8').trim() === '{}'
-      : false;
-
   return {
     base: '/',
-    plugins: [tachyonEditionStripPlugin(edition)],
+    plugins: [tachyonEditionStripPlugin(edition), tachyonI18nExtractPlugin()],
     resolve: {
       preserveSymlinks: true,
     },
     define: {
       __TACHYON_EDITION__: JSON.stringify(edition),
       __TACHYON_BUILD_ID__: JSON.stringify(String(Date.now())),
-      __TACHYON_RU_DICT_EMPTY__: JSON.stringify(ruDictEmpty),
+      __TACHYON_RU_DICT_EMPTY__: JSON.stringify(false),
     },
     build: {
       target: 'es2020',

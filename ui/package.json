@@ -7,8 +7,8 @@
   "scripts": {
     "dev": "vite",
     "i18n:compile": "node scripts/compile-i18n.mjs",
-    "build": "node scripts/compile-i18n.mjs && tsc --noEmit && vite build && node scripts/gzip-dist.mjs dist",
-    "build:light": "tsc --noEmit && vite build --mode light --outDir dist-light && node scripts/compile-i18n.mjs --mode light --out dist-light/i18n/ru.json && node scripts/gzip-dist.mjs dist-light",
+    "build": "tsc --noEmit && vite build && node scripts/gzip-dist.mjs dist",
+    "build:light": "tsc --noEmit && vite build --mode light --outDir dist-light && node scripts/gzip-dist.mjs dist-light",
     "lint": "eslint src --max-warnings=0",
     "format": "prettier --write src",
     "test": "vitest",

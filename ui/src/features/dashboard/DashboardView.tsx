@@ -129,6 +129,13 @@ export default function DashboardView(_props: ScreenProps) {
   latencyOverridesRef.current = latencyOverrides;
   const selectedOverridesRef = useRef(selectedOverrides);
   selectedOverridesRef.current = selectedOverrides;
+  const telemetryRef = useRef(telemetry);
+  telemetryRef.current = telemetry;
+  const telemetrySnapshotRef = useRef(telemetrySnapshot);
+  telemetrySnapshotRef.current = telemetrySnapshot;
+  const runtimeStateRef = useRef(runtimeState);
+  runtimeStateRef.current = runtimeState;
+  const lastFullRefreshRef = useRef(0);
   const bootstrapLiveRef = useRef(asRecord(bootstrap?.live));
   bootstrapLiveRef.current = asRecord(bootstrap?.live);
   const adblockAllowed = isAdguardEnabled(capabilities);
@@ -220,89 +227,151 @@ export default function DashboardView(_props: ScreenProps) {
     /* @tachyon-full-only:end */
   }, [edition]);
 
-  const loadDashboardSnapshot = useCallback(async () => {
-    const [statusRes, telRes, snapRes, connRes, modeRes, profRes, rtRes] = await Promise.allSettled([
-      endpoints.core.status(),
-      endpoints.monitoring.telemetry(),
-      endpoints.core.telemetrySnapshot(),
-      endpoints.core.connections(),
-      endpoints.core.mode(),
-      endpoints.routingProfiles.list(),
-      endpoints.runtime.sectionState(),
-    ]);
+  const loadDashboardSnapshot = useCallback(
+    async (mode: 'full' | 'light' = 'full') => {
+      let nextTelemetry = telemetryRef.current;
+      let nextSnapshot = telemetrySnapshotRef.current;
+      let nextConnsRaw: JsonRecord | null = null;
+      let nextRt = runtimeStateRef.current;
+      let connsLoaded = false;
 
-    if (!mountedRef.current) return;
+      if (mode === 'light') {
+        const [statusRes, telRes, connRes] = await Promise.allSettled([
+          endpoints.core.status(),
+          endpoints.monitoring.telemetry(),
+          endpoints.core.connections(),
+        ]);
 
-    if (statusRes.status === 'fulfilled') {
-      setStatusData(statusRes.value as JsonRecord);
-      appStore.setState({ status: statusRes.value });
-    }
-    const nextTelemetry = telRes.status === 'fulfilled' ? telRes.value : null;
-    if (nextTelemetry) {
-      setTelemetry(nextTelemetry);
-    }
-    const nextSnapshot = snapRes.status === 'fulfilled' ? snapRes.value : null;
-    if (nextSnapshot) {
-      setTelemetrySnapshot(nextSnapshot);
-    }
-    const nextConnsRaw = connRes.status === 'fulfilled' ? connRes.value : null;
-    if (nextConnsRaw) {
-      setConnectionsRaw(nextConnsRaw);
-    }
-    if (modeRes.status === 'fulfilled') {
-      const m = asString(modeRes.value.mode, 'rule').trim();
-      if (m) setCoreMode(m);
-      const list = Array.isArray(modeRes.value.mode_list)
-        ? modeRes.value.mode_list.map((v) => asString(v).trim()).filter(Boolean)
-        : [];
-      if (list.length > 0) setModeList(list);
-    }
-    if (profRes.status === 'fulfilled') {
-      const nextOv = normalizeRoutingProfiles(profRes.value);
-      if (nextOv && manualModeSelectedRef.current) {
-        setProfilesOverview({ ...nextOv, mode: 'manual' });
+        if (!mountedRef.current) return;
+
+        if (statusRes.status === 'fulfilled') {
+          setStatusData(statusRes.value as JsonRecord);
+          appStore.setState({ status: statusRes.value });
+        }
+        if (telRes.status === 'fulfilled') {
+          nextTelemetry = telRes.value;
+          telemetryRef.current = nextTelemetry;
+          setTelemetry(nextTelemetry);
+        }
+        if (connRes.status === 'fulfilled') {
+          nextConnsRaw = connRes.value;
+          connsLoaded = true;
+          setConnectionsRaw(nextConnsRaw);
+        }
       } else {
-        setProfilesOverview(nextOv);
-      }
-    }
-    const nextRt = rtRes.status === 'fulfilled' ? rtRes.value : null;
-    if (nextRt) {
-      setRuntimeState(nextRt);
-    }
+        const [statusRes, telRes, snapRes, connRes, modeRes, profRes, rtRes] =
+          await Promise.allSettled([
+            endpoints.core.status(),
+            endpoints.monitoring.telemetry(),
+            endpoints.core.telemetrySnapshot(),
+            endpoints.core.connections(),
+            endpoints.core.mode(),
+            endpoints.routingProfiles.list(),
+            endpoints.runtime.sectionState(),
+          ]);
 
-    const liveObj = asRecord(nextTelemetry?.live ?? bootstrapLiveRef.current);
-    const failoverGroups =
-      asRecord(nextSnapshot?.failover).groups ?? asRecord(nextTelemetry?.failover).groups;
-    const parsedNow = parseConnectionsSnapshot(nextConnsRaw, storeRef.current, liveObj);
-    const secsNow = buildDashboardSections(
-      storeRef.current,
-      nextRt,
-      parsedNow,
-      latencyOverridesRef.current,
-      selectedOverridesRef.current,
-      liveObj,
-      failoverGroups,
-    );
-    const latVals = secsNow.map((s) => s.latencyMs).filter((ms) => ms > 0);
-    const avgLat =
-      latVals.length > 0 ? Math.round(latVals.reduce((sum, v) => sum + v, 0) / latVals.length) : 0;
-    if (connRes.status === 'fulfilled') {
-      setClientsHist((prev) => pushBounded(prev, parsedNow.clients.length));
-    }
-    setSectionsHist((prev) => pushBounded(prev, secsNow.length));
-    setLatencyHist((prev) => pushBounded(prev, avgLat));
-    setSnapshotLoaded(true);
-    void loadTempOverrides();
-  }, [loadTempOverrides]);
+        if (!mountedRef.current) return;
+
+        lastFullRefreshRef.current = Date.now();
+
+        if (statusRes.status === 'fulfilled') {
+          setStatusData(statusRes.value as JsonRecord);
+          appStore.setState({ status: statusRes.value });
+        }
+        if (telRes.status === 'fulfilled') {
+          nextTelemetry = telRes.value;
+          telemetryRef.current = nextTelemetry;
+          setTelemetry(nextTelemetry);
+        }
+        if (snapRes.status === 'fulfilled') {
+          nextSnapshot = snapRes.value;
+          telemetrySnapshotRef.current = nextSnapshot;
+          setTelemetrySnapshot(nextSnapshot);
+        }
+        if (connRes.status === 'fulfilled') {
+          nextConnsRaw = connRes.value;
+          connsLoaded = true;
+          setConnectionsRaw(nextConnsRaw);
+        }
+        if (modeRes.status === 'fulfilled') {
+          const m = asString(modeRes.value.mode, 'rule').trim();
+          if (m) setCoreMode(m);
+          const list = Array.isArray(modeRes.value.mode_list)
+            ? modeRes.value.mode_list.map((v) => asString(v).trim()).filter(Boolean)
+            : [];
+          if (list.length > 0) setModeList(list);
+        }
+        if (profRes.status === 'fulfilled') {
+          const nextOv = normalizeRoutingProfiles(profRes.value);
+          if (nextOv && manualModeSelectedRef.current) {
+            setProfilesOverview({ ...nextOv, mode: 'manual' });
+          } else {
+            setProfilesOverview(nextOv);
+          }
+        }
+        if (rtRes.status === 'fulfilled') {
+          nextRt = rtRes.value;
+          runtimeStateRef.current = nextRt;
+          setRuntimeState(nextRt);
+        }
+      }
+
+      const liveObj = asRecord(nextTelemetry?.live ?? bootstrapLiveRef.current);
+      const failoverGroups =
+        asRecord(nextSnapshot?.failover).groups ?? asRecord(nextTelemetry?.failover).groups;
+      const parsedNow = parseConnectionsSnapshot(nextConnsRaw, storeRef.current, liveObj);
+      const secsNow = buildDashboardSections(
+        storeRef.current,
+        nextRt,
+        parsedNow,
+        latencyOverridesRef.current,
+        selectedOverridesRef.current,
+        liveObj,
+        failoverGroups,
+      );
+      const latVals = secsNow.map((s) => s.latencyMs).filter((ms) => ms > 0);
+      const avgLat =
+        latVals.length > 0 ? Math.round(latVals.reduce((sum, v) => sum + v, 0) / latVals.length) : 0;
+      if (connsLoaded) {
+        setClientsHist((prev) => pushBounded(prev, parsedNow.clients.length));
+      }
+      setSectionsHist((prev) => pushBounded(prev, secsNow.length));
+      setLatencyHist((prev) => pushBounded(prev, avgLat));
+      setSnapshotLoaded(true);
+      if (mode === 'full') {
+        void loadTempOverrides();
+      }
+    },
+    [loadTempOverrides],
+  );
 
   useEffect(() => {
-    void loadDashboardSnapshot();
+    void loadDashboardSnapshot('full');
     void refreshExitCountry(false);
+    let tickCount = 0;
     const timer = window.setInterval(() => {
-      void loadDashboardSnapshot();
+      if (document.hidden) return;
+      tickCount += 1;
+      if (tickCount % 6 === 0) {
+        void loadDashboardSnapshot('full');
+      } else {
+        void loadDashboardSnapshot('light');
+      }
     }, 5000);
+    const onVisibilityChange = () => {
+      if (document.hidden) return;
+      const elapsed = Date.now() - lastFullRefreshRef.current;
+      if (elapsed >= 30_000) {
+        tickCount = 0;
+        void loadDashboardSnapshot('full');
+      } else {
+        void loadDashboardSnapshot('light');
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
     return () => {
       window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
     };
   }, [loadDashboardSnapshot, refreshExitCountry]);
 

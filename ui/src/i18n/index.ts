@@ -5,6 +5,7 @@ const LANG_STORAGE_KEY = 'tachyon_lang';
 
 let activeLang: Lang = 'ru';
 let dictionary: Record<string, string> = {};
+let ruList: string[] = [];
 let ruLoaded = false;
 let loadPromise: Promise<void> | null = null;
 const listeners = new Set<() => void>();
@@ -78,7 +79,10 @@ async function ensureRuDictionary(): Promise<void> {
       );
       if (!res.ok) return;
       const parsed = (await res.json()) as unknown;
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      if (Array.isArray(parsed)) {
+        ruList = parsed.map((v) => String(v ?? ''));
+        ruLoaded = true;
+      } else if (parsed && typeof parsed === 'object') {
         dictionary = parsed as Record<string, string>;
         ruLoaded = true;
       }
@@ -160,6 +164,18 @@ export function t(key: string, ...args: unknown[]): string {
   return args.length > 0 ? formatPrintf(template, args) : template;
 }
 
-export function tr(ru: string, en: string): string {
-  return activeLang === 'ru' ? ru : en;
+export function tr(ru: string | number, en: string): string {
+  if (activeLang !== 'ru') return en;
+  if (typeof ru === 'number') {
+    return ru >= 0 && ru < ruList.length ? ruList[ru] : en;
+  }
+  return ru;
+}
+
+export function resetI18nForTests(): void {
+  activeLang = 'ru';
+  dictionary = {};
+  ruList = [];
+  ruLoaded = false;
+  loadPromise = null;
 }

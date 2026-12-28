@@ -65,6 +65,7 @@ let assetRaw = 0;
 let assetGzip = 0;
 let extraFlashBytes = 0;
 let startupGzip = 0;
+let ruDictChecked = false;
 const startupFiles = [];
 
 for (const file of files.sort()) {
@@ -104,6 +105,33 @@ for (const file of files.sort()) {
     }
   }
 
+  if (rel === 'i18n/ru.json') {
+    const text = raw.toString('utf8');
+    let parsed;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      console.error(`ERROR: invalid JSON in ${rel}`);
+      process.exit(1);
+    }
+    if (!Array.isArray(parsed) || parsed.length === 0 || !parsed.every((v) => typeof v === 'string')) {
+      console.error(`ERROR: ${rel} must be a non-empty JSON string array`);
+      process.exit(1);
+    }
+    if (isLight) {
+      for (const apiMarker of forbiddenLightApiMarkers) {
+        if (text.includes(apiMarker)) {
+          console.error(`ERROR: full-only API marker "${apiMarker}" leaked into light build: ${rel}`);
+          process.exit(1);
+        }
+      }
+    }
+    ruDictChecked = true;
+    console.log(
+      `RU dictionary (${targetDir}): ${parsed.length} strings, ${(raw.length / 1024).toFixed(1)} KB raw / ${(gzLen / 1024).toFixed(1)} KB gz`,
+    );
+  }
+
   if (isLight && rel.startsWith('assets/') && ext === '.js') {
     const base = path.basename(rel).toLowerCase();
     for (const marker of forbiddenLightChunks) {
@@ -120,6 +148,11 @@ for (const file of files.sort()) {
       }
     }
   }
+}
+
+if (!ruDictChecked) {
+  console.error(`ERROR: missing i18n/ru.json in ${targetDir}`);
+  process.exit(1);
 }
 
 const flashTotalBytes = appGzip + assetGzip + extraFlashBytes;
