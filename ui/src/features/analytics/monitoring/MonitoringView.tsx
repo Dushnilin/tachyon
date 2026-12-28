@@ -113,6 +113,15 @@ function MultiSelectDropdown({
             </div>
           )}
           <div class="tachyon_monitoring-page__menu-list">
+            <label class={`tachyon_monitoring-page__check-item${!active ? ' tachyon_monitoring-page__check-item--checked' : ''}`}>
+              <input
+                type="checkbox"
+                class="tachyon_monitoring-page__checkbox"
+                checked={!active}
+                onChange={() => { onClear(); setOpen(false); }}
+              />
+              <span class="tachyon_monitoring-page__check-label">{label}</span>
+            </label>
             {options.length === 0 ? (
               <div class="tachyon_monitoring-page__menu-empty">{tr('Нет значений', 'No items')}</div>
             ) : (
@@ -279,6 +288,15 @@ export default function MonitoringView(_props: ScreenProps) {
       else core += 1;
     }
     return { all: baseConnections.length, core, conntrack };
+  }, [baseConnections]);
+
+  const protoCounts = useMemo(() => {
+    const out: Record<string, number> = { tcp: 0, udp: 0, quic: 0 };
+    for (const c of baseConnections) {
+      const k = c.network.toLowerCase();
+      if (k in out) out[k] += 1;
+    }
+    return out;
   }, [baseConnections]);
 
   const routeOptions = useMemo(() => {
@@ -722,6 +740,7 @@ export default function MonitoringView(_props: ScreenProps) {
                           onChange={() => toggleValue(protoFilters, proto, setProtoFilters)}
                         />
                         <span class="tachyon_monitoring-page__proto-text">{proto.toUpperCase()}</span>
+                        <span class="tachyon_monitoring-page__proto-count tabnum">{protoCounts[proto] ?? 0}</span>
                       </label>
                     );
                   })}

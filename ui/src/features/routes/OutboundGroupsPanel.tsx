@@ -6,6 +6,7 @@ import { IconPlus } from '../../components/Icons';
 import { ModalActions } from '../../components/Modal';
 import { SearchableMultiSelect } from '../../components/SearchableMultiSelect';
 import { Select } from '../../components/Select';
+import { Switch } from '../../components/Switch';
 import { tr } from '../../i18n';
 import { closeModal, openModal } from '../../store/modalStore';
 import { showToast } from '../../store/toastStore';
@@ -13,10 +14,13 @@ import { asString } from '../dashboard/helpers';
 import {
   StudioCardActions,
   StudioNodeTable,
+  StudioOrderControls,
   cloneRouteEntity,
   deleteRouteEntity,
+  execRouteSave,
   matchGroupNodes,
   summarizeOutboundGroup,
+  useSavedOrder,
 } from './studioHelpers';
 import { entityId, entityLabel, isEnabled, makeId, parseStringList } from './types';
 
@@ -261,6 +265,7 @@ export function OutboundGroupsPanel({
   onChanged: () => void;
 }) {
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const { ordered, moveBy } = useSavedOrder('tachyon_outbound_groups_order_v1', groups, entityId);
 
   const openEditor = (grp: JsonRecord | null) => {
     openModal({
@@ -285,6 +290,7 @@ export function OutboundGroupsPanel({
             <div class="tachyon-studio-toolbar__titles">
               <span class="tachyon-studio-kicker">SERVER FILTERING • LAYER 2</span>
               <h3 class="tachyon-studio-toolbar__title">{tr('Уровень 2: Группы узлов', 'Layer 2: Outbound Groups')}</h3>
+              <p class="tachyon-studio-toolbar__subtitle">{tr('Фильтр узлов пула.', 'Filter pool servers.')}</p>
             </div>
             <div class="tachyon-studio-toolbar__actions">
               <button type="button" class="tachyon-studio-btn tachyon-studio-btn--primary" data-add-group onClick={() => openEditor(null)}>
@@ -301,7 +307,7 @@ export function OutboundGroupsPanel({
           </div>
         ) : (
           <div class="tachyon-studio-groups-grid">
-            {groups.map((grp) => {
+            {ordered.map((grp, idx) => {
               const gid = entityId(grp);
               const matched = matchGroupNodes(grp, sources);
               const summaryParts = summarizeOutboundGroup(grp, sources);
@@ -312,15 +318,17 @@ export function OutboundGroupsPanel({
                 .filter((b) => parseStringList(b.outbound_group_levels).includes(gid))
                 .map((b) => entityLabel(b));
               const isOpen = Boolean(expanded[gid]);
+              const enabled = isEnabled(grp);
 
               return (
                 <article
                   key={gid}
-                  class={`tachyon-studio-card tachyon-studio-card--group${isEnabled(grp) ? '' : ' is-disabled'}${isOpen ? ' is-expanded' : ''}`}
+                  class={`tachyon-studio-card tachyon-studio-card--group${enabled ? '' : ' is-disabled'}${isOpen ? ' is-expanded' : ''}`}
                   data-group-card={gid}
                 >
                   <div class="tachyon-studio-card__head">
                     <div class="tachyon-studio-card__identity">
+                      <StudioOrderControls id={gid} index={idx} total={ordered.length} onMove={(dir) => moveBy(gid, dir)} />
                       <div class="tachyon-studio-card__title-wrap">
                         <div class="tachyon-studio-card__title-row">
                           <span class="tachyon-studio-card__title">{entityLabel(grp)}</span>
@@ -343,6 +351,16 @@ export function OutboundGroupsPanel({
                         onClone={() => void handleClone(grp)}
                         onEdit={() => openEditor(grp)}
                         onDelete={() => void handleDelete(grp)}
+                        afterDelete={
+                          <Switch
+                            checked={enabled}
+                            onChange={(next) =>
+                              void execRouteSave(endpoints.groups.save({ ...grp, enabled: next })).then(
+                                (ok) => ok && onChanged(),
+                              )
+                            }
+                          />
+                        }
                         expanded={isOpen}
                         onToggleExpand={() => setExpanded((prev) => ({ ...prev, [gid]: !prev[gid] }))}
                       />

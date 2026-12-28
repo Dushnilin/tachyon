@@ -39,6 +39,24 @@ export function IconActivity(props: IconProps) {
   );
 }
 
+export function IconArrowUpRight(props: IconProps) {
+  return (
+    <SvgIcon {...props}>
+      <path d="M7 7h10v10" />
+      <path d="M7 17 17 7" />
+    </SvgIcon>
+  );
+}
+
+export function IconGamepad(props: IconProps) {
+  return (
+    <SvgIcon {...props}>
+      <path d="M6 11h4M8 9v4M15 12h.01M18 10h.01" />
+      <rect x="2" y="6" width="20" height="12" rx="4" />
+    </SvgIcon>
+  );
+}
+
 export function IconBookOpen(props: IconProps) {
   return (
     <SvgIcon {...props}>

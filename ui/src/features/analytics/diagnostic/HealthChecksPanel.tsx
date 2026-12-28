@@ -490,8 +490,8 @@ export function HealthChecksPanel({
             disabled={running}
             onClick={() => void runChecks()}
           >
-            <IconSearch size={13} />
-            {running ? tr('Проверяем, пожалуйста подождите', 'Checking, please wait') : tr('Запустить диагностику', 'Run Diagnostic')}
+            {running ? <IconRefresh size={13} className="ty-spin" /> : <IconSearch size={13} />}
+            {tr('Запустить диагностику', 'Run Diagnostic')}
           </button>
         </div>
       </header>

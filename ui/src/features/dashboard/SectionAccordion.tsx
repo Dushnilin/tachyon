@@ -1,6 +1,7 @@
 import { Fragment } from 'preact';
 import { useMemo, useState } from 'preact/hooks';
 import {
+  IconArrowUpRight,
   IconCheck,
   IconChevronDown,
   IconClock,
@@ -8,6 +9,7 @@ import {
   IconExternalLink,
   IconGlobe,
   IconInfo,
+  IconLayout,
   IconList,
   IconRefresh,
   IconSettings,
@@ -118,6 +120,7 @@ export interface SectionAccordionProps {
   onProbeExitCountry: (tag: string) => void;
   onOpenAutoGroupDetails: (section: DashboardSectionItem, group: AutoGroupInfo) => void;
   onOpenInModal?: (section: DashboardSectionItem) => void;
+  onEditSection?: (section: DashboardSectionItem) => void;
   onOpenRoutes: () => void;
   onOpenCondition?: (condId: string) => void;
 }
@@ -162,6 +165,7 @@ export function SectionAccordion({
   onProbeExitCountry,
   onOpenAutoGroupDetails,
   onOpenInModal,
+  onEditSection,
   onOpenRoutes,
   onOpenCondition,
 }: SectionAccordionProps) {
@@ -1525,6 +1529,7 @@ export function SectionAccordion({
                 data-nodes-view-btn="tiles"
                 onClick={() => switchNodesView('tiles')}
               >
+                <IconLayout size={12} />
                 <span>{tr('Плитки', 'Tiles')}</span>
               </button>
             </div>
@@ -1549,7 +1554,7 @@ export function SectionAccordion({
               disabled={latencyFetching}
               onClick={() => onTestSectionLatency(section)}
             >
-              <IconRefresh size={12} className={latencyFetching ? 'ty-spin' : undefined} />
+              <IconZap size={12} className={latencyFetching ? 'ty-spin' : undefined} />
               <span>{tr('Проверить задержку', 'Test latency')}</span>
             </button>
           )}
@@ -1557,24 +1562,26 @@ export function SectionAccordion({
           {!inModal && onOpenInModal && (
             <button
               type="button"
-              class="btn btn-sm tachyon-sec-accordion__action-btn"
+              class="btn btn-sm tachyon-sec-accordion__action-btn tachyon-sec-accordion__action-btn--sm"
               title={tr('Открыть в окне', 'Open in modal')}
+              aria-label={tr('Открыть в окне', 'Open in modal')}
               data-open-section-inspector={section.id}
               onClick={() => onOpenInModal(section)}
             >
-              <IconExternalLink size={12} />
-              <span>{tr('Открыть в окне', 'Open in modal')}</span>
+              <IconArrowUpRight size={12} />
             </button>
           )}
 
           {!inModal && (
             <button
               type="button"
-              class="btn btn-sm tachyon-sec-accordion__action-btn"
-              onClick={onOpenRoutes}
+              class="btn btn-sm tachyon-sec-accordion__action-btn tachyon-sec-accordion__action-btn--sm"
+              title={tr('Настроить', 'Configure')}
+              aria-label={tr('Настроить', 'Configure')}
+              data-configure-section={section.id}
+              onClick={() => (onEditSection ? onEditSection(section) : onOpenRoutes())}
             >
               <IconSettings size={12} />
-              <span>{tr('Настроить', 'Configure')}</span>
             </button>
           )}
         </div>

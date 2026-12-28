@@ -1581,4 +1581,56 @@ describe('Task 7: Маршруты (StudioDeck, SectionModal, AmneziaPremium, Ru
     const outDlg = outName.closest('[role="dialog"]')!;
     expect((outDlg.querySelector('[data-field="source_type"]') as HTMLSelectElement).value).toBe('desync');
   });
+
+  it('Wave 11: StudioDeckHeader all-reset filter row, SectionsView toolbar/anticheat/ticket/tracer, Outbounds groups switch & Balancers pool filter', async () => {
+    const saveSecSpy = vi.spyOn(endpoints.sections, 'save').mockResolvedValue({ ok: true });
+    const traceSpy = vi.spyOn(endpoints.diagnostics, 'routeExplain').mockResolvedValue({
+      ok: true,
+      section: 'Main',
+      action: 'proxy',
+    });
+    const ticketSpy = vi.spyOn(endpoints.diagnostics, 'ticketExport').mockResolvedValue({
+      ok: true,
+      ticket: 'tachyon://ticket/demo',
+      counts: { subscriptions: 1, nodes: 2, trs_lists: 3 },
+    });
+
+    const secRoot = mount(
+      <>
+        <SectionsView navKey="section:sections" />
+        <ModalHost />
+        <ToastHost />
+      </>,
+    );
+    expect(secRoot.querySelector('[data-sections-wizard-btn]')).not.toBeNull();
+    const filterBtn = secRoot.querySelector('.tachyon-studio-filter-trigger') as HTMLButtonElement;
+    expect(filterBtn.textContent).toContain('Все секции');
+    act(() => filterBtn.click());
+    expect(secRoot.querySelector('.tachyon-studio-filter-menu')?.textContent).toContain('Все секции');
+    expect(secRoot.querySelector('.tachyon-studio-filter-menu')?.textContent).toContain('Десинхронизация пакетов');
+
+    act(() => (secRoot.querySelector('[data-anticheat-toggle]') as HTMLButtonElement).click());
+    await flushPromises();
+    expect(saveSecSpy).toHaveBeenCalledWith(expect.objectContaining({ id: 'sec_anticheat_bypass', action: 'bypass' }));
+
+    act(() => (secRoot.querySelector('[data-transfer-ticket-btn]') as HTMLButtonElement).click());
+    await flushPromises();
+    expect(ticketSpy).toHaveBeenCalledTimes(1);
+    closeAllModals();
+
+    const tracerInput = secRoot.querySelector('[data-section-route-tracer] input') as HTMLInputElement;
+    setInputValue(tracerInput, 'youtube.com');
+    act(() => (secRoot.querySelector('[data-section-route-tracer] button') as HTMLButtonElement).click());
+    await flushPromises();
+    expect(traceSpy).toHaveBeenCalledWith({ target: 'youtube.com' });
+    expect(secRoot.querySelector('[data-section-route-tracer]')?.textContent).toContain('Main');
+
+    const balRoot = mount(<BalancersView navKey="section:balancers" />);
+    act(() => (balRoot.querySelector('.tachyon-studio-filter-trigger') as HTMLButtonElement).click());
+    expect(balRoot.querySelector('.tachyon-studio-filter-menu')?.textContent).toContain('Пул / Балансировка');
+
+    const condRoot = mount(<ConditionsView navKey="section:conditions" />);
+    act(() => (condRoot.querySelector('.tachyon-studio-filter-trigger') as HTMLButtonElement).click());
+    expect(condRoot.querySelector('.tachyon-studio-filter-menu')?.textContent).toContain('Привязанные к секциям');
+  });
 });

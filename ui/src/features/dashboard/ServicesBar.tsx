@@ -6,42 +6,26 @@ export interface ServicesBarProps {
   viewMode?: string;
 }
 
-function ServicePill({
-  name,
-  entry,
-}: {
-  name: string;
-  entry: ServiceEntryInfo;
-}) {
-  const tipParts: string[] = [];
-  if (entry.pid) tipParts.push(`PID ${entry.pid}`);
-  if (entry.uptimePretty) tipParts.push(`${tr('Аптайм', 'Uptime')}: ${entry.uptimePretty}`);
-  return (
-    <div
-      class={`tachyon-router-services-bar__item tachyon-service-pill ${entry.running ? 'is-running' : 'is-stopped'}`}
-      title={tipParts.join(' • ') || undefined}
-    >
-      <span class="tachyon-router-services-bar__item-key">
-        <span class={`tachyon-status-dot ${entry.running ? 'is-ok' : 'is-danger'}`} />
-        <span class="tachyon-service-name">{name}</span>
+function entryTitle(entry: ServiceEntryInfo): string | undefined {
+  const parts: string[] = [];
+  if (entry.pid) parts.push(`PID ${entry.pid}`);
+  if (entry.memoryMb) parts.push(`${entry.memoryMb} MB`);
+  if (entry.uptimePretty) parts.push(`${tr('Аптайм', 'Uptime')}: ${entry.uptimePretty}`);
+  return parts.join(' • ') || undefined;
+}
+
+function entryVal(entry: ServiceEntryInfo) {
+  return entry.running ? (
+    <>
+      <span class="tachyon-service-pill--ram tabnum">
+        {entry.memoryMb ? `${entry.memoryMb} MB` : '—'}
       </span>
-      <span class="tachyon-router-services-bar__item-val">
-        {entry.running ? (
-          <>
-            <span class="tachyon-service-pill--ram tabnum">
-              {entry.memoryMb ? `${entry.memoryMb} MB` : '—'}
-            </span>
-            {entry.uptimePretty && (
-              <span class="tachyon-service-pill--uptime tabnum">
-                {entry.uptimePretty}
-              </span>
-            )}
-          </>
-        ) : (
-          <span class="tachyon-service-meta">{tr('Остановлен', 'Stopped')}</span>
-        )}
-      </span>
-    </div>
+      {entry.uptimePretty && (
+        <span class="tachyon-service-pill--uptime tabnum">{entry.uptimePretty}</span>
+      )}
+    </>
+  ) : (
+    <span class="tachyon-service-meta">{tr('Остановлен', 'Stopped')}</span>
   );
 }
 
@@ -56,95 +40,136 @@ export function ServicesBar({ info, viewMode = 'strip' }: ServicesBarProps) {
         ? 'is-warn'
         : 'is-ok';
 
-  const items: Array<{ name: string; entry: ServiceEntryInfo }> = [
-    { name: 'Tachyon', entry: info.tachyon },
-    { name: 'Tachyon Core', entry: info.tachyonCore },
-    ...(info.dnsmasq ? [{ name: 'Dnsmasq (DNS)', entry: info.dnsmasq }] : []),
-  ];
   const cpuText = [
     info.cpuLoadPercent !== null ? `${info.cpuLoadPercent}%` : '',
     info.cpuTempC !== null ? `${info.cpuTempC} °C` : '',
   ]
     .filter(Boolean)
     .join(' · ');
-  const maxMem = Math.max(
-    ...items.map((it) => Number(it.entry.memoryMb ?? 0)),
-    32,
-  );
 
-  const dot = (entry: ServiceEntryInfo) => (
-    <span class={`tachyon-status-dot ${entry.running ? 'is-ok' : 'is-danger'}`} />
+  const rows: Array<{
+    key: string;
+    tone: string;
+    cls: string;
+    title?: string;
+    mem: number;
+    value: preact.ComponentChildren;
+  }> = [
+    { name: 'Tachyon', entry: info.tachyon },
+    { name: 'Tachyon Core', entry: info.tachyonCore },
+    ...(info.dnsmasq ? [{ name: 'Dnsmasq (DNS)', entry: info.dnsmasq }] : []),
+  ].map(({ name, entry }) => ({
+    key: name,
+    tone: entry.running ? 'is-ok' : 'is-danger',
+    cls: entry.running ? 'is-running' : 'is-stopped',
+    title: entryTitle(entry),
+    mem: entry.running ? Number(entry.memoryMb ?? 0) : 0,
+    value: entryVal(entry),
+  }));
+
+  if (hasCpu) {
+    rows.push({
+      key: 'CPU',
+      tone: cpuTone,
+      cls: '',
+      title: tr('Нагрузка CPU и температура', 'CPU load and temperature'),
+      mem: info.cpuLoadPercent ?? 0,
+      value: <span class="tachyon-service-pill--ram tabnum">{cpuText}</span>,
+    });
+  }
+
+  const maxMem = Math.max(...rows.map((r) => (r.key === 'CPU' ? 0 : r.mem)), 128);
+  const keyNode = (r: (typeof rows)[number]) => (
+    <>
+      <span class={`tachyon-status-dot ${r.tone}`} />
+      <span class="tachyon-service-name">{r.key}</span>
+    </>
   );
-  const memText = (entry: ServiceEntryInfo) => (entry.memoryMb ? `${entry.memoryMb} MB` : '—');
 
   if (viewMode === 'minimal') {
     return (
-      <div class="tachyon-router-services-bar tachyon-services-minimal" data-services-view="minimal">
-        {items.map((it) => (
-          <span key={it.name} class={`tachyon-service-led ${it.entry.running ? 'is-running' : 'is-stopped'}`} title={it.entry.pid ? `PID ${it.entry.pid}` : undefined}>
-            {dot(it.entry)}
-            <span>{it.name}</span>
-          </span>
-        ))}
-        {hasCpu && (
-          <span class="tachyon-service-led tabnum">
-            <span class={`tachyon-status-dot ${cpuTone}`} />
-            <span>CPU {cpuText}</span>
-          </span>
-        )}
+      <div
+        class="tachyon-router-services-bar tachyon-router-services-bar--minimal"
+        data-services-view="minimal"
+      >
+        <span class="tachyon-router-services-bar__title">{tr('Службы', 'Services')}</span>
+        <div class="tachyon-router-services-bar__list">
+          {rows.map((r) => (
+            <div
+              key={r.key}
+              class={`tachyon-router-services-bar__item tachyon-router-services-bar__item--minimal ${r.cls}`.trim()}
+              title={r.title}
+            >
+              <span class="tachyon-router-services-bar__item-key">{keyNode(r)}</span>
+            </div>
+          ))}
+        </div>
       </div>
     );
   }
 
   if (viewMode === 'cards') {
     return (
-      <div class="tachyon-services-cards" data-services-view="cards">
-        {items.map((it) => (
-          <div key={it.name} class={`tachyon-service-card ${it.entry.running ? 'is-running' : 'is-stopped'}`}>
-            <div class="ty-row" style={{ justifyContent: 'space-between' }}>
-              <span class="ty-row" style={{ gap: '6px' }}>{dot(it.entry)}<strong class="tachyon-service-name">{it.name}</strong></span>
-              <span class={`badge ${it.entry.running ? 'badge-ok' : 'badge-off'}`}>{it.entry.running ? tr('Работает', 'On') : tr('Стоп', 'Off')}</span>
+      <div class="tachyon-router-services-cards-wrap" data-services-view="cards">
+        <div class="tachyon-router-services-cards-head">
+          <span class="tachyon-router-services-bar__title">
+            {tr('Службы роутера', 'Router Services')}
+          </span>
+        </div>
+        <div class="tachyon-router-services-cards-grid">
+          {rows.map((r) => (
+            <div
+              key={r.key}
+              class={`tachyon-router-service-card ${r.cls}`.trim()}
+              title={r.title}
+            >
+              <div class="tachyon-router-service-card__top">{keyNode(r)}</div>
+              <div class="tachyon-router-service-card__bottom">{r.value}</div>
             </div>
-            <div class="tachyon-service-card__meta tabnum">
-              <span>{memText(it.entry)}</span>
-              {it.entry.pid && <span>PID {it.entry.pid}</span>}
-              {it.entry.uptimePretty && <span>{it.entry.uptimePretty}</span>}
-            </div>
-          </div>
-        ))}
+          ))}
+        </div>
       </div>
     );
   }
 
   if (viewMode === 'resource_bars') {
     return (
-      <div class="tachyon-traffic-chart-card tachyon-services-bars" data-services-view="resource_bars">
-        <span class="tachyon-router-services-bar__title">{tr('Ресурсы служб (RAM)', 'Service RAM')}</span>
-        <div class="ty-stack" style={{ gap: '8px', marginTop: '6px' }}>
-          {items.map((it) => {
-            const mem = Number(it.entry.memoryMb ?? 0);
-            const pct = it.entry.running ? Math.max(mem > 0 ? 6 : 0, Math.min(100, Math.round((mem / maxMem) * 100))) : 0;
+      <div
+        class="tachyon-router-services-cards-wrap tachyon-router-services-resource-wrap"
+        data-services-view="resource_bars"
+      >
+        <div class="tachyon-router-services-cards-head">
+          <span class="tachyon-router-services-bar__title">
+            {tr('Ресурсы служб роутера (RAM)', 'Router Services Resources (RAM)')}
+          </span>
+        </div>
+        <div class="tachyon-router-services-resource-grid">
+          {rows.map((r) => {
+            const pct =
+              r.key === 'CPU'
+                ? Math.min(100, Math.max(2, Math.round(r.mem)))
+                : r.cls === 'is-stopped'
+                  ? 0
+                  : Math.min(100, Math.max(8, Math.round((r.mem / maxMem) * 100)));
             return (
-              <div key={it.name} class="tachyon-service-bar-row">
-                <div class="ty-row" style={{ justifyContent: 'space-between', fontSize: '12px' }}>
-                  <span class="ty-row" style={{ gap: '6px' }}>{dot(it.entry)}<span>{it.name}</span></span>
-                  <span class="tabnum ty-muted">{it.entry.running ? `${memText(it.entry)}${it.entry.uptimePretty ? ` · ${it.entry.uptimePretty}` : ''}` : tr('Стоп', 'Off')}</span>
+              <div
+                key={r.key}
+                class={`tachyon-router-service-res-card ${r.cls}`.trim()}
+                title={r.title}
+              >
+                <div class="tachyon-router-service-res-card__top">
+                  <div class="tachyon-router-service-card__top">{keyNode(r)}</div>
+                  <div class="tachyon-router-service-card__bottom">{r.value}</div>
                 </div>
-                <div class="progress"><div class="progress-fill" style={{ width: `${pct}%` }} /></div>
+                <div class="tachyon-router-service-res-card__bar">
+                  <div
+                    class="tachyon-router-service-res-card__bar-fill"
+                    style={{ width: `${pct}%` }}
+                  />
+                </div>
               </div>
             );
           })}
-          {hasCpu && (
-            <div class="tachyon-service-bar-row">
-              <div class="ty-row" style={{ justifyContent: 'space-between', fontSize: '12px' }}>
-                <span class="ty-row" style={{ gap: '6px' }}><span class={`tachyon-status-dot ${cpuTone}`} /><span>CPU</span></span>
-                <span class="tabnum ty-muted">{cpuText}</span>
-              </div>
-              {info.cpuLoadPercent !== null && (
-                <div class="progress"><div class="progress-fill" style={{ width: `${Math.max(2, Math.min(100, info.cpuLoadPercent))}%` }} /></div>
-              )}
-            </div>
-          )}
         </div>
       </div>
     );
@@ -156,23 +181,16 @@ export function ServicesBar({ info, viewMode = 'strip' }: ServicesBarProps) {
         {tr('Службы роутера', 'Router Services')}
       </span>
       <div class="tachyon-router-services-bar__list">
-        {items.map((it) => (
-          <ServicePill key={it.name} name={it.name} entry={it.entry} />
-        ))}
-        {hasCpu && (
+        {rows.map((r) => (
           <div
-            class="tachyon-router-services-bar__item tachyon-service-pill"
-            title={tr('Нагрузка CPU и температура', 'CPU load and temperature')}
+            key={r.key}
+            class={`tachyon-router-services-bar__item ${r.cls}`.trim()}
+            title={r.title}
           >
-            <span class="tachyon-router-services-bar__item-key">
-              <span class={`tachyon-status-dot ${cpuTone}`} />
-              <span class="tachyon-service-name">CPU</span>
-            </span>
-            <span class="tachyon-router-services-bar__item-val">
-              <span class="tachyon-service-pill--ram tabnum">{cpuText}</span>
-            </span>
+            <span class="tachyon-router-services-bar__item-key">{keyNode(r)}</span>
+            <span class="tachyon-router-services-bar__item-val">{r.value}</span>
           </div>
-        )}
+        ))}
       </div>
     </div>
   );

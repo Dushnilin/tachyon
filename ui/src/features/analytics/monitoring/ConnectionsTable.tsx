@@ -194,11 +194,21 @@ export function ConnectionsTable({
         </table>
       </div>
 
-      {remaining > 0 && (
-        <div style={{ display: 'flex', justifyContent: 'center' }}>
-          <button type="button" class="btn btn-sm" onClick={() => setVisibleCount((c) => c + PAGE_STEP)}>
-            {tr(`Показать ещё (${remaining})`, `Show more (${remaining})`)}
-          </button>
+      {(remaining > 0 || visibleCount > PAGE_STEP) && (
+        <div class="ty-row" style={{ justifyContent: 'center', gap: '8px', flexWrap: 'wrap' }}>
+          <span class="ty-muted tabnum" style={{ fontSize: '12px' }}>
+            {tr(`Показано ${sliced.length} из ${connections.length}`, `Showing ${sliced.length} of ${connections.length}`)}
+          </span>
+          {remaining > 0 && (
+            <button type="button" class="btn btn-sm" onClick={() => setVisibleCount((c) => c + PAGE_STEP)}>
+              {tr(`Показать ещё (${remaining})`, `Show more (${remaining})`)}
+            </button>
+          )}
+          {visibleCount > PAGE_STEP && (
+            <button type="button" class="btn btn-sm" onClick={() => setVisibleCount(PAGE_STEP)}>
+              {tr('Свернуть', 'Collapse')}
+            </button>
+          )}
         </div>
       )}
     </div>

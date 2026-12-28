@@ -30,8 +30,12 @@ import {
   resolvePriorityLevelBadge,
 } from './priorityUtils';
 import { AdguardCard } from './AdguardCard';
+import { ActiveClientsDrawer } from './ActiveClientsDrawer';
 import { InboundServersStrip } from './InboundServersStrip';
+import { RoutingSummaryCard } from './RoutingSummaryCard';
 import { NODES_VIEW_STORAGE_KEY, SectionAccordion } from './SectionAccordion';
+import { ServicesBar } from './ServicesBar';
+import { TrafficChart } from './TrafficChart';
 import DashboardView from './DashboardView';
 
 const mountedRoots: HTMLElement[] = [];
@@ -914,7 +918,7 @@ describe('DashboardView (1-to-1 with v2.0.5-beta.8)', () => {
     expect(root.querySelector('[data-chart-view="dual_telemetry"]')).not.toBeNull();
     expect(root.querySelector('[data-system-view="cockpit_hud"]')).not.toBeNull();
     expect(root.querySelector('[data-services-view="resource_bars"]')).not.toBeNull();
-    expect(root.querySelector('.tachyon-port-matrix')).not.toBeNull();
+    expect(root.querySelector('.tachyon-inbounds-chip-grid--matrix')).not.toBeNull();
     expect(root.querySelector('[data-clients-view="client_cards"]')).not.toBeNull();
     expect(root.querySelector('[data-sections-view="protocol_matrix"]')).not.toBeNull();
     expect(root.querySelector('[data-adblock-view="top_domains"]')).not.toBeNull();
@@ -2338,5 +2342,123 @@ describe('DashboardView (1-to-1 with v2.0.5-beta.8)', () => {
     expect(modal.textContent).toContain('45s');
     expect(modal.textContent).toContain('Прерывать соединения');
     closeAllModals();
+  });
+
+  it('Wave 11: renders exact beta.8 widget viewModes, Private MAC popover, and SectionAccordion direct edit action', () => {
+    const sumRoot = mount(
+      <RoutingSummaryCard
+        isRunning
+        isLiteMode={false}
+        mode="rule"
+        modeList={['rule']}
+        profilesOverview={null}
+        connectionsCount={4}
+        activeSectionsCount={2}
+        activeClientsCount={1}
+        cpuLoadPercent={12}
+        cpuTempC={52}
+        exitCountry={null}
+        exitCountryLoading={false}
+        privacyMode={false}
+        viewMode="cockpit_hud"
+        onRefreshExitCountry={() => {}}
+        onChangeMode={() => {}}
+        onActivateProfile={() => {}}
+        onToggleLiteMode={() => {}}
+      />,
+    );
+    expect(sumRoot.querySelector('.tachyon-system-hud-card')).not.toBeNull();
+    expect(sumRoot.textContent).toContain('Приборная панель ядра (HUD)');
+    expect(sumRoot.textContent).toContain('ЯДРО АКТИВНО');
+    expect(sumRoot.querySelector('.tachyon-system-hud-cell.is-accent-1')).not.toBeNull();
+
+    const srvInfo = {
+      tachyonRunning: true,
+      liteMode: false,
+      cpuLoadPercent: 18,
+      cpuTempC: 48,
+      tachyon: { running: true, pid: 100, memoryMb: '24' },
+      tachyonCore: { running: true, pid: 101, memoryMb: '40' },
+      dnsmasq: null,
+    };
+    const srvRoot = mount(<ServicesBar info={srvInfo} viewMode="resource_bars" />);
+    expect(srvRoot.querySelector('.tachyon-router-services-resource-wrap')).not.toBeNull();
+    expect(srvRoot.querySelector('.tachyon-router-service-res-card')).not.toBeNull();
+
+    const chartRoot = mount(<TrafficChart enabled={false} viewMode="dual_telemetry" />);
+    expect(chartRoot.querySelector('.tachyon-traffic-chart-card--dual-telemetry')).not.toBeNull();
+    expect(chartRoot.textContent).toContain('ПРИЁМ (RX)');
+    expect(chartRoot.textContent).toContain('ОТДАЧА (TX)');
+
+    const cliRoot = mount(
+      <ActiveClientsDrawer
+        clients={[{ ip: '192.168.1.9', name: 'AA:BB:CC:DD:EE:FF', count: 2, download: 1024, upload: 512 }]}
+        topDomains={[{ domain: 'example.com', count: 2, traffic: 1536 }]}
+        viewMode="domains_focus"
+        onOpenClients={() => {}}
+      />,
+    );
+    expect(cliRoot.querySelector('.tachyon-clients-container--domains-focus')).not.toBeNull();
+    expect(cliRoot.querySelector('.tachyon_proto-popover--mac')).not.toBeNull();
+
+    const onEditSection = vi.fn();
+    const onOpenRoutes = vi.fn();
+    const onOpenInModal = vi.fn();
+    const accRoot = mount(
+      <SectionAccordion
+        section={{
+          id: 'sec_main',
+          name: 'main',
+          label: 'Main',
+          category: 'proxy',
+          subtitle: '',
+          col2Label: '',
+          col2Value: '',
+          col3Label: '',
+          strategyType: 'manual',
+          strategyLabel: 'Manual',
+          activeTag: 'n1',
+          activeNodeLabel: 'Node 1',
+          latencyMs: 30,
+          download: 0,
+          upload: 0,
+          connections: 0,
+          hidden: false,
+          hideTrafficAndConns: false,
+          subscriptionSourceCount: 0,
+          subscriptionMeta: [],
+          members: [{ tag: 'n1', label: 'Node 1', protocol: 'VLESS', latencyMs: 30, active: true, hidden: false }],
+          autoGroups: [],
+          conditionRefs: [],
+          conditionSummaries: [],
+          directRuleGroups: [],
+          balancerSummaries: [],
+          serverDomainRules: [],
+          sectionOrderIndex: 0,
+        }}
+        onSelectNode={() => {}}
+        onTestSectionLatency={() => {}}
+        onTestNodeLatency={() => {}}
+        onRefreshSubs={() => {}}
+        onCopyNodeLink={() => {}}
+        onPinSites={() => {}}
+        onProbeExitCountry={() => {}}
+        onOpenAutoGroupDetails={() => {}}
+        onOpenInModal={onOpenInModal}
+        onEditSection={onEditSection}
+        onOpenRoutes={onOpenRoutes}
+      />,
+    );
+    act(() => {
+      (accRoot.querySelector('[data-configure-section="sec_main"]') as HTMLButtonElement).click();
+    });
+    expect(onEditSection).toHaveBeenCalledTimes(1);
+    expect(onOpenRoutes).not.toHaveBeenCalled();
+    expect(
+      accRoot.querySelector('[data-open-section-inspector="sec_main"]')?.className,
+    ).toContain('tachyon-sec-accordion__action-btn--sm');
+    expect(
+      accRoot.querySelector('[data-nodes-view-btn="tiles"] svg'),
+    ).not.toBeNull();
   });
 });

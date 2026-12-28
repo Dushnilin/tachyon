@@ -111,7 +111,17 @@ export function TrafficChart({ enabled, viewMode = 'area', onSample }: TrafficCh
   const upArea = `${upLine} L ${padLeft + plotW},${padTop + plotH} L ${padLeft},${padTop + plotH} Z`;
 
   return (
-    <div class="tachyon-traffic-chart-card" data-chart-view={viewMode} data-ws-state={wsState}>
+    <div
+      class={`tachyon-traffic-chart-card${
+        viewMode === 'dual_telemetry'
+          ? ' tachyon-traffic-chart-card--dual-telemetry'
+          : viewMode === 'gauges'
+            ? ' tachyon-traffic-chart-card--gauges'
+            : ''
+      }`}
+      data-chart-view={viewMode}
+      data-ws-state={wsState}
+    >
       <div class="tachyon-traffic-chart-card__header">
         <span class="tachyon-dual-card__title-text">
           {tr('График трафика', 'Traffic Graph')}
@@ -133,26 +143,32 @@ export function TrafficChart({ enabled, viewMode = 'area', onSample }: TrafficCh
       </div>
 
       {viewMode === 'dual_telemetry' ? (
-        <div class="tachyon-traffic-dual">
+        <div class="tachyon-traffic-dual-grid">
           {(
             [
-              ['↓', tr('Входящий', 'Downlink'), currentDown, peakDown, '#0a84ff', (p: TrafficHistoryPoint) => p.down],
-              ['↑', tr('Исходящий', 'Uplink'), currentUp, peakUp, '#64d2ff', (p: TrafficHistoryPoint) => p.up],
+              ['is-down', 'down', `↓ ${tr('ПРИЁМ (RX)', 'DOWNLINK (RX)')}`, currentDown, peakDown, '#0a84ff', (p: TrafficHistoryPoint) => p.down],
+              ['is-up', 'up', `↑ ${tr('ОТДАЧА (TX)', 'UPLINK (TX)')}`, currentUp, peakUp, '#64d2ff', (p: TrafficHistoryPoint) => p.up],
             ] as const
-          ).map(([arrow, label, cur, peak, color, pick]) => (
-            <div key={label} class="tachyon-traffic-dual__cell">
-              <span class="tachyon-kpi-card__label">{arrow} {label}</span>
-              <strong class="tachyon-traffic-dual__val tabnum" style={{ color }}>{prettyBytes(cur)}/s</strong>
-              <span class="ty-muted tabnum" style={{ fontSize: '11px' }}>{tr('Пик', 'Peak')}: {prettyBytes(peak)}/s</span>
-              <svg viewBox="0 0 120 30" class="tachyon-traffic-dual__spark" preserveAspectRatio="none" aria-hidden="true">
-                <path
-                  d={`M ${pts.slice(-16).map((p, i, arr) => `${((i / Math.max(arr.length - 1, 1)) * 120).toFixed(1)},${(27 - Math.min(1, pick(p) / maxSpeed) * 24).toFixed(1)}`).join(' L ')}`}
-                  fill="none"
-                  stroke={color}
-                  stroke-width="2"
-                  stroke-linecap="round"
-                />
-              </svg>
+          ).map(([dirCls, key, label, cur, peak, color, pick]) => (
+            <div key={key} class={`tachyon-traffic-dual-box ${dirCls}`}>
+              <div class="tachyon-traffic-dual-box__head">
+                <span class={`tachyon-traffic-dual-box__tag ${dirCls}`}>{label}</span>
+                <svg viewBox="0 0 120 30" class="tachyon-traffic-dual-box__spark" preserveAspectRatio="none" aria-hidden="true">
+                  <path
+                    d={`M ${pts.slice(-16).map((p, i, arr) => `${((i / Math.max(arr.length - 1, 1)) * 120).toFixed(1)},${(27 - Math.min(1, pick(p) / maxSpeed) * 24).toFixed(1)}`).join(' L ')}`}
+                    fill="none"
+                    stroke={color}
+                    stroke-width="2"
+                    stroke-linecap="round"
+                  />
+                </svg>
+              </div>
+              <div class={`tachyon-traffic-dual-box__value ${dirCls} tabnum`} data-chart-val={key}>
+                {prettyBytes(cur)}/s
+              </div>
+              <div class="tachyon-traffic-dual-box__sub tabnum" data-chart-peak={key}>
+                {tr('Пик сессии', 'Session peak')}: {prettyBytes(peak)}/s
+              </div>
             </div>
           ))}
         </div>

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'preact/hooks';
 import { endpoints } from '../../api/endpoints';
 import type { JsonRecord, RuntimeSectionStateResponse } from '../../api/types';
-import { IconCopy, IconGlobe, IconWarning } from '../../components/Icons';
+import { IconCopy, IconFileText, IconGamepad, IconGlobe, IconSearch, IconWarning } from '../../components/Icons';
 import { Switch } from '../../components/Switch';
 import { tr } from '../../i18n';
 import type { ScreenProps } from '../../shell/screenRegistry';
@@ -14,6 +14,7 @@ import {
   StudioCardActions,
   StudioDeckBody,
   StudioOrderControls,
+  StudioRouteActions,
   cloneRouteEntity,
   deleteRouteEntity,
   execRouteSave,
@@ -76,6 +77,9 @@ export default function SectionsView(_props: ScreenProps) {
   const [runtime, setRuntime] = useState<RuntimeSectionStateResponse | null>(null);
   const [dragId, setDragId] = useState<string | null>(null);
   const [dragOverId, setDragOverId] = useState<string | null>(null);
+  const [traceTarget, setTraceTarget] = useState('');
+  const [traceBusy, setTraceBusy] = useState(false);
+  const [traceResult, setTraceResult] = useState<string>('');
 
   const entities = useMemo(() => readStoreEntities(store), [store]);
   const proxyMode = asString(asRecord(store?.settings).proxy_mode, 'redirect').toLowerCase();
@@ -104,9 +108,9 @@ export default function SectionsView(_props: ScreenProps) {
       const act = sectionActionValue(sec);
       if (selectedFilters.length > 0) {
         const match = selectedFilters.some((f) => {
-          if (f === 'enabled') return isEnabled(sec);
-          if (f === 'disabled') return !isEnabled(sec);
-          if (f === 'direct') return act === 'direct' || act === 'bypass';
+          if (f === 'proxy') return !SIMPLE_ACTIONS.has(act);
+          if (f === 'dpi') return act === 'desync';
+          if (f === 'system') return act === 'dns' || act === 'hosts' || act === 'direct' || act === 'bypass' || act === 'block';
           return act === f;
         });
         if (!match) return false;
@@ -165,6 +169,42 @@ export default function SectionsView(_props: ScreenProps) {
         () => void refreshStoreSnapshot(),
       );
     });
+  };
+
+  const acExisting = entities.sections.find((s) => entityId(s) === 'sec_anticheat_bypass');
+  const acEnabled = Boolean(acExisting && isEnabled(acExisting));
+  const toggleAntiCheat = () => {
+    const next: JsonRecord = acExisting
+      ? { ...acExisting, enabled: !acEnabled }
+      : {
+          id: 'sec_anticheat_bypass',
+          enabled: true,
+          label: tr('Исключить игровые античиты', 'Bypass Gaming Anti-Cheat'),
+          action: 'bypass',
+          community_lists: ['gaming_mods_stats', 'faceit', 'epicgames', 'riot', 'cs2_dota2'],
+        };
+    void execRouteSave(
+      endpoints.sections.save(next),
+      acEnabled ? tr('Отключено', 'Disabled') : tr('Сохранено', 'Saved'),
+    );
+  };
+
+  const runRuleTrace = async () => {
+    const target = traceTarget.trim();
+    if (!target) return;
+    setTraceBusy(true);
+    setTraceResult('');
+    try {
+      const res = await endpoints.diagnostics.routeExplain({ target });
+      const sec = asString(res.section ?? res.matched_section ?? res.section_label);
+      const act = asString(res.action ?? res.outbound);
+      const rule = asString(res.reason ?? res.matched_rule);
+      setTraceResult([sec || act || 'OK', act && sec ? `[${act}]` : '', rule ? `— ${rule}` : ''].filter(Boolean).join(' '));
+    } catch (err) {
+      setTraceResult(err instanceof Error ? err.message : String(err));
+    } finally {
+      setTraceBusy(false);
+    }
   };
 
   const openQuickCreate = () => {
@@ -455,7 +495,8 @@ export default function SectionsView(_props: ScreenProps) {
             class="tachyon-studio-action-btn"
             onClick={() => openEditor(sec, 'conditions')}
           >
-            {tr('Правила', 'Rules')}
+            <IconFileText size={13} />
+            <span>{tr('Правила', 'Rules')}</span>
           </button>
           <button
             type="button"
@@ -494,27 +535,51 @@ export default function SectionsView(_props: ScreenProps) {
         searchPlaceholder={tr('Поиск…', 'Search…')}
         selectedFilters={selectedFilters}
         onSelectedFiltersChange={setSelectedFilters}
+        allFilterLabel={tr('Все секции', 'All Sections')}
         filterOptions={[
-          { value: 'enabled', label: tr('Активные', 'Enabled') },
-          { value: 'disabled', label: tr('Выключенные', 'Disabled') },
-          { value: 'proxy', label: tr('Прокси', 'Proxy') },
-          { value: 'desync', label: 'Desync' },
-          { value: 'direct', label: tr('Напрямую', 'Direct') },
-          { value: 'block', label: tr('Блок', 'Block') },
-          { value: 'dns', label: 'DNS' },
+          { value: 'proxy', label: tr('Прокси / VPN', 'Proxy / VPN') },
+          { value: 'dpi', label: tr('Десинхронизация пакетов', 'Packet Desync') },
+          { value: 'system', label: tr('DNS / Direct / Блок', 'DNS / Direct / Block') },
         ]}
         addLabel={tr('Добавить секцию', 'Add section')}
         onAdd={openQuickCreate}
+        extraActions={
+          <>
+            <StudioRouteActions wizardAttr="" ticketAttr="" />
+            <button type="button" class="tachyon-studio-btn tachyon-studio-btn--ghost" data-anticheat-toggle onClick={toggleAntiCheat}>
+              <IconGamepad size={14} />
+              <span>{acEnabled ? tr('Античиты: Direct вкл.', 'Anti-Cheat: Direct On') : tr('Исключить игровые античиты', 'Bypass Gaming Anti-Cheat')}</span>
+            </button>
+          </>
+        }
       >
         <StudioDeckBody
           items={filtered}
           isActive={(s) => isEnabled(s)}
           bodyClass={bodyClass}
           emptyText={tr('Нет секций.', 'No routing sections configured yet.')}
-          forcedTrayOpen={selectedFilters.includes('disabled')}
           renderItem={(sec) => renderSectionCard(sec)}
         />
       </StudioDeckHeader>
+
+      <div class="tachyon-studio-panel" data-section-route-tracer>
+        <div class="ty-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
+          <strong style={{ fontSize: '12.5px' }}>{tr('Трассировка', 'Trace')}</strong>
+          <input
+            type="text"
+            class="ty-input"
+            style={{ flex: '1 1 200px' }}
+            placeholder="youtube.com / 1.1.1.1"
+            value={traceTarget}
+            onInput={(e) => setTraceTarget((e.currentTarget as HTMLInputElement).value)}
+          />
+          <button type="button" class="btn btn-sm btn-primary" disabled={traceBusy || !traceTarget.trim()} onClick={() => void runRuleTrace()}>
+            <IconSearch size={13} />
+            <span>{traceBusy ? tr('Проверка…', 'Checking…') : tr('Проверить', 'Explain')}</span>
+          </button>
+          {traceResult && <span class="tachyon-studio-chip mono">{traceResult}</span>}
+        </div>
+      </div>
     </section>
   );
 }

@@ -993,21 +993,22 @@ export function formatRemainingTtl(remainingSecs: number): string {
   return `${hours}${isRu ? 'ч' : 'h'} ${remMins}${isRu ? 'м' : 'm'}`;
 }
 
-export function decodeSubHeaderValue(raw: string): string {
-  const trimmed = String(raw || '').trim();
-  if (!trimmed) return '';
-  if (trimmed.toLowerCase().startsWith('base64:')) {
-    const b64 = trimmed.slice(7).trim();
-    try {
-      const bin = atob(b64);
-      const bytes = new Uint8Array(bin.length);
-      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-      return new TextDecoder('utf-8', { fatal: false }).decode(bytes).trim() || trimmed;
-    } catch {
-      return trimmed;
-    }
+export function decodeSubHeaderValue(raw?: string | null): string {
+  const s = typeof raw === 'string' ? raw.trim() : '';
+  if (!s || !s.toLowerCase().startsWith('base64:')) return s;
+  const enc = s.slice(7).trim();
+  if (!enc) return s;
+  try {
+    let b64 = enc.replace(/-/g, '+').replace(/_/g, '/');
+    const pad = b64.length % 4;
+    if (pad === 1) return s;
+    if (pad) b64 += '='.repeat(4 - pad);
+    const bin = atob(b64);
+    const bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes).trim() || s;
+  } catch {
+    return s;
   }
-  return trimmed;
 }
 
 export function formatListSourceLabel(raw: string): string {

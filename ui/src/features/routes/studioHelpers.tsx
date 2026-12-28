@@ -1,13 +1,20 @@
 import type { ComponentChildren } from 'preact';
-import { useState } from 'preact/hooks';
+import { useEffect, useMemo, useState } from 'preact/hooks';
+import { endpoints } from '../../api/endpoints';
 import type { JsonRecord } from '../../api/types';
 import { confirmDialog } from '../../components/ConfirmDialog';
-import { IconChevronDown, IconCopy, IconEdit, IconGlobe, IconShield, IconTrash, IconZap } from '../../components/Icons';
+import { IconChevronDown, IconCopy, IconEdit, IconGlobe, IconQrCode, IconShield, IconSparkles, IconTrash, IconZap } from '../../components/Icons';
+import { ModalActions } from '../../components/Modal';
+import { renderServiceGlyph } from '../../helpers/brandGlyphs';
+import { qrSvgDataUri } from '../../helpers/qr';
 import { tr } from '../../i18n';
 import { appStore } from '../../store/appStore';
+import { closeModal, openModal } from '../../store/modalStore';
 import { showToast } from '../../store/toastStore';
-import { asNumber, asString, prettyBytes } from '../dashboard/helpers';
+import { asNumber, asString, decodeSubHeaderValue, prettyBytes } from '../dashboard/helpers';
 import { entityId, entityLabel, makeId, parseStringList, refreshStoreSnapshot } from './types';
+
+export { decodeSubHeaderValue, renderServiceGlyph };
 
 export function indexRefsByEntity(
   list: JsonRecord[],
@@ -72,24 +79,6 @@ export async function deleteRouteEntity(
   return (await confirmDialog({ title, message, danger: true, confirmLabel: tr('Удалить', 'Delete') }))
     ? execRouteSave(del(), okMsg)
     : false;
-}
-
-export function decodeSubHeaderValue(raw?: string | null): string {
-  const s = typeof raw === 'string' ? raw.trim() : '';
-  if (!s || !s.toLowerCase().startsWith('base64:')) return s;
-  const enc = s.slice(7).trim();
-  if (!enc) return s;
-  try {
-    let b64 = enc.replace(/-/g, '+').replace(/_/g, '/');
-    const pad = b64.length % 4;
-    if (pad === 1) return s;
-    if (pad) b64 += '='.repeat(4 - pad);
-    const bin = atob(b64);
-    const bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
-    return new TextDecoder('utf-8', { fatal: true }).decode(bytes).trim() || s;
-  } catch {
-    return s;
-  }
 }
 
 const pad2 = (n: number) => (n < 10 ? `0${n}` : String(n));
@@ -259,79 +248,6 @@ export function summarizeOutboundGroup(grp: JsonRecord, sources: JsonRecord[]): 
   ];
   for (const [k, v] of pairs) if (v) parts.push(`${k}: ${v}`);
   return parts;
-}
-
-function glyphBox(color: string, size: number, children: ComponentChildren): ComponentChildren {
-  return (
-    <svg
-      width={size}
-      height={size}
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke={color}
-      stroke-width="1.85"
-      stroke-linecap="round"
-      stroke-linejoin="round"
-      style={{ flexShrink: 0, display: 'block' }}
-      aria-hidden="true"
-    >
-      {children}
-    </svg>
-  );
-}
-
-export function renderServiceGlyph(hint: string, size = 16): ComponentChildren {
-  const k = hint.toLowerCase().trim();
-  if (!k) return null;
-  if (k.includes('youtube') || k.includes('ютуб') || /\byt\b/.test(k)) {
-    return glyphBox('#ff453a', size, <><rect x="2" y="5" width="20" height="14" rx="4" /><polygon points="10 9 15.5 12 10 15 10 9" fill="#ff453a" /></>);
-  }
-  if (k.includes('discord') || k.includes('дискорд')) {
-    return glyphBox('#5e9eff', size, <><rect x="3" y="6" width="18" height="12" rx="4" /><circle cx="9" cy="12" r="1.3" fill="#5e9eff" /><circle cx="15" cy="12" r="1.3" fill="#5e9eff" /><path d="M8 6V4m8 2V4" /></>);
-  }
-  if (k.includes('telegram') || k.includes('телеграм') || k === 'tg' || /\btg\b/.test(k) || k.includes('t.me')) {
-    return glyphBox('#38bdf8', size, <><path d="m22 2-7 20-4-9-9-4Z" /><path d="M22 2 11 13" /></>);
-  }
-  if (k.includes('chatgpt') || k.includes('openai') || k.includes('gpt') || /\bai\b/.test(k)) {
-    return glyphBox('#30d158', size, <><path d="M12 2a4.5 4.5 0 0 1 4.2 3 4.5 4.5 0 0 1 3.8 6.8 4.5 4.5 0 0 1-2.2 6.2 4.5 4.5 0 0 1-7.6 1 4.5 4.5 0 0 1-5.8-4 4.5 4.5 0 0 1 1.6-6.5A4.5 4.5 0 0 1 12 2Z" /><circle cx="12" cy="12" r="2.5" /></>);
-  }
-  if (k.includes('claude') || k.includes('anthropic')) {
-    return glyphBox('#ff9f0a', size, <><path d="M12 2v20M2 12h20M4.9 4.9l14.2 14.2M19.1 4.9 4.9 19.1" /><circle cx="12" cy="12" r="3" fill="var(--surface)" /></>);
-  }
-  if (k.includes('gemini') || k.includes('google_ai')) {
-    return glyphBox('#64d2ff', size, <path d="M12 2c.6 5.2 4.8 9.4 10 10-5.2.6-9.4 4.8-10 10-.6-5.2-4.8-9.4-10-10 5.2-.6 9.4-4.8 10-10Z" />);
-  }
-  if (k.includes('instagram') || k.includes('инста') || k.includes('meta') || k.includes('facebook')) {
-    return glyphBox('#fb7185', size, <><rect x="3" y="3" width="18" height="18" rx="5" /><circle cx="12" cy="12" r="4" /><circle cx="17.5" cy="6.5" r="1" fill="#fb7185" /></>);
-  }
-  if (k.includes('x.com') || k.includes('twitter') || k.includes('твиттер')) {
-    return glyphBox('currentColor', size, <path d="M4 4l16 16M20 4 4 20" />);
-  }
-  if (k.includes('tiktok') || k.includes('тикток')) {
-    return glyphBox('#2dd4bf', size, <path d="M9 12a4 4 0 1 0 4 4V4a5 5 0 0 0 5 5" />);
-  }
-  if (k.includes('twitch') || k.includes('твич')) {
-    return glyphBox('#38bdf8', size, <path d="M21 2H3v16h5v4l4-4h5l4-4V2zm-10 9V7m5 4V7" />);
-  }
-  if (k.includes('steam') || k.includes('steampowered') || k.includes('стим')) {
-    return glyphBox('#60a5fa', size, <><rect x="2" y="6" width="20" height="12" rx="4" /><path d="M6 12h4M8 10v4" /><circle cx="15.5" cy="11" r="1" fill="#60a5fa" /><circle cx="17.5" cy="13" r="1" fill="#60a5fa" /></>);
-  }
-  if (k.includes('spotify') || k.includes('спотифай')) {
-    return glyphBox('#30d158', size, <><circle cx="12" cy="12" r="9.5" /><path d="M8 10c2.5-1 5.5-1 8 .5" /><path d="M8.5 13c2-.8 4.5-.8 6.5.4" /><path d="M9.5 15.8c1.5-.5 3-.5 4.5.3" /></>);
-  }
-  if (k.includes('netflix') || k.includes('нетфликс')) {
-    return glyphBox('#ff453a', size, <path d="M7 3v18M17 3v18M7 3l10 18" />);
-  }
-  if (k.includes('github') || k.includes('гитхаб')) {
-    return glyphBox('currentColor', size, <><circle cx="6" cy="6" r="2.5" /><circle cx="18" cy="6" r="2.5" /><circle cx="6" cy="18" r="2.5" /><path d="M6 8.5v7M18 8.5a6 6 0 0 1-6 6H6" /></>);
-  }
-  if (k.includes('whatsapp') || k.includes('ватсап')) {
-    return glyphBox('#30d158', size, <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z" />);
-  }
-  if (k.includes('google') || k.includes('гугл')) {
-    return glyphBox('#3b82f6', size, <><circle cx="11" cy="11" r="7.5" /><path d="m20 20-3.8-3.8" /></>);
-  }
-  return null;
 }
 
 export function renderActionGlyph(action: string, hint = '', size = 16): ComponentChildren {
@@ -577,5 +493,150 @@ export function StudioDisabledTray({
       </button>
       {isOpen && <div class="tachyon-studio-disabled-tray__body is-open">{children}</div>}
     </div>
+  );
+}
+
+export function useSavedOrder<T>(storageKey: string, items: T[], getId: (item: T) => string) {
+  const [orderIds, setOrderIds] = useState<string[]>(() => {
+    try {
+      const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(storageKey) : null;
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed.map(String) : [];
+    } catch {
+      return [];
+    }
+  });
+  const ordered = useMemo(() => {
+    if (!orderIds.length) return items;
+    const rank = (it: T) => {
+      const idx = orderIds.indexOf(getId(it));
+      return idx >= 0 ? idx : orderIds.length + items.indexOf(it);
+    };
+    return [...items].sort((a, b) => rank(a) - rank(b));
+  }, [items, orderIds, getId]);
+  const persist = (ids: string[]) => {
+    setOrderIds(ids);
+    try {
+      if (typeof localStorage !== 'undefined') localStorage.setItem(storageKey, JSON.stringify(ids));
+    } catch {
+      // ignore storage errors
+    }
+  };
+  const moveBy = (id: string, dir: number) => {
+    const ids = ordered.map(getId);
+    const from = ids.indexOf(id);
+    const to = from + dir;
+    if (from < 0 || to < 0 || to >= ids.length) return;
+    [ids[from], ids[to]] = [ids[to], ids[from]];
+    persist(ids);
+  };
+  /* @tachyon-full-only:start */
+  const moveTo = (fromId: string, targetId: string) => {
+    const ids = ordered.map(getId);
+    const from = ids.indexOf(fromId);
+    const to = ids.indexOf(targetId);
+    if (!fromId || fromId === targetId || from < 0 || to < 0) return;
+    ids.splice(to, 0, ids.splice(from, 1)[0]);
+    persist(ids);
+  };
+  /* @tachyon-full-only:end */
+  return { ordered, moveBy /* @tachyon-full-only:start */, moveTo /* @tachyon-full-only:end */ };
+}
+
+export function openSetupWizard(initialDirection: 'inbound' | 'outbound', onApplied?: () => void): void {
+  void import('../wizard/ConnectionWizardModal').then((m) => {
+    m.openConnectionWizardModal({
+      initialDirection,
+      onApplied: onApplied ?? (() => void refreshStoreSnapshot()),
+    });
+  });
+}
+
+function TicketModal({ id }: { id: string }) {
+  const [out, setOut] = useState('');
+  const [inp, setInp] = useState('');
+  const [info, setInfo] = useState(() => tr('Загрузка...', 'Loading...'));
+  const [qr, setQr] = useState('');
+
+  useEffect(() => {
+    let ok = true;
+    endpoints.diagnostics.ticketExport().then(
+      (res) => {
+        if (!ok) return;
+        const val = String(res.ticket ?? res.code ?? '');
+        if (!val) return setInfo(asString(res.error, tr('Ошибка', 'Error')));
+        setOut(val);
+        const c = (res.counts as JsonRecord | undefined) ?? {};
+        setInfo(`${asNumber(c.subscriptions, 0)} / ${asNumber(c.nodes, 0)} / ${asNumber(c.trs_lists, 0)}`);
+        try {
+          setQr(qrSvgDataUri(val));
+        } catch {
+          setQr('');
+        }
+      },
+      (err) => ok && setInfo(err instanceof Error ? err.message : tr('Ошибка', 'Error')),
+    );
+    return () => { ok = false; };
+  }, []);
+
+  const doImport = async () => {
+    const val = inp.trim();
+    if (!val) return;
+    try {
+      const res = await endpoints.diagnostics.ticketImport({ ticket: val });
+      if (res.ok === false) return showToast(asString(res.error, tr('Ошибка', 'Error')), 'error');
+      showToast(tr('Готово', 'Done'), 'success');
+      closeModal(id);
+      await refreshStoreSnapshot().catch(() => null);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : tr('Ошибка', 'Error'), 'error');
+    }
+  };
+
+  return (
+    <div class="tachyon-studio-create" data-transfer-ticket-modal>
+      <div class="ty-muted" style={{ fontSize: '12px' }}>{info}</div>
+      {qr && <img src={qr} alt="QR" width={156} height={156} style={{ alignSelf: 'center' }} />}
+      <textarea class="ty-textarea mono" rows={3} readOnly value={out} />
+      <button type="button" class="btn btn-sm" disabled={!out} onClick={() => { void navigator.clipboard?.writeText(out); showToast(tr('Скопировано', 'Copied'), 'success'); }}>
+        {tr('Копировать', 'Copy')}
+      </button>
+      <textarea class="ty-textarea mono" rows={3} placeholder="tachyon://ticket/..." value={inp} onInput={(e) => setInp((e.currentTarget as HTMLTextAreaElement).value)} />
+      <ModalActions>
+        <button type="button" class="btn btn-primary" disabled={!inp.trim()} onClick={() => void doImport()}>{tr('Импорт', 'Import')}</button>
+        <button type="button" class="btn" onClick={() => closeModal(id)}>{tr('Закрыть', 'Close')}</button>
+      </ModalActions>
+    </div>
+  );
+}
+
+export function openTransferTicketModal(): void {
+  const id = 'transfer-ticket-modal';
+  openModal({
+    id,
+    title: tr('Билет переноса (QR / tachyon://)', 'Transfer Ticket (QR / tachyon://)'),
+    size: 'md',
+    content: <TicketModal id={id} />,
+  });
+}
+
+export function StudioRouteActions({
+  wizardAttr,
+  ticketAttr,
+}: {
+  wizardAttr?: string;
+  ticketAttr?: string;
+}) {
+  return (
+    <>
+      <button type="button" class="tachyon-studio-btn tachyon-studio-btn--ghost" data-sections-wizard-btn={wizardAttr} onClick={() => openSetupWizard('outbound')}>
+        <IconSparkles size={14} />
+        <span>{tr('Быстрый мастер настройки', 'Setup Wizard')}</span>
+      </button>
+      <button type="button" class="tachyon-studio-btn tachyon-studio-btn--ghost" data-transfer-ticket-btn={ticketAttr} onClick={openTransferTicketModal}>
+        <IconQrCode size={14} />
+        <span>{tr('Билет переноса (QR / tachyon://)', 'Transfer Ticket (QR / tachyon://)')}</span>
+      </button>
+    </>
   );
 }

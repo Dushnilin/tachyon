@@ -29,6 +29,7 @@ export interface SectionInspectorModalProps {
   onProbeExitCountry: (tag: string) => void;
   onOpenAutoGroupDetails: (section: DashboardSectionItem, group: AutoGroupInfo) => void;
   onOpenCondition?: (condId: string) => void;
+  onEditSection?: (section: DashboardSectionItem) => void;
   onOpenRoutes: () => void;
 }
 
@@ -50,6 +51,7 @@ function SectionInspectorModalBody({
   onProbeExitCountry,
   onOpenAutoGroupDetails,
   onOpenCondition,
+  onEditSection,
   onOpenRoutes,
 }: SectionInspectorModalProps) {
   const [activeId, setActiveId] = useState(initialSectionId);
@@ -123,6 +125,7 @@ function SectionInspectorModalBody({
         onProbeExitCountry={onProbeExitCountry}
         onOpenAutoGroupDetails={onOpenAutoGroupDetails}
         onOpenCondition={onOpenCondition}
+        onEditSection={onEditSection}
         onOpenRoutes={onOpenRoutes}
       />
 
@@ -132,7 +135,8 @@ function SectionInspectorModalBody({
           class="btn btn-primary"
           onClick={() => {
             closeModal('section-inspector');
-            onOpenRoutes();
+            if (onEditSection) onEditSection(current);
+            else onOpenRoutes();
           }}
         >
           {tr('Настроить секцию и правила →', 'Configure section & rules →')}

@@ -754,6 +754,19 @@
   color: var(--accent-text);
 }
 
+.tachyon_monitoring-page__proto-text {
+  line-height: 1;
+}
+
+.tachyon_monitoring-page__proto-count {
+  font-size: 10px;
+  font-weight: 700;
+  opacity: 0.72;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: rgba(148, 163, 184, 0.16);
+}
+
 .tachyon_monitoring-page__search {
   position: relative;
   display: flex;
@@ -2484,49 +2497,6 @@
   opacity: 0.86;
 }
 
-/* Health Check Cards + Preview Chips + Sub-item table */
-.tachyon-check-card {
-  border: 1px solid var(--border);
-  border-radius: 4px;
-  background: var(--surface);
-  padding: 9px 11px;
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-}
-
-.tachyon-check-card.is-ok {
-  border-color: var(--border);
-}
-
-.tachyon-check-card.is-warn {
-  border-color: var(--warn-border);
-}
-
-.tachyon-check-card.is-error {
-  border-color: var(--danger-border);
-}
-
-.tachyon-check-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  flex-shrink: 0;
-  background: var(--text3);
-}
-
-.tachyon-check-dot.is-ok {
-  background: var(--success);
-}
-
-.tachyon-check-dot.is-warn {
-  background: var(--warn);
-}
-
-.tachyon-check-dot.is-error {
-  background: var(--danger);
-}
-
 /* Support Donations Bento */
 .ty-support-grid {
   display: grid;
@@ -2595,6 +2565,7 @@
   font-family: var(--mono);
 }
 
+/* @tachyon-full-only:start */
 /* DNS Bar Charts */
 .ty-dns-bar-cell {
   display: inline-flex;
@@ -2626,6 +2597,7 @@
 .ty-dns-client-row.is-selected {
   background: var(--hover);
 }
+/* @tachyon-full-only:end */
 
 /* Doctor finding row */
 .ty-doctor-row {
@@ -2744,6 +2716,7 @@
   letter-spacing: 0.02em;
 }
 
+/* @tachyon-full-only:start */
 .tachyon-fuzzer-dpi-banner {
   padding: 10px 12px;
   border-radius: var(--r-btn);
@@ -2769,6 +2742,7 @@
   border-radius: 6px;
   background: var(--surface, var(--bg));
 }
+/* @tachyon-full-only:end */
 
 @media (max-width: 820px) {
   .tachyon_diagnostic-modal__checks-grid {

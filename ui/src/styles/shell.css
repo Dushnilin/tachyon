@@ -345,11 +345,6 @@
   color: var(--text);
 }
 
-.tachyon-sidebar__cta-wrap {
-  padding: 0 2px 10px;
-  width: 100%;
-}
-
 .tachyon-sidebar__nav {
   display: flex;
   flex-direction: column;

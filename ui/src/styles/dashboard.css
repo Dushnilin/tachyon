@@ -1,5 +1,6 @@
 /* Dashboard: KPI 4-card strip, Sparklines, TrafficChart, RoutingSummary, ServicesBar, InboundServersStrip, ActiveClientsDrawer, RoutingSectionsCard, AdguardCard */
-.tachyon-dashboard {
+.tachyon-dashboard,
+.tachyon_dashboard-page {
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -46,12 +47,6 @@
   font-style: italic;
   text-align: center;
   font-size: 13px;
-}
-
-.tachyon-dashboard-toolbar {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
 }
 
 /* KPI Strip */
@@ -179,9 +174,11 @@
 /* Shared Dashboard Cards */
 .tachyon-traffic-chart-card,
 .tachyon-routing-sections-block,
-.tachyon-router-services-bar,
-.tachyon-inbounds-strip,
-.tachyon-adblock-card {
+.tachyon-router-services-bar
+/* @tachyon-full-only:start */
+,.tachyon-inbounds-strip,
+.tachyon-adblock-card
+/* @tachyon-full-only:end */ {
   border-radius: var(--r-card);
   background: var(--surface-glass);
   border: 1px solid var(--border);
@@ -584,11 +581,13 @@
 }
 
 /* Inbound Servers Strip */
+/* @tachyon-full-only:start */
 .tachyon-inbounds-strip {
   display: flex;
   flex-direction: column;
   gap: 10px;
 }
+/* @tachyon-full-only:end */
 
 .tachyon-inbounds-header {
   display: flex;
@@ -607,6 +606,7 @@
   gap: 8px;
 }
 
+/* @tachyon-full-only:start */
 .tachyon-inbounds-header__actions {
   gap: 6px;
 }
@@ -642,6 +642,7 @@
   background: color-mix(in srgb, var(--tachyon-accent) 20%, transparent);
   border-color: var(--tachyon-accent);
 }
+/* @tachyon-full-only:end */
 
 .tachyon-collapse-chevron {
   display: inline-flex;
@@ -651,6 +652,7 @@
   transition: transform 160ms var(--spring);
 }
 
+/* @tachyon-full-only:start */
 .tachyon-inbound-error-banner {
   display: flex;
   flex-direction: column;
@@ -661,12 +663,6 @@
   background: var(--danger-soft);
   color: var(--danger);
   font-size: 12px;
-}
-
-.tachyon-inbounds-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr));
-  gap: 10px;
 }
 
 .tachyon-inbound-card {
@@ -746,6 +742,7 @@
   border-color: var(--accent-ring);
   color: var(--text);
 }
+/* @tachyon-full-only:end */
 
 /* Active Clients Drawer */
 .tachyon-clients-drawer {
@@ -1311,6 +1308,7 @@
   }
 }
 
+/* @tachyon-full-only:start */
 /* AdGuard Card */
 .tachyon-adblock-card {
   display: flex;
@@ -1446,6 +1444,7 @@
   color: #ef4444;
   flex-shrink: 0;
 }
+/* @tachyon-full-only:end */
 
 /* Dashboard Modals */
 .tachyon-modal-list {
@@ -1484,163 +1483,75 @@
 
 .tachyon-kpi-pills,
 .tachyon-kpi-telemetry,
-.tachyon-kpi-minimal,
-.tachyon-services-cards {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 10px;
-}
-
-.tachyon-kpi-pill,
-.tachyon-kpi-capsule,
-.tachyon-kpi-minimal__item,
-.tachyon-service-card,
-.tachyon-client-card,
-.tachyon-section-card,
-.tachyon-section-tile,
-.tachyon-summary-tile,
-.tachyon-hud-cell {
-  border-radius: var(--r-card);
-  border: 1px solid var(--border);
-  background: var(--surface-glass);
-  padding: 10px 12px;
-  min-width: 0;
-}
-
-.tachyon-kpi-pill__head,
-.tachyon-service-card__meta,
-.tachyon-section-card__foot {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.tachyon-kpi-capsule {
-  display: flex;
-  gap: 10px;
-}
-
-.tachyon-kpi-capsule__bar {
-  width: 3px;
-  border-radius: 2px;
-  flex-shrink: 0;
-}
-
-.tachyon-kpi-capsule__body,
-.tachyon-traffic-dual__cell,
-.tachyon-hud-cell,
-.tachyon-section-card,
-.tachyon-adblock-list,
-.tachyon-inspector-tools {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  min-width: 0;
-}
-
-.tachyon-kpi-capsule__body {
-  flex: 1;
-}
-
-.tachyon-kpi-minimal__item {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  background: transparent;
-}
-
-.tachyon-kpi-minimal__val,
-.tachyon-traffic-dual__val {
-  font-size: 20px;
-  font-weight: 600;
-}
-
-.tachyon-traffic-dual,
-.tachyon-summary-tiles {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
-}
-
-.tachyon-traffic-dual__cell {
-  padding: 10px;
-  border-radius: var(--r-btn);
-  border: 1px solid var(--border);
-  background: var(--hover);
-}
-
-.tachyon-traffic-dual__spark {
-  width: 100%;
-  height: 30px;
-}
-
-.tachyon-summary-banner,
-.tachyon-adblock-minimal,
-.tachyon-section-tile,
-.tachyon-section-card__foot {
-  justify-content: space-between;
-}
-
-.tachyon-summary-banner,
-.tachyon-adblock-minimal,
-.tachyon-services-minimal,
-.tachyon-inbound-chips,
-.tachyon-clients-chips {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.tachyon-hud-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px;
-}
-
-.tachyon-service-led,
-.tachyon-inbound-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 5px 10px;
-  border-radius: 999px;
-  border: 1px solid var(--border);
-  background: var(--surface-glass);
-  color: var(--text);
-  font-size: 12px;
-}
-
-.tachyon-inbound-chip,
-.tachyon-section-tile {
-  cursor: pointer;
-}
-
-.tachyon-service-card__meta,
-.tachyon-section-card__foot {
-  font-size: 11.5px;
-  color: var(--text2);
-}
-
-.tachyon-clients-card-grid,
-.tachyon-section-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
-  gap: 10px;
-}
-
-.tachyon-section-tiles {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
-  gap: 8px;
-}
-
-.tachyon-section-tile {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  color: var(--text);
-}
+.tachyon-kpi-minimal{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
+.tachyon-kpi-pill,.tachyon-kpi-capsule,.tachyon-kpi-minimal__item,.tachyon-system-tile,.tachyon-system-hud-cell,.tachyon-router-service-card,.tachyon-router-service-res-card,.tachyon-routing-matrix-card{border-radius:var(--r-card);border:1px solid var(--border);background:var(--surface-glass);padding:10px 12px;min-width:0}
+.tachyon-kpi-pill__head,.tachyon-section-card__foot,.tachyon-router-service-card__top,.tachyon-router-service-card__bottom,.tachyon-system-banner-card__left,.tachyon-system-banner-card__items,.tachyon-system-banner-card__item,.tachyon-system-hud-card__head,.tachyon-system-hud-card__title-wrap,.tachyon-routing-matrix-card__left,.tachyon-routing-matrix-card__right,.tachyon-routing-matrix-card__node{display:flex;align-items:center;gap:6px}
+.tachyon-kpi-capsule{display:flex;gap:10px}
+.tachyon-kpi-capsule__bar{width:3px;border-radius:2px;flex-shrink:0}
+.tachyon-kpi-capsule__body,.tachyon-system-tile,.tachyon-system-hud-cell,.tachyon-router-service-card,.tachyon-router-service-res-card,.tachyon-inspector-tools,.tachyon-routing-matrix-card__info,.tachyon-routing-matrix-card__stats{display:flex;flex-direction:column;gap:4px;min-width:0}
+.tachyon-kpi-capsule__body{flex:1}
+.tachyon-kpi-minimal__item{display:flex;flex-direction:column;gap:2px;background:transparent}
+.tachyon-kpi-minimal__val,.tachyon-traffic-dual-box__value{font-size:20px;font-weight:600}
+.tachyon-system-tiles-card,.tachyon-system-banner-card,.tachyon-system-hud-card,.tachyon-router-services-cards-wrap{border-radius:var(--r-card);border:1px solid var(--border);background:var(--surface-glass);padding:12px 14px;display:flex;flex-direction:column;gap:10px;min-width:0}
+.tachyon-system-tiles-grid,.tachyon-system-hud-grid,.tachyon-router-services-cards-grid,.tachyon-router-services-resource-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:8px}
+.tachyon-system-tile__label,.tachyon-system-hud-cell__label,.tachyon-system-banner-card__key,.tachyon-traffic-dual-box__sub,.tachyon-routing-matrix-card__sep,.tachyon-routing-matrix-card__node,.tachyon-routing-matrix-card__sel,.tachyon-routing-matrix-card__conns,.tachyon-section-card__foot,.tachyon_proto-popover__label{font-size:11px;color:var(--text2)}
+.tachyon-system-tile__val,.tachyon-system-hud-cell__val,.tachyon-system-banner-card__val{font-size:12.5px;font-weight:600;color:var(--text);min-width:0}
+.tachyon-system-banner-card{flex-direction:row;align-items:center;justify-content:space-between;flex-wrap:wrap}
+.tachyon-system-banner-card__left,.tachyon-system-banner-card__items,.tachyon-system-hud-card__head,.tachyon-system-hud-card__title-wrap{flex-wrap:wrap}
+.tachyon-system-banner-card__title{font-size:13px}
+.tachyon-system-hud-card__head,.tachyon-router-services-cards-head,.tachyon-router-service-res-card__top,.tachyon-traffic-dual-box__head,.tachyon-routing-matrix-card,.tachyon-section-card__foot,.tachyon_proto-popover__row{justify-content:space-between}
+.tachyon-system-hud-card__status-pill{padding:2px 8px;border-radius:999px;font-size:10.5px;font-weight:700;letter-spacing:.03em;border:1px solid var(--border)}
+.tachyon-system-hud-card__status-pill.is-online{color:var(--success);border-color:var(--success-border);background:var(--success-soft)}
+.tachyon-system-hud-card__status-pill.is-offline{color:var(--danger);border-color:var(--danger-border);background:var(--danger-soft)}
+.tachyon-system-hud-cell.is-accent-1{border-top:2px solid #0a84ff}
+.tachyon-system-hud-cell.is-accent-2{border-top:2px solid #10b981}
+.tachyon-system-hud-cell.is-accent-3{border-top:2px solid #f59e0b}
+.tachyon-system-hud-cell.is-accent-4{border-top:2px solid #64d2ff}
+.tachyon-router-services-bar--minimal .tachyon-router-services-bar__item--minimal{padding:2px 8px;border-left:none}
+.tachyon-router-services-cards-head,.tachyon-router-service-res-card__top,.tachyon-traffic-dual-box__head,.tachyon-routing-matrix-card,.tachyon_proto-popover__row{display:flex;align-items:center;gap:8px}
+.tachyon-router-services-resource-wrap{gap:8px}
+.tachyon-router-service-res-card__bar{height:5px;border-radius:999px;background:var(--hover);overflow:hidden}
+.tachyon-router-service-res-card__bar-fill{height:100%;border-radius:999px;background:var(--tachyon-accent)}
+.tachyon-traffic-dual-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.tachyon-traffic-dual-box{display:flex;flex-direction:column;gap:4px;padding:10px;border-radius:var(--r-btn);border:1px solid var(--border);background:var(--hover);min-width:0}
+.tachyon-traffic-dual-box__tag{font-size:10.5px;font-weight:700;letter-spacing:.03em}
+.tachyon-traffic-dual-box__tag.is-down,.tachyon-traffic-dual-box__value.is-down{color:#0a84ff}
+.tachyon-traffic-dual-box__tag.is-up,.tachyon-traffic-dual-box__value.is-up{color:#64d2ff}
+.tachyon-traffic-dual-box__spark{width:96px;height:26px;flex-shrink:0}
+.tachyon-routing-sections-list--matrix,.tachyon-client-cards-grid,.tachyon-section-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,280px),1fr));gap:10px}
+/* @tachyon-full-only:start */
+.tachyon-inbounds-chip-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,280px),1fr));gap:10px}
+.tachyon-inbounds-chip-grid--compact{grid-template-columns:repeat(auto-fill,minmax(min(100%,220px),1fr));gap:6px}
+.tachyon-inbounds-chip-grid--matrix{grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr));gap:8px}
+.tachyon-adblock-minimal{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px}
+.tachyon-adblock-list{display:flex;flex-direction:column;gap:4px;min-width:0}
+.tachyon-adblock-minimal-meta{font-size:11px;color:var(--text2)}
+.tachyon-adblock-link-btn{font-size:11px}
+.tachyon-inbound-clients-modal__client-cell{display:flex;align-items:center;gap:6px}
+/* @tachyon-full-only:end */
+.tachyon-routing-matrix-card{cursor:pointer}
+.tachyon-routing-matrix-card__stats{align-items:flex-end;gap:2px}
+.tachyon-routing-matrix-card__traffic{color:var(--text);font-size:12px}
+.tachyon-routing-row__col--empty{visibility:hidden}
+.tachyon-clients-container--domains-focus .tachyon-top-domains{order:-1}
+.tachyon-section-tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:8px}
+.tachyon-pin-quick-chip{font-size:11px}
+.tachyon-traffic-pill--up{color:var(--text2);background:rgba(148,163,184,.05);border:1px solid rgba(148,163,184,.16)}
+.tachyon_proto-popover-trigger{position:relative;cursor:help}
+.tachyon_proto-popover{display:none;position:absolute;left:0;bottom:calc(100% + 6px);z-index:10050;min-width:min(260px,calc(100vw - 32px));padding:8px 10px;border-radius:6px;background:var(--elevated);color:var(--text);border:1px solid var(--border);box-shadow:0 8px 24px rgba(0,0,0,.16);font-size:11.5px;pointer-events:none}
+.tachyon_proto-popover-trigger:hover .tachyon_proto-popover{display:block}
+.tachyon_proto-popover--mac{max-width:min(440px,calc(100vw - 24px))}
+.tachyon_proto-popover__header{font-family:var(--mono);font-weight:600;color:var(--tachyon-accent);border-bottom:1px solid var(--border);padding-bottom:4px;margin-bottom:5px}
+.tachyon_proto-popover__val{font-weight:600;white-space:nowrap}
+.tachyon-section-icon.is-proxy{color:var(--tachyon-accent-text)}
+.tachyon-sec-accordion__action-btn{display:inline-flex;align-items:center;justify-content:center;gap:5px;height:28px;min-height:28px;padding:0 10px;border-radius:7px;font-size:12px;font-weight:600}
+.tachyon-sec-accordion__action-btn--sm{width:28px;padding:0}
+.tachyon-dashboard-nodes-table__th{font-size:11px;font-weight:600;color:var(--text2);white-space:nowrap}
+.tachyon-dashboard-nodes-table__cell--name,.tachyon-dashboard-nodes-table__name-text{font-weight:600;word-break:break-word}
+.tachyon-dashboard-nodes-table__cell--source,.tachyon-dashboard-nodes-table__cell--exit-country{white-space:nowrap;font-variant-numeric:tabular-nums}
+.tachyon_dashboard-page__country-chip__flag{font-size:15px;line-height:1}
+.tachyon_dashboard-page__country-chip__name{font-weight:600;font-size:12px}
+.tachyon_dashboard-page__country-chip__latency{font-size:11px;font-weight:600;font-variant-numeric:tabular-nums;padding:1px 5px;border-radius:5px}
 
 .tachyon-inspector-tools {
   gap: 8px;
@@ -1700,10 +1611,11 @@
   .tachyon-kpi-pills,
   .tachyon-kpi-telemetry,
   .tachyon-kpi-minimal,
-  .tachyon-services-cards {
+  .tachyon-router-services-cards-grid,
+  .tachyon-router-services-resource-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-  .tachyon-hud-grid {
+  .tachyon-system-hud-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
@@ -1714,9 +1626,8 @@
   .tachyon-kpi-pills,
   .tachyon-kpi-telemetry,
   .tachyon-kpi-minimal,
-  .tachyon-services-cards,
-  .tachyon-traffic-dual,
-  .tachyon-summary-tiles,
+  .tachyon-traffic-dual-grid,
+  .tachyon-system-tiles-grid,
   .tachyon-adblock-metrics {
     grid-template-columns: 1fr;
   }
@@ -2744,6 +2655,7 @@
   color: var(--text2);
 }
 
+/* @tachyon-full-only:start */
 /* Inbound clients modal & error pill */
 .tachyon-inbound-chip__error-pill {
   display: inline-flex;
@@ -2756,7 +2668,6 @@
   font-size: 10.5px;
   font-weight: 600;
 }
-
 .tachyon-inbound-clients-modal {
   display: flex;
   flex-direction: column;
@@ -2807,7 +2718,9 @@
   text-align: center;
   color: var(--text2);
 }
+/* @tachyon-full-only:end */
 
+/* @tachyon-full-only:start */
 /* Adblock proportional bars */
 .tachyon-adblock-row {
   display: flex;
@@ -2905,6 +2818,7 @@
   text-overflow: ellipsis;
   min-width: 0;
 }
+/* @tachyon-full-only:end */
 
 /* URLTest / Priority Details Modal (600px, beta.8 verbatim) */
 .ty-modal:has(.tachyon_dashboard-page__urltest-details) {

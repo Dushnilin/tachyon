@@ -4,12 +4,11 @@ import type { JsonRecord, RuntimeSectionStateResponse } from '../../api/types';
 import { confirmDialog } from '../../components/ConfirmDialog';
 import {
   IconEdit,
-  IconLayout,
-  IconList,
-  IconPlus,
   IconQrCode,
   IconRocket,
+  IconSend,
   IconShield,
+  IconSparkles,
   IconTrash,
   IconUsers,
   IconWarning,
@@ -32,8 +31,11 @@ import {
   parseConnectionsSnapshot,
   prettyBytes,
 } from '../dashboard/helpers';
-import { StudioDisabledTray, pluralRu } from '../routes/studioHelpers';
+import { InboundServersStrip } from '../dashboard/InboundServersStrip';
+import { StudioDeckHeader } from '../routes/StudioDeckHeader';
+import { StudioDisabledTray, StudioOrderControls, openSetupWizard, pluralRu, useSavedOrder } from '../routes/studioHelpers';
 import { entityId, entityLabel, refreshStoreSnapshot } from '../routes/types';
+import { DeviceEnrollModal } from './DeviceEnrollModal';
 import { ServerClientsModal } from './ServerClientsModal';
 import { ServerModal } from './ServerModal';
 import { ServerShareModal } from './ServerShareModal';
@@ -82,34 +84,19 @@ export const SERVER_QUICK_TEMPLATES: readonly SrvTpl[] = [
   ['json_inbound', 'JSON Inbound', 'Произвольный JSON inbound', 'Custom raw JSON inbound', 'file', { enabled: true, protocol: 'json_inbound', security: 'none' }],
 ];
 
-function loadSavedOrder(): string[] {
-  try {
-    const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(SERVERS_ORDER_KEY) : null;
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed.map(String) : [];
-  } catch {
-    return [];
-  }
-}
-
-function saveOrder(ids: string[]): void {
-  try {
-    if (typeof localStorage !== 'undefined') {
-      localStorage.setItem(SERVERS_ORDER_KEY, JSON.stringify(ids));
-    }
-  } catch {
-    // ignore storage quota errors
-  }
-}
+const PROTO_GROUPS = {
+  tls: new Set(['vless', 'trojan', 'vmess', 'anytls', 'shadowtls']),
+  quic: new Set(['hysteria2', 'tuic', 'naive', 'masque']),
+  vpn: new Set(['awg', 'wireguard', 'tailscale', 'openconnect', 'fptn', 'wdtt', 'tewfai']),
+  proxy: new Set(['socks', 'http', 'mixed', 'mtproto', 'shadowsocks', 'ss', 'mieru']),
+};
 
 export default function ServersView(_props: ScreenProps) {
   const store = useAppSelector((s) => s.store);
   const status = useAppSelector((s) => s.status);
   const [search, setSearch] = useState('');
-  const [protoFilter, setProtoFilter] = useState('all');
+  const [selectedFilters, setSelectedFilters] = useState<string[]>([]);
   const [viewMode, setViewMode] = useState<'cards' | 'pipeline'>('cards');
-  const [orderIds, setOrderIds] = useState<string[]>(loadSavedOrder);
   const [dragId, setDragId] = useState<string | null>(null);
   const [dragOverId, setDragOverId] = useState<string | null>(null);
 
@@ -174,11 +161,14 @@ export default function ServersView(_props: ScreenProps) {
     };
   }, []);
 
-  const runtimeStatsById = useMemo(() => {
+  const inboundSummary = useMemo(() => {
     const parsed = parseConnectionsSnapshot(connectionsRaw, store, {});
-    const summary = buildInboundSummary(store, parsed, asRecord(runtimeState?.errors));
+    return buildInboundSummary(store, parsed, asRecord(runtimeState?.errors));
+  }, [connectionsRaw, runtimeState?.errors, store]);
+
+  const runtimeStatsById = useMemo(() => {
     const map = new Map<string, { activeConns: number; download: number; upload: number; error: string }>();
-    for (const srv of summary.servers) {
+    for (const srv of inboundSummary.servers) {
       map.set(srv.id, {
         activeConns: srv.stats.activeConns,
         download: srv.stats.download,
@@ -187,22 +177,26 @@ export default function ServersView(_props: ScreenProps) {
       });
     }
     return map;
-  }, [connectionsRaw, runtimeState?.errors, store]);
+  }, [inboundSummary]);
 
-  const orderedServers = useMemo(() => {
-    if (orderIds.length === 0) return entities.servers;
-    const rank = (s: JsonRecord) => {
-      const idx = orderIds.indexOf(entityId(s));
-      return idx >= 0 ? idx : orderIds.length + entities.servers.indexOf(s);
-    };
-    return [...entities.servers].sort((a, b) => rank(a) - rank(b));
-  }, [entities.servers, orderIds]);
+  const { ordered: orderedServers, moveBy, moveTo } = useSavedOrder(
+    SERVERS_ORDER_KEY,
+    entities.servers,
+    entityId,
+  );
 
   const filteredServers = useMemo(() => {
     const q = search.trim().toLowerCase();
     return orderedServers.filter((srv) => {
       const proto = asString(srv.protocol).toLowerCase();
-      if (protoFilter !== 'all' && proto !== protoFilter) return false;
+      if (selectedFilters.length > 0) {
+        const match = selectedFilters.some((f) => {
+          if (f === 'active') return asBool(srv.enabled, true);
+          const group = PROTO_GROUPS[f as keyof typeof PROTO_GROUPS];
+          return group ? group.has(proto) : proto === f;
+        });
+        if (!match) return false;
+      }
       if (!q) return true;
       return (
         entityLabel(srv).toLowerCase().includes(q) ||
@@ -210,7 +204,7 @@ export default function ServersView(_props: ScreenProps) {
         asString(srv.public_host).toLowerCase().includes(q)
       );
     });
-  }, [orderedServers, search, protoFilter]);
+  }, [orderedServers, search, selectedFilters]);
 
   const activeServers = filteredServers.filter((s) => asBool(s.enabled, true));
   const disabledServers = filteredServers.filter((s) => !asBool(s.enabled, true));
@@ -218,19 +212,7 @@ export default function ServersView(_props: ScreenProps) {
 
   const handleDropServer = (targetId: string) => {
     setDragOverId(null);
-    if (!dragId || dragId === targetId) {
-      setDragId(null);
-      return;
-    }
-    const ids = orderedServers.map((s) => entityId(s));
-    const from = ids.indexOf(dragId);
-    const to = ids.indexOf(targetId);
-    if (from >= 0 && to >= 0) {
-      const [moved] = ids.splice(from, 1);
-      ids.splice(to, 0, moved);
-      setOrderIds(ids);
-      saveOrder(ids);
-    }
+    if (dragId && dragId !== targetId) moveTo(dragId, targetId);
     setDragId(null);
   };
 
@@ -381,7 +363,15 @@ export default function ServersView(_props: ScreenProps) {
     });
   };
 
-  const renderServerCard = (srv: JsonRecord) => {
+  const openEnrollModal = () => {
+    const id = openModal({
+      title: tr('Подключить через Telegram', 'Connect via Telegram'),
+      size: 'md',
+      content: <DeviceEnrollModal onClose={() => closeModal(id)} />,
+    });
+  };
+
+  const renderServerCard = (srv: JsonRecord, idx: number, total: number) => {
     const srvId = entityId(srv);
     const enabled = asBool(srv.enabled, true);
     const proto = asString(srv.protocol, 'vless').toLowerCase();
@@ -433,6 +423,7 @@ export default function ServersView(_props: ScreenProps) {
       >
         <div class="tachyon-studio-card__head">
           <div class="tachyon-studio-card__identity">
+            <StudioOrderControls id={srvId} index={idx} total={total} onMove={(dir) => moveBy(srvId, dir)} />
             <span class="tachyon-studio-card__icon" style={{ position: 'relative' }}>
               {proto === 'awg' ? <IconShield size={16} /> : proto === 'hysteria2' || proto === 'tuic' ? <IconRocket size={16} /> : <IconZap size={16} />}
               <span
@@ -496,51 +487,28 @@ export default function ServersView(_props: ScreenProps) {
   const bodyClass =
     viewMode === 'cards' ? 'tachyon-studio-body--cards' : 'tachyon-studio-body--pipeline';
 
+  const findSrvById = (id: string) => entities.servers.find((s) => entityId(s) === id);
+
   return (
     <section class="tachyon-studio-deck" data-screen="servers" data-view-mode={viewMode}>
-      <div class="tachyon-studio-toolbar">
-        <div class="tachyon-studio-toolbar__top">
-          <div class="tachyon-studio-toolbar__titles">
-            <span class="tachyon-studio-kicker">INBOUND SERVER HUB</span>
-            <h3 class="tachyon-studio-toolbar__title">
-              {tr('Настройки входящих серверов (Inbound)', 'Inbound servers settings')}
-            </h3>
-            <p class="tachyon-studio-toolbar__subtitle">
-              {tr(
-                'Входящие VPN и прокси-серверы на роутере для внешних устройств',
-                'Inbound VPN and proxy servers hosted on the router',
-              )}
-            </p>
-          </div>
-
-          <div class="tachyon-studio-toolbar__actions">
-            <button type="button" class="tachyon-studio-btn tachyon-studio-btn--ghost" onClick={openSubscriptionModal}>
-              <IconQrCode size={13} />
-              <span>{tr('Настроить подписку', 'Configure subscription')}</span>
-            </button>
-            <button type="button" class="tachyon-studio-btn tachyon-studio-btn--ghost" onClick={() => setSubWanOpen((p) => !p)}>
-              <IconShield size={13} />
-              <span>{tr('Sub-WAN HTTPS', 'Sub-WAN HTTPS')}</span>
-            </button>
-            <button
-              type="button"
-              class="tachyon-studio-btn tachyon-studio-btn--ghost"
-              data-quick-server-toggle
-              onClick={openQuickCreateServer}
-            >
-              <span>{tr('Шаблоны', 'Templates')}</span>
-            </button>
-            <button
-              type="button"
-              class="tachyon-studio-btn tachyon-studio-btn--primary"
-              onClick={openQuickCreateServer}
-            >
-              <IconPlus size={14} />
-              <span>{tr('Добавить сервер', 'Add server')}</span>
-            </button>
-          </div>
-        </div>
-      </div>
+      <InboundServersStrip
+        summary={inboundSummary}
+        isRunning={isRunning}
+        onOpenSubscription={openSubscriptionModal}
+        onOpenServers={() => undefined}
+        onShowServerQr={(item) => {
+          const found = findSrvById(item.id);
+          if (found) openShareModal(found);
+        }}
+        onOpenServerSettings={(item) => {
+          const found = findSrvById(item.id);
+          if (found) openServerModal(found);
+        }}
+        onOpenServerClients={(item) => {
+          const found = findSrvById(item.id);
+          if (found) openClientsModal(found);
+        }}
+      />
 
       {subWanOpen && (
         <div class="tachyon-studio-panel" data-sub-wan-panel="true">
@@ -565,74 +533,73 @@ export default function ServersView(_props: ScreenProps) {
         </div>
       )}
 
-      <div class="tachyon-studio-panel">
-        <div class="tachyon-studio-panel__header">
-          <div class="tachyon-studio-panel__header-top">
-            <div class="tachyon-studio-panel__header-left">
-              <h4 class="tachyon-studio-panel__title">{tr('Серверы (Inbound)', 'Inbound Servers')}</h4>
-              <span class="tachyon-studio-toolbar__counter">
-                {enabledCount} / {entities.servers.length} {tr('активно', 'active')}
-              </span>
-            </div>
-            <div class="tachyon-studio-panel__header-controls">
-              <input
-                type="search"
-                class="ty-input tachyon-studio-search"
-                value={search}
-                placeholder={tr('Поиск сервера…', 'Search server…')}
-                onInput={(ev) => setSearch((ev.currentTarget as HTMLInputElement).value)}
-              />
-              <select
-                class="ty-select ty-device-table-select"
-                value={protoFilter}
-                onChange={(ev) => setProtoFilter((ev.currentTarget as HTMLSelectElement).value)}
-              >
-                <option value="all">{tr('Все протоколы', 'All protocols')}</option>
-                <option value="vless">VLESS</option>
-                <option value="awg">AmneziaWG</option>
-                <option value="hysteria2">Hysteria2</option>
-                <option value="tuic">TUIC</option>
-                <option value="shadowsocks">Shadowsocks</option>
-                <option value="trojan">Trojan</option>
-                <option value="mixed">Mixed</option>
-              </select>
-              <div class="tachyon-studio-view-switch" role="group">
-                <button
-                  type="button"
-                  class={`tachyon-studio-view-btn${viewMode === 'pipeline' ? ' is-active' : ''}`}
-                  data-servers-view-btn="pipeline"
-                  onClick={() => setViewMode('pipeline')}
-                >
-                  <IconList size={13} />
-                  <span>{tr('Конвейер', 'Pipeline')}</span>
-                </button>
-                <button
-                  type="button"
-                  class={`tachyon-studio-view-btn${viewMode === 'cards' ? ' is-active' : ''}`}
-                  data-servers-view-btn="cards"
-                  onClick={() => setViewMode('cards')}
-                >
-                  <IconLayout size={13} />
-                  <span>{tr('Карточки', 'Cards')}</span>
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-
+      <StudioDeckHeader
+        kicker="INBOUND SERVER HUB"
+        title={tr('Настройки входящих серверов (Inbound)', 'Inbound servers settings')}
+        panelTitle={tr('Серверы (Inbound)', 'Inbound Servers')}
+        subtitle={tr('Входящие VPN и прокси-серверы на роутере для внешних устройств', 'Inbound VPN and proxy servers hosted on the router')}
+        activeCount={enabledCount}
+        totalCount={entities.servers.length}
+        viewMode={viewMode}
+        onViewModeChange={setViewMode}
+        search={search}
+        onSearchChange={setSearch}
+        searchPlaceholder={tr('Поиск сервера…', 'Search server…')}
+        selectedFilters={selectedFilters}
+        onSelectedFiltersChange={setSelectedFilters}
+        allFilterLabel={tr('Все протоколы', 'All Protocols')}
+        filterOptions={[
+          { value: 'active', label: tr('Только активные', 'Active only') },
+          { value: 'tls', label: 'VLESS / Trojan / TLS' },
+          { value: 'quic', label: 'QUIC' },
+          { value: 'vpn', label: 'VPN' },
+          { value: 'proxy', label: 'SOCKS / HTTP / MTProto' },
+        ]}
+        addLabel={tr('Добавить сервер', 'Add server')}
+        onAdd={openQuickCreateServer}
+        extraActions={
+          <>
+            <button type="button" class="tachyon-studio-btn tachyon-studio-btn--ghost" data-servers-wizard-btn onClick={() => openSetupWizard('inbound', () => void refreshStoreSnapshot().catch(() => null))}>
+              <IconSparkles size={13} />
+              <span>{tr('Быстрый мастер настройки', 'Setup Wizard')}</span>
+            </button>
+            <button type="button" class="tachyon-studio-btn tachyon-studio-btn--ghost" data-servers-telegram-enroll onClick={openEnrollModal}>
+              <IconSend size={13} />
+              <span>{tr('Подключить через Telegram', 'Connect via Telegram')}</span>
+            </button>
+            <button type="button" class="tachyon-studio-btn tachyon-studio-btn--ghost" onClick={openSubscriptionModal}>
+              <IconQrCode size={13} />
+              <span>{tr('Настроить подписку', 'Configure subscription')}</span>
+            </button>
+            <button type="button" class="tachyon-studio-btn tachyon-studio-btn--ghost" onClick={() => setSubWanOpen((p) => !p)}>
+              <IconShield size={13} />
+              <span>{tr('Sub-WAN HTTPS', 'Sub-WAN HTTPS')}</span>
+            </button>
+            <button type="button" class="tachyon-studio-btn tachyon-studio-btn--ghost" data-quick-server-toggle onClick={openQuickCreateServer}>
+              <span>{tr('Шаблоны', 'Templates')}</span>
+            </button>
+          </>
+        }
+      >
         {filteredServers.length === 0 ? (
           <div class="ty-muted" style={{ textAlign: 'center', padding: '20px' }}>
             {tr('Входящие серверы ещё не созданы', 'No inbound servers configured yet')}
           </div>
         ) : (
           <>
-            {activeServers.length > 0 && <div class={bodyClass}>{activeServers.map(renderServerCard)}</div>}
+            {activeServers.length > 0 && (
+              <div class={bodyClass}>
+                {activeServers.map((s, i) => renderServerCard(s, i, activeServers.length))}
+              </div>
+            )}
             <StudioDisabledTray count={disabledServers.length} forcedOpen={activeServers.length === 0}>
-              <div class={bodyClass}>{disabledServers.map(renderServerCard)}</div>
+              <div class={bodyClass}>
+                {disabledServers.map((s, i) => renderServerCard(s, i, disabledServers.length))}
+              </div>
             </StudioDisabledTray>
           </>
         )}
-      </div>
+      </StudioDeckHeader>
     </section>
   );
 }

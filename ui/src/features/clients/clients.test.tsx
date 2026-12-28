@@ -1010,7 +1010,10 @@ describe('GuestModeView allowed_ports validation', () => {
     expect(root.querySelector('[data-server-telemetry]')).not.toBeNull();
 
     // Switch to Pipeline mode & open Quick Templates
-    act(() => (root.querySelector('[data-servers-view-btn="pipeline"]') as HTMLButtonElement).click());
+    const pipeBtn = Array.from(root.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Конвейер'),
+    ) as HTMLButtonElement;
+    act(() => pipeBtn.click());
     expect(root.querySelector('[data-screen="servers"]')?.getAttribute('data-view-mode')).toBe(
       'pipeline',
     );
@@ -1195,5 +1198,33 @@ describe('GuestModeView allowed_ports validation', () => {
     await act(async () => genBtn.click());
     await flushPromises();
     expect(enrollRoot.querySelector('[data-download-enroll-req]')).not.toBeNull();
+  });
+
+  it('Wave 11: ServersView mounts wizard/Telegram enroll/strip/grouped filters and Profiles/Schedules support reorder + avatars', async () => {
+    const srvRoot = mount(
+      <>
+        <ServersView navKey="server" />
+        <ModalHost />
+        <ToastHost />
+      </>,
+    );
+    await flushPromises();
+    expect(srvRoot.querySelector('.tachyon-inbounds-strip')).not.toBeNull();
+    expect(srvRoot.querySelector('[data-servers-wizard-btn]')).not.toBeNull();
+    expect(srvRoot.querySelector('[data-servers-telegram-enroll]')).not.toBeNull();
+    const filterBtn = srvRoot.querySelector('.tachyon-studio-filter-trigger') as HTMLButtonElement;
+    expect(filterBtn.textContent).toContain('Все протоколы');
+    act(() => filterBtn.click());
+    expect(srvRoot.querySelector('.tachyon-studio-filter-menu')?.textContent).toContain('VLESS / Trojan / TLS');
+    expect(srvRoot.querySelector('[data-move-up]')).not.toBeNull();
+
+    const profRoot = mount(<ProfilesView navKey="profile" />);
+    await flushPromises();
+    expect(profRoot.querySelector('[data-profile-avatar="child"]')).not.toBeNull();
+    expect(profRoot.querySelector('[data-move-up]')).not.toBeNull();
+
+    const schedRoot = mount(<SchedulesView navKey="schedule" />);
+    await flushPromises();
+    expect(schedRoot.querySelector('[data-move-up]')).not.toBeNull();
   });
 });

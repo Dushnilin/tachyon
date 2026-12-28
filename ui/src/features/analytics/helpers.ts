@@ -1,6 +1,14 @@
 import { apiClient } from '../../api/client';
-import type { JsonRecord } from '../../api/types';
 import { tr } from '../../i18n';
+import {
+  asBool,
+  asNumber,
+  asRecord,
+  asString,
+  prettyBytes,
+} from '../dashboard/helpers';
+
+export { asBool, asNumber, asRecord, asString, prettyBytes };
 
 export type DnsBlockPeriod = '1h' | '24h' | '7d' | 'all';
 
@@ -63,33 +71,8 @@ export interface PrometheusMetricRow {
   help: string;
 }
 
-export function asRecord(val: unknown): JsonRecord {
-  return val && typeof val === 'object' && !Array.isArray(val)
-    ? (val as JsonRecord)
-    : {};
-}
-
 export function asArray(val: unknown): unknown[] {
   return Array.isArray(val) ? val : [];
-}
-
-export function asString(val: unknown, fallback = ''): string {
-  if (typeof val === 'string') return val;
-  if (typeof val === 'number' && Number.isFinite(val)) return String(val);
-  return fallback;
-}
-
-export function asNumber(val: unknown, fallback = 0): number {
-  const n = typeof val === 'number' ? val : Number(val);
-  return Number.isFinite(n) ? n : fallback;
-}
-
-export function asBool(val: unknown, fallback = false): boolean {
-  if (typeof val === 'boolean') return val;
-  if (typeof val === 'number' && Number.isFinite(val)) return val !== 0;
-  if (val === '1' || val === 'true') return true;
-  if (val === '0' || val === 'false') return false;
-  return fallback;
 }
 
 export function isEntwarePlatform(platform?: unknown): boolean {
@@ -103,19 +86,6 @@ export function isOpenWrtOnlyFix(fixId: string): boolean {
   const base = fixId.split(':')[0].toLowerCase();
   if (base === 'install_entware_netfilter_pkgs') return false;
   return base.includes('dnsmasq') || base.includes('odhcpd') || base.includes('uhttpd');
-}
-
-export function prettyBytes(bytes: number): string {
-  const safe = Math.max(0, Number.isFinite(bytes) ? bytes : 0);
-  if (safe < 1024) return `${Math.round(safe)} B`;
-  const units = ['KB', 'MB', 'GB', 'TB'];
-  let val = safe / 1024;
-  let idx = 0;
-  while (val >= 1024 && idx < units.length - 1) {
-    val /= 1024;
-    idx += 1;
-  }
-  return `${val >= 100 ? val.toFixed(0) : val >= 10 ? val.toFixed(1) : val.toFixed(2)} ${units[idx]}`;
 }
 
 export function formatUptime(totalSecs: number): string {

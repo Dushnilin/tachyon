@@ -5,19 +5,6 @@
   gap: 10px;
 }
 
-.ty-profile-card,
-.ty-schedule-card {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 12px 14px;
-  border-radius: 13px;
-  border: 1px solid var(--border-strong);
-  background: var(--surface-glass);
-  box-shadow: var(--shadow-card);
-  min-width: 0;
-}
-
 .ty-device-table-input {
   width: 58px;
   min-height: 26px;
@@ -35,8 +22,7 @@
 }
 
 /* @tachyon-full-only:start */
-.tachyon-studio-card--server,
-.ty-server-card {
+.tachyon-studio-card--server {
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -46,34 +32,6 @@
   background: var(--surface-glass);
   box-shadow: var(--shadow-card);
   min-width: 0;
-}
-
-.ty-server-card__head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  flex-wrap: nowrap;
-  gap: 10px;
-  min-width: 0;
-}
-
-.ty-server-card__meta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 10px;
-  font-size: 11.5px;
-  color: var(--text2);
-  font-variant-numeric: tabular-nums;
-}
-
-.ty-guest-mode-card {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  padding: 14px 16px;
-  border-radius: 12px;
-  border: 1px solid var(--border);
-  background: var(--surface-glass);
 }
 
 .ty-badge-safesearch {

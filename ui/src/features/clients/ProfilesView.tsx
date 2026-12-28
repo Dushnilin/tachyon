@@ -3,8 +3,10 @@ import { endpoints } from '../../api/endpoints';
 import type { JsonRecord } from '../../api/types';
 import { confirmDialog } from '../../components/ConfirmDialog';
 import {
-  IconEdit,
+  IconCpu,
+  IconGamepad,
   IconLock,
+  IconSettings,
   IconShield,
   IconTrash,
   IconUsers,
@@ -17,12 +19,41 @@ import { closeModal, openModal } from '../../store/modalStore';
 import { showToast } from '../../store/toastStore';
 import '../../styles/routes.css';
 import '../../styles/clients.css';
-import { asBool, asNumber, asRecord } from '../dashboard/helpers';
+import { asBool, asNumber, asRecord, asString } from '../dashboard/helpers';
 import { StudioDeckHeader } from '../routes/StudioDeckHeader';
-import { StudioDisabledTray } from '../routes/studioHelpers';
+import { StudioDisabledTray, StudioOrderControls, useSavedOrder } from '../routes/studioHelpers';
 import { entityId, entityLabel, parseStringList, refreshStoreSnapshot, type StudioViewMode } from '../routes/types';
 import { ProfileModal } from './ProfileModal';
 import { buildDeviceChoices, buildDeviceNameMap, mergeLanDevices, readClientsEntities } from './types';
+
+function renderProfileAvatar(avatar: string) {
+  switch (avatar) {
+    case 'gamer':
+      return <IconGamepad size={16} />;
+    case 'strict':
+      return <IconLock size={16} />;
+    case 'iot':
+      return <IconCpu size={16} />;
+    case 'toddler':
+    case 'child':
+    case 'teen':
+    case 'phone':
+    case 'laptop':
+      return (
+        <svg width={16} height={16} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          {avatar === 'phone' ? (
+            <><rect x="7" y="2" width="10" height="20" rx="2" /><line x1="12" y1="18" x2="12.01" y2="18" /></>
+          ) : avatar === 'laptop' ? (
+            <><rect x="3" y="4" width="18" height="12" rx="2" /><line x1="2" y1="20" x2="22" y2="20" /></>
+          ) : (
+            <><circle cx="12" cy="8" r="4" /><path d="M6 20c0-3.3 2.7-6 6-6s6 2.7 6 6" /></>
+          )}
+        </svg>
+      );
+    default:
+      return <IconUsers size={16} />;
+  }
+}
 
 export default function ProfilesView(_props: ScreenProps) {
   const store = useAppSelector((s) => s.store);
@@ -30,6 +61,8 @@ export default function ProfilesView(_props: ScreenProps) {
   const [search, setSearch] = useState('');
   const [viewMode, setViewMode] = useState<StudioViewMode>('cards');
   const [netPayload, setNetPayload] = useState<JsonRecord | null>(null);
+  const [dragId, setDragId] = useState<string | null>(null);
+  const [dragOverId, setDragOverId] = useState<string | null>(null);
 
   const entities = useMemo(() => readClientsEntities(store), [store]);
   const liveLanDevices = asRecord(bootstrap?.live).lan_devices;
@@ -57,15 +90,21 @@ export default function ProfilesView(_props: ScreenProps) {
   );
   const deviceNameMap = useMemo(() => buildDeviceNameMap(mergedDevices), [mergedDevices]);
 
+  const { ordered: orderedProfiles, moveBy, moveTo } = useSavedOrder(
+    'tachyon_profiles_order_v1',
+    entities.profiles,
+    entityId,
+  );
+
   const filteredProfiles = useMemo(() => {
     const q = search.trim().toLowerCase();
-    if (!q) return entities.profiles;
-    return entities.profiles.filter((p) => {
+    if (!q) return orderedProfiles;
+    return orderedProfiles.filter((p) => {
       const label = entityLabel(p).toLowerCase();
       const devs = parseStringList(p.device_ips ?? p.device_ip).join(' ').toLowerCase();
       return label.includes(q) || devs.includes(q);
     });
-  }, [entities.profiles, search]);
+  }, [orderedProfiles, search]);
 
   const activeProfiles = filteredProfiles.filter((p) => asBool(p.enabled, true));
   const disabledProfiles = filteredProfiles.filter((p) => !asBool(p.enabled, true));
@@ -127,9 +166,10 @@ export default function ProfilesView(_props: ScreenProps) {
 
   const nowSec = Math.floor(Date.now() / 1000);
 
-  const renderProfileCard = (prof: JsonRecord) => {
+  const renderProfileCard = (prof: JsonRecord, idx: number, total: number) => {
     const profId = entityId(prof);
     const enabled = asBool(prof.enabled, true);
+    const avatar = asString(prof.avatar, 'child').toLowerCase();
     const devices = parseStringList(prof.device_ips ?? prof.device_ip);
     const quota = asNumber(prof.daily_quota_minutes, 0);
     const used = asNumber(prof.used_minutes_today, 0);
@@ -144,13 +184,25 @@ export default function ProfilesView(_props: ScreenProps) {
     return (
       <article
         key={profId}
-        class={`tachyon-studio-card${enabled ? '' : ' is-disabled'}`}
+        draggable
+        class={`tachyon-studio-card${enabled ? '' : ' is-disabled'}${dragOverId === profId ? ' is-drag-over' : ''}`}
         data-profile-id={profId}
+        data-profile-avatar={avatar}
+        onDragStart={() => setDragId(profId)}
+        onDragOver={(ev) => { ev.preventDefault(); setDragOverId(profId); }}
+        onDragLeave={() => { if (dragOverId === profId) setDragOverId(null); }}
+        onDrop={(ev) => {
+          ev.preventDefault();
+          setDragOverId(null);
+          if (dragId && dragId !== profId) moveTo(dragId, profId);
+          setDragId(null);
+        }}
       >
         <div class="tachyon-studio-card__head">
           <div class="tachyon-studio-card__identity">
+            <StudioOrderControls id={profId} index={idx} total={total} onMove={(dir) => moveBy(profId, dir)} />
             <span class="tachyon-studio-card__icon">
-              <IconUsers size={16} />
+              {renderProfileAvatar(avatar)}
             </span>
             <div class="tachyon-studio-card__title-wrap">
               <div class="tachyon-studio-card__title-row">
@@ -229,7 +281,7 @@ export default function ProfilesView(_props: ScreenProps) {
             </button>
           )}
           <button type="button" class="tachyon-studio-action-btn tachyon-studio-action-btn--primary" onClick={() => openProfileModal(prof)}>
-            <IconEdit size={12} />
+            <IconSettings size={13} />
             <span>{tr('Изменить', 'Edit')}</span>
           </button>
           <button type="button" class="tachyon-studio-action-btn tachyon-studio-action-btn--danger" aria-label={tr('Удалить', 'Delete')} onClick={() => void handleDelete(prof)}>
@@ -266,9 +318,15 @@ export default function ProfilesView(_props: ScreenProps) {
           </div>
         ) : (
           <>
-            {activeProfiles.length > 0 && <div class={bodyClass}>{activeProfiles.map(renderProfileCard)}</div>}
+            {activeProfiles.length > 0 && (
+              <div class={bodyClass}>
+                {activeProfiles.map((p, i) => renderProfileCard(p, i, activeProfiles.length))}
+              </div>
+            )}
             <StudioDisabledTray count={disabledProfiles.length} forcedOpen={activeProfiles.length === 0}>
-              <div class={bodyClass}>{disabledProfiles.map(renderProfileCard)}</div>
+              <div class={bodyClass}>
+                {disabledProfiles.map((p, i) => renderProfileCard(p, i, disabledProfiles.length))}
+              </div>
             </StudioDisabledTray>
           </>
         )}

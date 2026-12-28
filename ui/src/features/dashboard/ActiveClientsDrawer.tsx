@@ -10,6 +10,8 @@ export interface ActiveClientsDrawerProps {
   onOpenClients: () => void;
 }
 
+const MAC_RE = /^([0-9a-fA-F]{2}[:-]){5}([0-9a-fA-F]{2})$/;
+
 export function ActiveClientsDrawer({
   clients,
   topDomains,
@@ -40,8 +42,48 @@ export function ActiveClientsDrawer({
       </div>
     );
 
+  const renderClientName = (client: ConnectionClient) => {
+    if (!client.name) return <span class="tachyon-client-row__ip mono">{client.ip}</span>;
+    if (!MAC_RE.test(client.name)) {
+      return (
+        <>
+          <span class="tachyon-client-row__name" title={client.name}>
+            {client.name}
+          </span>
+          <span class="tachyon-client-row__ip mono">{client.ip}</span>
+        </>
+      );
+    }
+    return (
+      <>
+        <span class="tachyon-client-row__name tachyon_proto-popover-trigger">
+          <span class="mono">{client.name}</span>
+          <span class="tachyon_proto-popover tachyon_proto-popover--mac">
+            <span class="tachyon_proto-popover__header">{client.name}</span>
+            <span class="tachyon_proto-popover__row">
+              <span class="tachyon_proto-popover__label">{tr('Тип адреса', 'Address type')}:</span>
+              <span class="tachyon_proto-popover__val">
+                {tr('Частный MAC (Wi-Fi)', 'Private MAC (Wi-Fi)')}
+              </span>
+            </span>
+          </span>
+        </span>
+        <span class="tachyon-client-row__ip mono">{client.ip}</span>
+      </>
+    );
+  };
+
   return (
-    <div class="tachyon-traffic-chart-card tachyon-clients-drawer" data-clients-view={viewMode}>
+    <div
+      class={`tachyon-traffic-chart-card tachyon-clients-drawer${
+        viewMode === 'domains_focus'
+          ? ' tachyon-clients-section--domains-focus'
+          : viewMode === 'client_cards'
+            ? ' tachyon-clients-section--client-cards'
+            : ''
+      }`}
+      data-clients-view={viewMode}
+    >
       <div
         class="tachyon-inbounds-header"
         role="button"
@@ -67,7 +109,11 @@ export function ActiveClientsDrawer({
       </div>
 
       {!effectiveCollapsed && (
-        <div class="tachyon-clients-body">
+        <div
+          class={`tachyon-clients-body${
+            viewMode === 'domains_focus' ? ' tachyon-clients-container--domains-focus' : ''
+          }`}
+        >
           {clients.length === 0 && topDomains.length === 0 ? (
             <div class="ty-muted" style={{ fontSize: '12.5px' }}>
               {tr('Нет активных клиентов', 'No active clients')}
@@ -76,66 +122,62 @@ export function ActiveClientsDrawer({
             <>
               {renderDomains(tr('Топ активных доменов:', 'Top active domains:'))}
               {clients.length > 0 && (
-                <div class="tachyon-clients-chips">
+                <div class="tachyon-clients-list">
                   {clients.map((client) => (
-                    <span key={client.ip} class="tachyon-stat-pill tabnum" data-client-ip={client.ip}>
-                      <strong>{client.name || client.ip}</strong>
-                      <span class="ty-muted">{client.count}</span>
-                    </span>
+                    <div key={client.ip} class="tachyon-client-row" data-client-ip={client.ip}>
+                      <div class="tachyon-client-row__info">{renderClientName(client)}</div>
+                      <span class="tachyon-stat-pill tabnum">
+                        {client.count} {tr('соед.', 'conns')}
+                      </span>
+                    </div>
                   ))}
                 </div>
               )}
             </>
           ) : viewMode === 'client_cards' ? (
-            <div class="tachyon-clients-card-grid">
-              {clients.map((client) => (
-                <div key={client.ip} class="tachyon-client-card" data-client-ip={client.ip}>
-                  <div class="ty-row" style={{ justifyContent: 'space-between', gap: '6px' }}>
-                    <strong class="tachyon-client-row__name" title={client.name || client.ip}>
-                      {client.name || client.ip}
-                    </strong>
-                    <span class="badge badge-proto tabnum">
-                      {client.count} {tr('соед.', 'conns')}
-                    </span>
+            <>
+              <div class="tachyon-client-cards-grid">
+                {clients.map((client) => (
+                  <div key={client.ip} class="tachyon-client-row" data-client-ip={client.ip}>
+                    <div class="tachyon-client-row__info">{renderClientName(client)}</div>
+                    <div class="tachyon-client-row__traffic tabnum">
+                      <span class="badge badge-proto">
+                        {client.count} {tr('соед.', 'conns')}
+                      </span>
+                      <span class="tachyon-stat-pill tachyon-stat-pill--down">
+                        ↓ {prettyBytes(client.download)}
+                      </span>
+                      <span class="tachyon-stat-pill tachyon-stat-pill--up">
+                        ↑ {prettyBytes(client.upload)}
+                      </span>
+                    </div>
                   </div>
-                  {client.name && <div class="tachyon-client-row__ip mono">{client.ip}</div>}
-                  <div class="tachyon-client-row__traffic tabnum">
-                    <span class="tachyon-stat-pill tachyon-stat-pill--down">↓ {prettyBytes(client.download)}</span>
-                    <span class="tachyon-stat-pill tachyon-stat-pill--up">↑ {prettyBytes(client.upload)}</span>
-                  </div>
-                </div>
-              ))}
-            </div>
+                ))}
+              </div>
+              {renderDomains(tr('Популярные домены:', 'Popular domains:'))}
+            </>
           ) : (
             <>
               {clients.length > 0 && (
                 <div class="tachyon-clients-list">
-                  {clients.map((client) => {
-                    const isMac = /^([0-9a-fA-F]{2}[:-]){5}([0-9a-fA-F]{2})$/.test(client.name);
-                    return (
-                      <div key={client.ip} class="tachyon-client-row" data-client-ip={client.ip}>
-                        <div class="tachyon-client-row__info">
-                          {client.name ? (
-                            <>
-                              <span class={`tachyon-client-row__name${isMac ? ' is-mac' : ''}`} title={client.name}>
-                                {client.name}
-                              </span>
-                              <span class="tachyon-client-row__ip mono">{client.ip}</span>
-                            </>
-                          ) : (
-                            <span class="tachyon-client-row__ip mono">{client.ip}</span>
-                          )}
-                          <span class="tachyon-stat-pill tabnum">
-                            {client.count} {tr('соед.', 'conns')}
-                          </span>
-                        </div>
-                        <div class="tachyon-client-row__traffic tabnum">
-                          <span class="tachyon-stat-pill tachyon-stat-pill--down">↓ {prettyBytes(client.download)}</span>
-                          <span class="tachyon-stat-pill tachyon-stat-pill--up">↑ {prettyBytes(client.upload)}</span>
-                        </div>
+                  {clients.map((client) => (
+                    <div key={client.ip} class="tachyon-client-row" data-client-ip={client.ip}>
+                      <div class="tachyon-client-row__info">
+                        {renderClientName(client)}
+                        <span class="tachyon-stat-pill tabnum">
+                          {client.count} {tr('соед.', 'conns')}
+                        </span>
                       </div>
-                    );
-                  })}
+                      <div class="tachyon-client-row__traffic tabnum">
+                        <span class="tachyon-stat-pill tachyon-stat-pill--down">
+                          ↓ {prettyBytes(client.download)}
+                        </span>
+                        <span class="tachyon-stat-pill tachyon-stat-pill--up">
+                          ↑ {prettyBytes(client.upload)}
+                        </span>
+                      </div>
+                    </div>
+                  ))}
                 </div>
               )}
               {renderDomains(tr('Популярные домены:', 'Popular domains:'))}

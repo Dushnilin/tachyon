@@ -173,6 +173,53 @@ export function DnsJournalTable({
         </div>
       )}
 
+      <div class="ty-stack" style={{ gap: '6px' }}>
+        <b style={{ fontSize: '12.5px' }}>{tr('Топ заблокированных доменов', 'Top blocked domains')}</b>
+        <div class="tbl-wrap">
+          <table class="ty-table" style={{ fontVariantNumeric: 'tabular-nums' }}>
+            <thead>
+              <tr>
+                <th>{tr('Домен', 'Domain')}</th>
+                <th style={{ textAlign: 'right' }}>{tr('Срабатываний', 'Hits')}</th>
+                <th>{tr('Правило', 'Rule')}</th>
+                <th>{tr('Список', 'Source')}</th>
+                <th style={{ textAlign: 'right' }}>{tr('Последнее', 'Last seen')}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {filteredDomains.length === 0 ? (
+                <tr>
+                  <td colSpan={5} style={{ textAlign: 'center', padding: '18px' }} class="ty-muted">
+                    {loading ? tr('Загрузка журнала DNS...', 'Loading DNS journal...') : tr('Записей нет', 'No entries')}
+                  </td>
+                </tr>
+              ) : (
+                filteredDomains.map((item) => {
+                  const denom = Math.max(1, shareTotal);
+                  const sharePct = Math.min(100, Math.round((item.count * 1000) / denom) / 10);
+                  const barPct = Math.max(4, Math.min(100, Math.round((item.count * 100) / maxDomCount)));
+                  return (
+                    <tr key={item.domain}>
+                      <td style={{ fontWeight: 500, fontFamily: 'var(--mono)', fontSize: '12px' }}>{item.domain}</td>
+                      <td style={{ textAlign: 'right' }}>
+                        <span class="ty-dns-bar-cell">
+                          <span>{item.count}</span>
+                          <span class="ty-muted" style={{ fontSize: '11px' }}>{sharePct % 1 === 0 ? sharePct.toFixed(0) : sharePct.toFixed(1)}%</span>
+                          <span class="ty-dns-bar-track"><span class="ty-dns-bar-fill" style={{ width: `${barPct}%` }} /></span>
+                        </span>
+                      </td>
+                      <td style={{ fontFamily: 'var(--mono)', fontSize: '12px' }}>{item.matchedRule || '—'}</td>
+                      <td class="ty-muted" style={{ fontSize: '12px' }} title={item.listSource}>{formatListSourceLabel(item.listSource)}</td>
+                      <td style={{ textAlign: 'right', fontSize: '12px' }} class="ty-muted">{formatTimestamp(item.lastSeen)}</td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
       {matchingClients.length > 0 && (
         <div class="ty-stack" style={{ gap: '6px' }}>
           <b style={{ fontSize: '12.5px' }}>{tr('Клиенты (кликните для фильтрации)', 'Clients (click row to filter)')}</b>
@@ -210,50 +257,6 @@ export function DnsJournalTable({
           </div>
         </div>
       )}
-
-      <div class="tbl-wrap">
-        <table class="ty-table" style={{ fontVariantNumeric: 'tabular-nums' }}>
-          <thead>
-            <tr>
-              <th>{tr('Домен', 'Domain')}</th>
-              <th style={{ textAlign: 'right' }}>{tr('Срабатываний', 'Hits')}</th>
-              <th>{tr('Правило', 'Rule')}</th>
-              <th>{tr('Список', 'Source')}</th>
-              <th style={{ textAlign: 'right' }}>{tr('Последнее', 'Last seen')}</th>
-            </tr>
-          </thead>
-          <tbody>
-            {filteredDomains.length === 0 ? (
-              <tr>
-                <td colSpan={5} style={{ textAlign: 'center', padding: '18px' }} class="ty-muted">
-                  {loading ? tr('Загрузка журнала DNS...', 'Loading DNS journal...') : tr('Записей нет', 'No entries')}
-                </td>
-              </tr>
-            ) : (
-              filteredDomains.map((item) => {
-                const denom = Math.max(1, shareTotal);
-                const sharePct = Math.min(100, Math.round((item.count * 1000) / denom) / 10);
-                const barPct = Math.max(4, Math.min(100, Math.round((item.count * 100) / maxDomCount)));
-                return (
-                  <tr key={item.domain}>
-                    <td style={{ fontWeight: 500, fontFamily: 'var(--mono)', fontSize: '12px' }}>{item.domain}</td>
-                    <td style={{ textAlign: 'right' }}>
-                      <span class="ty-dns-bar-cell">
-                        <span>{item.count}</span>
-                        <span class="ty-muted" style={{ fontSize: '11px' }}>{sharePct % 1 === 0 ? sharePct.toFixed(0) : sharePct.toFixed(1)}%</span>
-                        <span class="ty-dns-bar-track"><span class="ty-dns-bar-fill" style={{ width: `${barPct}%` }} /></span>
-                      </span>
-                    </td>
-                    <td style={{ fontFamily: 'var(--mono)', fontSize: '12px' }}>{item.matchedRule || '—'}</td>
-                    <td class="ty-muted" style={{ fontSize: '12px' }} title={item.listSource}>{formatListSourceLabel(item.listSource)}</td>
-                    <td style={{ textAlign: 'right', fontSize: '12px' }} class="ty-muted">{formatTimestamp(item.lastSeen)}</td>
-                  </tr>
-                );
-              })
-            )}
-          </tbody>
-        </table>
-      </div>
 
       {matchingEvents.length > 0 && (
         <div class="ty-stack" style={{ gap: '6px' }}>

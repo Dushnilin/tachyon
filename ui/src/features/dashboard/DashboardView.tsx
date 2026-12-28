@@ -923,6 +923,44 @@ export default function DashboardView(_props: ScreenProps) {
     appStore.setState({ activeNav: navKey });
   }, []);
 
+  const handleEditSection = useCallback(
+    (section: DashboardSectionItem) => {
+      const curStore = storeRef.current;
+      const rawSections = Array.isArray(curStore?.sections)
+        ? (curStore.sections as JsonRecord[])
+        : [];
+      const initial = rawSections.find((s) => asString(s.id ?? s['.name']) === section.id) ?? null;
+      if (!initial) {
+        navigateTo('section:sections');
+        return;
+      }
+      void import('../routes/SectionModal').then((mod) => {
+        openModal({
+          id: 'dashboard-section-edit',
+          title: `${tr('Настроить', 'Configure')}: ${section.label}`,
+          size: 'xl',
+          content: (
+            <mod.SectionModal
+              initial={initial}
+              allSections={rawSections}
+              conditions={Array.isArray(curStore?.conditions) ? (curStore.conditions as JsonRecord[]) : []}
+              sources={Array.isArray(curStore?.sources) ? (curStore.sources as JsonRecord[]) : []}
+              balancers={Array.isArray(curStore?.balancers) ? (curStore.balancers as JsonRecord[]) : []}
+              groups={Array.isArray(curStore?.groups) ? (curStore.groups as JsonRecord[]) : []}
+              onClose={() => closeModal('dashboard-section-edit')}
+              onSaved={() => {
+                void endpoints.store.get().then((fresh) => {
+                  appStore.setState({ store: fresh });
+                });
+              }}
+            />
+          ),
+        });
+      });
+    },
+    [navigateTo],
+  );
+
   const handleOpenSectionInspector = useCallback(
     (section: DashboardSectionItem) => {
       void import('./SectionInspectorModal').then((mod) => {
@@ -944,6 +982,7 @@ export default function DashboardView(_props: ScreenProps) {
           onProbeExitCountry: (tag) => void handleProbeExitCountry(tag),
           onOpenAutoGroupDetails: handleOpenStrategyModal,
           onOpenCondition: () => navigateTo('section:conditions'),
+          onEditSection: handleEditSection,
           onOpenRoutes: () => navigateTo('section:sections'),
         });
       });
@@ -965,6 +1004,7 @@ export default function DashboardView(_props: ScreenProps) {
       handleClearTempOverride,
       handleProbeExitCountry,
       handleOpenStrategyModal,
+      handleEditSection,
       navigateTo,
     ],
   );
@@ -1173,6 +1213,7 @@ export default function DashboardView(_props: ScreenProps) {
             onProbeExitCountry={(tag) => void handleProbeExitCountry(tag)}
             onOpenInModal={handleOpenSectionInspector}
             onOpenCondition={() => navigateTo('section:conditions')}
+            onEditSection={handleEditSection}
             onOpenRoutes={() => navigateTo('section:sections')}
             onEditSectionIcon={openIconPicker}
           />

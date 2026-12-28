@@ -1,6 +1,6 @@
 /* @tachyon-full-only:start */
 import { useState } from 'preact/hooks';
-import { IconChevronDown, IconQrCode, IconSettings, IconWarning } from '../../components/Icons';
+import { IconChevronDown, IconSettings, IconWarning } from '../../components/Icons';
 import { tr } from '../../i18n';
 import {
   countryCodeToFlag,
@@ -112,25 +112,41 @@ export function InboundServersStrip({
         </div>
 
         <div class="tachyon-inbounds-header__actions" onClick={(ev) => ev.stopPropagation()}>
-          <span class="tachyon-stat-pill tachyon-stat-pill--conns tabnum">
+          <span
+            class="tachyon-stat-pill tachyon-stat-pill--conns tabnum"
+            title={tr('Подключённые клиенты и активные соединения', 'Connected clients and active connections')}
+          >
             {summary.totalActiveClients} {tr('устр.', 'dev')} • {summary.totalActiveConns}{' '}
             {tr('соед.', 'conns')}
           </span>
-          <span class="tachyon-traffic-pill tachyon-traffic-pill--down tabnum">
+          <span
+            class="tachyon-traffic-pill tachyon-traffic-pill--down tabnum"
+            title={tr('Текущая входящая скорость', 'Current downlink speed')}
+          >
             ↓ {prettyBytes(summary.totalDownSpeed)}/s
           </span>
-          <span class="tachyon-traffic-pill tachyon-traffic-pill--up tabnum">
+          <span
+            class="tachyon-traffic-pill tachyon-traffic-pill--up tabnum"
+            title={tr('Текущая исходящая скорость', 'Current uplink speed')}
+          >
             ↑ {prettyBytes(summary.totalUpSpeed)}/s
           </span>
-          <span class="tachyon-traffic-pill tachyon-traffic-pill--down tabnum">
+          <span
+            class="tachyon-traffic-pill tachyon-traffic-pill--down tabnum"
+            title={tr('Суммарный входящий трафик за сессию', 'Total session download')}
+          >
             ↓ {prettyBytes(summary.totalDownload)}
           </span>
-          <span class="tachyon-traffic-pill tachyon-traffic-pill--up tabnum">
+          <span
+            class="tachyon-traffic-pill tachyon-traffic-pill--up tabnum"
+            title={tr('Суммарный исходящий трафик за сессию', 'Total session upload')}
+          >
             ↑ {prettyBytes(summary.totalUpload)}
           </span>
           <button
             type="button"
             class="btn btn-sm tachyon-inbounds-sub-btn"
+            title={tr('Сгенерировать единую ссылку подписки (URL / QR) из входящих серверов', 'Configure subscription URL & QR code for inbound servers')}
             onClick={onOpenSubscription}
           >
             {tr('Подписка (URL / QR)', 'Configure subscription')}
@@ -138,6 +154,7 @@ export function InboundServersStrip({
           <button
             type="button"
             class="btn btn-sm tachyon-inbounds-sub-btn"
+            title={tr('Перейти во вкладку «Серверы»', 'Go to Servers tab')}
             onClick={onOpenServers}
           >
             {tr('Серверы →', 'Servers →')}
@@ -164,95 +181,16 @@ export function InboundServersStrip({
           <div class="ty-muted" style={{ fontSize: '12.5px' }}>
             {tr('Входящие серверы не настроены', 'No inbound servers configured')}
           </div>
-        ) : viewMode === 'compact_chips' ? (
-          <div class="tachyon-inbound-chips">
-            {summary.servers.map((server) => {
-              const online = server.enabled && isRunning && !server.error;
-              return (
-                    <button
-                      key={server.id}
-                      type="button"
-                      class="tachyon-inbound-chip"
-                      title={`${server.label} • ${server.protocolShort} ${renderPortLabel(server)}${server.error ? ` — ${server.error}` : ''}`}
-                      onClick={() => (onOpenServerClients ?? onOpenServerSettings)(server)}
-                    >
-                      <span
-                        class={`tachyon-status-dot ${
-                          server.error ? 'is-danger' : online ? 'is-ok' : ''
-                        }`}
-                      />
-                      <span>{server.label}</span>
-                      <span class="badge badge-proto tabnum">{renderPortLabel(server)}</span>
-                      {server.error && (
-                        <span class="tachyon-inbound-chip__error-pill" title={server.error}>
-                          <IconWarning size={10} />
-                          <span>{tr('Ошибка', 'Error')}</span>
-                        </span>
-                      )}
-                    </button>
-              );
-            })}
-          </div>
-        ) : viewMode === 'port_matrix' ? (
-          <div class="table-wrap">
-            <table class="ty-table tachyon-port-matrix">
-              <thead>
-                <tr>
-                  <th>{tr('Сервер', 'Server')}</th>
-                  <th>{tr('Протокол', 'Protocol')}</th>
-                  <th>{tr('Порт', 'Port')}</th>
-                  <th style={{ textAlign: 'right' }}>{tr('Соед.', 'Conns')}</th>
-                  <th style={{ textAlign: 'right' }}>{tr('Трафик', 'Traffic')}</th>
-                  <th />
-                </tr>
-              </thead>
-              <tbody>
-                {summary.servers.map((server) => {
-                  const online = server.enabled && isRunning && !server.error;
-                  return (
-                    <tr
-                      key={server.id}
-                      style={{ cursor: 'pointer' }}
-                      onClick={() => (onOpenServerClients ?? onOpenServerSettings)(server)}
-                    >
-                      <td>
-                        <div class="ty-row" style={{ gap: '6px' }}>
-                          <span
-                            class={`tachyon-status-dot ${
-                              server.error ? 'is-danger' : online ? 'is-ok' : ''
-                            }`}
-                          />
-                          <strong>{server.label}</strong>
-                        </div>
-                      </td>
-                      <td>
-                        <span class="badge badge-proto">{server.protocolShort}</span>
-                      </td>
-                      <td class="mono tabnum">{renderPortLabel(server)}</td>
-                      <td class="tabnum" style={{ textAlign: 'right' }}>
-                        {server.stats.activeConns}
-                      </td>
-                      <td class="tabnum" style={{ textAlign: 'right' }}>
-                        ↓ {prettyBytes(server.stats.download)} / ↑ {prettyBytes(server.stats.upload)}
-                      </td>
-                      <td style={{ textAlign: 'right' }} onClick={(ev) => ev.stopPropagation()}>
-                        <button
-                          type="button"
-                          class="btn btn-icon"
-                          title={tr('Поделиться / QR', 'Share / QR')}
-                          onClick={() => onShowServerQr(server)}
-                        >
-                          <IconQrCode size={13} />
-                        </button>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
         ) : (
-          <div class="tachyon-inbounds-grid">
+          <div
+            class={[
+              'tachyon-inbounds-chip-grid',
+              viewMode === 'compact_chips' ? 'tachyon-inbounds-chip-grid--compact' : '',
+              viewMode === 'port_matrix' ? 'tachyon-inbounds-chip-grid--matrix' : '',
+            ]
+              .filter(Boolean)
+              .join(' ')}
+          >
             {summary.servers.map((server) => {
               const online = server.enabled && isRunning && !server.error;
               const flag = server.country ? countryCodeToFlag(server.country) : '';

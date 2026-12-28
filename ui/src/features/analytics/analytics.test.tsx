@@ -9,6 +9,9 @@ import { appStore } from '../../store/appStore';
 import { closeAllModals } from '../../store/modalStore';
 import { dismissToast, getToasts } from '../../store/toastStore';
 import DiagnosticView from './diagnostic/DiagnosticView';
+import { HealthChecksPanel } from './diagnostic/HealthChecksPanel';
+import { ConnectionsTable } from './monitoring/ConnectionsTable';
+import { DnsJournalTable } from './monitoring/DnsJournalTable';
 import MonitoringView from './monitoring/MonitoringView';
 
 const mountedRoots: HTMLElement[] = [];
@@ -2455,6 +2458,59 @@ describe('Analytics: DiagnosticView & MonitoringView', () => {
     clickButton(fzDlg, /Применить рекомендованную/i);
     await flushPromises(6);
     expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/api/fuzzer/apply'))).toBe(true);
+    closeAllModals();
+  });
+
+  it('Wave 11: Monitoring proto counts, reset row, ConnectionsTable window bar, DnsJournalTable order, HealthChecksPanel label', async () => {
+    const monRoot = mount(<MonitoringView navKey="monitoring" />);
+    await flushPromises();
+    expect(monRoot.querySelectorAll('.tachyon_monitoring-page__proto-count').length).toBe(3);
+    const triggers = Array.from(monRoot.querySelectorAll('.tachyon_monitoring-page__multiselect-trigger')) as HTMLButtonElement[];
+    act(() => triggers[0].click());
+    expect(monRoot.querySelector('.tachyon_monitoring-page__menu-list')?.textContent).toContain('Все источники');
+
+    const conns = Array.from({ length: 260 }, (_, i) => ({
+      id: `c${i}`,
+      source: 'core' as const,
+      network: 'tcp',
+      srcIp: '192.168.1.2',
+      dstIp: '1.1.1.1',
+      dstPort: 443,
+      host: `h${i}.example`,
+      outbound: 'direct',
+      chains: [],
+      inbound: 'tproxy',
+      rule: '',
+      upload: 0,
+      download: 0,
+      startTs: 0,
+    }));
+    const tblRoot = mount(<ConnectionsTable connections={conns} closingId={null} onCloseConnection={() => {}} />);
+    expect(tblRoot.textContent).toContain('Показано 250 из 260');
+    act(() => clickButton(tblRoot, /Показать ещё/i));
+    expect(tblRoot.textContent).toContain('Свернуть');
+
+    vi.spyOn(endpoints.dns, 'blockStats').mockResolvedValue({
+      ok: true,
+      total_blocked: 5,
+      unique_clients: 1,
+      unique_domains: 1,
+      top_domains: [{ domain: 'ads.example', count: 5, matched_rule: 'ads', list_source: 'ads.trs', last_seen: 1 }],
+      clients: [{ client_ip: '192.168.1.10', client_name: 'Phone', blocked_count: 5, unique_domains: 1, last_seen: 1, top_domains: [] }],
+      recent_events: [],
+    });
+    const dnsRoot = mount(<DnsJournalTable searchQuery="" />);
+    await flushPromises();
+    const dnsText = dnsRoot.textContent ?? '';
+    expect(dnsText.indexOf('Топ заблокированных доменов')).toBeGreaterThan(-1);
+    expect(dnsText.indexOf('Топ заблокированных доменов')).toBeLessThan(dnsText.indexOf('Клиенты (кликните'));
+
+    vi.spyOn(endpoints.dns, 'dnsCheck').mockImplementation(() => new Promise(() => {}));
+    const hcRoot = mount(<HealthChecksPanel />);
+    act(() => clickButton(hcRoot, /Запустить диагностику/i));
+    const runBtn = hcRoot.querySelector('.tachyon_diagnostic-run-btn') as HTMLButtonElement;
+    expect(runBtn.textContent).toContain('Запустить диагностику');
+    expect(runBtn.textContent).not.toContain('Проверяем, пожалуйста подождите');
     closeAllModals();
   });
 });

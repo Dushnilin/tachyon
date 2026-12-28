@@ -2,7 +2,7 @@ import { useMemo, useState } from 'preact/hooks';
 import { endpoints } from '../../api/endpoints';
 import type { JsonRecord } from '../../api/types';
 /* @tachyon-full-only:start */
-import { IconHistory } from '../../components/Icons';
+import { IconClock } from '../../components/Icons';
 /* @tachyon-full-only:end */
 import { Switch } from '../../components/Switch';
 import { tr } from '../../i18n';
@@ -59,7 +59,12 @@ export default function BalancersView(_props: ScreenProps) {
     const q = search.trim().toLowerCase();
     return entities.balancers.filter((bal) => {
       const bt = asString(bal.balancer_type, 'urltest').toLowerCase();
-      if (selectedFilters.length > 0 && !selectedFilters.includes(bt)) return false;
+      if (selectedFilters.length > 0) {
+        const match = selectedFilters.some((f) =>
+          f === 'pool' ? parseStringList(bal.balancer_pool).length > 0 || bt === 'pool' : bt === f,
+        );
+        if (!match) return false;
+      }
       if (!q) return true;
       return (
         entityLabel(bal).toLowerCase().includes(q) ||
@@ -258,9 +263,11 @@ export default function BalancersView(_props: ScreenProps) {
         searchPlaceholder={tr('Поиск…', 'Search…')}
         selectedFilters={selectedFilters}
         onSelectedFiltersChange={setSelectedFilters}
+        allFilterLabel={tr('Все балансировщики', 'All Balancers')}
         filterOptions={[
           { value: 'urltest', label: 'URLTest' },
           { value: 'priority', label: 'Priority' },
+          { value: 'pool', label: tr('Пул / Балансировка', 'Pool / Load Balance') },
         ]}
         addLabel={tr('Добавить балансировщик', 'Add balancer')}
         onAdd={() => openEditor(null)}
@@ -276,7 +283,7 @@ export default function BalancersView(_props: ScreenProps) {
             </button>
             {/* @tachyon-full-only:start */}
             <button type="button" class="tachyon-studio-btn tachyon-studio-btn--ghost" onClick={openHistory}>
-              <IconHistory size={13} />
+              <IconClock size={13} />
               <span>{tr('История переключений', 'Switch history')}</span>
             </button>
             {/* @tachyon-full-only:end */}

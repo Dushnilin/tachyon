@@ -65,11 +65,22 @@ export default function ConditionsView(_props: ScreenProps) {
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return entities.conditions.filter((c) => {
-      const ct = asString(c.condition_type, 'atomic').toLowerCase();
+      const cid = entityId(c);
       if (selectedFilters.length > 0) {
-        const match = selectedFilters.some((f) =>
-          f === 'atomic' ? ct === 'atomic' : ct !== 'atomic',
-        );
+        const match = selectedFilters.some((f) => {
+          if (f === 'active') return (usageByCondition.get(cid)?.length ?? 0) > 0;
+          if (f === 'services') return parseStringList(c.community_lists).length > 0;
+          if (f === 'network') {
+            return (
+              parseStringList(c.domains).length > 0 ||
+              parseStringList(c.user_domains).length > 0 ||
+              parseStringList(c.user_subnets).length > 0 ||
+              parseStringList(c.ip_cidrs).length > 0 ||
+              parseStringList(c.ip_cidr).length > 0
+            );
+          }
+          return true;
+        });
         if (!match) return false;
       }
       if (!q) return true;
@@ -267,9 +278,11 @@ export default function ConditionsView(_props: ScreenProps) {
         searchPlaceholder={tr('Поиск…', 'Search…')}
         selectedFilters={selectedFilters}
         onSelectedFiltersChange={setSelectedFilters}
+        allFilterLabel={tr('Все условия', 'All Conditions')}
         filterOptions={[
-          { value: 'atomic', label: tr('Атомарные', 'Atomic') },
-          { value: 'composite', label: tr('Составные', 'Composite') },
+          { value: 'active', label: tr('Привязанные к секциям', 'Attached to Sections') },
+          { value: 'services', label: tr('Списки сервисов', 'Service Lists') },
+          { value: 'network', label: tr('Домены и подсети', 'Domains & Subnets') },
         ]}
         addLabel={tr('Добавить условие', 'Add condition')}
         onAdd={() => openEditor(null)}

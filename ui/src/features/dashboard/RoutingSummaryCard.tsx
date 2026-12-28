@@ -218,42 +218,82 @@ export function RoutingSummaryCard(props: RoutingSummaryCardProps) {
     </span>
   );
 
+  const summaryItems = [
+    { key: tr('Страна выхода', 'Exit Country'), value: exitPill },
+    {
+      key: tr('Режим работы', 'Mode'),
+      value: <span class="tachyon-mode-pill tachyon-mode-pill--active tabnum">{trafficMode}</span>,
+    },
+    { key: tr('Режим ядра', 'Core Mode'), value: modeSelect },
+    { key: tr('Эко-режим (Lite)', 'Lite Mode'), value: litePill },
+    {
+      key: tr('Всего соединений', 'Active Connections'),
+      value: <span class="tachyon-summary-row__val tabnum">{isRunning ? connectionsCount : 0}</span>,
+    },
+    {
+      key: tr('Секции правил', 'Routing Sections'),
+      value: (
+        <span class="tachyon-summary-row__val tabnum">{isRunning ? activeSectionsCount : 0}</span>
+      ),
+    },
+    {
+      key: tr('Активные клиенты', 'Active Clients'),
+      value: (
+        <span class="tachyon-summary-row__val tabnum">{isRunning ? activeClientsCount : 0}</span>
+      ),
+    },
+    ...(cpuText
+      ? [
+          {
+            key: tr('Процессор (CPU)', 'CPU Load & Temp'),
+            value: (
+              <span
+                class={
+                  cpuHot
+                    ? 'badge badge-danger tabnum'
+                    : cpuWarm
+                      ? 'badge badge-warn tabnum'
+                      : 'tachyon-summary-row__val tabnum'
+                }
+                data-cpu-telemetry="1"
+              >
+                {cpuText}
+              </span>
+            ),
+          },
+        ]
+      : []),
+    { key: 'IPv6', value: ipv6Badge },
+    ...(platformBadge
+      ? [{ key: tr('Платформа', 'Platform'), value: <span class="badge badge-proto">{platformBadge}</span> }]
+      : []),
+  ];
+  const dot = (
+    <span
+      class={`tachyon-routing-row__status-dot ${isRunning ? 'is-online' : 'is-offline'}`}
+      title={isRunning ? tr('Работает', 'Running') : tr('Остановлен', 'Stopped')}
+    />
+  );
+
   if (viewMode === 'tiles') {
     return (
-      <div class="tachyon-traffic-chart-card tachyon-dual-card" data-system-view="tiles">
+      <div
+        class="tachyon-dual-card tachyon-system-tiles-card"
+        data-system-view="tiles"
+      >
         <div class="tachyon-dual-card__header">
           <span class="tachyon-dual-card__title-text">
-            {tr('Маршрутизация и правила', 'Routing & Rules')}
+            {tr('Маршрутизация и система', 'Routing & System')}
           </span>
-          {statusBadge}
+          {dot}
         </div>
-        <div class="tachyon-summary-tiles">
-          <div class="tachyon-summary-tile">
-            <span class="tachyon-summary-row__key">{tr('Страна выхода', 'Exit Country')}</span>
-            {exitPill}
-          </div>
-          <div class="tachyon-summary-tile">
-            <span class="tachyon-summary-row__key">{tr('Режим работы', 'Mode')}:</span>
-            <span class="tachyon-mode-pill tachyon-mode-pill--active tabnum">{trafficMode}</span>
-          </div>
-          <div class="tachyon-summary-tile">
-            <span class="tachyon-summary-row__key">{tr('Режим ядра', 'Core Mode')}</span>
-            {modeSelect}
-          </div>
-          <div class="tachyon-summary-tile">
-            <span class="tachyon-summary-row__key">{tr('Эко-режим (Lite)', 'Lite Mode')}</span>
-            {litePill}
-          </div>
-        </div>
-        <div class="ty-row" style={{ flexWrap: 'wrap', gap: '6px', marginTop: '6px' }}>
-          <span class="tachyon-stat-pill tabnum">
-            {isRunning ? connectionsCount : 0} {tr('соед.', 'conns')}
-          </span>
-          <span class="tachyon-stat-pill tabnum">
-            {isRunning ? activeSectionsCount : 0} {tr('секций', 'sections')}
-          </span>
-          {ipv6Badge}
-          {platformBadge && <span class="badge badge-proto">{platformBadge}</span>}
+        <div class="tachyon-system-tiles-grid">
+          {summaryItems.map((it) => (
+            <div key={it.key} class="tachyon-system-tile">
+              <span class="tachyon-system-tile__label">{it.key}</span>
+              <div class="tachyon-system-tile__val">{it.value}</div>
+            </div>
+          ))}
         </div>
       </div>
     );
@@ -261,17 +301,23 @@ export function RoutingSummaryCard(props: RoutingSummaryCardProps) {
 
   if (viewMode === 'banner') {
     return (
-      <div class="tachyon-traffic-chart-card tachyon-summary-banner" data-system-view="banner">
-        <div class="ty-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
-          {statusBadge}
-          <span class="tachyon-mode-pill tachyon-mode-pill--active tabnum">{trafficMode}</span>
-          {exitPill}
-          {platformBadge && <span class="badge badge-proto">{platformBadge}</span>}
-          {ipv6Badge}
+      <div
+        class="tachyon-dual-card tachyon-system-banner-card"
+        data-system-view="banner"
+      >
+        <div class="tachyon-system-banner-card__left">
+          {dot}
+          <strong class="tachyon-system-banner-card__title">
+            {tr('Маршрутизация', 'Routing')}
+          </strong>
         </div>
-        <div class="ty-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
-          {modeSelect}
-          {litePill}
+        <div class="tachyon-system-banner-card__items">
+          {summaryItems.map((it) => (
+            <div key={it.key} class="tachyon-system-banner-card__item">
+              <span class="tachyon-system-banner-card__key">{it.key}:</span>
+              <span class="tachyon-system-banner-card__val">{it.value}</span>
+            </div>
+          ))}
         </div>
       </div>
     );
@@ -279,53 +325,30 @@ export function RoutingSummaryCard(props: RoutingSummaryCardProps) {
 
   if (viewMode === 'cockpit_hud') {
     return (
-      <div class="tachyon-traffic-chart-card tachyon-dual-card tachyon-summary-hud" data-system-view="cockpit_hud">
-        <div class="tachyon-dual-card__header">
-          <div class="ty-row" style={{ gap: '6px' }}>
+      <div
+        class="tachyon-dual-card tachyon-system-hud-card"
+        data-system-view="cockpit_hud"
+      >
+        <div class="tachyon-system-hud-card__head">
+          <div class="tachyon-system-hud-card__title-wrap">
+            {dot}
             <span class="tachyon-dual-card__title-text">
-              {tr('Телеметрия системы (HUD)', 'System Telemetry (HUD)')}
-            </span>
-            {platformBadge && <span class="badge badge-proto">{platformBadge}</span>}
-          </div>
-          {statusBadge}
-        </div>
-        <div class="tachyon-hud-grid">
-          <div class="tachyon-hud-cell">
-            <span class="tachyon-summary-row__key">{tr('Выход', 'Exit')}</span>
-            {exitPill}
-          </div>
-          <div class="tachyon-hud-cell">
-            <span class="tachyon-summary-row__key">{tr('Сессии', 'Conns')}</span>
-            <strong class="tabnum">{isRunning ? connectionsCount : 0}</strong>
-          </div>
-          <div class="tachyon-hud-cell">
-            <span class="tachyon-summary-row__key">{tr('Секции', 'Sections')}</span>
-            <strong class="tabnum">{isRunning ? activeSectionsCount : 0}</strong>
-          </div>
-          <div class="tachyon-hud-cell">
-            <span class="tachyon-summary-row__key">{tr('Клиенты', 'Clients')}</span>
-            <strong class="tabnum">{isRunning ? activeClientsCount : 0}</strong>
-          </div>
-          <div class="tachyon-hud-cell">
-            <span class="tachyon-summary-row__key">{tr('Режим', 'Mode')}</span>
-            <span class="tachyon-mode-pill tachyon-mode-pill--active tabnum">{trafficMode}</span>
-          </div>
-          <div class="tachyon-hud-cell">
-            <span class="tachyon-summary-row__key">CPU</span>
-            <span
-              class={`badge tabnum ${cpuHot ? 'badge-danger' : cpuWarm ? 'badge-warn' : 'badge-proto'}`}
-              data-cpu-telemetry="1"
-            >
-              {cpuText || '—'}
+              {tr('Приборная панель ядра (HUD)', 'Core Telemetry HUD')}
             </span>
           </div>
+          <span
+            class={`tachyon-system-hud-card__status-pill ${isRunning ? 'is-online' : 'is-offline'}`}
+          >
+            {isRunning ? tr('ЯДРО АКТИВНО', 'CORE ONLINE') : tr('ОСТАНОВЛЕНО', 'STOPPED')}
+          </span>
         </div>
-        <div class="ty-row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px', marginTop: '6px' }}>
-          {modeSelect}
-          <div class="ty-row" style={{ gap: '6px' }}>
-            {litePill}
-            {ipv6Badge}
-          </div>
+        <div class="tachyon-system-hud-grid">
+          {summaryItems.map((it, idx) => (
+            <div key={it.key} class={`tachyon-system-hud-cell is-accent-${(idx % 4) + 1}`}>
+              <span class="tachyon-system-hud-cell__label">{it.key}</span>
+              <div class="tachyon-system-hud-cell__val">{it.value}</div>
+            </div>
+          ))}
         </div>
       </div>
     );
@@ -341,87 +364,12 @@ export function RoutingSummaryCard(props: RoutingSummaryCardProps) {
       </div>
 
       <div class="tachyon-summary-rows">
-        <div class="tachyon-summary-row">
-          <span class="tachyon-summary-row__key">{tr('Страна выхода', 'Exit Country')}:</span>
-          {exitPill}
-        </div>
-
-        <div class="tachyon-summary-row">
-          <span class="tachyon-summary-row__key">{tr('Режим работы', 'Mode')}:</span>
-          <span class="tachyon-mode-pill tachyon-mode-pill--active tabnum">{trafficMode}</span>
-        </div>
-
-        <div class="tachyon-summary-row">
-          <span class="tachyon-summary-row__key">{tr('Режим ядра', 'Core Mode')}:</span>
-          {modeSelect}
-        </div>
-
-        <div class="tachyon-summary-row">
-          <span class="tachyon-summary-row__key">{tr('Эко-режим (Lite)', 'Lite Mode')}:</span>
-          {litePill}
-        </div>
-
-        <div class="tachyon-summary-row">
-          <span class="tachyon-summary-row__key">
-            {tr('Всего соединений', 'Active Connections')}:
-          </span>
-          <span class="tachyon-summary-row__val tabnum">{isRunning ? connectionsCount : 0}</span>
-        </div>
-
-        <div class="tachyon-summary-row">
-          <span class="tachyon-summary-row__key">
-            {tr('Секции правил', 'Routing Sections')}:
-          </span>
-          <span class="tachyon-summary-row__val tabnum">
-            {isRunning ? activeSectionsCount : 0}
-          </span>
-        </div>
-
-        <div class="tachyon-summary-row">
-          <span class="tachyon-summary-row__key">
-            {tr('Активные клиенты', 'Active Clients')}:
-          </span>
-          <span class="tachyon-summary-row__val tabnum">
-            {isRunning ? activeClientsCount : 0}
-          </span>
-        </div>
-
-        {cpuText && (
-          <div class="tachyon-summary-row">
-            <span class="tachyon-summary-row__key">
-              {tr('Процессор (CPU)', 'CPU Load & Temp')}:
-            </span>
-            <span
-              class={
-                cpuHot
-                  ? 'badge badge-danger tabnum'
-                  : cpuWarm
-                    ? 'badge badge-warn tabnum'
-                    : 'tachyon-summary-row__val tabnum'
-              }
-              data-cpu-telemetry="1"
-            >
-              {cpuText}
-            </span>
+        {summaryItems.slice(0, cpuText ? 9 : 8).map((it) => (
+          <div key={it.key} class="tachyon-summary-row">
+            <span class="tachyon-summary-row__key">{it.key}:</span>
+            {it.value}
           </div>
-        )}
-
-        <div class="tachyon-summary-row">
-          <span class="tachyon-summary-row__key">IPv6:</span>
-          <span
-            class={`badge tabnum ${
-              ipv6.tone === 'ok'
-                ? 'badge-ok'
-                : ipv6.tone === 'warn'
-                  ? 'badge-warn'
-                  : 'badge-off'
-            }`}
-            title={ipv6.tooltip}
-            data-ipv6-telemetry="1"
-          >
-            {ipv6.label}
-          </span>
-        </div>
+        ))}
       </div>
     </div>
   );

@@ -21,6 +21,7 @@ import {
   StudioDeckBody,
   StudioNodeTable,
   StudioOrderControls,
+  StudioRouteActions,
   StudioSectionChips,
   cloneRouteEntity,
   decodeSubHeaderValue,
@@ -51,6 +52,8 @@ import {
 
 interface ProbeRow {
   node: string;
+  country: string;
+  source: string;
   status: string;
   latencyMs: number;
   ok: boolean;
@@ -98,7 +101,16 @@ export default function OutboundsView(_props: ScreenProps) {
     const q = search.trim().toLowerCase();
     return entities.sources.filter((src) => {
       const st = normalizeSourceType(src.source_type);
-      if (selectedFilters.length > 0 && !selectedFilters.includes(st)) return false;
+      if (selectedFilters.length > 0) {
+        const match = selectedFilters.some((f) => {
+          if (f === 'subscription') return st === 'subscription';
+          if (f === 'links') return st === 'proxy_links';
+          if (f === 'dpi') return st === 'desync';
+          if (f === 'tunnel') return st !== 'subscription' && st !== 'proxy_links' && st !== 'desync';
+          return st === f;
+        });
+        if (!match) return false;
+      }
       if (!q) return true;
       return (
         entityLabel(src).toLowerCase().includes(q) ||
@@ -212,6 +224,8 @@ export default function OutboundsView(_props: ScreenProps) {
         const rOk = rowOk(x, ms > 0 || code > 0);
         return {
           node: asString(x.tag || x.name || x.node || x.target, `#${i + 1}`),
+          country: asString(x.country || x.country_code || x.exit_country, '—'),
+          source: asString(x.prefix || x.source || x.source_name, '—'),
           status: code > 0 ? `HTTP ${code}` : rOk ? 'OK' : asString(x.error, 'ERR'),
           latencyMs: ms,
           ok: rOk,
@@ -479,17 +493,29 @@ export default function OutboundsView(_props: ScreenProps) {
         searchPlaceholder={tr('Поиск…', 'Search…')}
         selectedFilters={selectedFilters}
         onSelectedFiltersChange={setSelectedFilters}
+        allFilterLabel={tr('Все источники', 'All Sources')}
         filterOptions={[
           { value: 'subscription', label: tr('Подписки', 'Subscriptions') },
-          { value: 'proxy_links', label: tr('Ссылки', 'Proxy Links') },
-          { value: 'amnezia_premium', label: 'Amnezia Premium' },
-          { value: 'awg', label: 'AmneziaWG' },
-          { value: 'warp', label: 'WARP' },
-          { value: 'fptn', label: 'FPTN' },
-          { value: 'vless', label: 'VLESS' },
+          { value: 'links', label: tr('Прокси-ссылки', 'Proxy Links') },
+          { value: 'tunnel', label: tr('Туннели и протоколы', 'Tunnels & Protocols') },
+          { value: 'dpi', label: tr('Десинхронизация пакетов', 'Packet Desync') },
         ]}
         addLabel={tr('Добавить источник', 'Add source')}
         onAdd={openQuickCreate}
+        extraActions={
+          <>
+            <button
+              type="button"
+              class="tachyon-studio-btn tachyon-studio-btn--ghost"
+              disabled={busyId === '__all__'}
+              onClick={() => void handleRefresh('')}
+            >
+              <IconRefresh size={14} />
+              <span>{tr('Обновить все подписки', 'Refresh all subscriptions')}</span>
+            </button>
+            <StudioRouteActions />
+          </>
+        }
       >
         <StudioDeckBody
           items={filtered}
@@ -510,7 +536,9 @@ export default function OutboundsView(_props: ScreenProps) {
 
       <div class="tachyon-studio-panel" data-url-prober>
         <div class="tachyon-studio-panel__header">
+          <span class="tachyon-studio-kicker">LIVE CONNECTIVITY PROBER</span>
           <h4 class="tachyon-studio-panel__title">{tr('Проверка доступности URL (URL Prober)', 'URL Reachability Prober')}</h4>
+          <p class="tachyon-studio-toolbar__subtitle">{tr('Проверка URL', 'URL Check')}</p>
         </div>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center' }}>
           <input
@@ -562,6 +590,8 @@ export default function OutboundsView(_props: ScreenProps) {
               <thead>
                 <tr>
                   <th>{tr('Узел', 'Node')}</th>
+                  <th>{tr('Страна', 'Country')}</th>
+                  <th>{tr('Префикс / Источник', 'Prefix / Source')}</th>
                   <th>{tr('HTTP / Статус', 'Status')}</th>
                   <th>{tr('Задержка', 'Latency')}</th>
                 </tr>
@@ -570,6 +600,8 @@ export default function OutboundsView(_props: ScreenProps) {
                 {probeRows.map((row, idx) => (
                   <tr key={`${row.node}-${idx}`}>
                     <td>{row.node}</td>
+                    <td>{row.country}</td>
+                    <td>{row.source}</td>
                     <td style={{ color: row.ok ? 'var(--success)' : 'var(--danger)' }}>{row.status}</td>
                     <td class="tabnum mono">{row.latencyMs > 0 ? `${row.latencyMs} ms` : '—'}</td>
                   </tr>

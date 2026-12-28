@@ -25,6 +25,7 @@ export interface StudioDeckHeaderProps {
   selectedFilters?: string[];
   onSelectedFiltersChange?: (values: string[]) => void;
   filterLabel?: string;
+  allFilterLabel?: string;
   addLabel: string;
   onAdd: () => void;
   extraActions?: ComponentChildren;
@@ -47,6 +48,7 @@ export function StudioDeckHeader({
   selectedFilters,
   onSelectedFiltersChange,
   filterLabel,
+  allFilterLabel,
   addLabel,
   onAdd,
   extraActions,
@@ -67,6 +69,13 @@ export function StudioDeckHeader({
   }, [filterOpen]);
 
   const activeFilterList = selectedFilters ?? [];
+  const allLabel = allFilterLabel ?? filterLabel ?? tr('Фильтр', 'Filter');
+  const filterTriggerText = (() => {
+    if (activeFilterList.length === 0) return allLabel;
+    const chosen = (filterOptions ?? []).filter((f) => activeFilterList.includes(f.value));
+    if (chosen.length === 1) return chosen[0].label;
+    return `${tr('Фильтр', 'Filter')}: ${activeFilterList.length}`;
+  })();
   const toggleFilterOption = (val: string) => {
     if (!onSelectedFiltersChange) return;
     onSelectedFiltersChange(
@@ -133,13 +142,28 @@ export function StudioDeckHeader({
                     }}
                   >
                     <IconFilter size={13} />
-                    <span>{`${filterLabel ?? tr('Фильтр', 'Filter')}${activeFilterList.length ? ` (${activeFilterList.length})` : ''}`}</span>
+                    <span>{filterTriggerText}</span>
                     <IconChevronDown size={12} />
                   </button>
                   {filterOpen && (
                     <div class="tachyon-studio-filter-menu" role="menu">
+                      {allFilterLabel && (
+                        <label
+                          class={`tachyon-studio-filter-option${activeFilterList.length === 0 ? ' is-checked' : ''}`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={activeFilterList.length === 0}
+                            onChange={() => onSelectedFiltersChange([])}
+                          />
+                          <span>{allFilterLabel}</span>
+                        </label>
+                      )}
                       {filterOptions.map((opt) => (
-                        <label key={opt.value} class="tachyon-studio-filter-option">
+                        <label
+                          key={opt.value}
+                          class={`tachyon-studio-filter-option${activeFilterList.includes(opt.value) ? ' is-checked' : ''}`}
+                        >
                           <input
                             type="checkbox"
                             checked={activeFilterList.includes(opt.value)}
