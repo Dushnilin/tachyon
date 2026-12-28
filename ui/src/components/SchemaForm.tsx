@@ -40,6 +40,7 @@ export interface SchemaField {
   choices?: MultiSelectChoice[];
   dynlistChoices?: Record<string, string>;
   dynlistClassName?: string;
+  inlineDynamicMs?: boolean;
   renderItemOutsideRight?: (val: string) => ComponentChildren;
   allowCustom?: boolean;
   showChips?: boolean;
@@ -348,7 +349,7 @@ export function SchemaForm({
             (field.choices ?? []).map((c) => [c.value, c.label]),
           );
           const outsideRight = field.renderItemOutsideRight;
-          control = outsideRight ? (
+          control = outsideRight || field.inlineDynamicMs ? (
             <div
               class={[
                 'ty-dynlist',
@@ -378,12 +379,14 @@ export function SchemaForm({
                       ×
                     </button>
                   </div>
-                  <span
-                    class="ty-dynlist__outside-right"
-                    onClick={(event) => event.stopPropagation()}
-                  >
-                    {outsideRight(val)}
-                  </span>
+                  {outsideRight && (
+                    <span
+                      class="ty-dynlist__outside-right"
+                      onClick={(event) => event.stopPropagation()}
+                    >
+                      {outsideRight(val)}
+                    </span>
+                  )}
                 </div>
               ))}
               <SearchableMultiSelect

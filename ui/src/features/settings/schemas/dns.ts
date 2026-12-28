@@ -245,6 +245,7 @@ export const DNS_SCHEMA: readonly SettingsFieldSpec[] = [
     storeKey: 'dns_servers',
     type: 'multiselect',
     allowCustom: true,
+    inlineDynamicMs: true,
     labelRu: 'DNS-серверы',
     labelEn: 'DNS Servers',
     descRu:
@@ -267,6 +268,7 @@ export const DNS_SCHEMA: readonly SettingsFieldSpec[] = [
     storeKey: 'bootstrap_dns_servers',
     type: 'multiselect',
     allowCustom: true,
+    inlineDynamicMs: true,
     labelRu: 'Bootstrap DNS-серверы',
     labelEn: 'Bootstrap DNS Servers',
     descRu:
@@ -288,6 +290,7 @@ export const DNS_SCHEMA: readonly SettingsFieldSpec[] = [
     storeKey: 'dns_fallback_servers',
     type: 'multiselect',
     allowCustom: true,
+    inlineDynamicMs: true,
     labelRu: 'Резервные DNS серверы',
     labelEn: 'Fallback DNS Servers',
     descRu:

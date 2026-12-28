@@ -1,7 +1,6 @@
 /* Settings: 9 settings tabs, DNS Speed Test ping pills, IPv6/FakeIP badges, Stream/TV-Skip/Watchdog/Snapshots, Updates */
 .tachyon-settings-list-card,
-.tachyon-stream-card,
-.tachyon_updates-page__component {
+.tachyon-stream-card {
   border: 1px solid var(--border);
   border-radius: var(--r-card);
   padding: 14px 16px;
@@ -11,41 +10,6 @@
   flex-direction: column;
   gap: 10px;
   min-width: 0;
-}
-
-.tachyon_updates-page__components {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  width: 100%;
-}
-
-.tachyon_updates-page__component__header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 10px;
-  padding-bottom: 10px;
-  border-bottom: 1px solid var(--border);
-}
-
-.tachyon_updates-page__component__title {
-  color: var(--text);
-  font-size: 14px;
-  font-weight: 600;
-}
-
-.tachyon_updates-page__component__header-version {
-  color: var(--text2);
-  font-size: 12px;
-  font-weight: 500;
-  font-family: var(--mono);
-  font-variant-numeric: tabular-nums;
-  padding: 2px 7px;
-  border-radius: var(--r-xs);
-  background: var(--hover);
-  border: 1px solid var(--border);
 }
 
 /* DNS Speed Test (flexbox ping pills strictly inside card bounds on every viewport) */

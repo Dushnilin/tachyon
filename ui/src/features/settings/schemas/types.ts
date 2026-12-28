@@ -59,6 +59,7 @@ export interface SettingsFieldSpec {
     ctx: SettingsSchemaContext,
   ) => ((val: string) => ComponentChildren) | undefined;
   dynlistClassName?: (ctx: SettingsSchemaContext) => string | undefined;
+  inlineDynamicMs?: boolean;
   allowCustom?: boolean;
   showChips?: boolean;
   secret?: boolean;
@@ -276,6 +277,7 @@ export function buildSettingsFields(
       choices,
       dynlistChoices,
       dynlistClassName: spec.dynlistClassName?.(ctx),
+      inlineDynamicMs: spec.inlineDynamicMs,
       renderItemOutsideRight: spec.dynamicOutsideRight?.(ctx),
       allowCustom: spec.allowCustom,
       showChips: spec.showChips,

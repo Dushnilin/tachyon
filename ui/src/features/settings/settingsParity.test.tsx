@@ -1809,14 +1809,13 @@ describe('Settings 9 tabs (100% parity + widgets + Updates + Telegram)', () => {
     expect(configPathSpec?.options?.[0]?.labelRu).toBe('Flash (/etc/tachyon/tachyon.yaml)');
     expect(configPathSpec?.options?.[2]?.labelRu).toContain('legacy');
 
-    seedBaseStore({ core_config_path: '' });
+    seedBaseStore({ core_config_path: '/etc/tachyon-core/config.json' });
     const advRoot = mount(<SettingsTabView navKey="settings:advanced" />);
     await flushPromises();
     const cfgSelect = advRoot.querySelector('#ty-field-core_config_path') as HTMLSelectElement;
     expect(cfgSelect?.value).toBe('/etc/tachyon/tachyon.yaml');
 
-    // SchemaForm renders selected DNS items ABOVE .tachyon-ms dropdown trigger
-    appStore.setState({ uiMode: 'advanced' });
+    // SchemaForm renders selected DNS items ABOVE .tachyon-ms dropdown trigger in BOTH simple and advanced modes
     vi.spyOn(endpoints.dns, 'speedTestStatus').mockResolvedValue({
       ok: true,
       id: '',
@@ -1824,16 +1823,19 @@ describe('Settings 9 tabs (100% parity + widgets + Updates + Telegram)', () => {
       domains: TWELVE_DOMAINS,
       results: [],
     });
-    const dnsRoot = mount(<SettingsTabView navKey="settings:dns" />);
-    await flushPromises();
-    for (const key of ['dns_servers', 'bootstrap_dns_servers', 'dns_fallback_servers']) {
-      const wrap = dnsRoot.querySelector(`[data-field-key="${key}"] .ty-dynlist`);
-      expect(wrap, `Missing dynlist wrapper for ${key}`).not.toBeNull();
-      const children = Array.from(wrap!.children);
-      const firstItemIdx = children.findIndex((el) => el.classList.contains('ty-dynlist__item'));
-      const msIdx = children.findIndex((el) => el.classList.contains('tachyon-ms'));
-      expect(firstItemIdx).toBeGreaterThanOrEqual(0);
-      expect(msIdx).toBeGreaterThan(firstItemIdx);
+    for (const mode of ['simple', 'advanced'] as const) {
+      appStore.setState({ uiMode: mode });
+      const dnsRoot = mount(<SettingsTabView navKey="settings:dns" />);
+      await flushPromises();
+      for (const key of ['dns_servers', 'bootstrap_dns_servers', 'dns_fallback_servers']) {
+        const wrap = dnsRoot.querySelector(`[data-field-key="${key}"] .ty-dynlist`);
+        expect(wrap, `Missing dynlist wrapper for ${key} (${mode})`).not.toBeNull();
+        const children = Array.from(wrap!.children);
+        const firstItemIdx = children.findIndex((el) => el.classList.contains('ty-dynlist__item'));
+        const msIdx = children.findIndex((el) => el.classList.contains('tachyon-ms'));
+        expect(firstItemIdx).toBeGreaterThanOrEqual(0);
+        expect(msIdx).toBeGreaterThan(firstItemIdx);
+      }
     }
 
     // PanelAuthWidget verbatim strings & classes

@@ -534,11 +534,11 @@ function NodeDetailsModal({
         <div class="table-wrap">
           <table class="ty-table tachyon_node-details-table">
             <colgroup>
-              {isPriority && <col style={{ width: '56px' }} />}
+              {isPriority && <col style={{ width: '52px' }} />}
               <col />
-              <col style={{ width: '82px' }} />
-              <col style={{ width: '74px' }} />
-              <col style={{ width: '148px' }} />
+              <col style={{ width: '96px' }} />
+              <col style={{ width: '76px' }} />
+              <col style={{ width: '136px' }} />
             </colgroup>
             <thead>
               <tr>
