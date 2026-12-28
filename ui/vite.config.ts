@@ -86,32 +86,16 @@ export default defineConfig(({ mode }) => {
             if (
               norm.includes('ThemeBuilderModal') ||
               norm.includes('ThemeModal') ||
-              norm.includes('ConfigHistoryModal')
-            ) {
-              return 'shell-modals';
-            }
-            if (
+              norm.includes('ConfigHistoryModal') ||
               norm.includes('DashboardCustomizeModal') ||
               norm.includes('PinSitesModal') ||
               norm.includes('SectionInspectorModal') ||
               norm.includes('TempOverrideModal')
             ) {
-              return 'dashboard-modals';
+              return 'modals';
             }
             if (norm.includes('/src/features/routes/')) {
               return 'routes';
-            }
-            if (norm.includes('/src/features/analytics/modals/')) {
-              const base = path.basename(norm);
-              if (
-                edition === 'full' &&
-                /^(StrategyFuzzer|FuzzerExtraTabs|FuzzerPathInspectorTab|AiDoctor|AiChat|fuzzerTypes|lanClientsHelper)/.test(
-                  base,
-                )
-              ) {
-                return 'analytics-full';
-              }
-              return 'analytics';
             }
             if (norm.includes('/src/features/analytics/')) {
               return 'analytics';
@@ -124,21 +108,13 @@ export default defineConfig(({ mode }) => {
               return 'settings';
             }
             if (norm.includes('/src/features/wizard/')) {
-              const base = path.basename(norm);
-              if (/^(InboundWizardSteps|WarpAutoWizardPanel)/.test(base)) {
-                return edition === 'full' ? 'wizard-full' : undefined;
+              if (edition !== 'full' && /\/(InboundWizardSteps|WarpAutoWizardPanel)/.test(norm)) {
+                return undefined;
               }
               return 'wizard';
             }
-            if (edition === 'full' && norm.includes('/src/features/clients/')) {
-              const base = path.basename(norm);
-              if (
-                /^(ServersView|ServerModal|ServerShareModal|ProfilesView|SchedulesView|GuestModeView)/.test(
-                  base,
-                )
-              ) {
-                return 'clients-full';
-              }
+            if (norm.includes('/src/features/clients/')) {
+              return edition === 'full' ? 'clients' : 'modals';
             }
             return undefined;
           },

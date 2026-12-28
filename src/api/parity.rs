@@ -859,6 +859,7 @@ async fn handle_core_switch_history(
                     val
                 })
                 .collect();
+            drop(store_snap);
             send_json(
                 stream,
                 200,

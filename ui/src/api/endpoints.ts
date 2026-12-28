@@ -64,8 +64,10 @@ export const endpoints = {
       apiClient.post<ApiOkResponse>('/api/core/autostart', { enabled }),
     config: (masked = true) =>
       apiClient.get<JsonRecord>(`/api/core/config${qs({ masked: masked ? 1 : 0 })}`),
+    // @tachyon-full-only:start
     switchHistory: (params?: { limit?: number; group?: string; reason?: string }) =>
       apiClient.get<JsonRecord>(`/api/core/switch-history${qs(params)}`),
+    // @tachyon-full-only:end
     metrics: () => apiClient.get<JsonRecord>('/api/core/metrics'),
     memory: () => apiClient.get<JsonRecord>('/api/core/memory'),
     memoryTrim: () => apiClient.post<ApiOkResponse>('/api/core/memory-trim'),
