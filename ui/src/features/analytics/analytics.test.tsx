@@ -1335,13 +1335,19 @@ describe('Analytics: DiagnosticView & MonitoringView', () => {
       });
       const dnsDialog = await waitForDialog(host);
       await flushPromises(12);
+      expect(dnsDialog.getAttribute('aria-label') || host.textContent).toContain('Tachyon: Бенчмарк и автоподбор DNS');
+      expect(dnsDialog.querySelector('.tachyon-dns-benchmark-modal')).not.toBeNull();
       expect(dnsDialog.querySelectorAll('thead th').length).toBe(6);
       expect(dnsDialog.textContent).toContain('Yandex DNS');
       expect(dnsDialog.textContent).toContain('Таймаут');
       expect(dnsDialog.textContent).not.toContain('9999');
-      expect(dnsDialog.textContent).toContain('ОШИБКА');
-      expect(dnsDialog.textContent).toContain('Рекомендуемая конфигурация DNS');
+      expect(dnsDialog.textContent).toContain('СБОЙ');
+      expect(dnsDialog.textContent).toContain('Рекомендованная конфигурация DNS');
       expect(dnsDialog.textContent).toContain('Lowest latency across UDP/DoH probes');
+      expect(fetchMock).not.toHaveBeenCalledWith(
+        '/api/dns/benchmark/start',
+        expect.anything(),
+      );
       clickButton(dnsDialog, /Применить рекомендованный DNS/i);
       await flushPromises(10);
       expect(fetchMock).toHaveBeenCalledWith(
@@ -2086,7 +2092,7 @@ describe('Analytics: DiagnosticView & MonitoringView', () => {
     vi.stubGlobal('fetch', vi.fn(async () => jsonResponse({ ok: true })));
     const diagRoot = mount(<DiagnosticView navKey="diagnostic" />);
     await flushPromises(4);
-    expect(diagRoot.querySelectorAll('.tachyon_diagnostic-sys-row').length).toBe(10);
+    expect(diagRoot.querySelectorAll('.tachyon_diagnostic-page__right-bar__system-info__row').length).toBe(10);
     expect(diagRoot.textContent).toContain('0.7.8-beta.10');
     expect(diagRoot.textContent).not.toContain('0.7.8-beta.10 (full)');
     expect(diagRoot.textContent).toContain('Нагрузка и аптайм');
@@ -2137,16 +2143,16 @@ describe('Analytics: DiagnosticView & MonitoringView', () => {
 
     const diagRoot = mount(<DiagnosticView navKey="diagnostic" />);
     await flushPromises(4);
-    const firstRow = diagRoot.querySelector('.tachyon_diagnostic-sys-row');
+    const firstRow = diagRoot.querySelector('.tachyon_diagnostic-page__right-bar__system-info__row');
     expect(firstRow?.textContent).toContain('Tachyon');
     expect(firstRow?.textContent).toContain('2.0.5-beta.8 (abcdef12)');
     expect(firstRow?.textContent).toContain('активен');
-    const secondRow = diagRoot.querySelectorAll('.tachyon_diagnostic-sys-row')[1];
+    const secondRow = diagRoot.querySelectorAll('.tachyon_diagnostic-page__right-bar__system-info__row')[1];
     expect(secondRow?.textContent).toContain('Watchdog');
     expect(secondRow?.textContent).toContain('Активен');
     expect(secondRow?.textContent).toContain('активен');
     expect(secondRow?.textContent).toContain('Автоконтроль сервисов');
-    const thirdRow = diagRoot.querySelectorAll('.tachyon_diagnostic-sys-row')[2];
+    const thirdRow = diagRoot.querySelectorAll('.tachyon_diagnostic-page__right-bar__system-info__row')[2];
     expect(thirdRow?.textContent).toContain('Tachyon Core');
     expect(thirdRow?.textContent).toContain('0.7.8-beta.10');
     expect(thirdRow?.textContent).not.toContain('(full)');
@@ -2213,6 +2219,114 @@ describe('Analytics: DiagnosticView & MonitoringView', () => {
     await flushPromises(6);
     expect(traceSpy).toHaveBeenCalledWith({ mac: '00:11:22:33:44:99' });
     expect(modalRoot.textContent).toContain('00:11:22:33:44:99');
+    closeAllModals();
+  });
+
+  it('Wave 1 parity: version fallback from updates.components, CoreTelemetry live fallback, idle DnsBenchmarkModal & verbatim classes', async () => {
+    appStore.setState({
+      status: { ok: true, running: true, core_running: true },
+      bootstrap: {
+        ok: true,
+        system: {
+          router_model: 'GL-MT6000',
+          mem_total_bytes: 512 * 1024 * 1024,
+          mem_used_bytes: 128 * 1024 * 1024,
+          memory_total_mb: 512,
+        },
+        updates: {
+          components: [{ id: 'tachyon', version: '2.0.5-beta.8' }],
+        },
+        live: {
+          core_running: true,
+          total_down_bps: 2048,
+          total_up_bps: 1024,
+          total_down_bytes: 10240,
+          total_up_bytes: 4096,
+          dns_cache_entries: 77,
+          fakeip_v4_used: 19,
+          throughput_history: [
+            [1700000001, 512, 1024],
+            { tx_bps: 1024, rx_bps: 2048 },
+          ],
+          lan_devices: [{ ip: '192.168.1.10' }, { ip: '192.168.1.11' }],
+          outbound_health: [
+            { tag: 'bal-main-prio', kind: 'Priority', selected: 'node-de', ewma_handshake_ms: 42 },
+            { tag: 'sel-web', kind: 'Selector', selected: 'node-nl', ewma_handshake_ms: 61 },
+          ],
+        },
+      },
+    });
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.startsWith('/api/core/telemetry-snapshot')) {
+        return jsonResponse({ error: 'not found' }, 404);
+      }
+      if (url.startsWith('/api/core/connections')) {
+        return jsonResponse({
+          connections: [
+            { network: 'udp', dst_port: 443, outbound: 'node-de', download: 3000, upload: 1000 },
+            { network: 'tcp', dst_port: 443, outbound: 'direct-out', download: 1000, upload: 500 },
+          ],
+        });
+      }
+      if (url.startsWith('/api/core/memory')) {
+        return jsonResponse({ rss_bytes: 32 * 1024 * 1024 });
+      }
+      if (url.startsWith('/api/dns/benchmark/status')) {
+        return jsonResponse({ running: false, completed: false, results: [] });
+      }
+      return jsonResponse({ ok: true });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const root = mount(
+      <>
+        <DiagnosticView navKey="diagnostic" />
+        <ModalHost />
+      </>,
+    );
+    await flushPromises(10);
+
+    // Exact DOM hierarchy & classes
+    expect(root.querySelector('.tachyon_diagnostic-root')).not.toBeNull();
+    expect(root.querySelector('.tachyon_diagnostic-system-strip')).not.toBeNull();
+    expect(root.querySelector('.tachyon_diagnostic-core-telemetry-mount')).not.toBeNull();
+    expect(root.querySelector('#diagnostic-status.tachyon_diagnostic-page')).not.toBeNull();
+    expect(root.querySelector('.tachyon_diagnostic-sys-copy-btn')).not.toBeNull();
+    const sysFirstRow = root.querySelector('.tachyon_diagnostic-page__right-bar__system-info__row');
+    expect(sysFirstRow?.textContent).toContain('2.0.5-beta.8');
+    expect(sysFirstRow?.textContent).not.toContain('dev');
+
+    // Sparkline SVG height = 104
+    expect(root.querySelector('.tachyon_diag-telemetry__sparkline')?.getAttribute('viewBox')).toBe('0 0 420 104');
+
+    // CoreTelemetry live fallback hydration
+    expect(root.textContent).toContain('2.00 KB/s');
+    expect(root.textContent).toContain('1.00 KB/s');
+    expect(root.textContent).toContain('77');
+    expect(root.textContent).toContain('19');
+    expect(root.textContent).toContain('QUIC/443: 1');
+    expect(root.textContent).toContain('TCP: 1');
+    expect(root.textContent).toContain('UDP: 1');
+    expect(root.textContent).toContain('node-de');
+    expect(root.textContent).toContain('42 ms');
+    expect(root.textContent).toContain('Выбран');
+
+    // DnsBenchmarkModal opens idle without auto-start
+    const { openDnsBenchmarkModal } = await import('./modals/DnsBenchmarkModal');
+    act(() => {
+      openDnsBenchmarkModal();
+    });
+    const dlg = await waitForDialog(root);
+    await flushPromises(8);
+    expect(dlg.getAttribute('aria-label')).toBe('Tachyon: Бенчмарк и автоподбор DNS');
+    expect(dlg.textContent).toContain('Готов к тестированию DNS провайдеров');
+    expect(dlg.textContent).toContain('Начать тест');
+    expect(fetchMock).not.toHaveBeenCalledWith(
+      '/api/dns/benchmark/start',
+      expect.anything(),
+    );
     closeAllModals();
   });
 });

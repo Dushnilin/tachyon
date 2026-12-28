@@ -644,14 +644,16 @@ export function AppShell({ onOpenWizard, children }: AppShellProps) {
     appStore.setState({ authRequired: true });
   }, []);
 
-  const isRunning = Boolean(status?.core_running ?? status?.running);
+  const isRunning = Boolean(status?.running || status?.core_running || bootstrap?.live?.core_running);
   const statusLabel = serviceBusy
     ? tr('Перезапуск...', 'Reloading...')
     : isRunning
       ? sidebarPos === 'top'
         ? tr('Работает', 'Running')
         : tr('Система работает', 'System running')
-      : tr('Остановлена', 'Stopped');
+      : sidebarPos === 'top'
+        ? tr('Остановлена', 'Stopped')
+        : tr('Остановлена', 'Service stopped');
   const statusDotClass = serviceBusy ? 'is-warn' : isRunning ? 'is-ok' : 'is-danger';
 
   const authEnabled = Boolean(meta?.auth_enabled);
@@ -686,7 +688,8 @@ export function AppShell({ onOpenWizard, children }: AppShellProps) {
     [visibleItems, activeParentId],
   );
   const showSaveBar = isSaveBarNavKey(resolvedNavKey) || dirtyCount > 0;
-  const showSubnavRow = (sidebarPos === 'top' && subItems.length > 0) || showSaveBar;
+  const showSubnavTabs = sidebarPos === 'top' ? subItems.length > 0 : subItems.length > 1;
+  const showSubnavRow = showSubnavTabs || showSaveBar;
 
   const renderHistoryButton = (extraClass: string, iconOnly: boolean) => (
     <button
@@ -1366,7 +1369,7 @@ export function AppShell({ onOpenWizard, children }: AppShellProps) {
 
           {showSubnavRow && (
             <div class={`tachyon-topbar tachyon-topbar--subnav${dirtyCount > 0 ? ' is-sticky' : ''}`}>
-              {sidebarPos === 'top' && subItems.length > 0 && (
+              {showSubnavTabs && (
                 <div class="tachyon-subnav" role="tablist">
                   {subItems.map((sub) => (
                     <button

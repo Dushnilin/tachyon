@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'preact/hooks';
 import { endpoints } from '../../../api/endpoints';
 import type { JsonRecord } from '../../../api/types';
-import { IconActivity, IconCpu, IconRefresh, IconShield, IconZap } from '../../../components/Icons';
+import { IconActivity, IconCpu, IconRefresh, IconServer, IconShield } from '../../../components/Icons';
 import { tr } from '../../../i18n';
 import { useAppSelector } from '../../../store/appStore';
 import { showToast } from '../../../store/toastStore';
@@ -22,9 +22,9 @@ function formatRate(bps: number): string {
 
 function TrafficSparkline({ history }: { history: Array<[number, number]> }) {
   const width = 420;
-  const height = 92;
-  const padTop = 6;
-  const padBottom = 6;
+  const height = 104;
+  const padTop = 8;
+  const padBottom = 8;
   const plotH = height - padTop - padBottom;
   const samples = history.length > 0 ? history.slice(-60) : [];
   const padded: Array<[number, number]> = [];
@@ -79,14 +79,135 @@ function TrafficSparkline({ history }: { history: Array<[number, number]> }) {
   );
 }
 
+function isDirectOutbound(tag: string): boolean {
+  const low = tag.trim().toLowerCase();
+  return !low || low === 'direct' || low === 'direct-out' || low === 'bypass' || low === 'wan' || low === 'local';
+}
+
+function mapThroughputHistory(raw: unknown): Array<[number, number]> {
+  return asArray(raw).map((item) => {
+    if (Array.isArray(item)) {
+      if (item.length >= 3) {
+        return [asNumber(item[1], 0), asNumber(item[2], 0)] as [number, number];
+      }
+      return [asNumber(item[0], 0), asNumber(item[1], 0)] as [number, number];
+    }
+    const rec = asRecord(item);
+    return [
+      asNumber(rec.tx_bps ?? rec.upload_bps ?? rec.up, 0),
+      asNumber(rec.rx_bps ?? rec.download_bps ?? rec.down, 0),
+    ] as [number, number];
+  });
+}
+
+function aggregateFallbackConnections(conns: JsonRecord[]) {
+  let tcp = 0;
+  let udp = 0;
+  let quic = 0;
+  let proxiedUpload = 0;
+  let proxiedDownload = 0;
+  let directUpload = 0;
+  let directDownload = 0;
+  const outMap = new Map<string, JsonRecord>();
+
+  for (const conn of conns) {
+    const net = asString(conn.network, 'tcp').trim().toLowerCase();
+    const dstPort = asNumber(conn.dst_port, 0);
+    if (net === 'udp') {
+      udp += 1;
+      if (dstPort === 443) quic += 1;
+    } else if (net === 'tcp') {
+      tcp += 1;
+    }
+    const up = asNumber(conn.upload, 0);
+    const down = asNumber(conn.download, 0);
+    const tag = asString(conn.outbound, 'direct').trim() || 'direct';
+    if (isDirectOutbound(tag)) {
+      directUpload += up;
+      directDownload += down;
+    } else {
+      proxiedUpload += up;
+      proxiedDownload += down;
+    }
+    const prev = outMap.get(tag);
+    if (prev) {
+      prev.active_connections = asNumber(prev.active_connections, 0) + 1;
+      prev.upload = asNumber(prev.upload, 0) + up;
+      prev.download = asNumber(prev.download, 0) + down;
+      prev.recent_hits = asNumber(prev.recent_hits, 0) + 1;
+    } else {
+      outMap.set(tag, {
+        tag,
+        display_name: asString(conn.outbound_display_name) || undefined,
+        active_connections: 1,
+        upload: up,
+        download: down,
+        recent_hits: 1,
+      });
+    }
+  }
+
+  const outbounds = Array.from(outMap.values()).sort(
+    (a, b) =>
+      asNumber(b.download, 0) +
+      asNumber(b.upload, 0) -
+      (asNumber(a.download, 0) + asNumber(a.upload, 0)),
+  );
+  return { tcp, udp, quic, proxiedUpload, proxiedDownload, directUpload, directDownload, outbounds };
+}
+
+function buildFallbackFailoverGroups(live: JsonRecord): JsonRecord[] {
+  const byTag = new Map<string, JsonRecord>();
+  const health = asArray(live.outbound_health).map(asRecord);
+  const groupKinds = new Set(['urltest', 'selector', 'fallback', 'priority']);
+  for (const item of health) {
+    const tag = asString(item.tag).trim();
+    const kindRaw = asString(item.kind ?? item.type).trim();
+    if (!tag || !groupKinds.has(kindRaw.toLowerCase())) continue;
+    const selected = asString(item.selected ?? item.current).trim();
+    const rtt = asNumber(item.ewma_handshake_ms ?? item.rtt_ms, 0);
+    byTag.set(tag, {
+      tag,
+      display_name: asString(item.display_name) || undefined,
+      type: kindRaw,
+      mode: kindRaw.toLowerCase(),
+      current: selected || undefined,
+      current_display_name: asString(item.selected_display_name) || undefined,
+      current_rtt_ms: rtt > 0 ? Math.round(rtt) : null,
+      on_backup: asBool(item.on_backup, false),
+    });
+  }
+  const selHistory = asRecord(live.group_selection_history);
+  for (const [tag, raw] of Object.entries(selHistory)) {
+    const cleanTag = tag.trim();
+    if (!cleanTag) continue;
+    const rec = asRecord(raw);
+    const target = asString(rec.selected ?? rec.last_selected ?? rec.current).trim();
+    const existing = byTag.get(cleanTag);
+    if (existing) {
+      if (!existing.current && target) existing.current = target;
+      continue;
+    }
+    byTag.set(cleanTag, {
+      tag: cleanTag,
+      type: 'urltest',
+      mode: 'urltest',
+      current: target || undefined,
+    });
+  }
+  return Array.from(byTag.values());
+}
+
 export function CoreTelemetryWorkbench({
   onMemoryUpdated,
 }: {
   onMemoryUpdated?: (rssBytes: number) => void;
 }) {
   const bootstrapLive = useAppSelector((s) => s.bootstrap?.live);
+  const bootstrapSystem = useAppSelector((s) => s.bootstrap?.system);
   const [snap, setSnap] = useState<JsonRecord | null>(null);
   const [fallbackMem, setFallbackMem] = useState<JsonRecord | null>(null);
+  const [fallbackConns, setFallbackConns] = useState<JsonRecord[]>([]);
   const [trimming, setTrimming] = useState(false);
   const [rechecking, setRechecking] = useState(false);
   const [restoring, setRestoring] = useState(false);
@@ -109,13 +230,19 @@ export function CoreTelemetryWorkbench({
         }).catch(() => undefined);
       }
     } catch {
-      try {
-        const mem = asRecord(await endpoints.core.memory());
+      const [memRes, connsRes] = await Promise.allSettled([
+        endpoints.core.memory(),
+        endpoints.core.connections(),
+      ]);
+      if (memRes.status === 'fulfilled') {
+        const mem = asRecord(memRes.value);
         setFallbackMem(mem);
         const fbRss = asNumber(mem.rss_bytes ?? mem.vm_bytes, 0);
         if (fbRss > 0 && onMemoryUpdated) onMemoryUpdated(fbRss);
-      } catch {
-        // Keep last valid snapshot / bootstrap.live fallback
+      }
+      if (connsRes.status === 'fulfilled') {
+        const connsObj = asRecord(connsRes.value);
+        setFallbackConns(asArray(connsObj.connections).map(asRecord));
       }
     }
   }, [onMemoryUpdated]);
@@ -179,41 +306,70 @@ export function CoreTelemetryWorkbench({
   };
 
   const live = asRecord(bootstrapLive);
+  const system = asRecord(bootstrapSystem);
   const traffic = asRecord(snap?.traffic);
   const rawMemory = asRecord(snap?.memory);
   const memory = Object.keys(rawMemory).length > 0 ? rawMemory : fallbackMem || {};
   const memConns = asRecord(memory.connections);
   const memDns = asRecord(memory.dns);
   const protocols = asRecord(snap?.protocols);
-  const outbounds = asArray(snap?.outbounds).map(asRecord);
+  const snapOutbounds = asArray(snap?.outbounds).map(asRecord);
   const failoverObj = asRecord(snap?.failover);
-  const failoverGroups = asArray(failoverObj.groups).map(asRecord);
+  const snapFailoverGroups = asArray(failoverObj.groups).map(asRecord);
   const leak = asRecord(snap?.leak);
   const flightObj = asRecord(snap?.flight);
   const flightEntries = asArray(flightObj.entries ?? flightObj.records).map(asRecord);
   const flightCount = asNumber(flightObj.count ?? flightObj.total, flightEntries.length);
 
-  const history = asArray(traffic.history).map((item) => {
+  const fallbackAgg = aggregateFallbackConnections(fallbackConns);
+  const useFallbackConns = !snap || (snapOutbounds.length === 0 && Object.keys(protocols).length === 0);
+  const outbounds = snapOutbounds.length > 0 ? snapOutbounds : useFallbackConns ? fallbackAgg.outbounds : [];
+  const failoverGroups =
+    snapFailoverGroups.length > 0 ? snapFailoverGroups : buildFallbackFailoverGroups(live);
+
+  const snapHistory = asArray(traffic.history).map((item) => {
     const arr = asArray(item);
     return [asNumber(arr[0], 0), asNumber(arr[1], 0)] as [number, number];
   });
-  const downBps = asNumber(traffic.download_bps ?? live.download_bps, 0);
-  const upBps = asNumber(traffic.upload_bps ?? live.upload_bps, 0);
-  const downTotal = asNumber(traffic.download_total ?? live.download_total, 0);
-  const upTotal = asNumber(traffic.upload_total ?? live.upload_total, 0);
-  const totalDevices = asNumber(traffic.total_devices ?? live.total_devices, 0);
-  const activeConns = asNumber(traffic.active_connections ?? live.active_connections, 0);
-  const proxiedBytes = asNumber(traffic.proxied_download, 0) + asNumber(traffic.proxied_upload, 0);
-  const directBytes = asNumber(traffic.direct_download, 0) + asNumber(traffic.direct_upload, 0);
+  const history = snapHistory.length > 0 ? snapHistory : mapThroughputHistory(live.throughput_history);
+  const downBps = asNumber(traffic.download_bps ?? live.total_down_bps ?? live.download_bps, 0);
+  const upBps = asNumber(traffic.upload_bps ?? live.total_up_bps ?? live.upload_bps, 0);
+  const downTotal = asNumber(traffic.download_total ?? live.total_down_bytes ?? live.download_total, 0);
+  const upTotal = asNumber(traffic.upload_total ?? live.total_up_bytes ?? live.upload_total, 0);
+  const lanDeviceCount = asArray(live.lan_devices).length;
+  const totalDevices = asNumber(traffic.total_devices ?? live.total_devices, lanDeviceCount);
+  const activeConns = asNumber(traffic.active_connections ?? live.active_connections, fallbackConns.length);
+  const snapProxiedBytes = asNumber(traffic.proxied_download, 0) + asNumber(traffic.proxied_upload, 0);
+  const snapDirectBytes = asNumber(traffic.direct_download, 0) + asNumber(traffic.direct_upload, 0);
+  const hasSnapSplit = snapProxiedBytes > 0 || snapDirectBytes > 0;
+  const proxiedBytes = hasSnapSplit
+    ? snapProxiedBytes
+    : useFallbackConns
+      ? fallbackAgg.proxiedDownload + fallbackAgg.proxiedUpload
+      : 0;
+  const directBytes = hasSnapSplit
+    ? snapDirectBytes
+    : useFallbackConns
+      ? fallbackAgg.directDownload + fallbackAgg.directUpload
+      : 0;
   const splitSum = proxiedBytes + directBytes;
   const proxiedPct = splitSum > 0 ? Math.round((proxiedBytes / splitSum) * 100) : 50;
   const directPct = splitSum > 0 ? Math.max(0, 100 - proxiedPct) : 50;
 
+  const tcpCount = asNumber(protocols.tcp, useFallbackConns ? fallbackAgg.tcp : 0);
+  const udpCount = asNumber(protocols.udp, useFallbackConns ? fallbackAgg.udp : 0);
+  const quicCount = asNumber(protocols.quic, useFallbackConns ? fallbackAgg.quic : 0);
+
+  const dnsCacheEntries = asNumber(memDns.cache_entries ?? live.dns_cache_entries, 0);
+  const fakeipEntries = asNumber(memDns.fakeip_entries ?? live.fakeip_v4_used, 0);
+  const deviceBuckets = asNumber(memConns.device_buckets, lanDeviceCount);
+
   const rssBytes = asNumber(memory.rss_bytes ?? live.core_rss_bytes, 0);
   const vmBytes = asNumber(memory.vm_bytes, 0);
-  const sysAvailBytes = asNumber(memory.system_available_bytes, 0);
+  const sysAvailFallback = Math.max(0, asNumber(system.mem_total_bytes, 0) - asNumber(system.mem_used_bytes, 0));
+  const sysAvailBytes = asNumber(memory.system_available_bytes, sysAvailFallback);
   const hasSysAvail = sysAvailBytes > 0;
-  const totalRamBytes = asNumber(memory.total_ram_mb, 0) * 1024 * 1024;
+  const totalRamBytes = asNumber(memory.total_ram_mb ?? system.memory_total_mb, 0) * 1024 * 1024;
   const usedSysPct = totalRamBytes > 0 && hasSysAvail
     ? Math.min(100, Math.max(0, Math.round(((totalRamBytes - sysAvailBytes) / totalRamBytes) * 100)))
     : 0;
@@ -262,10 +418,18 @@ export function CoreTelemetryWorkbench({
       <article class="tachyon_diag-telemetry__card">
         <header class="tachyon_diag-telemetry__card-head">
           <div class="tachyon_diag-telemetry__title-group">
-            <span class="tachyon_diag-telemetry__title-icon"><IconActivity size={14} /></span>
-            <h4 class="tachyon_diag-telemetry__title">
-              {tr('Пропускная способность и баланс трафика', 'Throughput & Traffic Split')}
-            </h4>
+            <span class="tachyon_diag-telemetry__title-icon"><IconActivity size={15} /></span>
+            <div>
+              <h4 class="tachyon_diag-telemetry__title">
+                {tr('Пропускная способность и баланс трафика', 'Throughput & Traffic Split')}
+              </h4>
+              <p class="tachyon_diag-telemetry__subtitle">
+                {tr(
+                  'Живая телеметрия потока данных за 60 секунд и распределение маршрутов',
+                  'Live 60-second traffic telemetry and route distribution',
+                )}
+              </p>
+            </div>
           </div>
           <div class="tachyon_diag-telemetry__rate-pills">
             <span class="tachyon_diag-telemetry__rate-pill is-down">↓ {formatRate(downBps)}</span>
@@ -308,9 +472,9 @@ export function CoreTelemetryWorkbench({
             <span class="tachyon_diag-telemetry__split-seg is-direct" style={{ width: `${directPct}%` }} />
           </div>
           <div class="tachyon_diag-telemetry__proto-row">
-            <span class="tachyon_diag-telemetry__proto-chip">TCP: {asNumber(protocols.tcp, 0)}</span>
-            <span class="tachyon_diag-telemetry__proto-chip">UDP: {asNumber(protocols.udp, 0)}</span>
-            <span class="tachyon_diag-telemetry__proto-chip">QUIC/443: {asNumber(protocols.quic, 0)}</span>
+            <span class="tachyon_diag-telemetry__proto-chip">TCP: {tcpCount}</span>
+            <span class="tachyon_diag-telemetry__proto-chip">UDP: {udpCount}</span>
+            <span class="tachyon_diag-telemetry__proto-chip">QUIC/443: {quicCount}</span>
           </div>
         </div>
       </article>
@@ -320,9 +484,17 @@ export function CoreTelemetryWorkbench({
         <header class="tachyon_diag-telemetry__card-head">
           <div class="tachyon_diag-telemetry__title-group">
             <span class="tachyon_diag-telemetry__title-icon"><IconCpu size={14} /></span>
-            <h4 class="tachyon_diag-telemetry__title">
-              {tr('Ресурсы ядра, DNS-кэши и узлы', 'Core Resources, DNS Caches & Outbounds')}
-            </h4>
+            <div>
+              <h4 class="tachyon_diag-telemetry__title">
+                {tr('Ресурсы ядра, DNS-кэши и узлы', 'Core Resources, DNS Caches & Outbounds')}
+              </h4>
+              <p class="tachyon_diag-telemetry__subtitle">
+                {tr(
+                  'Потребление памяти tachyon-core, состояние таблиц DNS и активность выходов',
+                  'tachyon-core memory usage, DNS tables state and outbound activity',
+                )}
+              </p>
+            </div>
           </div>
           <span class={`tachyon_diag-telemetry__status-badge ${isUnderPressure ? 'is-warn' : 'is-ok'}`}>
             {pressureLabel}
@@ -345,7 +517,7 @@ export function CoreTelemetryWorkbench({
         <div class="tachyon_diag-telemetry__kpi-grid">
           <div class="tachyon_diag-telemetry__kpi">
             <span class="tachyon_diag-telemetry__kpi-label">{tr('Кэш DNS', 'DNS Cache')}</span>
-            <strong class="tachyon_diag-telemetry__kpi-val">{asNumber(memDns.cache_entries, 0)}</strong>
+            <strong class="tachyon_diag-telemetry__kpi-val">{dnsCacheEntries}</strong>
           </div>
           <div class="tachyon_diag-telemetry__kpi">
             <span class="tachyon_diag-telemetry__kpi-label">Reverse DNS</span>
@@ -353,11 +525,11 @@ export function CoreTelemetryWorkbench({
           </div>
           <div class="tachyon_diag-telemetry__kpi">
             <span class="tachyon_diag-telemetry__kpi-label">{tr('Таблица FakeIP', 'FakeIP Table')}</span>
-            <strong class="tachyon_diag-telemetry__kpi-val">{asNumber(memDns.fakeip_entries, 0)}</strong>
+            <strong class="tachyon_diag-telemetry__kpi-val">{fakeipEntries}</strong>
           </div>
           <div class="tachyon_diag-telemetry__kpi">
             <span class="tachyon_diag-telemetry__kpi-label">{tr('Пул устройств', 'Device Pool')}</span>
-            <strong class="tachyon_diag-telemetry__kpi-val">{asNumber(memConns.device_buckets, 0)}</strong>
+            <strong class="tachyon_diag-telemetry__kpi-val">{deviceBuckets}</strong>
           </div>
         </div>
 
@@ -399,7 +571,7 @@ export function CoreTelemetryWorkbench({
 
         <div class="tachyon_diag-telemetry__card-actions">
           <button type="button" class="tachyon_diag-telemetry__action-btn" disabled={trimming} onClick={() => void handleTrim()}>
-            <span class="tachyon_diag-telemetry__btn-icon"><IconZap size={13} /></span>
+            <span class="tachyon_diag-telemetry__btn-icon"><IconServer size={14} /></span>
             <span>{tr('Очистить кэши RAM', 'Trim RAM Caches')}</span>
           </button>
           <button type="button" class="tachyon_diag-telemetry__action-btn" disabled={rechecking} onClick={() => void handleRecheckRoutes()}>
@@ -413,10 +585,18 @@ export function CoreTelemetryWorkbench({
       <article class="tachyon_diag-telemetry__card">
         <header class="tachyon_diag-telemetry__card-head">
           <div class="tachyon_diag-telemetry__title-group">
-            <span class="tachyon_diag-telemetry__title-icon"><IconShield size={14} /></span>
-            <h4 class="tachyon_diag-telemetry__title">
-              {tr('Защита контура и Бортовой самописец', 'Leak Guard & Flight Recorder')}
-            </h4>
+            <span class="tachyon_diag-telemetry__title-icon"><IconShield size={15} /></span>
+            <div>
+              <h4 class="tachyon_diag-telemetry__title">
+                {tr('Защита контура и Бортовой самописец', 'Leak Guard & Flight Recorder')}
+              </h4>
+              <p class="tachyon_diag-telemetry__subtitle">
+                {tr(
+                  'Контроль утечек, статус отказоустойчивости и журнал завершённых сессий',
+                  'Leak protection, failover status and closed session log',
+                )}
+              </p>
+            </div>
           </div>
           <span class={`tachyon_diag-telemetry__status-badge ${anyWarnBackup || ipv6LeakRisk || stunLeakRisk ? 'is-warn' : 'is-ok'}`}>
             {anyWarnBackup ? tr('На резерве', 'On Backup') : tr('Защищено', 'Protected')}

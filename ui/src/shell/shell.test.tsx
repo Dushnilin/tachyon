@@ -680,4 +680,32 @@ describe('native AppShell & chrome', () => {
     });
     expect(leftRoot.querySelector('.tachyon-sidebar__status-row')?.textContent).toContain('Остановлена');
   });
+
+  it('uses OR semantics for isRunning and shows subnav tabs in left-sidebar mode for multi-subtab groups', () => {
+    appStore.setState({
+      activeNav: 'diagnostic',
+      uiPrefs: { sidebar_pos: 'left' },
+      status: { ok: true, running: true, core_running: false },
+      bootstrap: null,
+    });
+    localStorage.setItem('tachyon_sidebar_pos_v1', 'left');
+
+    const root = mount(
+      <>
+        <AppShell />
+        <ModalHost />
+      </>,
+    );
+    expect(root.querySelector('.tachyon-sidebar__status-row')?.textContent).toContain('Система работает');
+    expect(root.querySelector('.tachyon-subnav')).not.toBeNull();
+    expect(root.querySelectorAll('.tachyon-subnav__item').length).toBeGreaterThan(1);
+
+    act(() => {
+      appStore.setState({
+        status: { ok: true, running: false, core_running: false },
+        bootstrap: { live: { core_running: true } },
+      });
+    });
+    expect(root.querySelector('.tachyon-sidebar__status-row')?.textContent).toContain('Система работает');
+  });
 });

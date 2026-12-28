@@ -533,9 +533,14 @@ export function HealthChecksPanel({ onOpenDoctor }: { onOpenDoctor?: () => void 
             const hasItems = !isIdle && item.items.length > 0;
             const isExpanded = hasItems && (expanded[item.id] ?? item.status === 'error');
             const countsTone = item.status === 'error' ? 'error' : item.status === 'warn' ? 'warning' : 'success';
-            const itemOk = item.items.filter((i) => i.state === 'ok').length;
+            const totalItems = item.items.length;
+            const itemOk = item.items.filter((i) => i.state === 'ok' || i.state === 'info').length;
             const itemWarn = item.items.filter((i) => i.state === 'warn').length;
             const itemErr = item.items.filter((i) => i.state === 'error').length;
+            const countsParts: string[] = [];
+            if (itemErr > 0) countsParts.push(`FAIL ${itemErr}`);
+            if (itemWarn > 0) countsParts.push(`WARN ${itemWarn}`);
+            countsParts.push(`${itemOk}/${totalItems} OK`);
             const sortedItems = hasItems
               ? item.items
                   .map((sub, idx) => ({ sub, idx }))
@@ -561,13 +566,13 @@ export function HealthChecksPanel({ onOpenDoctor }: { onOpenDoctor?: () => void 
                     <span>{item.label}</span>
                     {hasItems && (
                       <span class={`tachyon_diagnostic_alert__counts-badge tachyon_diagnostic_alert__counts-badge--${countsTone}`}>
-                        {[itemOk > 0 ? `OK:${itemOk}` : '', itemWarn > 0 ? `WARN:${itemWarn}` : '', itemErr > 0 ? `ERR:${itemErr}` : ''].filter(Boolean).join(' · ') || `${item.items.length}`}
+                        {countsParts.join(' · ')}
                       </span>
                     )}
                     {item.quickFix && (item.status === 'error' || item.status === 'warn') && (
                       <button
                         type="button"
-                        class="btn btn-sm tachyon-diag-btn--neutral"
+                        class="btn tachyon_diagnostic_alert__fix-btn"
                         data-check-quickfix={item.quickFix.id}
                         disabled={fixingId === item.quickFix.id}
                         onClick={(e) => {

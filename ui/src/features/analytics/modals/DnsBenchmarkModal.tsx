@@ -126,7 +126,7 @@ function normalizeRecommendation(raw: unknown): DnsBenchmarkRecommendation | nul
 function ratingBadge(status: string, latency: number): { cls: string; text: string } {
   const norm = (status || (latency >= 0 && latency < 40 ? 'excellent' : 'good')).toLowerCase();
   if (norm === 'failed' || latency < 0) {
-    return { cls: 'badge badge-danger', text: tr('ОШИБКА', 'FAILED') };
+    return { cls: 'badge badge-danger', text: tr('СБОЙ', 'FAILED') };
   }
   if (norm === 'excellent') {
     return { cls: 'badge badge-on', text: tr('ОТЛИЧНО', 'EXCELLENT') };
@@ -246,7 +246,15 @@ export function DnsBenchmarkModalContent({
 
   useEffect(() => {
     mountedRef.current = true;
-    void startBenchmark();
+    const hydrateStatus = async () => {
+      await pollOnce();
+      if (mountedRef.current && isRunningRef.current && pollTimerRef.current === null) {
+        pollTimerRef.current = window.setInterval(() => {
+          void pollOnce();
+        }, 1000);
+      }
+    };
+    void hydrateStatus();
     return () => {
       mountedRef.current = false;
       stopPolling();
@@ -254,7 +262,6 @@ export function DnsBenchmarkModalContent({
         void endpoints.dns.benchmarkStop().catch(() => undefined);
       }
     };
-    // Auto-start probe once when modal opens.
   }, []);
 
   const handleApply = async () => {
@@ -307,7 +314,7 @@ export function DnsBenchmarkModalContent({
   };
 
   return (
-    <div class="ty-stack" style={{ gap: '12px' }}>
+    <div class="tachyon-dns-benchmark-modal ty-stack" style={{ gap: '12px' }}>
       <p class="ty-muted" style={{ fontSize: '12.5px', lineHeight: 1.5, margin: 0 }}>
         {tr(
           'Бенчмарк измеряет реальную задержку и надёжность разрешения популярных DNS-серверов (UDP 53 и шифрованный DoH/DoT/DoQ) напрямую с роутера, чтобы подобрать самый быстрый доступный апстрим для вашего провайдера.',
@@ -345,7 +352,7 @@ export function DnsBenchmarkModalContent({
         ) : (
           <>
             <IconZap size={14} />
-            <span>{tr('Готов к проверке DNS-провайдеров', 'Ready to benchmark DNS providers')}</span>
+            <span>{tr('Готов к тестированию DNS провайдеров', 'Ready to benchmark DNS providers')}</span>
           </>
         )}
       </div>
@@ -375,7 +382,7 @@ export function DnsBenchmarkModalContent({
                   {running
                     ? tr('Выполняется опрос серверов...', 'Probing DNS servers...')
                     : tr(
-                        'Данных бенчмарка пока нет. Нажмите «Запустить бенчмарк».',
+                        'Данных бенчмарка пока нет. Нажмите «Начать тест».',
                         'No benchmark data yet. Click "Start Benchmark" to begin.',
                       )}
                 </td>
@@ -452,7 +459,7 @@ export function DnsBenchmarkModalContent({
             }}
           >
             <IconZap size={14} />
-            <span>{tr('Рекомендуемая конфигурация DNS', 'Recommended DNS Configuration')}</span>
+            <span>{tr('Рекомендованная конфигурация DNS', 'Recommended DNS Configuration')}</span>
           </div>
           <div class="ty-dns-rec-grid">
             <div>
@@ -513,7 +520,7 @@ export function DnsBenchmarkModalContent({
           disabled={running || applying}
           onClick={() => void startBenchmark()}
         >
-          {tr('Запустить бенчмарк', 'Start Benchmark')}
+          {tr('Начать тест', 'Start Benchmark')}
         </button>
         <button
           type="button"
@@ -541,8 +548,8 @@ export function openDnsBenchmarkModal(options?: DnsBenchmarkModalOptions): void 
   const modalId = 'diag-dns-benchmark';
   openModal({
     id: modalId,
-    title: tr('Бенчмарк и автоподбор DNS', 'Tachyon DNS Benchmark & Auto-Tuning'),
-    size: 'lg',
+    title: tr('Tachyon: Бенчмарк и автоподбор DNS', 'Tachyon: DNS Benchmark & Auto-Select'),
+    size: 'md',
     content: <DnsBenchmarkModalContent modalId={modalId} onApplied={options?.onApplied} />,
   });
 }

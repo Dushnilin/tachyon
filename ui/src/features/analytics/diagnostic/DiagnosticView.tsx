@@ -144,7 +144,17 @@ export default function DiagnosticView(_props: ScreenProps) {
     ]
       .map((v) => asString(v).trim())
       .find(Boolean) || '';
-  const tachyonVersion = asString(system.tachyon_version ?? bootstrap?.version, '');
+  const updatesComponents = asArray(asRecord(bootstrap?.updates).components).map(asRecord);
+  const tachyonComponent = updatesComponents.find((c) => asString(c.id).trim() === 'tachyon');
+  const tachyonVersion =
+    [
+      system.tachyon_version,
+      bootstrap?.version,
+      status?.version,
+      tachyonComponent?.version,
+    ]
+      .map((v) => asString(v).trim())
+      .find((v) => v && v !== '—' && !v.includes('COMPILED')) || '';
   const tachyonShaRaw = asString(system.tachyon_commit_sha, '');
   const tachyonVersionDisplay = normalizeCompiledVersion(tachyonVersion, tachyonShaRaw);
   const uptime = asNumber(status?.uptime_seconds ?? status?.uptime, 0);
@@ -455,55 +465,62 @@ export default function DiagnosticView(_props: ScreenProps) {
   };
 
   return (
-    <div id="diagnostic-status" class="tachyon_diagnostic-page">
-      <section class="tachyon_diagnostic-page__right-bar__system-info" aria-label={tr('Системная телеметрия', 'System telemetry')}>
-        <header class="tachyon_diagnostic-page__right-bar__system-info__title">
-          <span class="tachyon_diagnostic-sys-head-left">
-            <IconServer size={13} />
-            {tr('Системная информация', 'System information')}
-          </span>
-          <div class="tachyon_diagnostic-sys-head-right">
-            <span class="tachyon_diagnostic-sys-head-code">NODE · KERNEL · RUNTIME</span>
-            <button
-              type="button"
-              class="btn btn-sm"
-              onClick={() => void handleCopySysInfo()}
-              aria-label={tr('Копировать системную информацию', 'Copy system info')}
-            >
-              {copied ? <IconCheck size={12} /> : <IconCopy size={12} />}
-              {copied ? tr('Скопировано', 'Copied') : tr('Копировать', 'Copy')}
-            </button>
-          </div>
-        </header>
-        <div class="tachyon_diagnostic-sys-grid">
-          {rows.map((item) => (
-            <div key={item.key} class="tachyon_diagnostic-sys-row">
-              <b>{item.key}</b>
-              <div class="tachyon_diagnostic-sys-val">
-                <span>{item.value}</span>
-                {item.tag && (
-                  <span class={`tachyon_diagnostic-sys-tag tachyon_diagnostic-sys-tag--${item.tag.kind}`}>
-                    {item.tag.label}
-                  </span>
+    <div class="tachyon_diagnostic-root">
+      <div class="tachyon_diagnostic-system-strip">
+        <section class="tachyon_diagnostic-page__right-bar__system-info" aria-label={tr('Системная телеметрия', 'System telemetry')}>
+          <header class="tachyon_diagnostic-page__right-bar__system-info__title">
+            <span class="tachyon_diagnostic-sys-head-left">
+              <IconServer size={13} />
+              {tr('Системная информация', 'System information')}
+            </span>
+            <div class="tachyon_diagnostic-sys-head-right">
+              <span class="tachyon_diagnostic-sys-head-code">NODE · KERNEL · RUNTIME</span>
+              <button
+                type="button"
+                class="tachyon_diagnostic-sys-copy-btn"
+                title={tr('Скопировать системную информацию для багрепорта', 'Copy system information for bug report')}
+                aria-label={tr('Копировать системную информацию', 'Copy system info')}
+                onClick={() => void handleCopySysInfo()}
+              >
+                {copied ? <IconCheck size={12} /> : <IconCopy size={12} />}
+                <span>{copied ? tr('Скопировано', 'Copied') : tr('Копировать', 'Copy')}</span>
+              </button>
+            </div>
+          </header>
+          <div class="tachyon_diagnostic-sys-grid">
+            {rows.map((item) => (
+              <div key={item.key} class="tachyon_diagnostic-page__right-bar__system-info__row">
+                <b>{item.key}</b>
+                <div>
+                  <span>{item.value}</span>
+                  {item.tag && (
+                    <span class={`tachyon_diagnostic-page__right-bar__system-info__row__tag tachyon_diagnostic-page__right-bar__system-info__row__tag--${item.tag.kind}`}>
+                      {item.tag.label}
+                    </span>
+                  )}
+                </div>
+                {typeof item.progressPct === 'number' && (
+                  <div class="tachyon_diagnostic-page__right-bar__system-info__row__progress">
+                    <span
+                      class={`tachyon_diagnostic-page__right-bar__system-info__row__progress-fill is-${item.progressTone || 'accent'}`}
+                      style={{ width: `${Math.max(2, Math.min(100, Math.round(item.progressPct)))}%` }}
+                    />
+                  </div>
+                )}
+                {item.subvalue && (
+                  <span class="tachyon_diagnostic-page__right-bar__system-info__row__sub">{item.subvalue}</span>
                 )}
               </div>
-              {typeof item.progressPct === 'number' && (
-                <div class="progress">
-                  <div
-                    class={`progress-fill${item.progressTone === 'danger' ? ' danger' : item.progressTone === 'warning' ? ' warn' : item.progressTone === 'success' ? ' is-success' : ''}`}
-                    style={{ width: `${Math.max(2, Math.min(100, item.progressPct))}%` }}
-                  />
-                </div>
-              )}
-              {item.subvalue && <span class="tachyon_diagnostic-sys-sub">{item.subvalue}</span>}
-            </div>
-          ))}
-        </div>
-      </section>
+            ))}
+          </div>
+        </section>
+      </div>
 
-      <CoreTelemetryWorkbench onMemoryUpdated={handleMemoryUpdated} />
+      <div class="tachyon_diagnostic-core-telemetry-mount">
+        <CoreTelemetryWorkbench onMemoryUpdated={handleMemoryUpdated} />
+      </div>
 
-      <div class="tachyon_diagnostic-page__body">
+      <div id="diagnostic-status" class="tachyon_diagnostic-page">
         <HealthChecksPanel onOpenDoctor={() => openDoctorReportModal()} />
         <OperationsDock
           onOpenLeakCheck={openLeakCheckModal}

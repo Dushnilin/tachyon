@@ -77,7 +77,7 @@ export function AdguardCard({
             {formatCompactCount(stats.total_blocked)}
           </strong>
         ) : (
-          <span class={`badge ${badgeClass}`}>{badgeText}</span>
+          <span class={`tachyon-adblock-badge badge ${badgeClass}${hasBlocks && !stats.disabled ? ' is-active' : ''}`}>{badgeText}</span>
         )}
       </div>
 
@@ -124,7 +124,7 @@ export function AdguardCard({
       : tr('Нет блокировок за период', 'No blocks in period');
     return (
       <div
-        class="tachyon-adguard-card tachyon-adblock-minimal"
+        class="tachyon-adguard-card tachyon-adblock-card is-minimal tachyon-adblock-minimal"
         data-adblock-period={period}
         data-adblock-view="minimal_pill"
       >
@@ -146,7 +146,7 @@ export function AdguardCard({
   const maxClientCount = Math.max(1, stats.clients[0]?.blocked_count ?? 1);
 
   return (
-    <div class="tachyon-adguard-card" data-adblock-period={period} data-adblock-view={viewMode}>
+    <div class="tachyon-adguard-card tachyon-adblock-card" data-adblock-period={period} data-adblock-view={viewMode}>
       {renderHeader()}
 
       <div class="tachyon-adblock-metrics">
@@ -203,7 +203,7 @@ export function AdguardCard({
             })}
           </div>
         ) : (
-          <div class="tachyon-adblock-foot is-empty">
+          <div class="tachyon-adblock-foot is-empty tachyon-adblock-empty">
             {tr(
               'За выбранный период блокировок DNS не зафиксировано',
               'No blocked DNS requests in this period',
@@ -240,7 +240,7 @@ export function AdguardCard({
             })}
           </div>
         ) : (
-          <div class="tachyon-adblock-foot is-empty">
+          <div class="tachyon-adblock-foot is-empty tachyon-adblock-empty">
             {tr(
               'За выбранный период блокировок по устройствам нет',
               'No blocked devices in this period',
@@ -258,7 +258,7 @@ export function AdguardCard({
           </strong>
         </div>
       ) : (
-        <div class="tachyon-adblock-foot is-empty">
+        <div class="tachyon-adblock-foot is-empty tachyon-adblock-empty">
           {stats.disabled
             ? tr(
                 'Фильтрация DNS недоступна в текущей сборке',

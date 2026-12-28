@@ -2196,4 +2196,108 @@ describe('DashboardView (1-to-1 with v2.0.5-beta.8)', () => {
     expect(rootLegacy.querySelectorAll('.tachyon_dashboard-page__subscription-meta').length).toBe(1);
     expect(rootLegacy.querySelector('.tachyon_dashboard-page__subscription-meta')?.textContent).toContain('SoftPortal');
   });
+
+  it('Wave 1 parity: Priority modal verbatim Russian fields/classes & AdguardCard classes', () => {
+    const root = mount(
+      <>
+        <ModalHost />
+        <AdguardCard
+          stats={{
+            ok: true,
+            period: '24h',
+            total_blocked: 0,
+            unique_domains: 0,
+            unique_clients: 0,
+            top_domains: [],
+            clients: [],
+            recent_events: [],
+          }}
+          period="24h"
+          loading={false}
+          onSelectPeriod={() => {}}
+          onRefresh={() => {}}
+          onOpenJournal={() => {}}
+        />
+      </>,
+    );
+    expect(root.querySelector('.tachyon-adblock-card')).not.toBeNull();
+    expect(root.querySelector('.tachyon-adblock-badge')).not.toBeNull();
+    expect(root.querySelector('.tachyon-adblock-empty')?.textContent).toContain(
+      'Чисто — блокировок за выбранный период нет',
+    );
+
+    const prioSection = {
+      id: 'sec_w1',
+      name: 'Prio W1',
+      label: 'Prio W1',
+      category: 'proxy' as const,
+      engineLabel: 'VLESS',
+      engineBadges: [],
+      protocolBadge: 'VLESS',
+      extraCount: 0,
+      transportBadges: [],
+      protocolSummary: 'VLESS',
+      subtitle: '',
+      col2Label: 'Server',
+      col2Value: 'DE-1',
+      col3Label: 'Selector',
+      strategyType: 'priority' as const,
+      strategyLabel: 'Priority',
+      activeTag: 'de-1',
+      activeNodeLabel: 'DE-1',
+      download: 0,
+      upload: 0,
+      connections: 0,
+      latencyMs: 35,
+      hidden: false,
+      hideTrafficAndConns: false,
+      members: [{ tag: 'de-1', label: 'DE-1', protocol: 'VLESS', latencyMs: 35, active: true }],
+      subscriptionMeta: [],
+      subscriptionSourceCount: 0,
+      autoGroups: [
+        {
+          groupTag: 'bal-w1',
+          displayName: 'W1 Priority',
+          kind: 'priority' as const,
+          outbounds: ['de-1'],
+          activeTag: 'de-1',
+          selectionMode: 'auto' as const,
+          testingUrls: [],
+          activeCheckInterval: '15s',
+          checkTimeout: '8s',
+          recoveryCheckInterval: '60s',
+          pickFastest: true,
+          switchToFasterSamePriority: true,
+          fastestCheckInterval: '45s',
+          interruptExistConnections: true,
+          levels: [],
+        },
+      ],
+      conditionRefs: [],
+      conditionSummaries: [],
+      directRuleGroups: [],
+      balancerSummaries: [],
+      serverDomainRules: [],
+      sectionOrderIndex: 0,
+    };
+    act(() => {
+      openPriorityDetailsModal(
+        prioSection,
+        vi.fn(async () => {}),
+        vi.fn(async () => 35),
+        prioSection.autoGroups[0],
+      );
+    });
+    const modal = root.querySelector('[data-modal-id="priority-details"]') as HTMLElement;
+    expect(modal.querySelector('.tachyon_dashboard-page__urltest-details')).not.toBeNull();
+    expect(modal.textContent).toContain('Таймаут недоступности');
+    expect(modal.textContent).toContain('8s');
+    expect(modal.textContent).toContain('Интервал проверки высших уровней');
+    expect(modal.textContent).toContain('Выбирать самый быстрый узел');
+    expect(modal.textContent).toContain('Автовыбор самого быстрого узла уровня');
+    expect(modal.textContent).toContain('Интервал поиска более быстрого сервера');
+    expect(modal.textContent).toContain('45s');
+    expect(modal.textContent).toContain('Прерывать соединения');
+    closeAllModals();
+  });
 });

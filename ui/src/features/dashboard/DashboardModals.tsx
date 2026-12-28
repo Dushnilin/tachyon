@@ -411,12 +411,12 @@ function NodeDetailsModal({
     : tr('Минимальная задержка (URLTest)', 'Lowest latency (URLTest)');
 
   return (
-    <div class="ty-stack">
-      <dl class="tachyon-details-dl">
-        <div class="tachyon-details-dl__row">
+    <div class="tachyon_dashboard-page__urltest-details ty-stack">
+      <dl class="tachyon_dashboard-page__urltest-details__params tachyon-details-dl">
+        <div class="tachyon_dashboard-page__urltest-details__param tachyon-details-dl__row">
           <dt>{tr('Выбран', 'Selected')}</dt>
-          <dd class="ty-row" style={{ gap: '6px', flexWrap: 'wrap' }}>
-            <strong>{activeMember?.label || selectedTag || '—'}</strong>
+          <dd class="tachyon_dashboard-page__urltest-details__selected-value ty-row" style={{ gap: '6px', flexWrap: 'wrap' }}>
+            <strong class="tachyon_dashboard-page__urltest-details__selected-name">{activeMember?.label || selectedTag || '—'}</strong>
             <span class={`badge ${selectionMode === 'auto' ? 'badge-ok' : 'badge-warn'}`}>
               {selectionMode === 'auto' ? tr('Авто', 'Auto') : tr('Вручную', 'Manual')}
             </span>
@@ -433,18 +433,18 @@ function NodeDetailsModal({
             )}
           </dd>
         </div>
-        <div class="tachyon-details-dl__row">
+        <div class="tachyon_dashboard-page__urltest-details__param tachyon-details-dl__row">
           <dt>{tr('Алгоритм', 'Algorithm')}</dt>
           <dd>{algoLabel}</dd>
         </div>
         {group?.url && (
-          <div class="tachyon-details-dl__row">
+          <div class="tachyon_dashboard-page__urltest-details__param tachyon-details-dl__row">
             <dt>{tr('URL проверки', 'Health URL')}</dt>
-            <dd class="mono" style={{ fontSize: '11.5px', wordBreak: 'break-all' }}>{group.url}</dd>
+            <dd class="tachyon_dashboard-page__urltest-details__url mono" style={{ fontSize: '11.5px', wordBreak: 'break-all' }}>{group.url}</dd>
           </div>
         )}
         {group && group.testingUrls.length > 0 && (
-          <div class="tachyon-details-dl__row">
+          <div class="tachyon_dashboard-page__urltest-details__param tachyon-details-dl__row">
             <dt>{tr('Мульти-URL', 'Multi-URL')}</dt>
             <dd>
               {group.testingUrls.length} URL
@@ -452,38 +452,60 @@ function NodeDetailsModal({
             </dd>
           </div>
         )}
-        <div class="tachyon-details-dl__row">
+        <div class="tachyon_dashboard-page__urltest-details__param tachyon-details-dl__row">
           <dt>{tr('Живая проверка', 'Live check')}</dt>
-          <dd class="tabnum">
-            {countdownSec !== null
-              ? `${tr('через', 'in')} ${countdownSec}${tr('с', 's')}`
-              : tr('по запросу', 'on demand')}
+          <dd class="tachyon_dashboard-page__urltest-details__live-check tabnum">
+            {countdownSec !== null ? (
+              <span class="tachyon_dashboard-page__urltest-details__live-timer">
+                {`${tr('через', 'in')} ${countdownSec}${tr('с', 's')}`}
+              </span>
+            ) : (
+              tr('по запросу', 'on demand')
+            )}
           </dd>
         </div>
-        <div class="tachyon-details-dl__row">
-          <dt>{tr('Интервал', 'Interval')}</dt>
+        <div class="tachyon_dashboard-page__urltest-details__param tachyon-details-dl__row">
+          <dt>{tr('Интервал проверки', 'Check interval')}</dt>
           <dd class="tabnum">{intervalRaw}</dd>
         </div>
         {!isPriority && group?.tolerance !== undefined && (
-          <div class="tachyon-details-dl__row">
+          <div class="tachyon_dashboard-page__urltest-details__param tachyon-details-dl__row">
             <dt>{tr('Допуск', 'Tolerance')}</dt>
             <dd class="tabnum">{group.tolerance} ms</dd>
           </div>
         )}
+        {isPriority && group?.checkTimeout && (
+          <div class="tachyon_dashboard-page__urltest-details__param tachyon-details-dl__row">
+            <dt>{tr('Таймаут недоступности', 'Unavailability timeout')}</dt>
+            <dd class="tabnum">{group.checkTimeout}</dd>
+          </div>
+        )}
         {isPriority && group?.recoveryCheckInterval && (
-          <div class="tachyon-details-dl__row">
-            <dt>{tr('Интервал восстановления', 'Recovery interval')}</dt>
+          <div class="tachyon_dashboard-page__urltest-details__param tachyon-details-dl__row">
+            <dt>{tr('Интервал проверки высших уровней', 'Higher-level check interval')}</dt>
             <dd class="tabnum">{group.recoveryCheckInterval}</dd>
           </div>
         )}
         {isPriority && (
-          <div class="tachyon-details-dl__row">
-            <dt>{tr('Выбирать быстрейший', 'Pick fastest')}</dt>
+          <div class="tachyon_dashboard-page__urltest-details__param tachyon-details-dl__row">
+            <dt>{tr('Выбирать самый быстрый узел', 'Select the fastest node')}</dt>
             <dd>{group?.pickFastest ? tr('Да', 'Yes') : tr('Нет', 'No')}</dd>
           </div>
         )}
-        <div class="tachyon-details-dl__row">
-          <dt>{tr('Разрывать соединения', 'Interrupt connections')}</dt>
+        {isPriority && (
+          <div class="tachyon_dashboard-page__urltest-details__param tachyon-details-dl__row">
+            <dt>{tr('Автовыбор самого быстрого узла уровня', 'Automatically select the fastest node in the current level')}</dt>
+            <dd>{group?.switchToFasterSamePriority ? tr('Да', 'Yes') : tr('Нет', 'No')}</dd>
+          </div>
+        )}
+        {isPriority && group?.switchToFasterSamePriority && group?.fastestCheckInterval && (
+          <div class="tachyon_dashboard-page__urltest-details__param tachyon-details-dl__row">
+            <dt>{tr('Интервал поиска более быстрого сервера', 'Faster server search interval')}</dt>
+            <dd class="tabnum">{group.fastestCheckInterval}</dd>
+          </div>
+        )}
+        <div class="tachyon_dashboard-page__urltest-details__param tachyon-details-dl__row">
+          <dt>{tr('Прерывать соединения', 'Interrupt connections')}</dt>
           <dd>{group?.interruptExistConnections ? tr('Да', 'Yes') : tr('Нет', 'No')}</dd>
         </div>
       </dl>
@@ -988,7 +1010,7 @@ export function openUrlTestDetailsModal(
   openModal({
     id: 'urltest-details',
     title: `${tr('Детали URLTest', 'URLTest details')}: ${autoGroup?.displayName || section.label}`,
-    size: 'lg',
+    size: 'md',
     content: (
       <NodeDetailsModal
         modalId="urltest-details"
@@ -1011,7 +1033,7 @@ export function openPriorityDetailsModal(
   openModal({
     id: 'priority-details',
     title: `${tr('Детали Priority', 'Priority details')}: ${autoGroup?.displayName || section.label}`,
-    size: 'lg',
+    size: 'md',
     content: (
       <NodeDetailsModal
         modalId="priority-details"

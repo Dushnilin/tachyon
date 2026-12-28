@@ -2,11 +2,11 @@ import { useState } from 'preact/hooks';
 import { endpoints } from '../../../api/endpoints';
 import { confirmDialog } from '../../../components/ConfirmDialog';
 import {
-  IconActivity,
   IconBookOpen,
   IconBot,
   IconCheck,
   IconDownload,
+  IconFileText,
   IconGlobe,
   IconHeart,
   IconList,
@@ -271,7 +271,7 @@ export function OperationsDock(props: OperationsDockProps) {
               {tr('Сгенерировать баг-репорт', 'Generate bug report')}
             </button>
             <button type="button" class="btn tachyon-diag-btn--neutral" onClick={props.onOpenPrometheusMetrics}>
-              <IconActivity size={13} />
+              <IconFileText size={14} />
               {tr('Метрики Prometheus (/metrics)', 'Prometheus Metrics (/metrics)')}
             </button>
           </div>
