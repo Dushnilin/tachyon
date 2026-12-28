@@ -1824,11 +1824,36 @@ describe('Analytics: DiagnosticView & MonitoringView', () => {
     });
     await flushPromises(4);
 
+    // Verify exact 3 beta.8 tabs and 8 table columns in order
+    const tabButtons = Array.from(host.querySelectorAll('[role="tab"]'));
+    expect(tabButtons.map((b) => b.querySelector('.tachyon_monitoring-page__tab-label')?.textContent)).toEqual([
+      'Активные',
+      'Закрытые',
+      'Заблокированные',
+    ]);
+    expect(host.textContent).not.toContain('Домены');
+    expect(host.textContent).not.toContain('Логи ядра');
+
+    const headerCells = Array.from(host.querySelectorAll('.tachyon_monitoring-page__table thead th')).map((th) => th.textContent?.trim());
+    expect(headerCells).toEqual([
+      'Хост',
+      'Тип',
+      'Маршрут',
+      'Время',
+      '↓ Загружено',
+      '↑ Отправлено',
+      'Источник',
+      'Закрыть',
+    ]);
+    expect(host.querySelectorAll('.tachyon_monitoring-page__proto-chip').length).toBe(3);
+    expect(host.querySelector('.tachyon_monitoring-page__route')).not.toBeNull();
+    expect(host.textContent).not.toContain('REST polling');
+
     // Filter by rule string -> close-filtered dry-run preview modal -> confirm sends dry_run: false
-    const searchInput = host.querySelector('input[type="search"]') as HTMLInputElement;
+    const searchInput = host.querySelector('#monitoring-search') as HTMLInputElement;
     setInputValue(searchInput, 'rule_set=youtube');
     await flushPromises(4);
-    clickButton(host, /Закрыть отфильтрованные/i);
+    clickButton(host, /Сброс фильтра/i);
     const previewDlg = await waitForDialog(host);
     await flushPromises(6);
     expect(fetchMock).toHaveBeenCalledWith(
@@ -1856,13 +1881,13 @@ describe('Analytics: DiagnosticView & MonitoringView', () => {
     expect(host.textContent).toContain('github.com');
 
     // Port-only dstFilter (443) must NOT invoke broad backend close-filtered
-    const dstInput = host.querySelector('input[aria-label*="Destination IP"]') as HTMLInputElement;
+    const dstInput = host.querySelector('#monitoring-destination-filter') as HTMLInputElement;
     const batchCallsBefore = fetchMock.mock.calls.filter(([u]) =>
       String(u).includes('/api/core/connections/close-filtered'),
     ).length;
     setInputValue(dstInput, '443');
     await flushPromises(4);
-    clickButton(host, /Закрыть отфильтрованные/i);
+    clickButton(host, /Сброс фильтра/i);
     const portPreviewDlg = await waitForDialog(host);
     await flushPromises(4);
     const batchCallsAfter = fetchMock.mock.calls.filter(([u]) =>
@@ -1873,8 +1898,12 @@ describe('Analytics: DiagnosticView & MonitoringView', () => {
     setInputValue(dstInput, '');
     await flushPromises(4);
 
-    // Close all sends POST /api/core/connections/close with { id: '' }
-    clickButton(host, /Закрыть все/i);
+    // Close all (icon-only button) sends POST /api/core/connections/close with { id: '' }
+    const closeAllBtn = host.querySelector('#monitoring-close-all') as HTMLButtonElement;
+    expect(closeAllBtn).not.toBeNull();
+    act(() => {
+      closeAllBtn.click();
+    });
     await flushPromises(6);
     expect(fetchMock).toHaveBeenCalledWith(
       '/api/core/connections/close',
@@ -1895,18 +1924,6 @@ describe('Analytics: DiagnosticView & MonitoringView', () => {
     await flushPromises(8);
     expect(host.textContent).toContain('tracker.example.net');
     expect(host.textContent).toContain('42');
-
-    // Core Logs tab falls back to REST when WS fails
-    FakeWebSocket.shouldFail = true;
-    clickButton(host, /Логи ядра/i);
-    await act(async () => {
-      await Promise.resolve();
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-    await flushPromises(8);
-    expect(host.textContent).toContain('INFO core started');
-    expect(host.textContent).toContain('WARN retry dns');
 
     // Unmount cleans up WebSocket
     const root = mountedRoots.pop()!;
@@ -1976,13 +1993,19 @@ describe('Analytics: DiagnosticView & MonitoringView', () => {
     expect(pollCount).toBe(pollsAfterUnmount);
   });
 
-  it('sanitizes HTML error payloads, renders 8-cell DiagnosticView matrix using zram_total_bytes, and uses MonitoringView tab classes', async () => {
+  it('sanitizes HTML error payloads, renders 10-card beta.8 DiagnosticView matrix with real core engine_version, and uses MonitoringView tab classes', async () => {
     const { extractErrorMessage } = await import('./helpers');
     const clean = extractErrorMessage('<!DOCTYPE HTML><html><body>502 Bad Gateway</body></html> HTTP 502', 'Fallback');
     expect(clean).not.toContain('<!DOCTYPE');
     expect(clean).toContain('502');
 
     appStore.setState({
+      status: {
+        ok: true,
+        running: true,
+        engine_version: '0.7.8-beta.10',
+        core_edition: 'full',
+      },
       bootstrap: {
         ok: true,
         version: '2.0.5-beta.9',
@@ -1995,16 +2018,50 @@ describe('Analytics: DiagnosticView & MonitoringView', () => {
           zram_used_bytes: 16 * 1024 * 1024,
           load_avg: '0.10 / 0.20 / 0.30',
           host_uptime_secs: 3600,
+          conntrack_count: 142,
+          conntrack_max: 16384,
         },
+        store: {
+          settings: {
+            dns_type: 'doh',
+            proxy_mode: 'ebpf',
+            fakeip_enabled: true,
+            fakeip_inet6_range: '2001:2::/48',
+            ipv6_mode: 'auto',
+            ipv6_leak_guard: true,
+          },
+          sections: [{ id: 'sec1', enabled: true }, { id: 'sec2', enabled: false }],
+        },
+      },
+      store: {
+        settings: {
+          dns_type: 'doh',
+          proxy_mode: 'ebpf',
+          fakeip_enabled: true,
+          fakeip_inet6_range: '2001:2::/48',
+          ipv6_mode: 'auto',
+          ipv6_leak_guard: true,
+        },
+        sections: [{ id: 'sec1', enabled: true }, { id: 'sec2', enabled: false }],
       },
     });
     vi.stubGlobal('fetch', vi.fn(async () => jsonResponse({ ok: true })));
     const diagRoot = mount(<DiagnosticView navKey="diagnostic" />);
     await flushPromises(4);
-    expect(diagRoot.querySelectorAll('.tachyon_diagnostic-sys-row').length).toBe(8);
+    expect(diagRoot.querySelectorAll('.tachyon_diagnostic-sys-row').length).toBe(10);
+    expect(diagRoot.textContent).toContain('0.7.8-beta.10 (full)');
     expect(diagRoot.textContent).toContain('Нагрузка и аптайм');
+    expect(diagRoot.textContent).toContain('DNS и перехват');
+    expect(diagRoot.textContent).toContain('DOH · eBPF TC');
+    expect(diagRoot.textContent).toContain('IPv6 и защита от утечек');
+    expect(diagRoot.textContent).toContain('Секции и сессии');
+    expect(diagRoot.textContent).toContain('1 / 2');
+    expect(diagRoot.textContent).toContain('Conntrack: 142 / 16384');
     expect(diagRoot.textContent).toContain('256');
     expect(diagRoot.textContent).toContain('128');
+    expect(diagRoot.querySelector('.tachyon_diagnostic-page__checks-grid')).not.toBeNull();
+    expect(diagRoot.querySelector('.tachyon_diagnostic-page__right-bar__actions')).not.toBeNull();
+    expect(diagRoot.querySelector('.tachyon_diagnostic-page__left-bar__subtitle')?.textContent).toContain('DNS · ');
 
     const monRoot = mount(<MonitoringView navKey="monitoring" />);
     await flushPromises(2);
@@ -2016,7 +2073,7 @@ describe('Analytics: DiagnosticView & MonitoringView', () => {
     appStore.setState({
       edition: 'full',
       capabilities: { adguard_hosts: true },
-      status: { ok: true, running: true, version: '1.9.0' },
+      status: { ok: true, running: true, version: '1.9.0', engine_version: '0.7.8-beta.10', core_edition: 'full' },
       bootstrap: {
         ok: true,
         version: '2.0.5-beta.8',
@@ -2045,6 +2102,9 @@ describe('Analytics: DiagnosticView & MonitoringView', () => {
     expect(firstRow?.textContent).toContain('Tachyon');
     expect(firstRow?.textContent).toContain('2.0.5-beta.8 (abcdef1)');
     expect(firstRow?.textContent).toContain('active');
+    const secondRow = diagRoot.querySelectorAll('.tachyon_diagnostic-sys-row')[1];
+    expect(secondRow?.textContent).toContain('Tachyon Core');
+    expect(secondRow?.textContent).toContain('0.7.8-beta.10 (full)');
 
     // When running, OperationsDock shows Stop and hides Start
     expect(diagRoot.textContent).toContain('Остановить');
@@ -2053,7 +2113,9 @@ describe('Analytics: DiagnosticView & MonitoringView', () => {
     // MonitoringView fetches block stats immediately on mount
     const monRoot = mount(<MonitoringView navKey="monitoring" />);
     await flushPromises(6);
-    expect(monRoot.textContent).toContain('Заблокированные (7)');
+    const blockedTab = monRoot.querySelector('#monitoring-tab-blocked');
+    expect(blockedTab?.querySelector('.tachyon_monitoring-page__tab-label')?.textContent).toBe('Заблокированные');
+    expect(blockedTab?.querySelector('.tachyon_monitoring-page__tab-badge')?.textContent).toBe('7');
 
     // Clicking Blocked tab shows localized period labels
     clickButton(monRoot, /Заблокированные/i);

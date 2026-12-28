@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
 import { endpoints } from '../../../api/endpoints';
-import { IconActivity, IconChevronDown, IconPlay, IconRefresh, IconWrench } from '../../../components/Icons';
+import { IconActivity, IconCheck, IconChevronDown, IconPlay, IconRefresh, IconWarning, IconWrench } from '../../../components/Icons';
 import { confirmDialog } from '../../../components/ConfirmDialog';
 import { tr } from '../../../i18n';
-import { appStore } from '../../../store/appStore';
+import { appStore, useAppSelector } from '../../../store/appStore';
 import { showToast } from '../../../store/toastStore';
 import { asArray, asBool, asNumber, asRecord, asString, extractErrorMessage } from '../helpers';
 import { updateDiagnosticsModalSnapshot, type DiagnosticCheckCardModel } from './diagnosticsModalState';
@@ -41,6 +41,8 @@ function badgeText(status: DiagnosticCheckCardModel['status']): string {
 }
 
 export function HealthChecksPanel({ onOpenDoctor }: { onOpenDoctor?: () => void }) {
+  const bootstrap = useAppSelector((s) => s.bootstrap);
+  const storeSettings = useAppSelector((s) => s.store?.settings);
   const [checks, setChecks] = useState<DiagnosticCheckCardModel[]>([
     { id: 'dns', label: 'DNS', status: 'idle', detail: tr('Не проверялось', 'Not checked yet'), items: [] },
     { id: 'core', label: 'Tachyon Core', status: 'idle', detail: tr('Не проверялось', 'Not checked yet'), items: [] },
@@ -404,19 +406,60 @@ export function HealthChecksPanel({ onOpenDoctor }: { onOpenDoctor?: () => void 
     });
   };
 
+  const okCount = checks.filter((c) => c.status === 'ok').length;
+  const warnCount = checks.filter((c) => c.status === 'warn').length;
+  const errCount = checks.filter((c) => c.status === 'error').length;
+  const summaryTone = running
+    ? 'loading'
+    : errCount > 0
+      ? 'error'
+      : warnCount > 0
+        ? 'warning'
+        : okCount > 0
+          ? 'success'
+          : 'loading';
+  const summaryTitle = running
+    ? tr('Проверка подсистем...', 'Checking subsystems...')
+    : errCount > 0
+      ? tr('Обнаружены ошибки', 'Errors detected')
+      : warnCount > 0
+        ? tr('Есть предупреждения', 'Warnings detected')
+        : tr('Все подсистемы в норме', 'All subsystems healthy');
+  const rawMode = asString(
+    storeSettings?.inbound_mode ||
+      asRecord(bootstrap?.system).inbound_mode ||
+      storeSettings?.proxy_mode ||
+      asRecord(bootstrap?.system).proxy_mode,
+    'tproxy',
+  ).trim().toLowerCase();
+  const modeTag =
+    rawMode === 'tun'
+      ? 'TUN'
+      : rawMode === 'socks'
+        ? 'SOCKS'
+        : rawMode === 'ebpf'
+          ? 'eBPF'
+          : rawMode === 'redirect'
+            ? 'REDIRECT'
+            : 'TPROXY';
+  const fwBackend = asString(asRecord(bootstrap?.system).firewall_backend, 'nftables').toLowerCase();
+  const fwLabel = fwBackend.includes('iptables') ? 'iptables' : 'Nftables';
+  const headerSubtitle = tr(
+    `DNS · ${modeTag} · ${fwLabel} · FakeIP · Маршруты`,
+    `DNS · ${modeTag} · ${fwLabel} · FakeIP · Outbounds`,
+  );
+
   return (
-    <section class="tachyon_diagnostic-page__left-bar ty-stack" style={{ gap: '12px' }}>
-      <header style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
-        <div>
-          <b style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '13.5px' }}>
+    <section class="tachyon_diagnostic-page__left-bar">
+      <header class="tachyon_diagnostic-page__left-bar__header">
+        <div class="tachyon_diagnostic-page__left-bar__header-titles">
+          <b class="tachyon_diagnostic-page__left-bar__title">
             <IconActivity size={14} />
             {tr('Состояние подсистем', 'System Health & Subsystems')}
           </b>
-          <div class="ty-muted" style={{ fontSize: '11.5px' }}>
-            {lastCheckedAt ? tr(`Проверено в ${lastCheckedAt}`, `Checked at ${lastCheckedAt}`) : 'DNS · Core · Inbounds · Firewall · Outbounds · FakeIP'}
-          </div>
+          <span class="tachyon_diagnostic-page__left-bar__subtitle">{headerSubtitle}</span>
         </div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+        <div class="tachyon_diagnostic-page__run_check_wrapper">
           {activeBackoffs > 0 && (
             <button
               type="button"
@@ -437,113 +480,133 @@ export function HealthChecksPanel({ onOpenDoctor }: { onOpenDoctor?: () => void 
         </div>
       </header>
 
-      <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-        {checks.map((item) => {
-          const isOpen = expanded[item.id] ?? item.status === 'error';
-          return (
-            <div key={item.id} class={statusClass(item.status)}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                <div style={{ minWidth: 0, flex: '1 1 160px' }}>
-                  <div style={{ fontSize: '13px', fontWeight: 600 }}>{item.label}</div>
-                  <div class="ty-muted" style={{ fontSize: '12px' }}>{item.detail}</div>
+      <div class="tachyon_diagnostic-page__checks">
+        <div class={`tachyon_diagnostic-summary-banner tachyon_diagnostic-summary-banner--${summaryTone}`}>
+          <div class="tachyon_diagnostic-summary-banner__main">
+            <div class="tachyon_diagnostic-summary-banner__title">
+              {summaryTone === 'success' ? (
+                <IconCheck size={16} />
+              ) : summaryTone === 'warning' || summaryTone === 'error' ? (
+                <IconWarning size={16} />
+              ) : (
+                <IconActivity size={16} />
+              )}
+              <span>{summaryTitle}</span>
+            </div>
+            <div class="tachyon_diagnostic-summary-banner__subtitle">
+              {`OK: ${okCount} · WARN: ${warnCount} · ERR: ${errCount}${lastCheckedAt ? ` · ${lastCheckedAt}` : ''}`}
+            </div>
+          </div>
+        </div>
+
+        <div class="tachyon_diagnostic-page__checks-grid">
+          {checks.map((item) => {
+            const isOpen = expanded[item.id] ?? item.status === 'error';
+            return (
+              <div key={item.id} class={statusClass(item.status)}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                  <div style={{ minWidth: 0, flex: '1 1 140px' }}>
+                    <div style={{ fontSize: '12.5px', fontWeight: 600 }}>{item.label}</div>
+                    <div class="ty-muted" style={{ fontSize: '11.5px' }}>{item.detail}</div>
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                    {item.quickFix && (item.status === 'error' || item.status === 'warn') && (
+                      <button
+                        type="button"
+                        class="btn btn-sm"
+                        data-check-quickfix={item.quickFix.id}
+                        disabled={fixingId === item.quickFix.id}
+                        onClick={() =>
+                          void handleQuickFix(
+                            item.quickFix!.id,
+                            item.quickFix!.label,
+                            item.quickFix!.riskTier ?? 'safe',
+                          ).then(() => runChecks())
+                        }
+                      >
+                        <IconWrench size={12} />
+                        {fixingId === item.quickFix.id ? '...' : item.quickFix.label}
+                      </button>
+                    )}
+                    <span class={badgeClass(item.status)}>{badgeText(item.status)}</span>
+                  </div>
                 </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
-                  {item.quickFix && (item.status === 'error' || item.status === 'warn') && (
+
+                {item.items.length > 0 && (
+                  <>
+                    <div class="tachyon-check-chips">
+                      {item.items.slice(0, 4).map((sub, idx) => (
+                        <span key={`${sub.key}-${idx}`} class="tachyon-check-chip">
+                          <span class={`tachyon-check-dot is-${sub.state === 'info' ? 'ok' : sub.state}`} />
+                          <span>{sub.key}{sub.value ? `: ${sub.value}` : ''}</span>
+                        </span>
+                      ))}
+                    </div>
                     <button
                       type="button"
                       class="btn btn-sm"
-                      data-check-quickfix={item.quickFix.id}
-                      disabled={fixingId === item.quickFix.id}
-                      onClick={() =>
-                        void handleQuickFix(
-                          item.quickFix!.id,
-                          item.quickFix!.label,
-                          item.quickFix!.riskTier ?? 'safe',
-                        ).then(() => runChecks())
-                      }
+                      style={{ alignSelf: 'flex-start', fontSize: '11px' }}
+                      onClick={() => setExpanded((prev) => ({ ...prev, [item.id]: !isOpen }))}
                     >
-                      <IconWrench size={12} />
-                      {fixingId === item.quickFix.id ? '...' : item.quickFix.label}
+                      <IconChevronDown size={11} />
+                      {isOpen
+                        ? tr('Свернуть таблицу', 'Collapse table')
+                        : tr(`Развернуть таблицу (${item.items.length})`, `Expand check table (${item.items.length})`)}
                     </button>
-                  )}
-                  <span class={badgeClass(item.status)}>{badgeText(item.status)}</span>
-                </div>
+                    {isOpen && (
+                      <div class="tbl-wrap">
+                        <table class="ty-table" style={{ fontSize: '11.5px' }}>
+                          <tbody>
+                            {item.items.map((sub, idx) => (
+                              <tr key={`${sub.key}-row-${idx}`}>
+                                <td style={{ width: '16px' }}><span class={`tachyon-check-dot is-${sub.state === 'info' ? 'ok' : sub.state}`} /></td>
+                                <td style={{ fontWeight: 500 }}>{sub.key}</td>
+                                <td style={{ fontFamily: 'var(--mono)' }}>{sub.value || '—'}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </>
+                )}
               </div>
+            );
+          })}
+        </div>
 
-              {item.items.length > 0 && (
-                <>
-                  <div class="tachyon-check-chips">
-                    {item.items.slice(0, 4).map((sub, idx) => (
-                      <span key={`${sub.key}-${idx}`} class="tachyon-check-chip">
-                        <span class={`tachyon-check-dot is-${sub.state === 'info' ? 'ok' : sub.state}`} />
-                        <span>{sub.key}{sub.value ? `: ${sub.value}` : ''}</span>
-                      </span>
-                    ))}
-                  </div>
-                  <button
-                    type="button"
-                    class="btn btn-sm"
-                    style={{ alignSelf: 'flex-start', fontSize: '11px' }}
-                    onClick={() => setExpanded((prev) => ({ ...prev, [item.id]: !isOpen }))}
-                  >
-                    <IconChevronDown size={11} />
-                    {isOpen
-                      ? tr('Свернуть таблицу', 'Collapse table')
-                      : tr(`Развернуть таблицу (${item.items.length})`, `Expand check table (${item.items.length})`)}
-                  </button>
-                  {isOpen && (
-                    <div class="tbl-wrap">
-                      <table class="ty-table" style={{ fontSize: '11.5px' }}>
-                        <tbody>
-                          {item.items.map((sub, idx) => (
-                            <tr key={`${sub.key}-row-${idx}`}>
-                              <td style={{ width: '16px' }}><span class={`tachyon-check-dot is-${sub.state === 'info' ? 'ok' : sub.state}`} /></td>
-                              <td style={{ fontWeight: 500 }}>{sub.key}</td>
-                              <td style={{ fontFamily: 'var(--mono)' }}>{sub.value || '—'}</td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  )}
-                </>
-              )}
-            </div>
-          );
-        })}
-      </div>
-
-      {findings.length > 0 && (
-        <div class="ty-stack" style={{ gap: '8px', borderTop: '1px solid var(--border)', paddingTop: '10px' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
-            <b style={{ fontSize: '12.5px' }}>{tr(`Проблемы Doctor (${findings.length})`, `Doctor findings (${findings.length})`)}</b>
-            {onOpenDoctor && (
-              <button type="button" class="btn btn-sm" onClick={onOpenDoctor}>
-                {tr('Открыть отчёт Doctor', 'Open Doctor report')}
-              </button>
-            )}
-          </div>
-          {findings.map((finding) => (
-            <div key={finding.id} class={`ty-doctor-row ${finding.severity === 'error' || finding.severity === 'critical' ? 'is-critical' : 'is-warning'}`}>
-              <div style={{ flex: '1 1 180px', minWidth: 0 }}>
-                <div style={{ fontSize: '12.5px', fontWeight: 600 }}>{finding.title}</div>
-                <div class="ty-muted" style={{ fontSize: '12px' }}>{finding.detail}</div>
-              </div>
-              {finding.quickFixId && (
-                <button
-                  type="button"
-                  class="btn btn-sm"
-                  disabled={fixingId === finding.quickFixId}
-                  onClick={() => void handleQuickFix(finding.quickFixId, finding.quickFixLabel, finding.riskTier).then(() => runChecks())}
-                >
-                  <IconWrench size={12} />
-                  {fixingId === finding.quickFixId ? '...' : finding.quickFixLabel || finding.quickFixId}
+        {findings.length > 0 && (
+          <div class="ty-stack" style={{ gap: '8px', borderTop: '1px solid var(--border)', paddingTop: '10px' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+              <b style={{ fontSize: '12.5px' }}>{tr(`Проблемы Doctor (${findings.length})`, `Doctor findings (${findings.length})`)}</b>
+              {onOpenDoctor && (
+                <button type="button" class="btn btn-sm" onClick={onOpenDoctor}>
+                  {tr('Открыть отчёт Doctor', 'Open Doctor report')}
                 </button>
               )}
             </div>
-          ))}
-        </div>
-      )}
+            {findings.map((finding) => (
+              <div key={finding.id} class={`ty-doctor-row ${finding.severity === 'error' || finding.severity === 'critical' ? 'is-critical' : 'is-warning'}`}>
+                <div style={{ flex: '1 1 180px', minWidth: 0 }}>
+                  <div style={{ fontSize: '12.5px', fontWeight: 600 }}>{finding.title}</div>
+                  <div class="ty-muted" style={{ fontSize: '12px' }}>{finding.detail}</div>
+                </div>
+                {finding.quickFixId && (
+                  <button
+                    type="button"
+                    class="btn btn-sm"
+                    disabled={fixingId === finding.quickFixId}
+                    onClick={() => void handleQuickFix(finding.quickFixId, finding.quickFixLabel, finding.riskTier).then(() => runChecks())}
+                  >
+                    <IconWrench size={12} />
+                    {fixingId === finding.quickFixId ? '...' : finding.quickFixLabel || finding.quickFixId}
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
     </section>
   );
 }

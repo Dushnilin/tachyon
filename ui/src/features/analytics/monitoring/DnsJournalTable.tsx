@@ -65,11 +65,11 @@ export function DnsJournalTable({
       const raw = await endpoints.dns.blockStats(targetPeriod);
       const parsed = parseDnsBlockStats(raw, targetPeriod);
       setStats(parsed);
-      onCountChange?.(parsed.totalBlocked);
+      if (targetPeriod === '24h') onCountChange?.(parsed.totalBlocked);
     } catch (err) {
       setError(extractErrorMessage(err, tr('Журнал DNS недоступен', 'DNS journal unavailable')));
       setStats(null);
-      onCountChange?.(0);
+      if (targetPeriod === '24h') onCountChange?.(0);
     } finally {
       setLoading(false);
     }

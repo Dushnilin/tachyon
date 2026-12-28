@@ -1,6 +1,7 @@
 import { useState } from 'preact/hooks';
 import { IconClose } from '../../../components/Icons';
 import { tr } from '../../../i18n';
+import { openRouteExplainModal } from '../diagnostic/RoutingModals';
 import {
   formatDurationSince,
   humanizeRouteTag,
@@ -31,7 +32,7 @@ export function ConnectionsTable({
 
   if (connections.length === 0) {
     return (
-      <div class="ty-muted" style={{ padding: '20px', textAlign: 'center', fontSize: '13px' }}>
+      <div class="tachyon_monitoring-page__state">
         {tr('Активных соединений не найдено', 'No active connections found')}
       </div>
     );
@@ -56,21 +57,29 @@ export function ConnectionsTable({
     }
   };
 
+  const handleHostClick = (host: string) => {
+    if (typeof window !== 'undefined' && typeof window.getSelection === 'function') {
+      const sel = window.getSelection();
+      if (sel && !sel.isCollapsed) return;
+    }
+    if (!host || host === '—') return;
+    openRouteExplainModal({ initialTarget: host });
+  };
+
   return (
     <div class="ty-stack" style={{ gap: '8px' }} onCopy={handleCopy}>
-      <div class="tbl-wrap">
-        <table class="ty-table" style={{ fontVariantNumeric: 'tabular-nums' }}>
+      <div class="tachyon_monitoring-page__table-wrap">
+        <table class="tachyon_monitoring-page__table" style={{ fontVariantNumeric: 'tabular-nums' }}>
           <thead>
             <tr>
-              <th>{tr('Хост / назначение', 'Host / Destination')}</th>
+              <th>{tr('Хост', 'Host')}</th>
+              <th>{tr('Тип', 'Type')}</th>
+              <th>{tr('Маршрут', 'Route')}</th>
+              <th>{tr('Время', 'Time')}</th>
+              <th>{tr('↓ Загружено', '↓ Downloaded')}</th>
+              <th>{tr('↑ Отправлено', '↑ Uploaded')}</th>
               <th>{tr('Источник', 'Source')}</th>
-              <th>{tr('Протокол', 'Proto')}</th>
-              <th>{tr('Маршрут / цепочка', 'Route / Chain')}</th>
-              <th>{tr('Правило', 'Rule')}</th>
-              <th style={{ textAlign: 'right' }}>{tr('↓ Принято', '↓ Downloaded')}</th>
-              <th style={{ textAlign: 'right' }}>{tr('↑ Отправлено', '↑ Uploaded')}</th>
-              <th style={{ textAlign: 'right' }}>{tr('Время', 'Age')}</th>
-              <th style={{ width: '36px' }} />
+              <th>{tr('Закрыть', 'Close')}</th>
             </tr>
           </thead>
           <tbody>
@@ -83,93 +92,99 @@ export function ConnectionsTable({
                     Array.from(desyncDomains).some((d) => lowerHost === d || lowerHost.endsWith(`.${d}`))),
               );
               const friendlyDevice = deviceNames?.[conn.srcIp];
-              const chainLabel = conn.chains.length > 0
+              const netLower = conn.network.toLowerCase();
+              const netClass =
+                netLower === 'tcp'
+                  ? 'tachyon_monitoring-page__network tachyon_monitoring-page__network--tcp'
+                  : netLower === 'quic'
+                    ? 'tachyon_monitoring-page__network tachyon_monitoring-page__network--quic'
+                    : netLower === 'udp'
+                      ? 'tachyon_monitoring-page__network tachyon_monitoring-page__network--udp'
+                      : 'tachyon_monitoring-page__network';
+              const shortRoute = humanizeRouteTag(conn.outbound);
+              const fullChain = conn.chains.length > 0
                 ? conn.chains.map((c) => humanizeRouteTag(c)).join(' → ')
-                : humanizeRouteTag(conn.outbound);
+                : shortRoute;
+              const routeTooltip = [
+                fullChain,
+                conn.rule ? `${tr('Правило', 'Rule')}: ${conn.rule}` : '',
+                isDesyncMatch ? tr('Домен сопоставлен с профилем десинхронизации', 'Matched active desync domain profile') : '',
+              ].filter(Boolean).join('\n');
               const dstFull = conn.dstIp
                 ? `${conn.dstIp}${conn.dstPort > 0 ? `:${conn.dstPort}` : ''}`
                 : '';
+              const maskedSrcIp = maskIp(conn.srcIp);
 
               return (
                 <tr key={conn.id}>
                   <td>
-                    <div
-                      class="tachyon_monitoring-page__value"
+                    <span
+                      class="tachyon_monitoring-page__value tachyon_monitoring-page__host-link"
                       data-copy-value={hostVal}
-                      style={{ fontWeight: 500, maxWidth: '240px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
                       title={isDesyncMatch ? `${hostVal} — ${tr('активный профиль десинхронизации', 'active desync domain profile')}` : hostVal}
+                      onClick={() => handleHostClick(hostVal)}
                     >
                       {hostVal}
-                    </div>
+                    </span>
                     {dstFull && conn.host !== conn.dstIp && (
-                      <div
-                        class="ty-muted tachyon_monitoring-page__value"
+                      <span
+                        class="tachyon_monitoring-page__source-ip tachyon_monitoring-page__cell-sub"
                         data-copy-value={dstFull}
-                        style={{ fontSize: '11.5px', fontFamily: 'var(--mono)' }}
                       >
                         {dstFull}
-                      </div>
-                    )}
-                  </td>
-                  <td
-                    class="tachyon_monitoring-page__value"
-                    data-copy-value={conn.srcIp}
-                    style={{ fontFamily: 'var(--mono)', fontSize: '12px' }}
-                    title={friendlyDevice ? `${friendlyDevice} (${conn.srcIp})` : conn.srcIp}
-                  >
-                    {friendlyDevice ? (
-                      <>
-                        <div style={{ fontFamily: 'inherit', fontWeight: 500 }}>{friendlyDevice}</div>
-                        <div class="ty-muted" style={{ fontSize: '11px' }}>{maskIp(conn.srcIp)}</div>
-                      </>
-                    ) : (
-                      maskIp(conn.srcIp) || '—'
+                      </span>
                     )}
                   </td>
                   <td>
-                    <span class={`badge badge-proto badge-proto--${conn.network.toLowerCase()}`}>{conn.network.toUpperCase()}</span>
+                    <span class={netClass}>{conn.network.toUpperCase()}</span>
                     {conn.source === 'conntrack' && (
-                      <span class="badge badge-off" style={{ marginLeft: '4px' }}>CT</span>
+                      <span class="tachyon_monitoring-page__ct-tag">CT</span>
                     )}
                   </td>
                   <td>
                     <span
-                      class={routeToneClass(conn.outbound)}
-                      style={{ fontWeight: 500, fontSize: '12.5px' }}
-                      title={isDesyncMatch ? tr('Домен сопоставлен с профилем десинхронизации', 'Matched active desync domain profile') : conn.outbound}
+                      class={`tachyon_monitoring-page__route ${routeToneClass(conn.outbound)}`}
+                      data-copy-value={shortRoute}
+                      title={routeTooltip}
                     >
-                      {chainLabel}
+                      {shortRoute}
                     </span>
                   </td>
-                  <td
-                    class="ty-muted tachyon_monitoring-page__value"
-                    data-copy-value={conn.rule}
-                    style={{ fontSize: '12px', maxWidth: '180px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
-                    title={conn.rule}
-                  >
-                    {conn.rule || '—'}
-                  </td>
-                  <td style={{ textAlign: 'right', fontSize: '12px', whiteSpace: 'nowrap' }}>
-                    {prettyBytes(conn.download)}
-                  </td>
-                  <td style={{ textAlign: 'right', fontSize: '12px', whiteSpace: 'nowrap' }}>
-                    {prettyBytes(conn.upload)}
-                  </td>
-                  <td style={{ textAlign: 'right', fontSize: '12px', whiteSpace: 'nowrap' }} class="ty-muted">
+                  <td class="ty-muted" style={{ fontSize: '12px' }}>
                     {formatDurationSince(conn.startTs)}
                   </td>
+                  <td style={{ fontSize: '12px' }}>
+                    {prettyBytes(conn.download)}
+                  </td>
+                  <td style={{ fontSize: '12px' }}>
+                    {prettyBytes(conn.upload)}
+                  </td>
+                  <td title={friendlyDevice ? `${friendlyDevice} (${conn.srcIp})` : conn.srcIp}>
+                    {friendlyDevice ? (
+                      <span class="tachyon_monitoring-page__value tachyon_monitoring-page__source-value" data-copy-value={`${friendlyDevice} ${conn.srcIp}`}>
+                        <span class="tachyon_monitoring-page__source-name">{friendlyDevice}</span>
+                        <span class="tachyon_monitoring-page__source-ip">{maskedSrcIp}</span>
+                      </span>
+                    ) : (
+                      <span class="tachyon_monitoring-page__value tachyon_monitoring-page__source-value tachyon_monitoring-page__source-value--ip-only" data-copy-value={conn.srcIp}>
+                        {maskedSrcIp || '—'}
+                      </span>
+                    )}
+                  </td>
                   <td>
-                    {conn.source === 'core' && (
+                    {conn.source === 'core' ? (
                       <button
                         type="button"
-                        class="btn btn-icon btn-sm"
+                        class="btn tachyon_monitoring-page__row-action"
                         data-close-conn={conn.id}
                         disabled={closingId === conn.id}
                         aria-label={tr(`Закрыть соединение ${hostVal}`, `Close connection ${hostVal}`)}
                         onClick={() => onCloseConnection(conn.id)}
                       >
-                        <IconClose size={13} />
+                        <IconClose size={14} />
                       </button>
+                    ) : (
+                      <span class="ty-muted">—</span>
                     )}
                   </td>
                 </tr>

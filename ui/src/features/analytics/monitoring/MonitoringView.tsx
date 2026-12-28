@@ -3,7 +3,6 @@ import { endpoints } from '../../../api/endpoints';
 import { createWsStream, type WsStreamState } from '../../../api/ws';
 import {
   IconChevronDown,
-  IconCopy,
   IconPlay,
   IconRoute,
   IconSearch,
@@ -21,11 +20,11 @@ import {
   asArray,
   asRecord,
   asString,
-  copyText,
   extractErrorMessage,
   formatTimestamp,
   humanizeRouteTag,
   isLoopbackIp,
+  maskIp,
   parseConnectionsPayload,
   parseDnsBlockStats,
   prettyBytes,
@@ -34,9 +33,8 @@ import {
 } from '../helpers';
 import { ConnectionsTable } from './ConnectionsTable';
 import { DnsJournalTable } from './DnsJournalTable';
-import { DomainsTable } from './DomainsTable';
 
-type MonitoringTab = 'connections' | 'closed' | 'domains' | 'dns' | 'logs';
+type MonitoringTab = 'connections' | 'closed' | 'blocked';
 type DataSourceFilter = 'all' | 'core' | 'conntrack';
 
 interface ClosedConnection extends NormalizedConnection {
@@ -46,26 +44,20 @@ interface ClosedConnection extends NormalizedConnection {
 const CLOSED_PAGE_STEP = 250;
 const CLOSED_CONNECTION_LIMIT = 300;
 
-function streamStateLabel(state: WsStreamState, paused: boolean): string {
-  if (paused) return tr('Пауза', 'Paused');
-  if (state === 'open') return 'WS';
-  if (state === 'polling') return 'REST polling';
-  if (state === 'connecting') return tr('Подключение...', 'Connecting...');
-  return tr('Отключено', 'Closed');
-}
-
-function streamStateBadge(state: WsStreamState, paused: boolean): string {
-  if (paused) return 'badge badge-warn';
-  if (state === 'open') return 'badge badge-ok';
-  if (state === 'polling') return 'badge badge-warn';
-  return 'badge badge-off';
-}
-
 function hasActiveSelectionIn(el: HTMLElement | null): boolean {
   if (!el || typeof window === 'undefined' || typeof window.getSelection !== 'function') return false;
   const sel = window.getSelection();
   if (!sel || sel.isCollapsed) return false;
   return (sel.anchorNode != null && el.contains(sel.anchorNode)) || (sel.focusNode != null && el.contains(sel.focusNode));
+}
+
+function PauseIcon({ size = 16 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <rect x="6" y="4" width="4" height="16" rx="1" />
+      <rect x="14" y="4" width="4" height="16" rx="1" />
+    </svg>
+  );
 }
 
 function MultiSelectDropdown({
@@ -94,33 +86,46 @@ function MultiSelectDropdown({
   }, [open]);
 
   const text = selected.length === 0 ? label : `${label} (${selected.length})`;
+  const active = selected.length > 0;
 
   return (
-    <div ref={wrapRef} class="ty-multiselect">
-      <button type="button" class="btn btn-sm" onClick={() => setOpen((v) => !v)}>
-        <span>{text}</span>
-        <IconChevronDown size={11} />
+    <div ref={wrapRef} class={`tachyon_monitoring-page__multiselect${open ? ' tachyon_monitoring-page__multiselect--open' : ''}`}>
+      <button
+        type="button"
+        class={`btn tachyon_monitoring-page__multiselect-trigger${active ? ' tachyon_monitoring-page__multiselect-trigger--active' : ''}`}
+        onClick={() => setOpen((v) => !v)}
+      >
+        <span class="tachyon_monitoring-page__multiselect-label">{text}</span>
+        <span class="tachyon_monitoring-page__multiselect-caret">
+          <IconChevronDown size={12} />
+        </span>
       </button>
       {open && (
-        <div class="ty-multiselect-menu">
-          {selected.length > 0 && (
-            <button type="button" class="btn btn-sm" onClick={() => { onClear(); setOpen(false); }}>
-              {tr('Сбросить выбор', 'Clear selection')}
-            </button>
+        <div class="tachyon_monitoring-page__multiselect-menu">
+          {active && (
+            <div class="tachyon_monitoring-page__menu-header">
+              <span class="ty-muted" style={{ fontSize: '11px' }}>{tr(`Выбрано: ${selected.length}`, `Selected: ${selected.length}`)}</span>
+              <button type="button" class="tachyon_monitoring-page__menu-reset" onClick={() => { onClear(); setOpen(false); }}>
+                {tr('Сбросить', 'Reset')}
+              </button>
+            </div>
           )}
-          {options.length === 0 ? (
-            <div class="ty-muted" style={{ fontSize: '12px', padding: '4px 6px' }}>{tr('Нет значений', 'No items')}</div>
-          ) : (
-            options.map((opt) => (
-              <label key={opt.value} class="ty-multiselect-item">
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', minWidth: 0 }}>
-                  <input type="checkbox" checked={selected.includes(opt.value)} onChange={() => onToggle(opt.value)} />
-                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{opt.text}</span>
-                </span>
-                <span class="ty-muted" style={{ fontFamily: 'var(--mono)', fontSize: '11px' }}>{opt.count}</span>
-              </label>
-            ))
-          )}
+          <div class="tachyon_monitoring-page__menu-list">
+            {options.length === 0 ? (
+              <div class="tachyon_monitoring-page__menu-empty">{tr('Нет значений', 'No items')}</div>
+            ) : (
+              options.map((opt) => {
+                const checked = selected.includes(opt.value);
+                return (
+                  <label key={opt.value} class={`tachyon_monitoring-page__check-item${checked ? ' tachyon_monitoring-page__check-item--checked' : ''}`}>
+                    <input type="checkbox" class="tachyon_monitoring-page__checkbox" checked={checked} onChange={() => onToggle(opt.value)} />
+                    <span class="tachyon_monitoring-page__check-label">{opt.text}</span>
+                    <span class="tachyon_monitoring-page__check-count">{opt.count}</span>
+                  </label>
+                );
+              })
+            )}
+          </div>
         </div>
       )}
     </div>
@@ -140,10 +145,7 @@ export default function MonitoringView(_props: ScreenProps) {
   const [connections, setConnections] = useState<NormalizedConnection[]>([]);
   const [closedConnections, setClosedConnections] = useState<ClosedConnection[]>([]);
   const [closedLimit, setClosedLimit] = useState(CLOSED_PAGE_STEP);
-  const [totals, setTotals] = useState({ download: 0, upload: 0 });
   const [connStreamState, setConnStreamState] = useState<WsStreamState>('connecting');
-  const [logsStreamState, setLogsStreamState] = useState<WsStreamState>('closed');
-  const [logLines, setLogLines] = useState<string[]>([]);
   const [paused, setPaused] = useState(false);
   const [showRouterConns, setShowRouterConns] = useState(false);
   const [search, setSearch] = useState('');
@@ -199,7 +201,7 @@ export default function MonitoringView(_props: ScreenProps) {
   useEffect(() => {
     if (!hasAdguardHosts) {
       setBlockedCount(0);
-      if (activeTab === 'dns') setActiveTab('connections');
+      if (activeTab === 'blocked') setActiveTab('connections');
       return;
     }
     let active = true;
@@ -251,7 +253,6 @@ export default function MonitoringView(_props: ScreenProps) {
         if (disappeared.length > 0) recordClosed(disappeared);
         prevConnsRef.current = parsed.items;
         setConnections(parsed.items);
-        setTotals({ download: parsed.downloadTotal, upload: parsed.uploadTotal });
       },
       fallbackPoll: async () => endpoints.core.connections(),
       pollIntervalMs: 2500,
@@ -259,30 +260,6 @@ export default function MonitoringView(_props: ScreenProps) {
     stream.start();
     return () => stream.stop();
   }, []);
-
-  useEffect(() => {
-    if (activeTab !== 'logs') {
-      setLogsStreamState('closed');
-      return;
-    }
-    const stream = createWsStream<unknown>('/api/core/ws/logs', {
-      onStateChange: (next) => setLogsStreamState(next),
-      onMessage: (payload) => {
-        if (pausedRef.current) return;
-        const rec = asRecord(payload);
-        if (Array.isArray(rec.logs)) {
-          setLogLines(rec.logs.map((line) => asString(line)).filter(Boolean).slice(-400));
-          return;
-        }
-        const single = typeof payload === 'string' ? payload : asString(rec.payload ?? rec.message ?? rec.line);
-        if (single) setLogLines((prev) => [...prev.slice(-399), single]);
-      },
-      fallbackPoll: async () => endpoints.monitoring.logs(),
-      pollIntervalMs: 3000,
-    });
-    stream.start();
-    return () => stream.stop();
-  }, [activeTab]);
 
   const baseConnections = useMemo(
     () =>
@@ -372,11 +349,6 @@ export default function MonitoringView(_props: ScreenProps) {
     dstFilter,
     search,
   ]);
-
-  const filteredLogs = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return q ? logLines.filter((line) => line.toLowerCase().includes(q)) : logLines;
-  }, [logLines, search]);
 
   const toggleValue = (arr: string[], val: string, setter: (next: string[]) => void) => {
     setter(arr.includes(val) ? arr.filter((x) => x !== val) : [...arr, val]);
@@ -592,190 +564,227 @@ export default function MonitoringView(_props: ScreenProps) {
     }
   };
 
-  const currentStreamState = activeTab === 'logs' ? logsStreamState : connStreamState;
   const visibleClosed = filteredClosed.slice(0, closedLimit);
   const closedRemaining = filteredClosed.length - visibleClosed.length;
 
   return (
     <div id="monitoring-status" class="tachyon_monitoring-page">
       <div class="tachyon_monitoring-page__panel">
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '10px' }}>
+        <div class="tachyon_monitoring-page__controls">
           <div class="tachyon_monitoring-page__tabs" role="tablist">
-            <button type="button" role="tab" aria-selected={activeTab === 'connections'} class={`tachyon_monitoring-page__tab${activeTab === 'connections' ? ' tachyon_monitoring-page__tab--active' : ''}`} onClick={() => setActiveTab('connections')}>
-              {tr(`Соединения (${filteredConnections.length})`, `Connections (${filteredConnections.length})`)}
+            <button
+              id="monitoring-tab-active"
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'connections'}
+              class={`btn tachyon_monitoring-page__tab${activeTab === 'connections' ? ' tachyon_monitoring-page__tab--active' : ''}`}
+              onClick={() => setActiveTab('connections')}
+            >
+              <span class="tachyon_monitoring-page__tab-label">{tr('Активные', 'Active')}</span>
+              <span class="tachyon_monitoring-page__tab-badge">{filteredConnections.length}</span>
             </button>
-            <button type="button" role="tab" aria-selected={activeTab === 'closed'} class={`tachyon_monitoring-page__tab${activeTab === 'closed' ? ' tachyon_monitoring-page__tab--active' : ''}`} onClick={() => setActiveTab('closed')}>
-              {tr(`Закрытые (${filteredClosed.length})`, `Closed (${filteredClosed.length})`)}
-            </button>
-            <button type="button" role="tab" aria-selected={activeTab === 'domains'} class={`tachyon_monitoring-page__tab${activeTab === 'domains' ? ' tachyon_monitoring-page__tab--active' : ''}`} onClick={() => setActiveTab('domains')}>
-              {tr('Домены', 'Domains')}
+            <button
+              id="monitoring-tab-closed"
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'closed'}
+              class={`btn tachyon_monitoring-page__tab${activeTab === 'closed' ? ' tachyon_monitoring-page__tab--active' : ''}`}
+              onClick={() => setActiveTab('closed')}
+            >
+              <span class="tachyon_monitoring-page__tab-label">{tr('Закрытые', 'Closed')}</span>
+              <span class="tachyon_monitoring-page__tab-badge">{filteredClosed.length}</span>
             </button>
             {hasAdguardHosts && (
-              <button type="button" role="tab" aria-selected={activeTab === 'dns'} class={`tachyon_monitoring-page__tab${activeTab === 'dns' ? ' tachyon_monitoring-page__tab--active' : ''}`} onClick={() => setActiveTab('dns')}>
-                {tr(`Заблокированные (${blockedCount})`, `Blocked (${blockedCount})`)}
+              <button
+                id="monitoring-tab-blocked"
+                type="button"
+                role="tab"
+                aria-selected={activeTab === 'blocked'}
+                class={`btn tachyon_monitoring-page__tab${activeTab === 'blocked' ? ' tachyon_monitoring-page__tab--active' : ''}`}
+                onClick={() => setActiveTab('blocked')}
+              >
+                <span class="tachyon_monitoring-page__tab-label">{tr('Заблокированные', 'Blocked')}</span>
+                <span class="tachyon_monitoring-page__tab-badge">{blockedCount}</span>
               </button>
             )}
-            <button type="button" role="tab" aria-selected={activeTab === 'logs'} class={`tachyon_monitoring-page__tab${activeTab === 'logs' ? ' tachyon_monitoring-page__tab--active' : ''}`} onClick={() => setActiveTab('logs')}>
-              {tr('Логи ядра', 'Core Logs')}
+          </div>
+
+          <div class="tachyon_monitoring-page__actions">
+            {connStreamState === 'closed' && (
+              <span class="badge badge-danger">{tr('Отключено', 'Disconnected')}</span>
+            )}
+            <button
+              id="monitoring-device-trace"
+              type="button"
+              class="btn tachyon_monitoring-page__toolbar-btn"
+              title={tr('Трассировка и QoS устройства', 'Device trace and QoS')}
+              onClick={() => openRouteExplainModal({ initialTab: 'device', initialClientIp: deviceFilters[0] || srcIpFilter.trim() || '192.168.1.100' })}
+            >
+              <IconRoute size={13} />
+              {tr('Трассировка / QoS', 'Trace / QoS')}
+            </button>
+            <button
+              id="monitoring-close-filtered"
+              type="button"
+              class="btn tachyon_monitoring-page__toolbar-btn"
+              title={tr('Сбросить соединения по текущему фильтру (с предпросмотром)', 'Close filtered connections (with dry-run preview)')}
+              disabled={closingFiltered || !hasAnyFilter || activeTab !== 'connections'}
+              onClick={() => void handleCloseFiltered()}
+            >
+              {closingFiltered ? tr('Запрос...', 'Loading...') : tr('Сброс фильтра', 'Close filtered')}
+            </button>
+            <button
+              id="monitoring-close-all"
+              type="button"
+              class="btn tachyon_monitoring-page__icon-button"
+              title={tr('Закрыть все соединения', 'Close all connections')}
+              aria-label={tr('Закрыть все соединения', 'Close all connections')}
+              disabled={closingAll || connections.length === 0 || activeTab !== 'connections'}
+              onClick={() => void handleCloseAll()}
+            >
+              <IconTrash size={16} />
+            </button>
+            <button
+              id="monitoring-pause-toggle"
+              type="button"
+              class={`btn tachyon_monitoring-page__icon-button${paused ? ' tachyon_monitoring-page__icon-button--active' : ''}`}
+              title={paused ? tr('Возобновить обновления', 'Resume updates') : tr('Пауза обновлений', 'Pause updates')}
+              aria-label={paused ? tr('Возобновить обновления', 'Resume updates') : tr('Пауза обновлений', 'Pause updates')}
+              onClick={() => setPaused((v) => !v)}
+            >
+              {paused ? <IconPlay size={16} /> : <PauseIcon size={16} />}
             </button>
           </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-            <span class="ty-muted" style={{ fontSize: '12px', fontVariantNumeric: 'tabular-nums' }}>
-              ↓ {prettyBytes(totals.download)} · ↑ {prettyBytes(totals.upload)}
-            </span>
-            <span class={streamStateBadge(currentStreamState, paused)}>{streamStateLabel(currentStreamState, paused)}</span>
-            <button type="button" class="btn btn-sm" onClick={() => setPaused((v) => !v)}>
-              <IconPlay size={12} />
-              {paused ? tr('Возобновить', 'Resume') : tr('Пауза', 'Pause')}
-            </button>
-          </div>
-        </div>
+          <div class="tachyon_monitoring-page__filters">
+            {activeTab !== 'blocked' && (
+              <>
+                <div id="monitoring-datasource-filters" class="tachyon_monitoring-page__tabs" aria-label={tr('Источник данных', 'Data source')}>
+                  <button
+                    id="monitoring-datasource-all"
+                    type="button"
+                    class={`btn tachyon_monitoring-page__tab${sourceFilter === 'all' ? ' tachyon_monitoring-page__tab--active' : ''}`}
+                    onClick={() => setSourceFilter('all')}
+                  >
+                    <span class="tachyon_monitoring-page__tab-label">{tr('Все', 'All')}</span>
+                    <span class="tachyon_monitoring-page__tab-badge">{sourceCounts.all}</span>
+                  </button>
+                  <button
+                    id="monitoring-datasource-core"
+                    type="button"
+                    class={`btn tachyon_monitoring-page__tab${sourceFilter === 'core' ? ' tachyon_monitoring-page__tab--active' : ''}`}
+                    onClick={() => setSourceFilter('core')}
+                  >
+                    <span class="tachyon_monitoring-page__tab-label">Tachyon Core</span>
+                    <span class="tachyon_monitoring-page__tab-badge">{sourceCounts.core}</span>
+                  </button>
+                  <button
+                    id="monitoring-datasource-conntrack"
+                    type="button"
+                    class={`btn tachyon_monitoring-page__tab${sourceFilter === 'conntrack' ? ' tachyon_monitoring-page__tab--active' : ''}`}
+                    onClick={() => setSourceFilter('conntrack')}
+                  >
+                    <span class="tachyon_monitoring-page__tab-label">Router Conntrack</span>
+                    <span class="tachyon_monitoring-page__tab-badge">{sourceCounts.conntrack}</span>
+                  </button>
+                </div>
 
-        {(activeTab === 'connections' || activeTab === 'closed' || activeTab === 'domains') && (
-          <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
-            <div class="btn-group" role="group" aria-label={tr('Источник данных', 'Data source')}>
-              <button type="button" class={`btn btn-sm${sourceFilter === 'all' ? ' btn-primary' : ''}`} onClick={() => setSourceFilter('all')}>
-                {tr(`Все (${sourceCounts.all})`, `All (${sourceCounts.all})`)}
-              </button>
-              <button type="button" class={`btn btn-sm${sourceFilter === 'core' ? ' btn-primary' : ''}`} onClick={() => setSourceFilter('core')}>
-                Tachyon Core ({sourceCounts.core})
-              </button>
-              <button type="button" class={`btn btn-sm${sourceFilter === 'conntrack' ? ' btn-primary' : ''}`} onClick={() => setSourceFilter('conntrack')}>
-                Router Conntrack ({sourceCounts.conntrack})
-              </button>
-            </div>
+                <MultiSelectDropdown
+                  label={tr('Все источники', 'All sources')}
+                  options={deviceOptions}
+                  selected={deviceFilters}
+                  onToggle={(val) => toggleValue(deviceFilters, val, setDeviceFilters)}
+                  onClear={() => setDeviceFilters([])}
+                />
+                <MultiSelectDropdown
+                  label={tr('Все маршруты', 'All routes')}
+                  options={routeOptions}
+                  selected={routeFilters}
+                  onToggle={(val) => toggleValue(routeFilters, val, setRouteFilters)}
+                  onClear={() => setRouteFilters([])}
+                />
 
-            <MultiSelectDropdown
-              label={tr('Устройства', 'Devices')}
-              options={deviceOptions}
-              selected={deviceFilters}
-              onToggle={(val) => toggleValue(deviceFilters, val, setDeviceFilters)}
-              onClear={() => setDeviceFilters([])}
-            />
-            <MultiSelectDropdown
-              label={tr('Маршруты', 'Routes')}
-              options={routeOptions}
-              selected={routeFilters}
-              onToggle={(val) => toggleValue(routeFilters, val, setRouteFilters)}
-              onClear={() => setRouteFilters([])}
-            />
+                <div id="monitoring-network-filters" class="tachyon_monitoring-page__proto-group" role="group" aria-label={tr('Протоколы', 'Protocols')}>
+                  {['tcp', 'udp', 'quic'].map((proto) => {
+                    const checked = protoFilters.includes(proto);
+                    return (
+                      <label
+                        key={proto}
+                        class={`tachyon_monitoring-page__proto-chip tachyon_monitoring-page__proto-chip--${proto}${checked ? ' tachyon_monitoring-page__proto-chip--checked' : ''}`}
+                      >
+                        <input
+                          type="checkbox"
+                          value={proto}
+                          class="tachyon_monitoring-page__proto-checkbox"
+                          checked={checked}
+                          onChange={() => toggleValue(protoFilters, proto, setProtoFilters)}
+                        />
+                        <span class="tachyon_monitoring-page__proto-text">{proto.toUpperCase()}</span>
+                      </label>
+                    );
+                  })}
+                </div>
 
-            <div style={{ display: 'inline-flex', gap: '4px', alignItems: 'center' }} role="group" aria-label={tr('Протоколы', 'Protocols')}>
-              {['tcp', 'udp', 'quic'].map((proto) => (
-                <label key={proto} class={`ty-fuzzer-chip${protoFilters.includes(proto) ? ' is-active' : ''}`}>
+                <label
+                  class={`tachyon_monitoring-page__router-chip${showRouterConns ? ' tachyon_monitoring-page__router-chip--checked' : ''}`}
+                  title={tr('Показывать соединения роутера', 'Show router connections')}
+                >
                   <input
                     type="checkbox"
-                    checked={protoFilters.includes(proto)}
-                    onChange={() => toggleValue(protoFilters, proto, setProtoFilters)}
+                    class="tachyon_monitoring-page__proto-checkbox"
+                    checked={showRouterConns}
+                    onChange={(e) => setShowRouterConns((e.currentTarget as HTMLInputElement).checked)}
                   />
-                  <span>{proto.toUpperCase()}</span>
+                  <span>{tr('Роутер', 'Router')}</span>
                 </label>
-              ))}
-            </div>
 
-            <label class="ty-fuzzer-chip">
+                <label class="tachyon_monitoring-page__search tachyon_monitoring-page__search--compact">
+                  <span class="tachyon_monitoring-page__search-icon"><IconSearch size={14} /></span>
+                  <input
+                    id="monitoring-source-ip-filter"
+                    type="search"
+                    class="tachyon_monitoring-page__search-input"
+                    value={srcIpFilter}
+                    placeholder="Source IP..."
+                    aria-label={tr('Фильтр по Source IP', 'Filter by Source IP')}
+                    autoComplete="off"
+                    onInput={(e) => setSrcIpFilter((e.currentTarget as HTMLInputElement).value)}
+                  />
+                </label>
+
+                <label class="tachyon_monitoring-page__search tachyon_monitoring-page__search--compact">
+                  <span class="tachyon_monitoring-page__search-icon"><IconSearch size={14} /></span>
+                  <input
+                    id="monitoring-destination-filter"
+                    type="search"
+                    class="tachyon_monitoring-page__search-input"
+                    value={dstFilter}
+                    placeholder={tr('Dest IP / порт...', 'Dest IP / port...')}
+                    aria-label={tr('Фильтр по Destination IP / порту', 'Filter by Destination IP / port')}
+                    autoComplete="off"
+                    onInput={(e) => setDstFilter((e.currentTarget as HTMLInputElement).value)}
+                  />
+                </label>
+              </>
+            )}
+
+            <label class="tachyon_monitoring-page__search">
+              <span class="tachyon_monitoring-page__search-icon"><IconSearch size={14} /></span>
               <input
-                type="checkbox"
-                checked={showRouterConns}
-                onChange={(e) => setShowRouterConns((e.currentTarget as HTMLInputElement).checked)}
+                id="monitoring-search"
+                type="search"
+                class="tachyon_monitoring-page__search-input"
+                value={search}
+                aria-label={tr('Поиск', 'Search')}
+                placeholder={tr('Поиск...', 'Search...')}
+                autoComplete="off"
+                onInput={(e) => setSearch((e.currentTarget as HTMLInputElement).value)}
               />
-              <span>{tr('Показывать соединения роутера', 'Show router connections')}</span>
             </label>
           </div>
-        )}
-
-        <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
-          <div style={{ position: 'relative', display: 'flex', alignItems: 'center', flex: '1 1 200px', minWidth: '150px' }}>
-            <span style={{ position: 'absolute', left: '10px', display: 'inline-flex', pointerEvents: 'none', color: 'var(--text3)' }}>
-              <IconSearch size={14} />
-            </span>
-            <input
-              type="search"
-              class="ty-input"
-              value={search}
-              aria-label={tr('Поиск', 'Search')}
-              placeholder={tr('Поиск по домену, IP, правилу...', 'Search host, IP, rule...')}
-              onInput={(e) => setSearch((e.currentTarget as HTMLInputElement).value)}
-              style={{ paddingLeft: '30px' }}
-            />
-          </div>
-
-          {(activeTab === 'connections' || activeTab === 'closed' || activeTab === 'domains') && (
-            <>
-              <input
-                type="search"
-                class="ty-input"
-                style={{ width: '140px' }}
-                value={srcIpFilter}
-                placeholder="Source IP..."
-                aria-label={tr('Фильтр по Source IP', 'Filter by Source IP')}
-                onInput={(e) => setSrcIpFilter((e.currentTarget as HTMLInputElement).value)}
-              />
-              <input
-                type="search"
-                class="ty-input"
-                style={{ width: '150px' }}
-                value={dstFilter}
-                placeholder={tr('Dest IP / порт...', 'Dest IP / port...')}
-                aria-label={tr('Фильтр по Destination IP / порту', 'Filter by Destination IP / port')}
-                onInput={(e) => setDstFilter((e.currentTarget as HTMLInputElement).value)}
-              />
-              <button
-                type="button"
-                class="btn btn-sm"
-                onClick={() => openRouteExplainModal({ initialTab: 'device', initialClientIp: deviceFilters[0] || srcIpFilter.trim() || '192.168.1.100' })}
-              >
-                <IconRoute size={12} />
-                {tr('Трассировка / QoS', 'Trace / QoS')}
-              </button>
-              {activeTab !== 'closed' && (
-                <>
-                  <button
-                    type="button"
-                    class="btn btn-danger btn-sm"
-                    disabled={closingFiltered || !hasAnyFilter}
-                    onClick={() => void handleCloseFiltered()}
-                  >
-                    <IconTrash size={12} />
-                    {closingFiltered ? tr('Запрос...', 'Loading...') : tr('Закрыть отфильтрованные', 'Close filtered')}
-                  </button>
-                  <button
-                    type="button"
-                    class="btn btn-danger btn-sm"
-                    disabled={closingAll || connections.length === 0}
-                    onClick={() => void handleCloseAll()}
-                  >
-                    <IconTrash size={12} />
-                    {closingAll ? tr('Закрытие...', 'Closing...') : tr('Закрыть все', 'Close all')}
-                  </button>
-                </>
-              )}
-            </>
-          )}
-
-          {activeTab === 'logs' && (
-            <div class="btn-group">
-              <button
-                type="button"
-                class="btn btn-sm"
-                onClick={async () => {
-                  const ok = await copyText(filteredLogs.join('\n'));
-                  showToast(ok ? tr('Логи скопированы', 'Logs copied') : tr('Не удалось скопировать', 'Copy failed'), ok ? 'success' : 'warn');
-                }}
-              >
-                <IconCopy size={12} />
-                {tr('Копировать', 'Copy')}
-              </button>
-              <button type="button" class="btn btn-sm" onClick={() => setLogLines([])}>
-                <IconTrash size={12} />
-                {tr('Очистить', 'Clear')}
-              </button>
-            </div>
-          )}
         </div>
 
-        <div ref={tableHostRef}>
+        <div ref={tableHostRef} class="tachyon_monitoring-page__body">
           {activeTab === 'connections' && (
             <ConnectionsTable
               connections={filteredConnections}
@@ -789,33 +798,77 @@ export default function MonitoringView(_props: ScreenProps) {
           {activeTab === 'closed' && (
             <div class="ty-stack" style={{ gap: '8px' }}>
               {visibleClosed.length === 0 ? (
-                <div class="ty-muted" style={{ padding: '20px', textAlign: 'center', fontSize: '13px' }}>
+                <div class="tachyon_monitoring-page__state">
                   {tr('Закрытых соединений пока нет', 'No closed connections yet')}
                 </div>
               ) : (
-                <div class="tbl-wrap">
-                  <table class="ty-table" style={{ fontVariantNumeric: 'tabular-nums' }}>
+                <div class="tachyon_monitoring-page__table-wrap">
+                  <table class="tachyon_monitoring-page__table" style={{ fontVariantNumeric: 'tabular-nums' }}>
                     <thead>
                       <tr>
-                        <th>{tr('Хост / назначение', 'Host / Destination')}</th>
-                        <th>{tr('Протокол', 'Proto')}</th>
+                        <th>{tr('Хост', 'Host')}</th>
+                        <th>{tr('Тип', 'Type')}</th>
                         <th>{tr('Маршрут', 'Route')}</th>
-                        <th style={{ textAlign: 'right' }}>{tr('↓ Принято', '↓ Downloaded')}</th>
-                        <th style={{ textAlign: 'right' }}>{tr('↑ Отправлено', '↑ Uploaded')}</th>
-                        <th style={{ textAlign: 'right' }}>{tr('Закрыто', 'Closed at')}</th>
+                        <th>{tr('Время', 'Time')}</th>
+                        <th>{tr('↓ Загружено', '↓ Downloaded')}</th>
+                        <th>{tr('↑ Отправлено', '↑ Uploaded')}</th>
+                        <th>{tr('Источник', 'Source')}</th>
+                        <th>{tr('Закрыть', 'Close')}</th>
                       </tr>
                     </thead>
                     <tbody>
-                      {visibleClosed.map((conn) => (
-                        <tr key={`closed-${conn.id}-${conn.closedAt}`}>
-                          <td>{conn.host || conn.dstIp || '—'}</td>
-                          <td><span class={`badge badge-proto badge-proto--${conn.network.toLowerCase()}`}>{conn.network.toUpperCase()}</span></td>
-                          <td><span class={routeToneClass(conn.outbound)} style={{ fontSize: '12.5px' }}>{humanizeRouteTag(conn.outbound)}</span></td>
-                          <td style={{ textAlign: 'right', fontSize: '12px' }}>{prettyBytes(conn.download)}</td>
-                          <td style={{ textAlign: 'right', fontSize: '12px' }}>{prettyBytes(conn.upload)}</td>
-                          <td style={{ textAlign: 'right', fontSize: '12px' }} class="ty-muted">{formatTimestamp(conn.closedAt)}</td>
-                        </tr>
-                      ))}
+                      {visibleClosed.map((conn) => {
+                        const friendlyDevice = deviceNames[conn.srcIp];
+                        const netLower = conn.network.toLowerCase();
+                        const netClass =
+                          netLower === 'tcp'
+                            ? 'tachyon_monitoring-page__network tachyon_monitoring-page__network--tcp'
+                            : netLower === 'quic'
+                              ? 'tachyon_monitoring-page__network tachyon_monitoring-page__network--quic'
+                              : netLower === 'udp'
+                                ? 'tachyon_monitoring-page__network tachyon_monitoring-page__network--udp'
+                                : 'tachyon_monitoring-page__network';
+                        const shortRoute = humanizeRouteTag(conn.outbound);
+                        const fullChain = conn.chains.length > 0
+                          ? conn.chains.map((c) => humanizeRouteTag(c)).join(' → ')
+                          : shortRoute;
+                        const maskedSrcIp = maskIp(conn.srcIp);
+                        return (
+                          <tr key={`closed-${conn.id}-${conn.closedAt}`}>
+                            <td>
+                              <span class="tachyon_monitoring-page__value" title={conn.host || conn.dstIp || '—'}>
+                                {conn.host || conn.dstIp || '—'}
+                              </span>
+                            </td>
+                            <td>
+                              <span class={netClass}>{conn.network.toUpperCase()}</span>
+                            </td>
+                            <td>
+                              <span class={`tachyon_monitoring-page__route ${routeToneClass(conn.outbound)}`} title={fullChain}>
+                                {shortRoute}
+                              </span>
+                            </td>
+                            <td class="ty-muted" style={{ fontSize: '12px' }} title={tr('Время закрытия', 'Closed at')}>
+                              {formatTimestamp(conn.closedAt)}
+                            </td>
+                            <td style={{ fontSize: '12px' }}>{prettyBytes(conn.download)}</td>
+                            <td style={{ fontSize: '12px' }}>{prettyBytes(conn.upload)}</td>
+                            <td>
+                              {friendlyDevice ? (
+                                <span class="tachyon_monitoring-page__value tachyon_monitoring-page__source-value">
+                                  <span class="tachyon_monitoring-page__source-name">{friendlyDevice}</span>
+                                  <span class="tachyon_monitoring-page__source-ip">{maskedSrcIp}</span>
+                                </span>
+                              ) : (
+                                <span class="tachyon_monitoring-page__value tachyon_monitoring-page__source-value tachyon_monitoring-page__source-value--ip-only">
+                                  {maskedSrcIp || '—'}
+                                </span>
+                              )}
+                            </td>
+                            <td><span class="ty-muted">—</span></td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
@@ -830,24 +883,8 @@ export default function MonitoringView(_props: ScreenProps) {
             </div>
           )}
 
-          {activeTab === 'domains' && (
-            <DomainsTable
-              connections={filteredConnections}
-              onSelectDomain={(domain) => {
-                setSearch(domain);
-                setActiveTab('connections');
-              }}
-            />
-          )}
-
-          {hasAdguardHosts && activeTab === 'dns' && (
+          {hasAdguardHosts && activeTab === 'blocked' && (
             <DnsJournalTable searchQuery={search} onCountChange={setBlockedCount} />
-          )}
-
-          {activeTab === 'logs' && (
-            <pre class="logs-box" style={{ maxHeight: '420px', margin: 0 }}>
-              {filteredLogs.length > 0 ? filteredLogs.join('\n') : tr('Ожидание строк лога...', 'Waiting for log lines...')}
-            </pre>
           )}
         </div>
       </div>
