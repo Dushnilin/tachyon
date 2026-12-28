@@ -416,6 +416,7 @@ export interface MergedLanDevice {
   name: string;
   hostname: string;
   customName: string;
+  vendor: string;
   note: string;
   staticLease: boolean;
   online: boolean;
@@ -471,17 +472,33 @@ export function mergeLanDevices(
       }
     }
     const meta = ip ? deviceRegistry[ip] : undefined;
-    const hostname = asString(partial.hostname, prev?.hostname ?? '');
-    const customName = asString(
-      partial.customName,
-      asString(meta?.custom_name, prev?.customName ?? ''),
-    );
+    const mergedIp = ip || prev?.ip || '';
+    const mergedMac = mac || prev?.mac || asString(meta?.mac, '').toUpperCase();
+    const hostname = asString(partial.hostname).trim() || prev?.hostname || '';
+    const hintName = asString(partial.name).trim();
+    const vendor = asString(partial.vendor).trim() || prev?.vendor || '';
+    const customName =
+      asString(partial.customName).trim() ||
+      asString(meta?.custom_name).trim() ||
+      prev?.customName ||
+      '';
+    const prevUsefulName =
+      prev?.name && prev.name !== prev.ip && prev.name !== prev.mac ? prev.name : '';
+    const resolvedName =
+      customName ||
+      hostname ||
+      (hintName && hintName !== mergedIp && hintName !== mergedMac ? hintName : '') ||
+      prevUsefulName ||
+      vendor ||
+      mergedIp ||
+      mergedMac;
     const next: MergedLanDevice = {
-      ip: ip || prev?.ip || '',
-      mac: mac || prev?.mac || asString(meta?.mac, '').toUpperCase(),
+      ip: mergedIp,
+      mac: mergedMac,
       hostname,
       customName,
-      name: customName || asString(partial.name, prev?.name ?? '') || hostname || ip || mac,
+      vendor,
+      name: resolvedName,
       note: asString(partial.note, asString(meta?.note, prev?.note ?? '')),
       staticLease:
         partial.staticLease ??
@@ -531,7 +548,9 @@ export function mergeLanDevices(
       upsert({
         ip: asString(d.ip || d.ipaddr),
         mac: asString(d.mac || d.macaddr),
-        hostname: asString(d.hostname || d.name),
+        hostname: asString(d.hostname),
+        name: asString(d.name),
+        vendor: asString(d.vendor),
         online: d.online === undefined ? true : asBool(d.online, true),
       });
     }
@@ -550,6 +569,7 @@ export function mergeLanDevices(
         ip: firstIp,
         mac,
         name: asString(hint.name),
+        vendor: asString(hint.vendor),
         online: !asBool(hint.offline, false),
       });
     }
@@ -562,6 +582,7 @@ export function mergeLanDevices(
         ip: asString(lease.ipaddr),
         mac: asString(lease.macaddr || lease.mac),
         hostname: asString(lease.hostname),
+        vendor: asString(lease.vendor),
         online: true,
       });
     }
@@ -617,6 +638,15 @@ export function buildDeviceChoices(
     }
   }
   return out;
+}
+
+export function buildDeviceNameMap(devices: MergedLanDevice[]): Map<string, string> {
+  const map = new Map<string, string>();
+  for (const d of devices) {
+    if (d.ip && d.name !== d.ip) map.set(d.ip, d.name);
+    if (d.mac && d.name !== d.mac) map.set(d.mac.toUpperCase(), d.name);
+  }
+  return map;
 }
 
 export function buildDeviceChoicesRecord(

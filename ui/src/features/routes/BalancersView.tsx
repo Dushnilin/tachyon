@@ -1,17 +1,26 @@
 import { useMemo, useState } from 'preact/hooks';
 import { endpoints } from '../../api/endpoints';
 import type { JsonRecord } from '../../api/types';
-import { confirmDialog } from '../../components/ConfirmDialog';
-import { IconEdit, IconHistory, IconTrash } from '../../components/Icons';
+import { IconHistory } from '../../components/Icons';
 import { Switch } from '../../components/Switch';
 import { tr } from '../../i18n';
 import type { ScreenProps } from '../../shell/screenRegistry';
 import { useAppSelector } from '../../store/appStore';
 import { closeModal, openModal } from '../../store/modalStore';
-import { showToast } from '../../store/toastStore';
-import { asNumber, asString } from '../dashboard/helpers';
+import { asBool, asNumber, asString } from '../dashboard/helpers';
 import '../../styles/routes.css';
 import { BalancerModal } from './BalancerModal';
+import {
+  StudioCardActions,
+  StudioDeckBody,
+  StudioOrderControls,
+  StudioSectionChips,
+  deleteRouteEntity,
+  execRouteSave,
+  formatBalancerModeBadge,
+  indexRefsByEntity,
+  renderActionGlyph,
+} from './studioHelpers';
 import { StudioDeckHeader } from './StudioDeckHeader';
 import { SwitchHistoryModal } from './SwitchHistoryModal';
 import {
@@ -33,28 +42,20 @@ export default function BalancersView(_props: ScreenProps) {
     readStudioViewMode(uiPrefs, 'balancers'),
   );
   const [search, setSearch] = useState('');
-  const [filterType, setFilterType] = useState('all');
+  const [selectedFilters, setSelectedFilters] = useState<string[]>([]);
 
   const entities = useMemo(() => readStoreEntities(store), [store]);
 
-  const usageByBalancer = useMemo(() => {
-    const map = new Map<string, string[]>();
-    for (const sec of entities.sections) {
-      const label = entityLabel(sec);
-      for (const ref of parseStringList(sec.balancer_refs)) {
-        const list = map.get(ref) ?? [];
-        list.push(label);
-        map.set(ref, list);
-      }
-    }
-    return map;
-  }, [entities.sections]);
+  const usageByBalancer = useMemo(
+    () => indexRefsByEntity(entities.sections, (s) => parseStringList(s.balancer_refs)),
+    [entities.sections],
+  );
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return entities.balancers.filter((bal) => {
       const bt = asString(bal.balancer_type, 'urltest').toLowerCase();
-      if (filterType !== 'all' && bt !== filterType) return false;
+      if (selectedFilters.length > 0 && !selectedFilters.includes(bt)) return false;
       if (!q) return true;
       return (
         entityLabel(bal).toLowerCase().includes(q) ||
@@ -62,7 +63,7 @@ export default function BalancersView(_props: ScreenProps) {
         asString(bal.mode).toLowerCase().includes(q)
       );
     });
-  }, [entities.balancers, search, filterType]);
+  }, [entities.balancers, search, selectedFilters]);
 
   const activeCount = entities.balancers.filter((b) => isEnabled(b)).length;
 
@@ -73,9 +74,7 @@ export default function BalancersView(_props: ScreenProps) {
 
   const openEditor = (bal: JsonRecord | null) => {
     const modalId = openModal({
-      title: bal
-        ? `${tr('Редактировать балансировщик:', 'Edit balancer:')} ${entityLabel(bal)}`
-        : tr('Новый балансировщик', 'New balancer'),
+      title: bal ? `${tr('Балансировщик:', 'Bal:')} ${entityLabel(bal)}` : tr('Новый балансировщик', 'New'),
       size: 'xl',
       content: (
         <BalancerModal
@@ -89,173 +88,168 @@ export default function BalancersView(_props: ScreenProps) {
 
   const openHistory = () => {
     openModal({
-      title: tr('История переключений', 'Switch history'),
+      title: tr('История переключений', 'History'),
       size: 'lg',
       content: <SwitchHistoryModal />,
     });
   };
 
-  const handleToggle = async (bal: JsonRecord, next: boolean) => {
-    try {
-      const resp = await endpoints.balancers.save({ ...bal, enabled: next });
-      if (resp.ok === false) {
-        showToast(asString(resp.error, tr('Ошибка сохранения', 'Save failed')), 'error');
-        return;
-      }
-      await refreshStoreSnapshot();
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err), 'error');
-    }
+  const handleToggle = (bal: JsonRecord, next: boolean) =>
+    execRouteSave(endpoints.balancers.save({ ...bal, enabled: next }));
+
+  const handleDelete = (bal: JsonRecord) =>
+    deleteRouteEntity(tr('Удалить?', 'Delete?'), entityLabel(bal), () => endpoints.balancers.delete(entityId(bal)), tr('Удалено', 'Deleted'));
+
+  const renderBalancerCard = (bal: JsonRecord, idx: number, listLen: number) => {
+    const bid = entityId(bal);
+    const enabled = isEnabled(bal);
+    const btype = asString(bal.balancer_type, 'urltest').toLowerCase();
+    const bmode = asString(bal.mode, btype === 'priority' ? 'priority' : 'least_test');
+    const isPriority = btype === 'priority';
+    const interval = asNumber(bal.check_interval, 180);
+    const tolerance = asNumber(bal.tolerance, 50);
+    const topN = asNumber(bal.pool_top_n ?? bal.top_n, 0);
+    const quotaMib = asNumber(bal.quota_mib ?? bal.traffic_limit_mib, 0);
+    const interrupt = asBool(bal.interrupt_exist_connections, false);
+    const levels = parseStringList(bal.outbound_group_levels);
+    const incCountries = parseStringList(bal.include_country_flags);
+    const filterServers = parseStringList(bal.include_prefixes ?? bal.filter_keywords);
+    const testingUrl = asString(bal.testing_url || parseStringList(bal.testing_urls)[0], 'https://www.gstatic.com/generate_204');
+    const usedIn = usageByBalancer.get(bid) ?? [];
+
+    return (
+      <article
+        key={bid}
+        class={`tachyon-studio-card${enabled ? '' : ' is-disabled'}`}
+        data-balancer-card={bid}
+      >
+        <div class="tachyon-studio-card__head">
+          <div class="tachyon-studio-card__identity">
+            <StudioOrderControls id={bid} index={idx} total={listLen} />
+            <span class="tachyon-studio-card__icon">
+              {renderActionGlyph(isPriority ? 'priority' : 'urltest', '', 16)}
+            </span>
+            <div class="tachyon-studio-card__title-wrap">
+              <div class="tachyon-studio-card__title-row">
+                <span class="tachyon-studio-card__title">{entityLabel(bal)}</span>
+                <span class="tachyon-studio-badge tachyon-studio-badge--proxy">
+                  {formatBalancerModeBadge(btype, bmode)}
+                </span>
+              </div>
+              <div class="tachyon-studio-card__sid">
+                {`${usedIn.length > 0 ? `${tr('Секции:', 'Sec:')} ${usedIn.join(', ')}` : tr('Не привязан к секциям', 'None')} • ${isPriority ? tr('Каскад уровней', 'Cascade') : testingUrl}`}
+              </div>
+            </div>
+          </div>
+
+          <div class="tachyon-studio-card__head-right">
+            <Switch checked={enabled} onChange={(next) => void handleToggle(bal, next)} />
+          </div>
+        </div>
+
+        <div class="tachyon-studio-card__pipeline" style={{ fontVariantNumeric: 'tabular-nums' }}>
+          <div class="tachyon-studio-card__pipe-stage">
+            <span class="tachyon-studio-card__pipe-label">{tr('Политика и фильтры', 'Policy')}</span>
+            <div class="tachyon-studio-card__chips">
+              <span class="tachyon-studio-chip tachyon-studio-chip--cond">
+                {`${tr('Интервал:', 'Int:')} ${interval}s`}
+              </span>
+              {!isPriority && (
+                <span class="tachyon-studio-chip tachyon-studio-chip--cond">
+                  {`${tr('Допуск:', 'Tol:')} ±${tolerance} ms`}
+                </span>
+              )}
+              {topN > 0 && (
+                <span class="tachyon-studio-chip tachyon-studio-chip--cond">{`${tr('Пул:', 'Pool:')} Top-${topN}`}</span>
+              )}
+              {bmode === 'sticky' && (
+                <span class="tachyon-studio-chip tachyon-studio-chip--source">HRW</span>
+              )}
+              {quotaMib > 0 && (
+                <span class="tachyon-studio-chip tachyon-studio-chip--cond">{`${tr('Лимит:', 'Cap:')} ${quotaMib} MiB`}</span>
+              )}
+              {interrupt && (
+                <span class="tachyon-studio-chip tachyon-studio-chip--cond">{tr('Сброс сессий при смене', 'Reset')}</span>
+              )}
+              {isPriority &&
+                levels.map((lvl, lIdx) => (
+                  <span key={`${lvl}-${lIdx}`} class="tachyon-studio-chip tachyon-studio-chip--source">
+                    {`#${lIdx + 1}: ${lvl}`}
+                  </span>
+                ))}
+              {incCountries.length > 0 && (
+                <span class="tachyon-studio-chip tachyon-studio-chip--cond">
+                  {incCountries.join(', ')}
+                </span>
+              )}
+              {filterServers.length > 0 && (
+                <span class="tachyon-studio-chip tachyon-studio-chip--cond">
+                  {filterServers.join(', ')}
+                </span>
+              )}
+            </div>
+          </div>
+
+          {usedIn.length > 0 && (
+            <>
+              <span class="tachyon-studio-card__pipe-arrow" aria-hidden="true">➔</span>
+              <div class="tachyon-studio-card__pipe-stage">
+                <span class="tachyon-studio-card__pipe-label">{tr('Используется в секциях', 'Sections')}</span>
+                <div class="tachyon-studio-card__chips">
+                  <StudioSectionChips names={usedIn} />
+                </div>
+              </div>
+            </>
+          )}
+        </div>
+
+        <div class="tachyon-studio-card__footer">
+          <StudioCardActions editAttr={{ 'data-edit-balancer': bid }} onEdit={() => openEditor(bal)} onDelete={() => void handleDelete(bal)} />
+        </div>
+      </article>
+    );
   };
 
-  const handleDelete = async (bal: JsonRecord) => {
-    const ok = await confirmDialog({
-      title: tr('Удалить балансировщик?', 'Delete balancer?'),
-      message: tr(
-        `Балансировщик «${entityLabel(bal)}» будет удалён.`,
-        `Balancer "${entityLabel(bal)}" will be removed.`,
-      ),
-      danger: true,
-      confirmLabel: tr('Удалить', 'Delete'),
-    });
-    if (!ok) return;
-    try {
-      const resp = await endpoints.balancers.delete(entityId(bal));
-      if (resp.ok === false) {
-        showToast(asString(resp.error, tr('Ошибка удаления', 'Delete failed')), 'error');
-        return;
-      }
-      showToast(tr('Балансировщик удалён', 'Balancer deleted'), 'success');
-      await refreshStoreSnapshot();
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err), 'error');
-    }
-  };
+  const bodyClass =
+    viewMode === 'cards' ? 'tachyon-studio-body--cards' : 'tachyon-studio-body--pipeline';
 
   return (
     <section class="tachyon-studio-deck" data-view-mode={viewMode}>
       <StudioDeckHeader
-        kicker={tr('ВЫБОР УЗЛА И РЕЗЕРВИРОВАНИЕ', 'FAILOVER & BALANCING')}
-        title={tr('Балансировщики', 'Balancers')}
-        subtitle={tr(
-          'Политики URLTest и Priority, уровни резерва, фильтры стран и протоколов.',
-          'URLTest and Priority policies, failover tiers, and country/protocol filters.',
-        )}
+        kicker={tr('ВЫБОР УЗЛА И РЕЗЕРВИРОВАНИЕ', 'BAL')}
+        title={tr('Настройки балансировщиков', 'Balancers')}
+        panelTitle={tr('Балансировщики', 'Balancers')}
+        subtitle={tr('URLTest, Priority и фильтры.', 'Pool')}
         activeCount={activeCount}
         totalCount={entities.balancers.length}
         viewMode={viewMode}
         onViewModeChange={changeViewMode}
         search={search}
         onSearchChange={setSearch}
-        searchPlaceholder={tr('Поиск балансировщика…', 'Search balancer…')}
-        filterValue={filterType}
-        onFilterChange={setFilterType}
+        searchPlaceholder={tr('Поиск…', 'Search…')}
+        selectedFilters={selectedFilters}
+        onSelectedFiltersChange={setSelectedFilters}
         filterOptions={[
-          { value: 'all', label: tr('Все типы', 'All types') },
           { value: 'urltest', label: 'URLTest' },
           { value: 'priority', label: 'Priority' },
         ]}
-        addLabel={tr('Добавить балансировщик', 'Add balancer')}
+        addLabel={tr('Добавить балансировщик', 'Add')}
         onAdd={() => openEditor(null)}
         extraActions={
-          <button type="button" class="btn btn-sm" onClick={openHistory}>
+          <button type="button" class="tachyon-studio-btn tachyon-studio-btn--ghost" onClick={openHistory}>
             <IconHistory size={13} />
-            <span>{tr('История переключений', 'Switch history')}</span>
+            <span>{tr('История переключений', 'History')}</span>
           </button>
         }
-      />
-
-      {filtered.length === 0 ? (
-        <div class="tachyon-studio-panel">
-          <div class="ty-muted" style={{ fontSize: '13px' }}>
-            {tr('Балансировщики не найдены.', 'No balancers found.')}
-          </div>
-        </div>
-      ) : (
-        <div
-          class={viewMode === 'cards' ? 'tachyon-studio-grid' : 'ty-stack'}
-          style={viewMode === 'pipeline' ? { gap: '8px' } : undefined}
-        >
-          {filtered.map((bal) => {
-            const bid = entityId(bal);
-            const enabled = isEnabled(bal);
-            const btype = asString(bal.balancer_type, 'urltest').toLowerCase();
-            const isPriority = btype === 'priority';
-            const interval = asNumber(bal.check_interval, 180);
-            const tolerance = asNumber(bal.tolerance, 50);
-            const levels = parseStringList(bal.outbound_group_levels);
-            const incCountries = parseStringList(bal.include_country_flags);
-            const usedIn = usageByBalancer.get(bid) ?? [];
-
-            return (
-              <article
-                key={bid}
-                class={`tachyon-studio-card${enabled ? '' : ' is-disabled'}`}
-                data-balancer-card={bid}
-              >
-                <div class="tachyon-studio-card__head">
-                  <div class="tachyon-studio-card__identity">
-                    <div style={{ minWidth: 0 }}>
-                      <div style={{ fontWeight: 600, fontSize: '13.5px' }}>{entityLabel(bal)}</div>
-                      <div class="ty-muted" style={{ fontSize: '11px', fontFamily: 'var(--mono)' }}>
-                        {bid}
-                      </div>
-                    </div>
-                  </div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                    <span class="tachyon-studio-badge tachyon-studio-badge--proxy">
-                      {isPriority ? 'Priority' : 'URLTest'}
-                    </span>
-                    <Switch checked={enabled} onChange={(next) => void handleToggle(bal, next)} />
-                  </div>
-                </div>
-
-                <div class="tachyon-studio-card__pipeline" style={{ fontVariantNumeric: 'tabular-nums' }}>
-                  <span class="tachyon-studio-chip">{asString(bal.mode, isPriority ? 'priority' : 'least_test')}</span>
-                  <span class="tachyon-studio-chip">{interval}s</span>
-                  {!isPriority && <span class="tachyon-studio-chip">±{tolerance} ms</span>}
-                  {levels.length > 0 && (
-                    <span class="tachyon-studio-chip">
-                      {levels.length} {tr('уровн.', 'tiers')}
-                    </span>
-                  )}
-                  {incCountries.length > 0 && (
-                    <span class="tachyon-studio-chip">{incCountries.join(', ')}</span>
-                  )}
-                </div>
-
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap', fontSize: '12px' }}>
-                  <span class="ty-muted">
-                    {usedIn.length > 0
-                      ? `${tr('В секциях:', 'Used in:')} ${usedIn.join(', ')}`
-                      : tr('Не привязан к секциям', 'Not linked to sections')}
-                  </span>
-
-                  <div style={{ display: 'flex', gap: '4px' }}>
-                    <button
-                      type="button"
-                      class="btn btn-sm"
-                      data-edit-balancer={bid}
-                      onClick={() => openEditor(bal)}
-                    >
-                      <IconEdit size={13} />
-                      <span>{tr('Изменить', 'Edit')}</span>
-                    </button>
-                    <button
-                      type="button"
-                      class="btn btn-sm btn-danger"
-                      aria-label={tr('Удалить балансировщик', 'Delete balancer')}
-                      onClick={() => void handleDelete(bal)}
-                    >
-                      <IconTrash size={13} />
-                    </button>
-                  </div>
-                </div>
-              </article>
-            );
-          })}
-        </div>
-      )}
+      >
+        <StudioDeckBody
+          items={filtered}
+          isActive={(b) => isEnabled(b)}
+          bodyClass={bodyClass}
+          emptyText={tr('Нет балансировщиков.', 'Empty.')}
+          renderItem={renderBalancerCard}
+        />
+      </StudioDeckHeader>
     </section>
   );
 }

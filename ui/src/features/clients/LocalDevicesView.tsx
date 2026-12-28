@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'preact/hooks';
 import { endpoints } from '../../api/endpoints';
 import type { JsonRecord } from '../../api/types';
-import { IconEdit, IconQrCode, IconRefresh, IconSearch, IconZap } from '../../components/Icons';
+import { IconEdit, IconLayout, IconList, IconQrCode, IconRefresh, IconZap } from '../../components/Icons';
 import { ModalActions } from '../../components/Modal';
 import { Switch } from '../../components/Switch';
 import { tr } from '../../i18n';
@@ -9,8 +9,9 @@ import type { ScreenProps } from '../../shell/screenRegistry';
 import { useAppSelector } from '../../store/appStore';
 import { closeModal, openModal } from '../../store/modalStore';
 import { showToast } from '../../store/toastStore';
-import { asRecord, asString } from '../dashboard/helpers';
+import '../../styles/routes.css';
 import '../../styles/clients.css';
+import { asRecord, asString } from '../dashboard/helpers';
 import { refreshStoreSnapshot } from '../routes/types';
 import { DeviceEnrollModal } from './DeviceEnrollModal';
 import {
@@ -44,14 +45,11 @@ function DeviceMetaModal({
         note: note.trim(),
         static_lease: staticLease,
       });
-      showToast(tr('Параметры устройства сохранены', 'Device details saved'), 'success');
+      showToast(tr('Параметры устройства сохранены', 'Saved'), 'success');
       onSaved();
       onClose();
     } catch (err) {
-      showToast(
-        err instanceof Error ? err.message : tr('Ошибка сохранения', 'Save failed'),
-        'error',
-      );
+      showToast(err instanceof Error ? err.message : tr('Ошибка сохранения', 'Error'), 'error');
     } finally {
       setSaving(false);
     }
@@ -59,57 +57,19 @@ function DeviceMetaModal({
 
   return (
     <div class="ty-stack">
-      <div class="ty-form-row">
-        <label class="ty-form-row__label" for="ty-dev-custom-name">
-          {tr('Пользовательское имя', 'Custom name')}
-        </label>
-        <div class="ty-form-row__control">
-          <input
-            id="ty-dev-custom-name"
-            type="text"
-            class="ty-input"
-            value={customName}
-            placeholder={device.hostname || device.ip}
-            onInput={(ev) => setCustomName((ev.currentTarget as HTMLInputElement).value)}
-          />
+      {([
+        ['ty-dev-custom-name', tr('Имя', 'Name'), <input id="ty-dev-custom-name" type="text" class="ty-input" value={customName} placeholder={device.hostname || device.ip} onInput={(e) => setCustomName((e.currentTarget as HTMLInputElement).value)} />],
+        ['ty-dev-note', tr('Заметка', 'Note'), <textarea id="ty-dev-note" class="ty-textarea" rows={2} value={note} onInput={(e) => setNote((e.currentTarget as HTMLTextAreaElement).value)} />],
+        ['ty-dev-static-lease', tr('Статический DHCP', 'Static'), <Switch id="ty-dev-static-lease" checked={staticLease} onChange={setStaticLease} />],
+      ] as const).map(([id, lbl, ctrl]) => (
+        <div key={id} class={`ty-form-row${id === 'ty-dev-static-lease' ? ' ty-form-row--switch' : ''}`}>
+          <label class="ty-form-row__label" for={id}>{lbl}</label>
+          <div class="ty-form-row__control">{ctrl}</div>
         </div>
-      </div>
-
-      <div class="ty-form-row">
-        <label class="ty-form-row__label" for="ty-dev-note">
-          {tr('Заметка', 'Note')}
-        </label>
-        <div class="ty-form-row__control">
-          <textarea
-            id="ty-dev-note"
-            class="ty-textarea"
-            rows={2}
-            value={note}
-            onInput={(ev) => setNote((ev.currentTarget as HTMLTextAreaElement).value)}
-          />
-        </div>
-      </div>
-
-      <div class="ty-form-row ty-form-row--switch">
-        <label class="ty-form-row__label" for="ty-dev-static-lease">
-          {tr('Статическая аренда DHCP', 'Static DHCP lease')}
-        </label>
-        <div class="ty-form-row__control">
-          <Switch
-            id="ty-dev-static-lease"
-            checked={staticLease}
-            onChange={(next) => setStaticLease(next)}
-          />
-        </div>
-      </div>
-
+      ))}
       <ModalActions>
-        <button type="button" class="btn" onClick={onClose}>
-          {tr('Отмена', 'Cancel')}
-        </button>
-        <button type="button" class="btn btn-primary" disabled={saving} onClick={() => void handleSave()}>
-          {tr('Сохранить', 'Save')}
-        </button>
+        <button type="button" class="btn" onClick={onClose}>{tr('Отмена', 'Cancel')}</button>
+        <button type="button" class="btn btn-primary" disabled={saving} onClick={() => void handleSave()}>{tr('Сохранить', 'Save')}</button>
       </ModalActions>
     </div>
   );
@@ -122,6 +82,7 @@ export function LocalDevicesView(_props: Partial<ScreenProps>) {
   const [qosPayload, setQosPayload] = useState<JsonRecord | null>(null);
   const [loading, setLoading] = useState(false);
   const [search, setSearch] = useState('');
+  const [viewMode, setViewMode] = useState<'table' | 'cards'>('table');
   const [limitDrafts, setLimitDrafts] = useState<Record<string, { down: string; up: string }>>({});
   const [boostDurations, setBoostDurations] = useState<Record<string, string>>({});
 
@@ -133,12 +94,7 @@ export function LocalDevicesView(_props: Partial<ScreenProps>) {
       const [netRes, qosRes] = await Promise.all([
         endpoints.devices.networkInterfaces().catch(() => null),
         endpoints.devices.qos().catch((err) => {
-          showToast(
-            err instanceof Error
-              ? err.message
-              : tr('Не удалось загрузить настройки QoS', 'Failed to load QoS settings'),
-            'error',
-          );
+          showToast(err instanceof Error ? err.message : tr('Ошибка QoS', 'QoS err'), 'error');
           return null;
         }),
       ]);
@@ -171,98 +127,76 @@ export function LocalDevicesView(_props: Partial<ScreenProps>) {
         d.name.toLowerCase().includes(q) ||
         d.ip.toLowerCase().includes(q) ||
         d.mac.toLowerCase().includes(q) ||
-        d.hostname.toLowerCase().includes(q),
+        d.hostname.toLowerCase().includes(q) ||
+        d.vendor.toLowerCase().includes(q),
     );
   }, [devices, search]);
 
+  const onlineCount = devices.filter((d) => d.online).length;
   const qosOptions = useMemo(() => getQosProfileOptions(), []);
   const boostOptions = useMemo(() => getBoostDurationOptions(), []);
 
-  const getLimitDraft = (dev: MergedLanDevice) => {
-    const existing = limitDrafts[dev.ip];
-    if (existing) return existing;
-    return {
+  const getLimitDraft = (dev: MergedLanDevice) =>
+    limitDrafts[dev.ip] ?? {
       down: dev.limitDownBps > 0 ? String(Math.round(dev.limitDownBps / 125_000)) : '0',
       up: dev.limitUpBps > 0 ? String(Math.round(dev.limitUpBps / 125_000)) : '0',
     };
-  };
 
-  const handleAssignSection = async (ip: string, sectionId: string) => {
+  const runDevAction = async (fn: () => Promise<unknown>, okMsg: string, reload: 'store' | 'data') => {
     try {
-      await endpoints.devices.assign({
-        ip,
-        target_type: 'section',
-        target_id: sectionId,
-      });
-      await refreshStoreSnapshot().catch(() => null);
-      showToast(tr('Маршрут устройства обновлён', 'Device route updated'), 'success');
+      await fn();
+      await (reload === 'store' ? refreshStoreSnapshot().catch(() => null) : loadData());
+      showToast(okMsg, 'success');
     } catch (err) {
-      showToast(
-        err instanceof Error ? err.message : tr('Не удалось назначить секцию', 'Failed to assign section'),
-        'error',
-      );
+      showToast(err instanceof Error ? err.message : tr('Ошибка', 'Error'), 'error');
     }
   };
 
-  const handleApplyLimit = async (dev: MergedLanDevice) => {
+  const handleAssignSection = (ip: string, sectionId: string) =>
+    runDevAction(
+      () => endpoints.devices.assign({ ip, target_type: 'section', target_id: sectionId }),
+      tr('Маршрут обновлён', 'Updated'),
+      'store',
+    );
+
+  const handleApplyLimit = (dev: MergedLanDevice) => {
     const draft = getLimitDraft(dev);
     const downMbps = Math.max(0, Math.floor(Number(draft.down) || 0));
     const upMbps = Math.max(0, Math.floor(Number(draft.up) || 0));
-    try {
-      await endpoints.devices.limit({
-        ip: dev.ip,
-        download_mbps: downMbps,
-        upload_mbps: upMbps,
-        limit_down_bps: downMbps * 125_000,
-        limit_up_bps: upMbps * 125_000,
-      });
-      await refreshStoreSnapshot().catch(() => null);
-      showToast(tr('Лимит скорости применён', 'Bandwidth limit applied'), 'success');
-    } catch (err) {
-      showToast(
-        err instanceof Error ? err.message : tr('Ошибка установки лимита', 'Failed to set limit'),
-        'error',
-      );
-    }
+    return runDevAction(
+      () =>
+        endpoints.devices.limit({
+          ip: dev.ip,
+          download_mbps: downMbps,
+          upload_mbps: upMbps,
+          limit_down_bps: downMbps * 125_000,
+          limit_up_bps: upMbps * 125_000,
+        }),
+      tr('Лимит применён', 'Saved'),
+      'store',
+    );
   };
 
-  const handleQosChange = async (dev: MergedLanDevice, profile: string) => {
-    const dur = profile === 'boost' ? Number(boostDurations[dev.ip] ?? 30) : 0;
-    try {
-      await endpoints.devices.saveQos({
-        ip: dev.ip,
-        profile,
-        duration_minutes: dur,
-      });
-      await loadData();
-      showToast(tr('Профиль QoS обновлён', 'QoS profile updated'), 'success');
-    } catch (err) {
-      showToast(
-        err instanceof Error ? err.message : tr('Ошибка QoS', 'QoS update failed'),
-        'error',
-      );
-    }
-  };
+  const handleQosChange = (dev: MergedLanDevice, profile: string, durOverride?: number) =>
+    runDevAction(
+      () =>
+        endpoints.devices.saveQos({
+          ip: dev.ip,
+          profile,
+          duration_minutes: durOverride ?? (profile === 'boost' ? Number(boostDurations[dev.ip] ?? 30) : 0),
+        }),
+      tr('QoS обновлён', 'Saved'),
+      'data',
+    );
 
-  const handleWol = async (dev: MergedLanDevice) => {
-    if (!dev.mac) {
-      showToast(tr('У устройства не указан MAC-адрес', 'Device has no MAC address'), 'warn');
-      return;
-    }
-    try {
-      await endpoints.devices.wol({ mac: dev.mac, interface: 'br-lan' });
-      showToast(tr('Пакет Wake-on-LAN отправлен', 'Wake-on-LAN packet sent'), 'success');
-    } catch (err) {
-      showToast(
-        err instanceof Error ? err.message : tr('Ошибка Wake-on-LAN', 'Wake-on-LAN failed'),
-        'error',
-      );
-    }
-  };
+  const handleWol = (dev: MergedLanDevice) =>
+    dev.mac
+      ? runDevAction(() => endpoints.devices.wol({ mac: dev.mac, interface: 'br-lan' }), tr('WoL отправлен', 'Sent'), 'store')
+      : showToast(tr('Нет MAC', 'No MAC'), 'warn');
 
   const openEnrollModal = () => {
     const id = openModal({
-      title: tr('Подключить устройство (QR)', 'Enroll Device (QR)'),
+      title: tr('Подключить устройство (QR)', 'QR'),
       size: 'md',
       content: <DeviceEnrollModal onClose={() => closeModal(id)} />,
     });
@@ -285,232 +219,227 @@ export function LocalDevicesView(_props: Partial<ScreenProps>) {
     });
   };
 
-  return (
-    <section class="ty-stack" data-screen="local-devices">
-      <div class="card ty-stack">
-        <div class="ty-row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
-          <div class="ty-stack" style={{ gap: '2px' }}>
-            <div class="card-title" style={{ marginBottom: 0 }}>
-              {tr('Локальные устройства', 'Local Devices')}
-            </div>
-            <div class="ty-muted" style={{ fontSize: '12.5px' }}>
-              {tr(
-                `Найдено устройств: ${devices.length}`,
-                `Detected devices: ${devices.length}`,
-              )}
-            </div>
-          </div>
+  const renderSectionSelect = (dev: MergedLanDevice) => (
+    <select
+      class="ty-select ty-device-table-select"
+      data-device-section-select={dev.ip}
+      value={dev.assignedSectionId}
+      onChange={(ev) => void handleAssignSection(dev.ip, (ev.currentTarget as HTMLSelectElement).value)}
+    >
+      <option value="">{tr('По правилам', 'Auto')}</option>
+      {sections.map((sec) => {
+        const sid = asString(sec.id) || asString(sec['.name']);
+        const slabel = asString(sec.label) || asString(sec.name) || sid;
+        return <option key={sid} value={sid}>{slabel}</option>;
+      })}
+    </select>
+  );
 
-          <div class="ty-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
-            <button type="button" class="btn btn-primary btn-sm" onClick={openEnrollModal}>
-              <IconQrCode size={14} />
-              <span>{tr('Подключить устройство (QR)', 'Connect device (QR)')}</span>
-            </button>
-            <button type="button" class="btn btn-sm" disabled={loading} onClick={() => void loadData()}>
-              <IconRefresh size={14} />
+  const renderLimitInputs = (dev: MergedLanDevice) => {
+    const draft = getLimitDraft(dev);
+    const setDraft = (k: 'down' | 'up', v: string) =>
+      setLimitDrafts((prev) => ({ ...prev, [dev.ip]: { ...draft, [k]: v } }));
+    return (
+      <div class="ty-row" style={{ gap: '4px', flexWrap: 'nowrap' }}>
+        <input type="number" min={0} class="ty-input ty-tabnum ty-device-table-input" data-device-down={dev.ip} placeholder="↓" value={draft.down} onInput={(e) => setDraft('down', (e.currentTarget as HTMLInputElement).value)} />
+        <input type="number" min={0} class="ty-input ty-tabnum ty-device-table-input" data-device-up={dev.ip} placeholder="↑" value={draft.up} onInput={(e) => setDraft('up', (e.currentTarget as HTMLInputElement).value)} />
+        <button type="button" class="tachyon-studio-action-btn" onClick={() => void handleApplyLimit(dev)}>{tr('ОК', 'OK')}</button>
+      </div>
+    );
+  };
+
+  const renderQosControls = (dev: MergedLanDevice) => {
+    const boostDur = boostDurations[dev.ip] ?? String(dev.qosBoostDurationMins || 30);
+    return (
+      <div class="ty-row" style={{ gap: '4px', flexWrap: 'nowrap' }}>
+        <select
+          class="ty-select ty-device-table-select"
+          data-device-qos-select={dev.ip}
+          value={dev.qosProfile}
+          onChange={(ev) => void handleQosChange(dev, (ev.currentTarget as HTMLSelectElement).value)}
+        >
+          {qosOptions.map((opt) => <option key={opt.value} value={opt.value}>{opt.label}</option>)}
+        </select>
+        {dev.qosProfile === 'boost' && (
+          <select
+            class="ty-select ty-device-table-select"
+            style={{ maxWidth: '88px', minWidth: '68px' }}
+            value={boostDur}
+            onChange={(ev) => {
+              const nextDur = (ev.currentTarget as HTMLSelectElement).value;
+              setBoostDurations((prev) => ({ ...prev, [dev.ip]: nextDur }));
+              void handleQosChange(dev, 'boost', Number(nextDur) || 0);
+            }}
+          >
+            {boostOptions.map((opt) => <option key={opt.value} value={opt.value}>{opt.label}</option>)}
+          </select>
+        )}
+      </div>
+    );
+  };
+
+  return (
+    <section class="tachyon-studio-deck" data-screen="local-devices" data-view-mode={viewMode}>
+      <div class="tachyon-studio-toolbar">
+        <div class="tachyon-studio-toolbar__top">
+          <div class="tachyon-studio-toolbar__titles">
+            <span class="tachyon-studio-kicker">LAN</span>
+            <h3 class="tachyon-studio-toolbar__title">{tr('Локальные устройства', 'LAN')}</h3>
+            <p class="tachyon-studio-toolbar__subtitle">{tr('Маршруты, лимиты, QoS, WoL.', 'LAN rules')}</p>
+          </div>
+          <div class="tachyon-studio-toolbar__actions">
+            <button type="button" class="tachyon-studio-btn tachyon-studio-btn--ghost" disabled={loading} onClick={() => void loadData()}>
+              <IconRefresh size={13} />
               <span>{tr('Обновить', 'Refresh')}</span>
             </button>
+            <button type="button" class="tachyon-studio-btn tachyon-studio-btn--primary" onClick={openEnrollModal}>
+              <IconQrCode size={13} />
+              <span>{tr('Подключить устройство (QR)', 'QR')}</span>
+            </button>
           </div>
-        </div>
-
-        <div class="ty-row" style={{ gap: '8px' }}>
-          <IconSearch size={14} />
-          <input
-            type="search"
-            class="ty-input"
-            value={search}
-            placeholder={tr('Поиск по имени, IP или MAC...', 'Search by name, IP or MAC...')}
-            onInput={(ev) => setSearch((ev.currentTarget as HTMLInputElement).value)}
-          />
         </div>
       </div>
 
-      {filteredDevices.length === 0 ? (
-        <div class="card ty-muted" style={{ textAlign: 'center', padding: '24px' }}>
-          {loading
-            ? tr('Загрузка списка устройств...', 'Loading devices...')
-            : tr('Устройства не найдены', 'No devices found')}
+      <div class="tachyon-studio-panel">
+        <div class="tachyon-studio-panel__header">
+          <div class="tachyon-studio-panel__header-top">
+            <div class="tachyon-studio-panel__header-left">
+              <h4 class="tachyon-studio-panel__title">{tr('Устройства LAN', 'Devices')}</h4>
+              <span class="tachyon-studio-toolbar__counter">
+                {onlineCount} / {devices.length} {tr('в сети', 'online')}
+              </span>
+            </div>
+            <div class="tachyon-studio-panel__header-controls">
+              <input
+                type="search"
+                class="ty-input tachyon-studio-search"
+                value={search}
+                placeholder={tr('Поиск…', 'Search…')}
+                onInput={(ev) => setSearch((ev.currentTarget as HTMLInputElement).value)}
+              />
+              <div class="tachyon-studio-view-switch" role="group">
+                <button
+                  type="button"
+                  class={`tachyon-studio-view-btn${viewMode === 'table' ? ' is-active' : ''}`}
+                  aria-pressed={viewMode === 'table'}
+                  onClick={() => setViewMode('table')}
+                >
+                  <IconList size={13} />
+                  <span>{tr('Таблица', 'Table')}</span>
+                </button>
+                <button
+                  type="button"
+                  class={`tachyon-studio-view-btn${viewMode === 'cards' ? ' is-active' : ''}`}
+                  aria-pressed={viewMode === 'cards'}
+                  onClick={() => setViewMode('cards')}
+                >
+                  <IconLayout size={13} />
+                  <span>{tr('Карточки', 'Cards')}</span>
+                </button>
+              </div>
+            </div>
+          </div>
         </div>
-      ) : (
-        <div class="ty-clients-grid">
-          {filteredDevices.map((dev) => {
-            const draft = getLimitDraft(dev);
-            const boostDur = boostDurations[dev.ip] ?? String(dev.qosBoostDurationMins || 30);
-            return (
-              <article
-                key={dev.ip || dev.mac}
-                class="ty-device-card"
-                data-device-ip={dev.ip}
-              >
-                <div class="ty-device-card__head">
-                  <div style={{ minWidth: 0 }}>
-                    <strong style={{ fontSize: '13.5px' }}>{dev.name}</strong>
-                    <div class="ty-device-card__meta mono">
-                      {dev.ip && <span>{dev.ip}</span>}
-                      {dev.mac && <span>{dev.mac}</span>}
+
+        {filteredDevices.length === 0 ? (
+          <div class="ty-muted" style={{ textAlign: 'center', padding: '20px' }}>
+            {loading ? tr('Загрузка…', 'Loading…') : tr('Устройства не найдены', 'Empty')}
+          </div>
+        ) : viewMode === 'table' ? (
+          <div class="tachyon-studio-server-table-wrap">
+            <table class="tachyon-studio-server-table">
+              <thead>
+                <tr>
+                  <th>{tr('Устройство', 'Device')}</th>
+                  <th>{tr('Секция', 'Section')}</th>
+                  <th>{tr('Лимит (Мбит/с)', 'Limit')}</th>
+                  <th>QoS</th>
+                  <th>{tr('Действия', 'Actions')}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filteredDevices.map((dev) => {
+                  const metaLine = [dev.ip, dev.mac, dev.vendor].filter(Boolean).join(' • ');
+                  return (
+                    <tr key={dev.ip || dev.mac} data-device-ip={dev.ip}>
+                      <td>
+                        <div class="ty-row" style={{ gap: '7px', alignItems: 'center' }}>
+                          <span
+                            class={`tachyon-status-dot${dev.online ? ' is-ok' : ''}`}
+                            title={dev.online ? tr('В сети', 'Online') : tr('Не в сети', 'Offline')}
+                            style={{ width: '7px', height: '7px', flexShrink: 0 }}
+                          />
+                          <div style={{ minWidth: 0 }}>
+                            <div class="tachyon-studio-card__title" style={{ fontSize: '12.5px' }}>{dev.name}</div>
+                            <div class="tachyon-studio-card__sid mono tabnum">{metaLine || '—'}</div>
+                          </div>
+                        </div>
+                      </td>
+                      <td>{dev.ip ? renderSectionSelect(dev) : '—'}</td>
+                      <td>{dev.ip ? renderLimitInputs(dev) : '—'}</td>
+                      <td>{dev.ip ? renderQosControls(dev) : '—'}</td>
+                      <td>
+                        <div class="ty-row" style={{ gap: '4px', flexWrap: 'nowrap' }}>
+                          {dev.ip && (
+                            <button type="button" class="tachyon-studio-action-btn" aria-label={tr('Изменить', 'Edit')} onClick={() => openMetaModal(dev)}>
+                              <IconEdit size={12} />
+                            </button>
+                          )}
+                          {dev.mac && (
+                            <button type="button" class="tachyon-studio-action-btn" aria-label={tr('Разбудить (WoL)', 'WoL')} onClick={() => void handleWol(dev)}>
+                              <IconZap size={12} />
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <div class="ty-clients-grid">
+            {filteredDevices.map((dev) => {
+              const metaLine = [dev.ip, dev.mac, dev.vendor].filter(Boolean).join(' • ');
+              return (
+                <article key={dev.ip || dev.mac} class="ty-device-card" data-device-ip={dev.ip}>
+                  <div class="ty-device-card__head">
+                    <div style={{ minWidth: 0 }}>
+                      <strong style={{ fontSize: '13px' }}>{dev.name}</strong>
+                      <div class="ty-device-card__meta mono">{metaLine}</div>
                     </div>
+                    <span class={`tachyon-studio-badge ${dev.online ? 'tachyon-studio-badge--proxy' : 'tachyon-studio-badge--dpi'}`}>
+                      {dev.online ? tr('В сети', 'Online') : tr('Не в сети', 'Offline')}
+                    </span>
                   </div>
-                  <span class={`badge ${dev.online ? 'badge-ok' : ''}`}>
-                    {dev.online ? tr('В сети', 'Online') : tr('Не в сети', 'Offline')}
-                  </span>
-                </div>
-
-                {dev.note && (
-                  <div class="ty-muted" style={{ fontSize: '12px' }}>
-                    {dev.note}
-                  </div>
-                )}
-
-                {dev.ip && (
-                  <>
-                    <div class="ty-form-row" style={{ gap: '4px' }}>
-                      <label class="ty-form-row__label" style={{ fontSize: '11.5px' }}>
-                        {tr('Секция маршрутизации', 'Routing section')}
-                      </label>
-                      <select
-                        class="ty-select"
-                        data-device-section-select={dev.ip}
-                        value={dev.assignedSectionId}
-                        onChange={(ev) =>
-                          void handleAssignSection(
-                            dev.ip,
-                            (ev.currentTarget as HTMLSelectElement).value,
-                          )
-                        }
-                      >
-                        <option value="">{tr('По правилам (по умолчанию)', 'By rules (default)')}</option>
-                        {sections.map((sec) => {
-                          const sid = asString(sec.id) || asString(sec['.name']);
-                          const slabel = asString(sec.label) || asString(sec.name) || sid;
-                          return (
-                            <option key={sid} value={sid}>
-                              {slabel}
-                            </option>
-                          );
-                        })}
-                      </select>
-                    </div>
-
-                    <div class="ty-form-row" style={{ gap: '4px' }}>
-                      <label class="ty-form-row__label" style={{ fontSize: '11.5px' }}>
-                        {tr('Лимит скорости (Мбит/с)', 'Bandwidth limit (Mbps)')}
-                      </label>
-                      <div class="ty-row" style={{ gap: '6px' }}>
-                        <input
-                          type="number"
-                          min={0}
-                          class="ty-input ty-tabnum"
-                          data-device-down={dev.ip}
-                          placeholder={tr('Загрузка', 'Down')}
-                          value={draft.down}
-                          onInput={(ev) =>
-                            setLimitDrafts((prev) => ({
-                              ...prev,
-                              [dev.ip]: {
-                                ...draft,
-                                down: (ev.currentTarget as HTMLInputElement).value,
-                              },
-                            }))
-                          }
-                        />
-                        <input
-                          type="number"
-                          min={0}
-                          class="ty-input ty-tabnum"
-                          data-device-up={dev.ip}
-                          placeholder={tr('Отдача', 'Up')}
-                          value={draft.up}
-                          onInput={(ev) =>
-                            setLimitDrafts((prev) => ({
-                              ...prev,
-                              [dev.ip]: {
-                                ...draft,
-                                up: (ev.currentTarget as HTMLInputElement).value,
-                              },
-                            }))
-                          }
-                        />
-                        <button
-                          type="button"
-                          class="btn btn-sm"
-                          onClick={() => void handleApplyLimit(dev)}
-                        >
-                          {tr('Лимит', 'Limit')}
-                        </button>
-                      </div>
-                    </div>
-
-                    <div class="ty-form-row" style={{ gap: '4px' }}>
-                      <label class="ty-form-row__label" style={{ fontSize: '11.5px' }}>
-                        {tr('Приоритет QoS', 'QoS Priority')}
-                      </label>
-                      <div class="ty-row" style={{ gap: '6px' }}>
-                        <select
-                          class="ty-select"
-                          data-device-qos-select={dev.ip}
-                          value={dev.qosProfile}
-                          onChange={(ev) =>
-                            void handleQosChange(
-                              dev,
-                              (ev.currentTarget as HTMLSelectElement).value,
-                            )
-                          }
-                        >
-                          {qosOptions.map((opt) => (
-                            <option key={opt.value} value={opt.value}>
-                              {opt.label}
-                            </option>
-                          ))}
-                        </select>
-                        {dev.qosProfile === 'boost' && (
-                          <select
-                            class="ty-select"
-                            style={{ maxWidth: '115px' }}
-                            value={boostDur}
-                            onChange={(ev) => {
-                              const nextDur = (ev.currentTarget as HTMLSelectElement).value;
-                              setBoostDurations((prev) => ({ ...prev, [dev.ip]: nextDur }));
-                              void endpoints.devices
-                                .saveQos({
-                                  ip: dev.ip,
-                                  profile: 'boost',
-                                  duration_minutes: Number(nextDur) || 0,
-                                })
-                                .then(() => loadData())
-                                .catch(() => null);
-                            }}
-                          >
-                            {boostOptions.map((opt) => (
-                              <option key={opt.value} value={opt.value}>
-                                {opt.label}
-                              </option>
-                            ))}
-                          </select>
-                        )}
-                      </div>
-                    </div>
-                  </>
-                )}
-
-                <div class="ty-row" style={{ gap: '6px', flexWrap: 'wrap', marginTop: 'auto' }}>
                   {dev.ip && (
-                    <button type="button" class="btn btn-sm" onClick={() => openMetaModal(dev)}>
-                      <IconEdit size={13} />
-                      <span>{tr('Изменить', 'Edit')}</span>
-                    </button>
+                    <div class="ty-stack" style={{ gap: '6px' }}>
+                      {renderSectionSelect(dev)}
+                      {renderLimitInputs(dev)}
+                      {renderQosControls(dev)}
+                    </div>
                   )}
-                  {dev.mac && (
-                    <button type="button" class="btn btn-sm" onClick={() => void handleWol(dev)}>
-                      <IconZap size={13} />
-                      <span>{tr('Разбудить (WoL)', 'Wake (WoL)')}</span>
-                    </button>
-                  )}
-                </div>
-              </article>
-            );
-          })}
-        </div>
-      )}
+                  <div class="tachyon-studio-card__footer">
+                    {dev.ip && (
+                      <button type="button" class="tachyon-studio-action-btn" onClick={() => openMetaModal(dev)}>
+                        <IconEdit size={12} />
+                        <span>{tr('Изменить', 'Edit')}</span>
+                      </button>
+                    )}
+                    {dev.mac && (
+                      <button type="button" class="tachyon-studio-action-btn" onClick={() => void handleWol(dev)}>
+                        <IconZap size={12} />
+                        <span>WoL</span>
+                      </button>
+                    )}
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+        )}
+      </div>
     </section>
   );
 }

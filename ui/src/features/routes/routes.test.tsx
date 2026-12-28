@@ -241,9 +241,17 @@ describe('Task 7: Маршруты (StudioDeck, SectionModal, AmneziaPremium, Ru
     await flushPromises();
 
     expect(root.textContent).toContain('Видео и стриминг');
+    // Default view mode for sections is pipeline (v2.0.5-beta.8 parity)
+    expect(root.querySelector('[data-view-mode="pipeline"]')).toBeTruthy();
+
+    // Disabled section sits inside collapsed disabled tray until expanded
+    const trayToggle = root.querySelector('.tachyon-studio-disabled-tray__toggle') as HTMLButtonElement | null;
+    if (trayToggle && trayToggle.getAttribute('aria-expanded') === 'false') {
+      act(() => trayToggle.click());
+    }
     expect(root.textContent).toContain('Рабочие ресурсы');
 
-    // Switch to pipeline view
+    // Switch to pipeline view explicitly
     const pipelineBtn = Array.from(root.querySelectorAll('button')).find((b) =>
       b.textContent?.includes('Конвейер'),
     );
@@ -953,5 +961,26 @@ describe('Task 7: Маршруты (StudioDeck, SectionModal, AmneziaPremium, Ru
     act(() => condTab.click());
     expect(modal.textContent).toContain('domains');
     expect(modal.textContent).toContain('ports');
+  });
+
+  it('matches v2.0.5-beta.8 studio helpers: balancer badges, base64 sub headers, pluralRu, and URL Prober placement', async () => {
+    const helpers = await import('./studioHelpers');
+    expect(helpers.formatBalancerModeBadge('urltest', 'least_test')).toBe('URLTEST • АВТОВЫБОР');
+    expect(helpers.formatBalancerModeBadge('urltest', 'stability')).toBe('STABILITY • БЕЗ ДЖИТТЕРА');
+    expect(helpers.formatBalancerModeBadge('priority', 'priority')).toBe('PRIORITY • КАСКАД');
+    expect(helpers.decodeSubHeaderValue('base64:0J/RgNC+0LLQsNC50LTQtdGA')).toBe('Провайдер');
+    expect(helpers.pluralRu(1, 'пир', 'пира', 'пиров')).toBe('пир');
+    expect(helpers.pluralRu(3, 'пир', 'пира', 'пиров')).toBe('пира');
+    expect(helpers.pluralRu(5, 'пир', 'пира', 'пиров')).toBe('пиров');
+
+    const root = mount(<OutboundsView navKey="section:outbounds" />);
+    await flushPromises();
+    const groupsEl = root.querySelector('[data-outbound-groups-panel]');
+    const proberEl = root.querySelector('[data-url-prober]');
+    expect(groupsEl).not.toBeNull();
+    expect(proberEl).not.toBeNull();
+    expect(
+      Boolean(groupsEl && proberEl && (groupsEl.compareDocumentPosition(proberEl) & Node.DOCUMENT_POSITION_FOLLOWING)),
+    ).toBe(true);
   });
 });

@@ -69,7 +69,7 @@ export function readStudioViewMode(
   } catch {
     // ignore storage access issues
   }
-  return 'cards';
+  return scope === 'sections' ? 'pipeline' : 'cards';
 }
 
 export function persistStudioViewMode(

@@ -1,8 +1,11 @@
 import { useMemo, useState } from 'preact/hooks';
 import { endpoints } from '../../api/endpoints';
 import type { JsonRecord } from '../../api/types';
-import { confirmDialog } from '../../components/ConfirmDialog';
-import { IconActivity, IconEdit, IconRefresh, IconTrash, IconWarning } from '../../components/Icons';
+import {
+  IconActivity,
+  IconRefresh,
+  IconWarning,
+} from '../../components/Icons';
 import { Switch } from '../../components/Switch';
 import { tr } from '../../i18n';
 import type { ScreenProps } from '../../shell/screenRegistry';
@@ -13,21 +16,45 @@ import { asBool, asNumber, asRecord, asString } from '../dashboard/helpers';
 import '../../styles/routes.css';
 import { OutboundGroupsPanel } from './OutboundGroupsPanel';
 import { OutboundModal } from './OutboundModal';
+import {
+  StudioCardActions,
+  StudioDeckBody,
+  StudioNodeTable,
+  StudioOrderControls,
+  StudioSectionChips,
+  cloneRouteEntity,
+  decodeSubHeaderValue,
+  deleteRouteEntity,
+  execRouteSave,
+  extractSourceNodes,
+  formatLocalDateTimeWithTz,
+  formatSubTrafficSummary,
+  formatSubscriptionExpiryState,
+  indexRefsByEntity,
+  renderActionGlyph,
+  shortenUrl,
+} from './studioHelpers';
 import { StudioDeckHeader } from './StudioDeckHeader';
 import {
   entityId,
   entityLabel,
-  formatUnixTime,
   isEnabled,
   normalizeSourceType,
+  parseStringList,
   persistStudioViewMode,
   readStoreEntities,
   readStudioViewMode,
   refreshStoreSnapshot,
-  sectionSourceSummary,
   sourceTypeLabel,
   type StudioViewMode,
 } from './types';
+
+interface ProbeRow {
+  node: string;
+  status: string;
+  latencyMs: number;
+  ok: boolean;
+}
 
 export default function OutboundsView(_props: ScreenProps) {
   const store = useAppSelector((s) => s.store);
@@ -36,21 +63,42 @@ export default function OutboundsView(_props: ScreenProps) {
     readStudioViewMode(uiPrefs, 'outbounds'),
   );
   const [search, setSearch] = useState('');
-  const [filterType, setFilterType] = useState('all');
+  const [selectedFilters, setSelectedFilters] = useState<string[]>([]);
+  const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
+  const [announceFullIds, setAnnounceFullIds] = useState<Record<string, boolean>>({});
+  const [sortBySource, setSortBySource] = useState<Record<string, { col: 'idx' | 'tag' | 'proto'; asc: boolean }>>({});
+  const [copiedKey, setCopiedKey] = useState('');
   const [busyId, setBusyId] = useState<string | null>(null);
-  const [benchmarkBySource, setBenchmarkBySource] = useState<Record<string, Array<{ label: string; latencyMs: number; ok: boolean; error?: string }>>>({});
+  const [benchmarkBySource, setBenchmarkBySource] = useState<
+    Record<string, Array<{ label: string; latencyMs: number; ok: boolean; error?: string }>>
+  >({});
   const [probeUrl, setProbeUrl] = useState('https://www.gstatic.com/generate_204');
   const [probeTarget, setProbeTarget] = useState('');
   const [probeLoading, setProbeLoading] = useState(false);
-  const [probeResult, setProbeResult] = useState<string | null>(null);
+  const [probeSummary, setProbeSummary] = useState<string | null>(null);
+  const [probeRows, setProbeRows] = useState<ProbeRow[]>([]);
 
   const entities = useMemo(() => readStoreEntities(store), [store]);
+
+  const sectionsBySource = useMemo(
+    () => indexRefsByEntity(entities.sections, (s) => parseStringList(s.outbound_source_refs)),
+    [entities.sections],
+  );
+  const groupsBySource = useMemo(
+    () =>
+      indexRefsByEntity(entities.groups, (g) => [
+        ...parseStringList(g.source_refs),
+        ...parseStringList(g.primary_refs),
+        ...parseStringList(g.backup_refs),
+      ]),
+    [entities.groups],
+  );
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return entities.sources.filter((src) => {
       const st = normalizeSourceType(src.source_type);
-      if (filterType !== 'all' && st !== filterType) return false;
+      if (selectedFilters.length > 0 && !selectedFilters.includes(st)) return false;
       if (!q) return true;
       return (
         entityLabel(src).toLowerCase().includes(q) ||
@@ -58,7 +106,7 @@ export default function OutboundsView(_props: ScreenProps) {
         st.includes(q)
       );
     });
-  }, [entities.sources, search, filterType]);
+  }, [entities.sources, search, selectedFilters]);
 
   const activeCount = entities.sources.filter((s) => isEnabled(s)).length;
 
@@ -69,9 +117,7 @@ export default function OutboundsView(_props: ScreenProps) {
 
   const openEditor = (src: JsonRecord | null) => {
     const modalId = openModal({
-      title: src
-        ? `${tr('Редактировать источник:', 'Edit source:')} ${entityLabel(src)}`
-        : tr('Новый источник узлов', 'New outbound source'),
+      title: src ? `${tr('Источник:', 'Source:')} ${entityLabel(src)}` : tr('Новый источник', 'New'),
       size: 'xl',
       content: (
         <OutboundModal
@@ -85,103 +131,60 @@ export default function OutboundsView(_props: ScreenProps) {
 
   const openQuickCreate = () => {
     void import('./QuickCreateModal').then((mod) => {
-      mod.openQuickCreateOutboundModal((sourceType) => {
-        openEditor({ source_type: sourceType });
-      });
+      mod.openQuickCreateOutboundModal((sourceType) => openEditor({ source_type: sourceType }));
     });
   };
 
   const handleAmneziaQuickSync = async (src: JsonRecord) => {
     const sid = entityId(src);
     const key = asString(src.amnezia_premium_key).trim();
-    const countries = (Array.isArray(src.amnezia_premium_countries) ? src.amnezia_premium_countries : [])
-      .map((c) => asString(c).trim())
-      .filter(Boolean)
-      .slice(0, 3);
-    if (!key || countries.length === 0) return openEditor(src);
+    const countries = parseStringList(src.amnezia_premium_countries).slice(0, 3);
+    if (!key || !countries.length) return openEditor(src);
     setBusyId(sid);
     try {
-      const resp = await endpoints.sources.amneziaSync({
-        id: sid,
-        key,
-        protocol: asString(src.amnezia_premium_protocol, 'auto'),
-        countries,
-      });
-      if (resp.ok === false) return showToast(asString(resp.error, tr('Ошибка', 'Error')), 'error');
-      showToast(tr('Синхронизировано', 'Synced'), 'success');
-      await refreshStoreSnapshot();
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err), 'error');
+      await execRouteSave(
+        endpoints.sources.amneziaSync({ id: sid, key, protocol: asString(src.amnezia_premium_protocol, 'auto'), countries }),
+        tr('Синхронизировано', 'Synced'),
+      );
     } finally {
       setBusyId(null);
     }
   };
 
-  const handleToggle = async (src: JsonRecord, next: boolean) => {
-    try {
-      const resp = await endpoints.sources.save({ ...src, enabled: next });
-      if (resp.ok === false) {
-        showToast(asString(resp.error, tr('Ошибка сохранения', 'Save failed')), 'error');
-        return;
-      }
-      await refreshStoreSnapshot();
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err), 'error');
-    }
-  };
+  const handleToggle = (src: JsonRecord, next: boolean) =>
+    execRouteSave(endpoints.sources.save({ ...src, enabled: next }));
+
+  const handleClone = (src: JsonRecord) =>
+    cloneRouteEntity(src, 'src', endpoints.sources.save, tr('Клонировано', 'Cloned'));
 
   const handleRefresh = async (id: string) => {
     setBusyId(id);
     try {
-      const resp = await endpoints.sources.refresh({ id });
-      if (resp.ok === false) {
-        showToast(asString(resp.error, tr('Ошибка обновления', 'Refresh failed')), 'error');
-        return;
-      }
-      showToast(tr('Подписка обновлена', 'Source refreshed'), 'success');
-      await refreshStoreSnapshot();
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err), 'error');
+      await execRouteSave(endpoints.sources.refresh({ id }), tr('Обновлено', 'Updated'));
     } finally {
       setBusyId(null);
     }
   };
+
+  const pickRows = (resp: JsonRecord): JsonRecord[] =>
+    (([asRecord(resp.data).entries, resp.entries, resp.results, resp.nodes, resp.top].find(Array.isArray) ?? []) as unknown[])
+      .filter((x): x is JsonRecord => Boolean(x) && typeof x === 'object');
+  const rowMs = (x: JsonRecord) => asNumber(x.latency_ms ?? x.delay_ms ?? x.avg_ms ?? x.delay ?? x.rtt_ms, 0);
+  const rowOk = (x: JsonRecord, fb: boolean) => asBool(x.ok ?? x.success, fb);
 
   const handleBenchmark = async (id: string) => {
     setBusyId(id);
     try {
       const resp = await endpoints.sources.benchmark({ id, probe_url: probeUrl.trim() || undefined });
-      if (resp.ok === false) {
-        showToast(asString(resp.error, tr('Ошибка бенчмарка', 'Benchmark failed')), 'error');
-        return;
-      }
-      const dataRec = asRecord(resp.data);
-      const rawItems = [dataRec.entries, resp.entries, resp.results, resp.nodes, resp.top].find(Array.isArray) ?? [];
-      const rows: Array<{ label: string; latencyMs: number; ok: boolean; error?: string }> = rawItems
-        .filter((item): item is JsonRecord => Boolean(item) && typeof item === 'object')
-        .slice(0, 5)
-        .map((item, idx) => {
-          const ms = asNumber(item.delay_ms ?? item.latency_ms ?? item.avg_ms ?? item.delay ?? item.rtt_ms, 0);
-          return {
-            label: asString(item.tag || item.name || item.server, `#${idx + 1}`),
-            latencyMs: ms,
-            ok: asBool(item.ok ?? item.success, ms > 0),
-            error: asString(item.error) || undefined,
-          };
-        });
-      if (rows.length === 0) {
-        const bestMs = asNumber(resp.best_latency_ms ?? resp.latency_ms, 0);
-        if (bestMs > 0) {
-          rows.push({ label: tr('Лучший узел', 'Best node'), latencyMs: bestMs, ok: true });
-        }
-      }
+      if (resp.ok === false) return showToast(asString(resp.error, tr('Ошибка', 'Error')), 'error');
+      const rows = pickRows(resp).slice(0, 5).map((x, i) => {
+        const ms = rowMs(x);
+        return { label: asString(x.tag || x.name || x.server, `#${i + 1}`), latencyMs: ms, ok: rowOk(x, ms > 0), error: asString(x.error) || undefined };
+      });
+      const best = asNumber(resp.best_latency_ms ?? resp.latency_ms, 0);
+      if (!rows.length && best > 0) rows.push({ label: tr('Лучший', 'Best'), latencyMs: best, ok: true, error: undefined });
       setBenchmarkBySource((prev) => ({ ...prev, [id]: rows }));
-      showToast(
-        rows.length > 0 && rows[0].latencyMs > 0
-          ? `${tr('Бенчмарк завершён:', 'Benchmark finished:')} ${rows[0].latencyMs} ms`
-          : tr('Бенчмарк завершён', 'Benchmark finished'),
-        'success',
-      );
+      showToast(rows[0]?.latencyMs ? `${tr('Бенчмарк:', 'Bench:')} ${rows[0].latencyMs} ms` : tr('Готово', 'Done'), 'success');
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), 'error');
     } finally {
@@ -189,88 +192,310 @@ export default function OutboundsView(_props: ScreenProps) {
     }
   };
 
-  const handleDelete = async (src: JsonRecord) => {
-    const ok = await confirmDialog({
-      title: tr('Удалить источник?', 'Delete source?'),
-      message: tr(
-        `Источник «${entityLabel(src)}» будет удалён.`,
-        `Source "${entityLabel(src)}" will be removed.`,
-      ),
-      danger: true,
-      confirmLabel: tr('Удалить', 'Delete'),
-    });
-    if (!ok) return;
-    try {
-      const resp = await endpoints.sources.delete(entityId(src));
-      if (resp.ok === false) {
-        showToast(asString(resp.error, tr('Ошибка удаления', 'Delete failed')), 'error');
-        return;
-      }
-      showToast(tr('Источник удалён', 'Source deleted'), 'success');
-      await refreshStoreSnapshot();
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err), 'error');
-    }
-  };
+  const handleDelete = (src: JsonRecord) =>
+    deleteRouteEntity(tr('Удалить?', 'Delete?'), entityLabel(src), () => endpoints.sources.delete(entityId(src)), tr('Удалено', 'Deleted'));
 
   const handleProbeUrl = async () => {
     const url = probeUrl.trim();
     if (!url) return;
     setProbeLoading(true);
-    setProbeResult(null);
+    setProbeSummary(null);
+    setProbeRows([]);
     try {
-      const resp = await endpoints.sources.probeUrl({
-        url,
-        target: probeTarget.trim() || undefined,
-      });
-      const ok = asBool(resp.ok ?? resp.success, false);
-      const latency = asNumber(resp.latency_ms ?? resp.delay, 0);
-      const status = asNumber(resp.status_code ?? resp.http_status, 0);
-      setProbeResult(
-        ok
-          ? `${tr('Доступен', 'OK')}${latency > 0 ? ` · ${latency} ms` : ''}${status > 0 ? ` · HTTP ${status}` : ''}`
-          : asString(resp.error, tr('Недоступен', 'Unreachable')),
+      const resp = await endpoints.sources.probeUrl({ url, target: probeTarget.trim() || undefined });
+      const ok = rowOk(resp, false);
+      const ms0 = asNumber(resp.latency_ms ?? resp.delay, 0);
+      const st0 = asNumber(resp.status_code ?? resp.http_status, 0);
+      setProbeRows(
+        pickRows(resp).map((x, i) => {
+          const ms = rowMs(x);
+          const code = asNumber(x.status_code ?? x.http_status, 0);
+          const rOk = rowOk(x, ms > 0 || code > 0);
+          return { node: asString(x.tag || x.name || x.node || x.target, `#${i + 1}`), status: code > 0 ? `HTTP ${code}` : rOk ? 'OK' : asString(x.error, 'ERR'), latencyMs: ms, ok: rOk };
+        }),
       );
+      setProbeSummary(ok ? `${tr('Доступен', 'OK')}${ms0 > 0 ? ` · ${ms0} ms` : ''}${st0 > 0 ? ` · HTTP ${st0}` : ''}` : asString(resp.error, tr('Недоступен', 'Fail')));
     } catch (err) {
-      setProbeResult(err instanceof Error ? err.message : String(err));
+      setProbeSummary(err instanceof Error ? err.message : String(err));
     } finally {
       setProbeLoading(false);
     }
   };
 
+  const handleCopyLink = async (key: string, value: string) => {
+    try {
+      await navigator.clipboard?.writeText(value);
+    } catch {
+      // clipboard API unavailable
+    }
+    setCopiedKey(key);
+    window.setTimeout(() => setCopiedKey((prev) => (prev === key ? '' : prev)), 1500);
+  };
+
+  const renderSourceCard = (src: JsonRecord, idx: number, listLen: number) => {
+    const sid = entityId(src);
+    const enabled = isEnabled(src);
+    const st = normalizeSourceType(src.source_type);
+    const nodes = extractSourceNodes(src);
+    const lastErr = asString(src.sub_last_error);
+    const lastUpdated = asNumber(src.last_updated_unix, 0);
+    const updatedText = formatLocalDateTimeWithTz(lastUpdated);
+    const urls = parseStringList(src.subscription_urls);
+    const primaryUrl = urls[0] || asString(src.url);
+    const prefix = asString(src.node_prefix).trim();
+    const usedInSections = sectionsBySource.get(sid) ?? [];
+    const usedInGroups = groupsBySource.get(sid) ?? [];
+    const expanded = Boolean(expandedIds[sid]);
+
+    const protoSet = new Set<string>();
+    const transSet = new Set<string>();
+    for (const n of nodes) {
+      if (n.protocol && n.protocol !== 'NODE') protoSet.add(n.protocol);
+      if (n.transport) transSet.add(n.transport);
+    }
+    const protos = Array.from(protoSet).slice(0, 4);
+    const transports = Array.from(transSet).slice(0, 3);
+
+    const typeBadge =
+      st === 'subscription' ? `${tr('ПОДПИСКА', 'SUB')} • ${nodes.length}`
+        : st === 'proxy_links' ? `${tr('ССЫЛКИ', 'LINKS')}: ${nodes.length}`
+          : st === 'desync' ? `DESYNC (${asString(src.desync_preset, 'auto')})`
+            : st === 'fptn' || st === 'masque' ? st.toUpperCase()
+              : sourceTypeLabel(st).toUpperCase();
+
+    const subLine =
+      st === 'subscription'
+        ? [primaryUrl && shortenUrl(primaryUrl, 34, 12), updatedText && `${tr('Обновлено', 'Updated')}: ${updatedText}`].filter(Boolean).join(' • ') || tr('Нет URL', 'No URL')
+        : st === 'proxy_links'
+          ? `${tr('Узлов', 'Nodes')}: ${nodes.length}${protos.length ? ` (${protos.join(', ')})` : ''}`
+          : st === 'amnezia_premium'
+            ? `${asString(src.amnezia_premium_protocol, 'auto').toUpperCase()} • ${parseStringList(src.amnezia_premium_countries).join(', ') || tr('авто', 'auto')}`
+            : (() => {
+                const h = asString(src.server) || asString(src.wg_endpoint) || asString(src.interface_name);
+                const p = asNumber(src.server_port, 0);
+                return h ? (p > 0 ? `${h}:${p}` : h) : sourceTypeLabel(st);
+              })();
+
+    const decodedTitle = decodeSubHeaderValue(
+      asString(src.sub_profile_title || asRecord(src.sub_meta).title || src.profile_title),
+    );
+    const decodedAnnounce = decodeSubHeaderValue(
+      asString(src.sub_announce || asRecord(src.sub_meta).announce || src.announce),
+    );
+    const trafficText = formatSubTrafficSummary(src);
+    const expiry = formatSubscriptionExpiryState({
+      expire: (src.sub_expire ?? asRecord(src.sub_userinfo).expire) as number | string | null,
+      updatedAt: lastUpdated,
+      updateError: lastErr,
+    });
+    const announceLong = decodedAnnounce.length > 110 || decodedAnnounce.includes('\n');
+    const showFullAnnounce = Boolean(announceFullIds[sid]);
+
+    const sortState = sortBySource[sid] ?? { col: 'idx', asc: true };
+    const sortedNodes = [...nodes]
+      .map((n, i) => ({ ...n, origIdx: i + 1 }))
+      .sort((a, b) => (sortState.asc ? 1 : -1) * (sortState.col === 'idx' ? a.origIdx - b.origIdx : (sortState.col === 'tag' ? a.tag : a.protocol).localeCompare(sortState.col === 'tag' ? b.tag : b.protocol)));
+    const toggleSort = (col: 'idx' | 'tag' | 'proto') => {
+      setSortBySource((prev) => {
+        const cur = prev[sid] ?? { col: 'idx', asc: true };
+        return { ...prev, [sid]: { col, asc: cur.col === col ? !cur.asc : true } };
+      });
+    };
+
+    const toggleExpanded = () => setExpandedIds((p) => ({ ...p, [sid]: !p[sid] }));
+
+    return (
+      <article
+        key={sid}
+        class={`tachyon-studio-card tachyon-studio-card--source tachyon-studio-card--source-compact${enabled ? '' : ' is-disabled'}${expanded ? ' is-expanded' : ''}`}
+        data-source-card={sid}
+      >
+        <div class="tachyon-studio-card__head">
+          <div class="tachyon-studio-card__identity" style={{ cursor: 'pointer' }} onClick={toggleExpanded}>
+            <StudioOrderControls id={sid} index={idx} total={listLen} />
+            <span class="tachyon-studio-card__icon">{renderActionGlyph(st === 'desync' ? 'desync' : 'proxy', st, 16)}</span>
+            <div class="tachyon-studio-card__title-wrap">
+              <div class="tachyon-studio-card__title-row">
+                <span class="tachyon-studio-card__title">{entityLabel(src)}</span>
+                <span class="tachyon-studio-badge tachyon-studio-badge--proxy">{typeBadge}</span>
+                {protos.map((p) => <span key={p} class="tachyon-studio-badge tachyon-studio-badge--proto">{p}</span>)}
+                {transports.map((t) => <span key={t} class="tachyon-studio-badge tachyon-studio-badge--transport">{t}</span>)}
+                {prefix && <span class="tachyon-studio-badge tachyon-studio-badge--dpi">{prefix}</span>}
+              </div>
+              <div class="tachyon-studio-card__sid">{subLine}</div>
+              {usedInGroups.length > 0 && (
+                <div class="ty-row" style={{ gap: '4px', flexWrap: 'wrap', fontSize: '11px' }}>
+                  <span class="ty-muted">{tr('В группах:', 'Groups:')}</span>
+                  {usedInGroups.map((g) => <span key={g} class="tachyon-studio-chip tachyon-studio-chip--balancer">{g}</span>)}
+                </div>
+              )}
+            </div>
+          </div>
+
+          <div class="tachyon-studio-source-compact__right">
+            <div class="tachyon-studio-source-compact__sections">
+              <StudioSectionChips names={usedInSections} emptyLabel={tr('В пуле', 'Pool')} />
+            </div>
+
+            {st === 'subscription' && (
+              <button
+                type="button"
+                class="tachyon-studio-action-btn"
+                disabled={busyId === sid}
+                onClick={() => void handleRefresh(sid)}
+              >
+                <IconRefresh size={12} />
+                <span>{tr('Обновить', 'Refresh')}</span>
+              </button>
+            )}
+            {st === 'amnezia_premium' && (
+              <button
+                type="button"
+                class="tachyon-studio-action-btn"
+                data-amnezia-sync={sid}
+                disabled={busyId === sid}
+                onClick={() => void handleAmneziaQuickSync(src)}
+              >
+                <IconRefresh size={12} />
+                <span>{tr('Синк', 'Sync')}</span>
+              </button>
+            )}
+            <button type="button" class="tachyon-studio-action-btn" data-benchmark-source={sid} disabled={busyId === sid} onClick={() => void handleBenchmark(sid)}><IconActivity size={12} /></button>
+            <StudioCardActions
+              editAttr={{ 'data-edit-source': sid }}
+              onClone={() => void handleClone(src)}
+              onEdit={() => openEditor(src)}
+              onDelete={() => void handleDelete(src)}
+              afterDelete={<Switch checked={enabled} onChange={(next) => void handleToggle(src, next)} />}
+              expanded={expanded}
+              onToggleExpand={toggleExpanded}
+            />
+          </div>
+        </div>
+
+        {benchmarkBySource[sid] && benchmarkBySource[sid].length > 0 && (
+          <div data-benchmark-results={sid} class="ty-stack tachyon-studio-bench-box">
+            <div class="ty-row" style={{ justifyContent: 'space-between' }}>
+              <strong>{tr('Результаты бенчмарка', 'Bench')}</strong>
+              <button
+                type="button"
+                class="tachyon-studio-action-btn"
+                style={{ padding: '0 6px' }}
+                onClick={() => setBenchmarkBySource((prev) => { const n = { ...prev }; delete n[sid]; return n; })}
+              >×</button>
+            </div>
+            {benchmarkBySource[sid].map((row, rIdx) => (
+              <div key={rIdx} class="ty-row" style={{ justifyContent: 'space-between' }}>
+                <span class="tachyon-studio-card__title" style={{ fontWeight: 400, fontSize: '11.5px' }}>{row.label}</span>
+                <span class="mono" style={{ color: row.ok ? 'var(--text)' : 'var(--danger)' }}>
+                  {row.latencyMs > 0 ? `${row.latencyMs} ms` : (row.error ?? 'err')}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {lastErr && (
+          <div role="alert" class="tachyon-studio-card__order-warn is-danger">
+            <IconWarning size={13} />
+            <span>{lastErr}</span>
+          </div>
+        )}
+
+        {expanded && (
+          <div class="tachyon-studio-source-inspector">
+            {primaryUrl && (
+              <div class="tachyon-studio-source-inspector__row">
+                <span class="tachyon-studio-source-inspector__label">URL:</span>
+                <code class="tachyon-studio-source-inspector__code">{primaryUrl}</code>
+              </div>
+            )}
+            {(st === 'subscription' || decodedTitle || trafficText || expiry.updatedAtText) && (
+              <div class="tachyon-studio-source-inspector__row">
+                <span class="tachyon-studio-source-inspector__label">{tr('Подписка:', 'Sub:')}</span>
+                {decodedTitle && <span>{tr('Провайдер:', 'Title:')} <strong>{decodedTitle}</strong></span>}
+                {trafficText && <span class="tabnum">{tr('Трафик:', 'Tx:')} <strong>{trafficText}</strong></span>}
+                <span style={{ color: expiry.isWarning ? 'var(--warn)' : undefined }}>{expiry.text}</span>
+                {expiry.updatedAtText && <span class="ty-muted">{tr('Обновлено:', 'Upd:')} {expiry.updatedAtText}</span>}
+              </div>
+            )}
+            {decodedAnnounce && (
+              <div class="tachyon-studio-source-inspector__row">
+                <span class="tachyon-studio-source-inspector__label">{tr('Объявление:', 'Note:')}</span>
+                <span style={{ whiteSpace: 'pre-wrap' }}>
+                  {announceLong && !showFullAnnounce ? `${decodedAnnounce.slice(0, 110)}…` : decodedAnnounce}
+                </span>
+                {announceLong && (
+                  <button type="button" class="tachyon-studio-action-btn" onClick={() => setAnnounceFullIds((p) => ({ ...p, [sid]: !p[sid] }))}>
+                    {showFullAnnounce ? tr('Свернуть', 'Less') : tr('Ещё', 'More')}
+                  </button>
+                )}
+              </div>
+            )}
+            {sortedNodes.length > 0 && (
+              <StudioNodeTable
+                nodes={sortedNodes}
+                sort={sortState}
+                onSort={toggleSort}
+                copiedKey={copiedKey.startsWith(`${sid}:`) ? copiedKey.slice(sid.length + 1) : ''}
+                onCopy={(k, link) => void handleCopyLink(`${sid}:${k}`, link)}
+              />
+            )}
+          </div>
+        )}
+      </article>
+    );
+  };
+
   return (
     <section class="tachyon-studio-deck" data-view-mode={viewMode}>
       <StudioDeckHeader
-        kicker={tr('ИСХОДЯЩИЕ УЗЛЫ', 'OUTBOUND SOURCES')}
-        title={tr('Узлы и подписки', 'Nodes & subscriptions')}
-        subtitle={tr(
-          'Подписки, Amnezia Premium, WARP, FPTN, WireGuard и прямые протоколы маршрутизации.',
-          'Subscriptions, Amnezia Premium, WARP, FPTN, WireGuard, and direct routing protocols.',
-        )}
+        kicker={tr('ИСХОДЯЩИЕ УЗЛЫ', 'SOURCES')}
+        title={tr('Узлы и подписки', 'Outbounds')}
+        panelTitle={tr('Узлы и подписки', 'Outbounds')}
+        subtitle={tr('Подписки, Amnezia, WARP, FPTN.', 'Subs/WARP')}
         activeCount={activeCount}
         totalCount={entities.sources.length}
         viewMode={viewMode}
         onViewModeChange={changeViewMode}
         search={search}
         onSearchChange={setSearch}
-        searchPlaceholder={tr('Поиск по названию или типу…', 'Search by name or type…')}
-        filterValue={filterType}
-        onFilterChange={setFilterType}
+        searchPlaceholder={tr('Поиск…', 'Search…')}
+        selectedFilters={selectedFilters}
+        onSelectedFiltersChange={setSelectedFilters}
         filterOptions={[
-          { value: 'all', label: tr('Все типы', 'All types') },
-          { value: 'subscription', label: tr('Подписки', 'Subscriptions') },
-          { value: 'proxy_links', label: tr('Ссылки прокси', 'Proxy links') },
+          { value: 'subscription', label: tr('Подписки', 'Subs') },
+          { value: 'proxy_links', label: tr('Ссылки', 'Links') },
           { value: 'amnezia_premium', label: 'Amnezia Premium' },
           { value: 'awg', label: 'AmneziaWG' },
           { value: 'warp', label: 'WARP' },
           { value: 'fptn', label: 'FPTN' },
           { value: 'vless', label: 'VLESS' },
         ]}
-        addLabel={tr('Добавить источник', 'Add source')}
+        addLabel={tr('Добавить источник', 'Add')}
         onAdd={openQuickCreate}
+      >
+        <StudioDeckBody
+          items={filtered}
+          isActive={(s) => isEnabled(s)}
+          bodyClass="tachyon-studio-body--pipeline"
+          emptyText={tr('Нет источников.', 'Empty.')}
+          renderItem={renderSourceCard}
+        />
+      </StudioDeckHeader>
+
+      <OutboundGroupsPanel
+        groups={entities.groups}
+        sources={entities.sources}
+        sections={entities.sections}
+        balancers={entities.balancers}
+        onChanged={() => void refreshStoreSnapshot()}
       />
 
-      <div class="tachyon-studio-panel" style={{ gap: '8px' }}>
+      <div class="tachyon-studio-panel" data-url-prober>
+        <div class="tachyon-studio-panel__header">
+          <h4 class="tachyon-studio-panel__title">{tr('Проверка доступности URL (URL Prober)', 'Prober')}</h4>
+        </div>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center' }}>
           <input
             type="text"
@@ -281,211 +506,60 @@ export default function OutboundsView(_props: ScreenProps) {
             placeholder="https://www.gstatic.com/generate_204"
             onInput={(e) => setProbeUrl((e.currentTarget as HTMLInputElement).value)}
           />
-          <input
-            type="text"
-            class="ty-input"
-            style={{ flex: '1 1 140px' }}
+          <select
+            class="ty-select"
+            style={{ flex: '1 1 200px', width: 'auto' }}
             value={probeTarget}
-            placeholder={tr('Тег узла (или все)', 'Node tag (or all)')}
-            onInput={(e) => setProbeTarget((e.currentTarget as HTMLInputElement).value)}
-          />
+            onChange={(e) => setProbeTarget((e.currentTarget as HTMLSelectElement).value)}
+          >
+            <option value="">{tr('Все активные узлы', 'All')}</option>
+            {([
+              [entities.sources, tr('Источник:', 'Source:')],
+              [entities.balancers, tr('Балансировщик:', 'Bal:')],
+              [entities.groups, tr('Группа:', 'Group:')],
+            ] as const).map(([list, pfx]) =>
+              list.map((it) => (
+                <option key={entityId(it)} value={entityId(it)}>{`${pfx} ${entityLabel(it)}`}</option>
+              )),
+            )}
+          </select>
           <button
             type="button"
-            class="btn btn-sm"
+            class="tachyon-studio-btn tachyon-studio-btn--primary"
             data-probe-submit
             disabled={probeLoading}
             onClick={() => void handleProbeUrl()}
           >
             <IconActivity size={13} />
-            <span>{probeLoading ? tr('Проверка…', 'Probing…') : tr('Проверить URL', 'Probe URL')}</span>
+            <span>{probeLoading ? tr('Проверка…', 'Busy…') : tr('Проверить', 'Check')}</span>
           </button>
-          {probeResult && (
-            <span class="tachyon-studio-chip" style={{ fontVariantNumeric: 'tabular-nums' }}>
-              {probeResult}
-            </span>
+          {probeSummary && (
+            <span class="tachyon-studio-chip tabnum">{probeSummary}</span>
           )}
         </div>
-      </div>
-
-      {filtered.length === 0 ? (
-        <div class="tachyon-studio-panel">
-          <div class="ty-muted" style={{ fontSize: '13px' }}>
-            {tr('Источники не найдены.', 'No sources found.')}
+        {probeRows.length > 0 && (
+          <div class="tachyon-studio-server-table-wrap">
+            <table class="tachyon-studio-server-table">
+              <thead>
+                <tr>
+                  <th>{tr('Узел', 'Node')}</th>
+                  <th>{tr('HTTP / Статус', 'Status')}</th>
+                  <th>{tr('Задержка', 'Latency')}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {probeRows.map((row, idx) => (
+                  <tr key={`${row.node}-${idx}`}>
+                    <td>{row.node}</td>
+                    <td style={{ color: row.ok ? 'var(--success)' : 'var(--danger)' }}>{row.status}</td>
+                    <td class="tabnum mono">{row.latencyMs > 0 ? `${row.latencyMs} ms` : '—'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
-        </div>
-      ) : (
-        <div
-          class={viewMode === 'cards' ? 'tachyon-studio-grid' : 'ty-stack'}
-          style={viewMode === 'pipeline' ? { gap: '8px' } : undefined}
-        >
-          {filtered.map((src) => {
-            const sid = entityId(src);
-            const enabled = isEnabled(src);
-            const st = normalizeSourceType(src.source_type);
-            const cachedCount = Array.isArray(src.cached_nodes) ? src.cached_nodes.length : 0;
-            const lastErr = asString(src.sub_last_error);
-            const lastUpdated = asNumber(src.last_updated_unix, 0);
-
-            return (
-              <article
-                key={sid}
-                class={`tachyon-studio-card${enabled ? '' : ' is-disabled'}`}
-                data-source-card={sid}
-              >
-                <div class="tachyon-studio-card__head">
-                  <div class="tachyon-studio-card__identity">
-                    <div style={{ minWidth: 0 }}>
-                      <div style={{ fontWeight: 600, fontSize: '13.5px' }}>{entityLabel(src)}</div>
-                      <div class="ty-muted" style={{ fontSize: '11px' }}>
-                        {sourceTypeLabel(st)}
-                      </div>
-                    </div>
-                  </div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                    <span class="tachyon-studio-badge tachyon-studio-badge--proto">
-                      {cachedCount} {tr('узл.', 'nodes')}
-                    </span>
-                    <Switch checked={enabled} onChange={(next) => void handleToggle(src, next)} />
-                  </div>
-                </div>
-
-                <div class="tachyon-studio-card__pipeline">
-                  <span class="tachyon-studio-chip" style={{ fontFamily: 'var(--mono)', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                    {sectionSourceSummary(src)}
-                  </span>
-                </div>
-
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '6px', fontSize: '11.5px' }}>
-                  <span class="ty-muted">
-                    {lastUpdated > 0 ? formatUnixTime(lastUpdated) : tr('Не обновлялось', 'Not updated')}
-                  </span>
-
-                  <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap' }}>
-                    {st === 'subscription' && (
-                      <button
-                        type="button"
-                        class="btn btn-sm"
-                        disabled={busyId === sid}
-                        onClick={() => void handleRefresh(sid)}
-                      >
-                        <IconRefresh size={13} />
-                        <span>{tr('Обновить', 'Refresh')}</span>
-                      </button>
-                    )}
-                    {st === 'amnezia_premium' && (
-                      <button
-                        type="button"
-                        class="btn btn-sm"
-                        data-amnezia-sync={sid}
-                        disabled={busyId === sid}
-                        onClick={() => void handleAmneziaQuickSync(src)}
-                      >
-                        <IconRefresh size={13} />
-                        <span>{tr('Синк', 'Sync')}</span>
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      class="btn btn-sm"
-                      data-benchmark-source={sid}
-                      disabled={busyId === sid}
-                      onClick={() => void handleBenchmark(sid)}
-                    >
-                      <IconActivity size={13} />
-                    </button>
-                    <button
-                      type="button"
-                      class="btn btn-sm"
-                      data-edit-source={sid}
-                      onClick={() => openEditor(src)}
-                    >
-                      <IconEdit size={13} />
-                      <span>{tr('Изменить', 'Edit')}</span>
-                    </button>
-                    <button
-                      type="button"
-                      class="btn btn-sm btn-danger"
-                      aria-label={tr('Удалить источник', 'Delete source')}
-                      onClick={() => void handleDelete(src)}
-                    >
-                      <IconTrash size={13} />
-                    </button>
-                  </div>
-                </div>
-
-                {benchmarkBySource[sid] && benchmarkBySource[sid].length > 0 && (
-                  <div
-                    data-benchmark-results={sid}
-                    class="ty-stack"
-                    style={{
-                      gap: '4px',
-                      padding: '8px 10px',
-                      borderRadius: 'var(--r-btn)',
-                      border: '1px solid var(--border)',
-                      background: 'var(--bg)',
-                      fontSize: '11.5px',
-                      fontVariantNumeric: 'tabular-nums',
-                    }}
-                  >
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                      <strong>{tr('Результаты бенчмарка', 'Benchmark results')}</strong>
-                      <button
-                        type="button"
-                        class="btn btn-sm"
-                        style={{ padding: '0 6px', fontSize: '11px' }}
-                        onClick={() =>
-                          setBenchmarkBySource((prev) => {
-                            const next = { ...prev };
-                            delete next[sid];
-                            return next;
-                          })
-                        }
-                      >
-                        ×
-                      </button>
-                    </div>
-                    {benchmarkBySource[sid].map((row, idx) => (
-                      <div key={`${row.label}-${idx}`} style={{ display: 'flex', justifyContent: 'space-between', gap: '8px' }}>
-                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                          {row.label}
-                        </span>
-                        <span style={{ color: row.ok ? 'var(--text)' : 'var(--danger)', fontFamily: 'var(--mono)' }}>
-                          {row.latencyMs > 0 ? `${row.latencyMs} ms` : row.error ?? 'err'}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                )}
-
-                {lastErr && (
-                  <div
-                    role="alert"
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: '6px',
-                      padding: '6px 8px',
-                      borderRadius: 'var(--r-btn)',
-                      background: 'var(--danger-soft)',
-                      color: 'var(--danger)',
-                      fontSize: '11.5px',
-                    }}
-                  >
-                    <IconWarning size={13} />
-                    <span>{lastErr}</span>
-                  </div>
-                )}
-              </article>
-            );
-          })}
-        </div>
-      )}
-
-      <OutboundGroupsPanel
-        groups={entities.groups}
-        sources={entities.sources}
-        onChanged={() => void refreshStoreSnapshot()}
-      />
+        )}
+      </div>
     </section>
   );
 }

@@ -1,7 +1,7 @@
 /* Clients: Devices, Profiles, Schedules, Guest Mode, Inbound Servers + QR */
 .ty-clients-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr));
   gap: 10px;
 }
 
@@ -11,9 +11,9 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 14px;
-  border-radius: var(--r-card);
-  border: 1px solid var(--border);
+  padding: 12px 14px;
+  border-radius: 13px;
+  border: 1px solid var(--border-strong);
   background: var(--surface-glass);
   box-shadow: var(--shadow-card);
   min-width: 0;
@@ -21,9 +21,9 @@
 
 .ty-device-card__head {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   gap: 8px;
   min-width: 0;
 }
@@ -31,20 +31,37 @@
 .ty-device-card__meta {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px 10px;
-  font-size: 12px;
+  gap: 4px 8px;
+  font-size: 11px;
   color: var(--text2);
   font-variant-numeric: tabular-nums;
 }
 
+.ty-device-table-input {
+  width: 58px;
+  min-height: 26px;
+  padding: 3px 6px;
+  font-size: 11.5px;
+}
+
+.ty-device-table-select {
+  width: auto;
+  min-width: 120px;
+  max-width: 185px;
+  min-height: 26px;
+  padding: 3px 6px;
+  font-size: 11.5px;
+}
+
 /* @tachyon-full-only:start */
+.tachyon-studio-card--server,
 .ty-server-card {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 14px;
-  border-radius: var(--r-card);
-  border: 1px solid var(--border);
+  padding: 12px 14px;
+  border-radius: 13px;
+  border: 1px solid var(--border-strong);
   background: var(--surface-glass);
   box-shadow: var(--shadow-card);
   min-width: 0;
@@ -52,10 +69,10 @@
 
 .ty-server-card__head {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 8px;
+  flex-wrap: nowrap;
+  gap: 10px;
   min-width: 0;
 }
 
@@ -63,7 +80,7 @@
   display: flex;
   flex-wrap: wrap;
   gap: 4px 10px;
-  font-size: 12px;
+  font-size: 11.5px;
   color: var(--text2);
   font-variant-numeric: tabular-nums;
 }
@@ -72,10 +89,40 @@
   display: flex;
   flex-direction: column;
   gap: 12px;
-  padding: 16px;
-  border-radius: var(--r-card);
+  padding: 14px 16px;
+  border-radius: 12px;
   border: 1px solid var(--border);
   background: var(--surface-glass);
+}
+
+.ty-badge-safesearch {
+  background: rgba(49, 151, 149, 0.14);
+  color: #319795;
+  border: 1px solid rgba(49, 151, 149, 0.35);
+}
+
+.ty-badge-doh {
+  background: rgba(128, 90, 213, 0.14);
+  color: #805ad5;
+  border: 1px solid rgba(128, 90, 213, 0.35);
+}
+
+.ty-badge-tg {
+  background: rgba(49, 130, 206, 0.14);
+  color: #3182ce;
+  border: 1px solid rgba(49, 130, 206, 0.35);
+}
+
+.ty-badge-allow {
+  background: rgba(56, 161, 105, 0.14);
+  color: #38a169;
+  border: 1px solid rgba(56, 161, 105, 0.36);
+}
+
+.ty-badge-block {
+  background: rgba(229, 62, 62, 0.14);
+  color: #e53e3e;
+  border: 1px solid rgba(229, 62, 62, 0.36);
 }
 /* @tachyon-full-only:end */
 

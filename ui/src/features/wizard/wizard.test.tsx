@@ -220,7 +220,17 @@ describe('ConnectionWizard (native 4-step)', () => {
     expect(dialog).not.toBeNull();
     expect(dialog.textContent).toContain('Шаг 1');
 
-    // Step 1: select Subscription protocol card -> advances to Step 2
+    // Step 1: click OUTBOUND direction card -> advances to Step 2 with method grid
+    expect(dialog.querySelector('[data-wizard-direction-switch]')).toBeNull();
+    expect(dialog.querySelector('[data-wizard-method="subscription"]')).toBeNull();
+    expect(dialog.querySelector('.tachyon-wizard__quick-preset-badge.is-hit')).not.toBeNull();
+    const outboundDir = dialog.querySelector('[data-direction-btn="outbound"]') as HTMLButtonElement;
+    expect(outboundDir).not.toBeNull();
+    act(() => {
+      outboundDir.click();
+    });
+
+    // Step 2: select Subscription protocol card
     const subCard = dialog.querySelector('[data-wizard-method="subscription"]') as HTMLButtonElement;
     expect(subCard).not.toBeNull();
     act(() => {
@@ -322,6 +332,9 @@ describe('ConnectionWizard (native 4-step)', () => {
       </>,
     );
 
+    act(() => {
+      (root.querySelector('[data-direction-btn="outbound"]') as HTMLButtonElement).click();
+    });
     const warpCard = root.querySelector('[data-wizard-method="warp"]') as HTMLButtonElement;
     act(() => {
       warpCard.click();
@@ -371,6 +384,9 @@ describe('ConnectionWizard (native 4-step)', () => {
       </>,
     );
 
+    act(() => {
+      (root.querySelector('[data-direction-btn="outbound"]') as HTMLButtonElement).click();
+    });
     const amzCard = root.querySelector(
       '[data-wizard-method="amnezia_premium"]',
     ) as HTMLButtonElement;
@@ -430,6 +446,9 @@ describe('ConnectionWizard (native 4-step)', () => {
     );
 
     act(() => {
+      (root.querySelector('[data-direction-btn="outbound"]') as HTMLButtonElement).click();
+    });
+    act(() => {
       (root.querySelector('[data-wizard-method="fptn"]') as HTMLButtonElement).click();
     });
 
@@ -457,6 +476,9 @@ describe('ConnectionWizard (native 4-step)', () => {
       </>,
     );
 
+    act(() => {
+      (root.querySelector('[data-direction-btn="outbound"]') as HTMLButtonElement).click();
+    });
     expect(root.querySelector('[data-wizard-method="warp_auto"]')).toBeNull();
     act(() => {
       (root.querySelector('[data-wizard-method="desync"]') as HTMLButtonElement).click();
@@ -582,6 +604,9 @@ describe('ConnectionWizard (native 4-step)', () => {
     );
 
     act(() => {
+      (root.querySelector('[data-direction-btn="outbound"]') as HTMLButtonElement).click();
+    });
+    act(() => {
       (root.querySelector('[data-wizard-method="desync"]') as HTMLButtonElement).click();
     });
     act(() => {
@@ -701,13 +726,7 @@ describe('ConnectionWizard (native 4-step)', () => {
       (root.querySelector('[data-wizard-step="2"]') as HTMLButtonElement).click();
     });
     act(() => {
-      (root.querySelector('[data-wizard-step="1"]') as HTMLButtonElement).click();
-    });
-    act(() => {
       (root.querySelector('[data-wizard-method="custom_proto"]') as HTMLButtonElement).click();
-    });
-    act(() => {
-      (root.querySelector('[data-wizard-step="2"]') as HTMLButtonElement).click();
     });
     const protoSel = root.querySelector('select') as HTMLSelectElement;
     act(() => {

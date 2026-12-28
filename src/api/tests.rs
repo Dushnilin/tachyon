@@ -2631,6 +2631,35 @@ mod p5_api_contract_tests {
     }
 
     #[test]
+    fn test_network_interfaces_payload_merges_live_hostnames_and_vendor() {
+        let store = RouterStoreData::default();
+        let live_lan = vec![sys_info::LanDevice {
+            ip: "192.168.1.77".to_string(),
+            mac: "AA:BB:CC:DD:EE:77".to_string(),
+            hostname: "living-room-tv".to_string(),
+            vendor: "Samsung".to_string(),
+            reachable: true,
+            ..Default::default()
+        }];
+        let payload = build_network_interfaces_payload_with_devices(&store, &live_lan);
+        assert_eq!(
+            payload["host_hints"]["AA:BB:CC:DD:EE:77"]["name"],
+            json!("living-room-tv")
+        );
+        assert_eq!(
+            payload["host_hints"]["AA:BB:CC:DD:EE:77"]["vendor"],
+            json!("Samsung")
+        );
+        let leases = payload["dhcp_leases"]["dhcp_leases"].as_array().unwrap();
+        let found = leases
+            .iter()
+            .find(|l| l["ipaddr"] == json!("192.168.1.77"))
+            .expect("live device lease present");
+        assert_eq!(found["hostname"], json!("living-room-tv"));
+        assert_eq!(found["vendor"], json!("Samsung"));
+    }
+
+    #[test]
     fn test_head_static_and_panel_meta_routes() {
         std::thread::Builder::new()
             .stack_size(8 * 1024 * 1024)

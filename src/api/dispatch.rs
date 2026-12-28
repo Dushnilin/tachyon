@@ -65,18 +65,27 @@ pub(super) async fn dispatch_api(
         }
         ("GET", "/api/network/interfaces") => {
             let store_snap = state.data.read().await.clone();
-            let payload =
-                tokio::task::spawn_blocking(move || build_network_interfaces_payload(&store_snap))
-                    .await
-                    .unwrap_or_else(|_| {
-                        json!({
-                            "ok": true,
-                            "host_hints": {},
-                            "dhcp_leases": { "dhcp_leases": [], "dhcp6_leases": [] },
-                            "interfaces": [],
-                            "devices": {}
-                        })
-                    });
+            let live_lan = {
+                let cached = state.live.read().await.lan_devices.clone();
+                if cached.is_empty() {
+                    sys_info::discover_lan_devices_async().await
+                } else {
+                    cached
+                }
+            };
+            let payload = tokio::task::spawn_blocking(move || {
+                build_network_interfaces_payload_with_devices(&store_snap, &live_lan)
+            })
+            .await
+            .unwrap_or_else(|_| {
+                json!({
+                    "ok": true,
+                    "host_hints": {},
+                    "dhcp_leases": { "dhcp_leases": [], "dhcp6_leases": [] },
+                    "interfaces": [],
+                    "devices": {}
+                })
+            });
             send_json(stream, 200, &payload).await
         }
         ("GET", "/api/telemetry") => {

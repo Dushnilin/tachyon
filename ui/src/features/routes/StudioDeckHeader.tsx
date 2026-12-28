@@ -1,5 +1,6 @@
 import type { ComponentChildren } from 'preact';
-import { IconLayout, IconList, IconPlus } from '../../components/Icons';
+import { useEffect, useRef, useState } from 'preact/hooks';
+import { IconChevronDown, IconFilter, IconLayout, IconList, IconPlus } from '../../components/Icons';
 import { tr } from '../../i18n';
 import type { StudioViewMode } from './types';
 
@@ -11,6 +12,7 @@ export interface FilterSelectOption {
 export interface StudioDeckHeaderProps {
   kicker?: string;
   title: string;
+  panelTitle?: string;
   subtitle?: string;
   activeCount: number;
   totalCount: number;
@@ -19,18 +21,20 @@ export interface StudioDeckHeaderProps {
   search?: string;
   onSearchChange?: (value: string) => void;
   searchPlaceholder?: string;
-  filterValue?: string;
   filterOptions?: FilterSelectOption[];
-  onFilterChange?: (value: string) => void;
+  selectedFilters?: string[];
+  onSelectedFiltersChange?: (values: string[]) => void;
   filterLabel?: string;
   addLabel: string;
   onAdd: () => void;
   extraActions?: ComponentChildren;
+  children?: ComponentChildren;
 }
 
 export function StudioDeckHeader({
   kicker,
   title,
+  panelTitle,
   subtitle,
   activeCount,
   totalCount,
@@ -39,121 +43,142 @@ export function StudioDeckHeader({
   search,
   onSearchChange,
   searchPlaceholder,
-  filterValue,
   filterOptions,
-  onFilterChange,
+  selectedFilters,
+  onSelectedFiltersChange,
   filterLabel,
   addLabel,
   onAdd,
   extraActions,
+  children,
 }: StudioDeckHeaderProps) {
+  const [filterOpen, setFilterOpen] = useState(false);
+  const dropdownRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!filterOpen) return;
+    const onDocClick = (e: MouseEvent) => {
+      if (dropdownRef.current && !dropdownRef.current.contains(e.target as Node)) {
+        setFilterOpen(false);
+      }
+    };
+    document.addEventListener('click', onDocClick);
+    return () => document.removeEventListener('click', onDocClick);
+  }, [filterOpen]);
+
+  const activeFilterList = selectedFilters ?? [];
+  const toggleFilterOption = (val: string) => {
+    if (!onSelectedFiltersChange) return;
+    onSelectedFiltersChange(
+      activeFilterList.includes(val)
+        ? activeFilterList.filter((x) => x !== val)
+        : [...activeFilterList, val],
+    );
+  };
+
   return (
-    <div class="tachyon-studio-toolbar">
-      <div class="tachyon-studio-toolbar__top">
-        <div class="tachyon-studio-toolbar__titles">
-          {kicker && (
-            <span
-              class="ty-muted"
-              style={{
-                fontSize: '10.5px',
-                fontWeight: 600,
-                letterSpacing: '0.06em',
-                textTransform: 'uppercase',
-              }}
-            >
-              {kicker}
-            </span>
-          )}
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-            <h2 class="tachyon-studio-toolbar__title" style={{ margin: 0 }}>
-              {title}
-            </h2>
-            <span class="tachyon-studio-card__order" aria-label={tr('Активно / всего', 'Active / total')}>
-              {activeCount}/{totalCount}
-            </span>
-          </div>
-          {subtitle && (
-            <span class="tachyon-studio-toolbar__subtitle">{subtitle}</span>
-          )}
-        </div>
-
-        <div class="tachyon-studio-toolbar__actions">
-          {extraActions}
-          <div
-            role="group"
-            aria-label={tr('Режим отображения', 'View mode')}
-            style={{
-              display: 'inline-flex',
-              borderRadius: 'var(--r-btn)',
-              border: '1px solid var(--border)',
-              overflow: 'hidden',
-            }}
-          >
-            <button
-              type="button"
-              class={`btn btn-sm${viewMode === 'cards' ? ' btn-primary' : ''}`}
-              aria-pressed={viewMode === 'cards'}
-              style={{ border: 'none', borderRadius: 0 }}
-              onClick={() => onViewModeChange('cards')}
-            >
-              <IconLayout size={13} />
-              <span>{tr('Карточки', 'Cards')}</span>
-            </button>
-            <button
-              type="button"
-              class={`btn btn-sm${viewMode === 'pipeline' ? ' btn-primary' : ''}`}
-              aria-pressed={viewMode === 'pipeline'}
-              style={{ border: 'none', borderRadius: 0 }}
-              onClick={() => onViewModeChange('pipeline')}
-            >
-              <IconList size={13} />
-              <span>{tr('Конвейер', 'Pipeline')}</span>
-            </button>
+    <>
+      <div class="tachyon-studio-toolbar">
+        <div class="tachyon-studio-toolbar__top">
+          <div class="tachyon-studio-toolbar__titles">
+            {kicker && <span class="tachyon-studio-kicker">{kicker}</span>}
+            <h3 class="tachyon-studio-toolbar__title">{title}</h3>
+            {subtitle && <p class="tachyon-studio-toolbar__subtitle">{subtitle}</p>}
           </div>
 
-          <button type="button" class="btn btn-primary btn-sm" onClick={onAdd}>
-            <IconPlus size={14} />
-            <span>{addLabel}</span>
-          </button>
+          <div class="tachyon-studio-toolbar__actions">
+            {extraActions}
+            <button
+              type="button"
+              class="tachyon-studio-btn tachyon-studio-btn--primary"
+              onClick={onAdd}
+            >
+              <IconPlus size={14} />
+              <span>{addLabel}</span>
+            </button>
+          </div>
         </div>
       </div>
 
-      {(onSearchChange || (filterOptions && onFilterChange)) && (
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            flexWrap: 'wrap',
-            gap: '8px',
-          }}
-        >
-          {onSearchChange && (
-            <input
-              type="search"
-              class="ty-input"
-              style={{ flex: '1 1 220px', maxWidth: '380px' }}
-              value={search ?? ''}
-              placeholder={searchPlaceholder ?? tr('Поиск…', 'Search…')}
-              onInput={(e) => onSearchChange((e.currentTarget as HTMLInputElement).value)}
-            />
-          )}
-          {filterOptions && onFilterChange && (
-            <select
-              class="ty-select"
-              aria-label={filterLabel ?? tr('Фильтр', 'Filter')}
-              style={{ width: 'auto', minWidth: '150px' }}
-              value={filterValue ?? 'all'}
-              onChange={(e) => onFilterChange((e.currentTarget as HTMLSelectElement).value)}
-            >
-              {filterOptions.map((opt) => (
-                <option key={opt.value} value={opt.value}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
-          )}
+      <div class="tachyon-studio-panel">
+        <div class="tachyon-studio-panel__header">
+          <div class="tachyon-studio-panel__header-top">
+            <div class="tachyon-studio-panel__header-left">
+              <h4 class="tachyon-studio-panel__title">{panelTitle ?? title}</h4>
+              <span class="tachyon-studio-toolbar__counter">
+                {activeCount} / {totalCount} {tr('активно', 'on')}
+              </span>
+            </div>
+
+            <div class="tachyon-studio-panel__header-controls">
+              {onSearchChange && (
+                <input
+                  type="search"
+                  class="ty-input tachyon-studio-search"
+                  value={search ?? ''}
+                  placeholder={searchPlaceholder ?? tr('Поиск…', 'Search…')}
+                  onInput={(e) => onSearchChange((e.currentTarget as HTMLInputElement).value)}
+                />
+              )}
+
+              {filterOptions && onSelectedFiltersChange && (
+                <div class="tachyon-studio-filter-dropdown" ref={dropdownRef}>
+                  <button
+                    type="button"
+                    class={`tachyon-studio-filter-trigger${filterOpen ? ' is-open' : ''}${activeFilterList.length > 0 ? ' is-active' : ''}`}
+                    aria-expanded={filterOpen}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setFilterOpen((prev) => !prev);
+                    }}
+                  >
+                    <IconFilter size={13} />
+                    <span>{`${filterLabel ?? tr('Фильтр', 'Filter')}${activeFilterList.length ? ` (${activeFilterList.length})` : ''}`}</span>
+                    <IconChevronDown size={12} />
+                  </button>
+                  {filterOpen && (
+                    <div class="tachyon-studio-filter-menu" role="menu">
+                      {filterOptions.map((opt) => (
+                        <label key={opt.value} class="tachyon-studio-filter-option">
+                          <input
+                            type="checkbox"
+                            checked={activeFilterList.includes(opt.value)}
+                            onChange={() => toggleFilterOption(opt.value)}
+                          />
+                          <span>{opt.label}</span>
+                        </label>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div class="tachyon-studio-view-switch" role="group">
+                <button
+                  type="button"
+                  class={`tachyon-studio-view-btn${viewMode === 'pipeline' ? ' is-active' : ''}`}
+                  aria-pressed={viewMode === 'pipeline'}
+                  onClick={() => onViewModeChange('pipeline')}
+                >
+                  <IconList size={13} />
+                  <span>{tr('Конвейер', 'Pipeline')}</span>
+                </button>
+                <button
+                  type="button"
+                  class={`tachyon-studio-view-btn${viewMode === 'cards' ? ' is-active' : ''}`}
+                  aria-pressed={viewMode === 'cards'}
+                  onClick={() => onViewModeChange('cards')}
+                >
+                  <IconLayout size={13} />
+                  <span>{tr('Карточки', 'Cards')}</span>
+                </button>
+              </div>
+            </div>
+          </div>
         </div>
-      )}
-    </div>
+
+        {children}
+      </div>
+    </>
   );
 }

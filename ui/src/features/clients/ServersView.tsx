@@ -4,21 +4,24 @@ import type { JsonRecord, RuntimeSectionStateResponse } from '../../api/types';
 import { confirmDialog } from '../../components/ConfirmDialog';
 import {
   IconEdit,
+  IconLayout,
+  IconList,
   IconPlus,
   IconQrCode,
-  IconSearch,
   IconShield,
   IconTrash,
   IconUsers,
   IconWarning,
+  IconZap,
 } from '../../components/Icons';
 import { Switch } from '../../components/Switch';
 import { tr } from '../../i18n';
 import type { ScreenProps } from '../../shell/screenRegistry';
 import { useAppSelector } from '../../store/appStore';
 import { closeModal, openModal } from '../../store/modalStore';
-import '../../styles/clients.css';
 import { showToast } from '../../store/toastStore';
+import '../../styles/routes.css';
+import '../../styles/clients.css';
 import {
   asBool,
   asNumber,
@@ -28,6 +31,7 @@ import {
   parseConnectionsSnapshot,
   prettyBytes,
 } from '../dashboard/helpers';
+import { StudioDisabledTray, pluralRu } from '../routes/studioHelpers';
 import { entityId, entityLabel, refreshStoreSnapshot } from '../routes/types';
 import { ServerClientsModal } from './ServerClientsModal';
 import { ServerModal } from './ServerModal';
@@ -70,6 +74,7 @@ export default function ServersView(_props: ScreenProps) {
   const store = useAppSelector((s) => s.store);
   const status = useAppSelector((s) => s.status);
   const [search, setSearch] = useState('');
+  const [protoFilter, setProtoFilter] = useState('all');
   const [viewMode, setViewMode] = useState<'cards' | 'pipeline'>('cards');
   const [orderIds, setOrderIds] = useState<string[]>(loadSavedOrder);
   const [dragId, setDragId] = useState<string | null>(null);
@@ -90,6 +95,12 @@ export default function ServersView(_props: ScreenProps) {
 
   const entities = useMemo(() => readClientsEntities(store), [store]);
   const isRunning = asBool(status?.running, true);
+
+  const sectionLabelMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const sec of entities.sections) map.set(entityId(sec), entityLabel(sec));
+    return map;
+  }, [entities.sections]);
 
   useEffect(() => {
     let active = true;
@@ -157,14 +168,21 @@ export default function ServersView(_props: ScreenProps) {
 
   const filteredServers = useMemo(() => {
     const q = search.trim().toLowerCase();
-    if (!q) return orderedServers;
     return orderedServers.filter((srv) => {
-      const label = entityLabel(srv).toLowerCase();
       const proto = asString(srv.protocol).toLowerCase();
-      const host = asString(srv.public_host).toLowerCase();
-      return label.includes(q) || proto.includes(q) || host.includes(q);
+      if (protoFilter !== 'all' && proto !== protoFilter) return false;
+      if (!q) return true;
+      return (
+        entityLabel(srv).toLowerCase().includes(q) ||
+        proto.includes(q) ||
+        asString(srv.public_host).toLowerCase().includes(q)
+      );
     });
-  }, [orderedServers, search]);
+  }, [orderedServers, search, protoFilter]);
+
+  const activeServers = filteredServers.filter((s) => asBool(s.enabled, true));
+  const disabledServers = filteredServers.filter((s) => !asBool(s.enabled, true));
+  const enabledCount = entities.servers.filter((s) => asBool(s.enabled, true)).length;
 
   const handleDropServer = (targetId: string) => {
     setDragOverId(null);
@@ -248,9 +266,10 @@ export default function ServersView(_props: ScreenProps) {
 
   const openServerModal = (initial?: JsonRecord | null) => {
     const id = openModal({
-      title: initial && entityId(initial)
-        ? tr('Редактирование сервера', 'Edit Server')
-        : tr('Новый входящий сервер', 'New Inbound Server'),
+      title:
+        initial && entityId(initial)
+          ? tr('Редактирование сервера', 'Edit Server')
+          : tr('Новый входящий сервер', 'New Inbound Server'),
       size: 'lg',
       content: (
         <ServerModal
@@ -313,60 +332,157 @@ export default function ServersView(_props: ScreenProps) {
     });
   };
 
-  return (
-    <section class="ty-stack" data-screen="servers" data-view-mode={viewMode}>
-      <div class="card ty-stack">
-        <div class="ty-row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
-          <div class="ty-stack" style={{ gap: '2px' }}>
-            <div class="card-title" style={{ marginBottom: 0 }}>
-              {tr('Серверы (Inbound)', 'Inbound Servers')} ({entities.servers.length})
+  const renderServerCard = (srv: JsonRecord) => {
+    const srvId = entityId(srv);
+    const enabled = asBool(srv.enabled, true);
+    const proto = asString(srv.protocol, 'vless').toLowerCase();
+    const isWg = proto === 'awg' || proto === 'wireguard';
+    const clientsCount = Array.isArray(srv.clients) ? srv.clients.length : 0;
+    const country = asString(srv.country).toUpperCase();
+    const port = asNumber(srv.listen_port, 0);
+    const transport = asString(srv.transport || srv.network).toUpperCase();
+    const secRaw = asString(srv.security).trim();
+    const secNorm = secRaw.toLowerCase();
+    const secBadge =
+      secNorm && secNorm !== 'none'
+        ? secRaw.toUpperCase()
+        : proto === 'awg'
+          ? 'AWG 2.0'
+          : '';
+    const routeMode = asString(srv.routing_mode, 'rules');
+    const routeText =
+      routeMode === 'direct'
+        ? tr('Напрямую', 'Direct')
+        : routeMode === 'section'
+          ? sectionLabelMap.get(asString(srv.target_section_id)) ?? asString(srv.target_section_id, tr('Секция', 'Section'))
+          : tr('По правилам', 'Rules');
+    const rt = runtimeStatsById.get(srvId) ?? { activeConns: 0, download: 0, upload: 0, error: '' };
+    const listening = enabled && isRunning && !rt.error;
+    const countLabel = isWg
+      ? `${clientsCount} ${pluralRu(clientsCount, tr('пир', 'peer'), tr('пира', 'peers'), tr('пиров', 'peers'))}`
+      : `${clientsCount} ${pluralRu(clientsCount, tr('клиент', 'client'), tr('клиента', 'clients'), tr('клиентов', 'clients'))}`;
+
+    return (
+      <article
+        key={srvId}
+        draggable
+        class={`tachyon-studio-card tachyon-studio-card--server${enabled ? '' : ' is-disabled'}${dragOverId === srvId ? ' is-drag-over' : ''}`}
+        data-server-id={srvId}
+        onDragStart={() => setDragId(srvId)}
+        onDragOver={(ev) => {
+          ev.preventDefault();
+          setDragOverId(srvId);
+        }}
+        onDragLeave={() => {
+          if (dragOverId === srvId) setDragOverId(null);
+        }}
+        onDrop={(ev) => {
+          ev.preventDefault();
+          handleDropServer(srvId);
+        }}
+      >
+        <div class="tachyon-studio-card__head">
+          <div class="tachyon-studio-card__identity">
+            <span class="tachyon-studio-card__icon" style={{ position: 'relative' }}>
+              {proto === 'awg' ? <IconShield size={16} /> : <IconZap size={16} />}
+              <span
+                class={`tachyon-status-dot ${rt.error ? 'is-danger' : listening ? 'is-ok' : ''}`}
+                data-server-status-dot={rt.error ? 'error' : listening ? 'listening' : 'stopped'}
+                title={rt.error || (listening ? tr('Слушает порт', 'Listening') : tr('Остановлен', 'Stopped'))}
+                style={{ position: 'absolute', bottom: '-2px', right: '-2px', width: '8px', height: '8px' }}
+              />
+            </span>
+            <div class="tachyon-studio-card__title-wrap">
+              <div class="tachyon-studio-card__title-row">
+                <span class="tachyon-studio-card__title">{entityLabel(srv)}</span>
+                {country && <span class="tachyon-studio-badge tachyon-studio-badge--proto">{country}</span>}
+                <span class="tachyon-studio-badge tachyon-studio-badge--proto">{getProtocolLabel(proto)}</span>
+                {transport && <span class="tachyon-studio-badge tachyon-studio-badge--transport">{transport}</span>}
+                {secBadge && <span class="tachyon-studio-badge tachyon-studio-badge--proxy">{secBadge}</span>}
+              </div>
+              <div class="tachyon-studio-card__sid tabnum" data-server-telemetry={srvId}>
+                {`${tr('Порт:', 'Port:')} :${port || '—'} • ${tr('Маршрут:', 'Route:')} ${routeText} • ${listening ? tr('Активен', 'Active') : tr('Остановлен', 'Stopped')} • ${countLabel} • ↓ ${prettyBytes(rt.download)} ↑ ${prettyBytes(rt.upload)}`}
+              </div>
             </div>
-            <div class="ty-muted" style={{ fontSize: '12.5px' }}>
+          </div>
+          <div class="tachyon-studio-card__head-right">
+            <Switch checked={enabled} onChange={(next) => void handleToggle(srv, next)} />
+          </div>
+        </div>
+
+        {rt.error && (
+          <div role="alert" class="tachyon-studio-card__order-warn is-danger">
+            <IconWarning size={13} />
+            <span>{rt.error}</span>
+          </div>
+        )}
+
+        <div class="tachyon-studio-card__footer">
+          <button type="button" class="tachyon-studio-action-btn" onClick={() => openShareModal(srv)}>
+            <IconQrCode size={12} />
+            <span>{tr('QR / Подключение', 'Share / QR')}</span>
+          </button>
+          <button type="button" class="tachyon-studio-action-btn" onClick={() => openClientsModal(srv)}>
+            <IconUsers size={12} />
+            <span>{isWg ? tr('Пиры', 'Peers') : tr('Клиенты', 'Clients')}</span>
+          </button>
+          <button type="button" class="tachyon-studio-action-btn tachyon-studio-action-btn--primary" onClick={() => openServerModal(srv)}>
+            <IconEdit size={12} />
+            <span>{tr('Изменить', 'Edit')}</span>
+          </button>
+          <button
+            type="button"
+            class="tachyon-studio-action-btn tachyon-studio-action-btn--danger"
+            aria-label={tr('Удалить', 'Delete')}
+            onClick={() => void handleDelete(srv)}
+          >
+            <IconTrash size={13} />
+          </button>
+        </div>
+      </article>
+    );
+  };
+
+  const bodyClass =
+    viewMode === 'cards' ? 'tachyon-studio-body--cards' : 'tachyon-studio-body--pipeline';
+
+  return (
+    <section class="tachyon-studio-deck" data-screen="servers" data-view-mode={viewMode}>
+      <div class="tachyon-studio-toolbar">
+        <div class="tachyon-studio-toolbar__top">
+          <div class="tachyon-studio-toolbar__titles">
+            <span class="tachyon-studio-kicker">INBOUND SERVER HUB</span>
+            <h3 class="tachyon-studio-toolbar__title">
+              {tr('Настройки входящих серверов (Inbound)', 'Inbound servers settings')}
+            </h3>
+            <p class="tachyon-studio-toolbar__subtitle">
               {tr(
                 'Входящие VPN и прокси-серверы на роутере для внешних устройств',
                 'Inbound VPN and proxy servers hosted on the router',
               )}
-            </div>
+            </p>
           </div>
 
-          <div class="ty-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
-            <div class="ty-row" role="group" style={{ gap: '4px' }}>
-              <button
-                type="button"
-                class={`btn btn-sm${viewMode === 'cards' ? ' btn-primary' : ''}`}
-                data-servers-view-btn="cards"
-                onClick={() => setViewMode('cards')}
-              >
-                {tr('Карточки', 'Cards')}
-              </button>
-              <button
-                type="button"
-                class={`btn btn-sm${viewMode === 'pipeline' ? ' btn-primary' : ''}`}
-                data-servers-view-btn="pipeline"
-                onClick={() => setViewMode('pipeline')}
-              >
-                {tr('Строки', 'Pipeline')}
-              </button>
-            </div>
-            <button type="button" class="btn btn-sm" onClick={openSubscriptionModal}>
-              <IconQrCode size={14} />
+          <div class="tachyon-studio-toolbar__actions">
+            <button type="button" class="tachyon-studio-btn tachyon-studio-btn--ghost" onClick={openSubscriptionModal}>
+              <IconQrCode size={13} />
               <span>{tr('Настроить подписку', 'Configure subscription')}</span>
             </button>
-            <button type="button" class="btn btn-sm" onClick={() => setSubWanOpen((prev) => !prev)}>
-              <IconShield size={14} />
+            <button type="button" class="tachyon-studio-btn tachyon-studio-btn--ghost" onClick={() => setSubWanOpen((p) => !p)}>
+              <IconShield size={13} />
               <span>{tr('Sub-WAN HTTPS', 'Sub-WAN HTTPS')}</span>
             </button>
             <button
               type="button"
-              class="btn btn-sm"
+              class="tachyon-studio-btn tachyon-studio-btn--ghost"
               data-quick-server-toggle
-              onClick={() => setQuickOpen((prev) => !prev)}
+              onClick={() => setQuickOpen((p) => !p)}
             >
               <span>{tr('Шаблоны', 'Templates')}</span>
             </button>
             <button
               type="button"
-              class="btn btn-primary btn-sm"
+              class="tachyon-studio-btn tachyon-studio-btn--primary"
               onClick={() => openServerModal(null)}
             >
               <IconPlus size={14} />
@@ -381,7 +497,7 @@ export default function ServersView(_props: ScreenProps) {
               <button
                 key={tpl.protocol}
                 type="button"
-                class="btn btn-sm"
+                class="tachyon-studio-action-btn"
                 data-server-template={tpl.protocol}
                 onClick={() => {
                   setQuickOpen(false);
@@ -398,193 +514,99 @@ export default function ServersView(_props: ScreenProps) {
             ))}
           </div>
         )}
-
-        <div class="ty-row" style={{ gap: '8px' }}>
-          <IconSearch size={14} />
-          <input
-            type="search"
-            class="ty-input"
-            value={search}
-            placeholder={tr('Поиск по названию, протоколу или хосту...', 'Search by label, protocol or host...')}
-            onInput={(ev) => setSearch((ev.currentTarget as HTMLInputElement).value)}
-          />
-        </div>
       </div>
 
       {subWanOpen && (
-        <div class="card ty-stack" data-sub-wan-panel="true">
+        <div class="tachyon-studio-panel" data-sub-wan-panel="true">
           <div class="ty-row" style={{ justifyContent: 'space-between', flexWrap: 'wrap' }}>
             <strong>{tr('Изолированная публикация подписок по HTTPS (Sub-WAN)', 'Isolated WAN HTTPS Subscription Listener')}</strong>
             <Switch checked={subWanEnabled} onChange={setSubWanEnabled} />
           </div>
           <div class="ty-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
-            <input
-              type="text"
-              class="ty-input mono"
-              style={{ flex: 2, minWidth: '160px' }}
-              placeholder="sub.example.com"
-              value={subWanDomain}
-              onInput={(ev) => setSubWanDomain((ev.currentTarget as HTMLInputElement).value)}
-            />
-            <input
-              type="number"
-              min={443}
-              max={65535}
-              class="ty-input ty-tabnum"
-              style={{ maxWidth: '100px' }}
-              value={subWanPort}
-              onInput={(ev) => setSubWanPort((ev.currentTarget as HTMLInputElement).value)}
-            />
+            <input type="text" class="ty-input mono" style={{ flex: 2, minWidth: '160px' }} placeholder="sub.example.com" value={subWanDomain} onInput={(ev) => setSubWanDomain((ev.currentTarget as HTMLInputElement).value)} />
+            <input type="number" min={443} max={65535} class="ty-input ty-tabnum" style={{ maxWidth: '100px' }} value={subWanPort} onInput={(ev) => setSubWanPort((ev.currentTarget as HTMLInputElement).value)} />
           </div>
           <div class="ty-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
-            <input
-              type="text"
-              class="ty-input mono"
-              style={{ flex: 1, minWidth: '180px' }}
-              placeholder="/etc/acme/example.com/fullchain.cer"
-              value={subWanCert}
-              onInput={(ev) => setSubWanCert((ev.currentTarget as HTMLInputElement).value)}
-            />
-            <input
-              type="text"
-              class="ty-input mono"
-              style={{ flex: 1, minWidth: '180px' }}
-              placeholder="/etc/acme/example.com/example.com.key"
-              value={subWanKey}
-              onInput={(ev) => setSubWanKey((ev.currentTarget as HTMLInputElement).value)}
-            />
+            <input type="text" class="ty-input mono" style={{ flex: 1, minWidth: '180px' }} placeholder="/etc/acme/example.com/fullchain.cer" value={subWanCert} onInput={(ev) => setSubWanCert((ev.currentTarget as HTMLInputElement).value)} />
+            <input type="text" class="ty-input mono" style={{ flex: 1, minWidth: '180px' }} placeholder="/etc/acme/example.com/example.com.key" value={subWanKey} onInput={(ev) => setSubWanKey((ev.currentTarget as HTMLInputElement).value)} />
           </div>
           <div class="ty-row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
-            <span class="ty-muted" style={{ fontSize: '12px' }}>
-              {subWanStatusText}
-            </span>
-            <button
-              type="button"
-              class="btn btn-sm btn-primary"
-              disabled={subWanBusy}
-              onClick={() => void handleApplySubWan()}
-            >
+            <span class="ty-muted" style={{ fontSize: '12px' }}>{subWanStatusText}</span>
+            <button type="button" class="tachyon-studio-btn tachyon-studio-btn--primary" disabled={subWanBusy} onClick={() => void handleApplySubWan()}>
               {tr('Применить Sub-WAN', 'Apply Sub-WAN')}
             </button>
           </div>
         </div>
       )}
 
-      {filteredServers.length === 0 ? (
-        <div class="card ty-muted" style={{ textAlign: 'center', padding: '24px' }}>
-          {tr('Входящие серверы ещё не созданы', 'No inbound servers configured yet')}
-        </div>
-      ) : (
-        <div class={viewMode === 'pipeline' ? 'ty-stack' : 'ty-clients-grid'} style={viewMode === 'pipeline' ? { gap: '8px' } : undefined}>
-          {filteredServers.map((srv) => {
-            const srvId = entityId(srv);
-            const enabled = asBool(srv.enabled, true);
-            const proto = asString(srv.protocol, 'vless').toLowerCase();
-            const isWg = proto === 'awg' || proto === 'wireguard';
-            const clientsCount = Array.isArray(srv.clients) ? srv.clients.length : 0;
-            const country = asString(srv.country).toUpperCase();
-            const port = asNumber(srv.listen_port, 0);
-            const pubHost = asString(srv.public_host);
-            const pubPort = asNumber(srv.public_port, 0) || port;
-            const rt = runtimeStatsById.get(srvId) ?? { activeConns: 0, download: 0, upload: 0, error: '' };
-            const listening = enabled && isRunning && !rt.error;
-
-            return (
-              <article
-                key={srvId}
-                draggable
-                class={`ty-server-card${viewMode === 'pipeline' ? ' is-pipeline' : ''}${dragOverId === srvId ? ' is-drag-over' : ''}`}
-                data-server-id={srvId}
-                onDragStart={() => setDragId(srvId)}
-                onDragOver={(ev) => {
-                  ev.preventDefault();
-                  setDragOverId(srvId);
-                }}
-                onDragLeave={() => {
-                  if (dragOverId === srvId) setDragOverId(null);
-                }}
-                onDrop={(ev) => {
-                  ev.preventDefault();
-                  handleDropServer(srvId);
-                }}
-                style={
-                  viewMode === 'pipeline'
-                    ? { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '10px' }
-                    : undefined
-                }
+      <div class="tachyon-studio-panel">
+        <div class="tachyon-studio-panel__header">
+          <div class="tachyon-studio-panel__header-top">
+            <div class="tachyon-studio-panel__header-left">
+              <h4 class="tachyon-studio-panel__title">{tr('Серверы (Inbound)', 'Inbound Servers')}</h4>
+              <span class="tachyon-studio-toolbar__counter">
+                {enabledCount} / {entities.servers.length} {tr('активно', 'active')}
+              </span>
+            </div>
+            <div class="tachyon-studio-panel__header-controls">
+              <input
+                type="search"
+                class="ty-input tachyon-studio-search"
+                value={search}
+                placeholder={tr('Поиск сервера…', 'Search server…')}
+                onInput={(ev) => setSearch((ev.currentTarget as HTMLInputElement).value)}
+              />
+              <select
+                class="ty-select ty-device-table-select"
+                value={protoFilter}
+                onChange={(ev) => setProtoFilter((ev.currentTarget as HTMLSelectElement).value)}
               >
-                <div class="ty-server-card__head" style={viewMode === 'pipeline' ? { flex: '1 1 220px' } : undefined}>
-                  <div style={{ minWidth: 0 }}>
-                    <div class="ty-row" style={{ gap: '6px', flexWrap: 'wrap' }}>
-                      <span
-                        class={`tachyon-status-dot ${rt.error ? 'is-danger' : listening ? 'is-ok' : ''}`}
-                        data-server-status-dot={rt.error ? 'error' : listening ? 'listening' : 'stopped'}
-                        title={rt.error || (listening ? tr('Слушает порт', 'Listening') : tr('Остановлен', 'Stopped'))}
-                      />
-                      <strong style={{ fontSize: '14px' }}>{entityLabel(srv)}</strong>
-                      {country && <span class="badge mono">{country}</span>}
-                    </div>
-                    <div class="ty-server-card__meta">
-                      <span>{getProtocolLabel(proto)}</span>
-                      {port > 0 && <span class="mono">:{port}</span>}
-                      {pubHost && (
-                        <span class="mono">
-                          {pubHost}:{pubPort}
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                  <Switch
-                    checked={enabled}
-                    onChange={(next) => void handleToggle(srv, next)}
-                  />
-                </div>
-
-                <div class="ty-row" style={{ flexWrap: 'wrap', gap: '4px' }}>
-                  <span class={`badge ${enabled ? 'badge-ok' : ''}`}>
-                    {enabled ? tr('Включён', 'Enabled') : tr('Отключён', 'Disabled')}
-                  </span>
-                  {asString(srv.security) && (
-                    <span class="badge">{asString(srv.security).toUpperCase()}</span>
-                  )}
-                  <span class="badge ty-tabnum">
-                    {clientsCount} {isWg ? tr('пиров', 'peers') : tr('клиентов', 'clients')}
-                  </span>
-                  <span class="badge ty-tabnum" data-server-telemetry={srvId}>
-                    {rt.activeConns} {tr('соед.', 'conns')} · ↓ {prettyBytes(rt.download)} ↑ {prettyBytes(rt.upload)}
-                  </span>
-                </div>
-
-                {rt.error && (
-                  <div role="alert" class="ty-row" style={{ gap: '6px', color: 'var(--danger)', fontSize: '12px' }}>
-                    <IconWarning size={13} />
-                    <span>{rt.error}</span>
-                  </div>
-                )}
-
-                <div class="ty-row" style={{ gap: '6px', flexWrap: 'wrap', marginTop: viewMode === 'cards' ? 'auto' : undefined }}>
-                  <button type="button" class="btn btn-sm btn-primary" onClick={() => openShareModal(srv)}>
-                    <IconQrCode size={13} />
-                    <span>{tr('Подписка / QR', 'Share / QR')}</span>
-                  </button>
-                  <button type="button" class="btn btn-sm" onClick={() => openClientsModal(srv)}>
-                    <IconUsers size={13} />
-                    <span>{isWg ? tr('Пиры', 'Peers') : tr('Клиенты', 'Clients')}</span>
-                  </button>
-                  <button type="button" class="btn btn-sm" onClick={() => openServerModal(srv)}>
-                    <IconEdit size={13} />
-                    <span>{tr('Изменить', 'Edit')}</span>
-                  </button>
-                  <button type="button" class="btn btn-sm btn-danger" onClick={() => void handleDelete(srv)}>
-                    <IconTrash size={13} />
-                    <span>{tr('Удалить', 'Delete')}</span>
-                  </button>
-                </div>
-              </article>
-            );
-          })}
+                <option value="all">{tr('Все протоколы', 'All protocols')}</option>
+                <option value="vless">VLESS</option>
+                <option value="awg">AmneziaWG</option>
+                <option value="hysteria2">Hysteria2</option>
+                <option value="tuic">TUIC</option>
+                <option value="shadowsocks">Shadowsocks</option>
+                <option value="trojan">Trojan</option>
+                <option value="mixed">Mixed</option>
+              </select>
+              <div class="tachyon-studio-view-switch" role="group">
+                <button
+                  type="button"
+                  class={`tachyon-studio-view-btn${viewMode === 'pipeline' ? ' is-active' : ''}`}
+                  data-servers-view-btn="pipeline"
+                  onClick={() => setViewMode('pipeline')}
+                >
+                  <IconList size={13} />
+                  <span>{tr('Конвейер', 'Pipeline')}</span>
+                </button>
+                <button
+                  type="button"
+                  class={`tachyon-studio-view-btn${viewMode === 'cards' ? ' is-active' : ''}`}
+                  data-servers-view-btn="cards"
+                  onClick={() => setViewMode('cards')}
+                >
+                  <IconLayout size={13} />
+                  <span>{tr('Карточки', 'Cards')}</span>
+                </button>
+              </div>
+            </div>
+          </div>
         </div>
-      )}
+
+        {filteredServers.length === 0 ? (
+          <div class="ty-muted" style={{ textAlign: 'center', padding: '20px' }}>
+            {tr('Входящие серверы ещё не созданы', 'No inbound servers configured yet')}
+          </div>
+        ) : (
+          <>
+            {activeServers.length > 0 && <div class={bodyClass}>{activeServers.map(renderServerCard)}</div>}
+            <StudioDisabledTray count={disabledServers.length} forcedOpen={activeServers.length === 0}>
+              <div class={bodyClass}>{disabledServers.map(renderServerCard)}</div>
+            </StudioDisabledTray>
+          </>
+        )}
+      </div>
     </section>
   );
 }

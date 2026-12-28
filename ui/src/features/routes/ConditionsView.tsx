@@ -1,18 +1,26 @@
 import { useMemo, useState } from 'preact/hooks';
 import { endpoints } from '../../api/endpoints';
 import type { JsonRecord } from '../../api/types';
-import { confirmDialog } from '../../components/ConfirmDialog';
-import { IconEdit, IconTrash } from '../../components/Icons';
 import { Switch } from '../../components/Switch';
 import { tr } from '../../i18n';
 import type { ScreenProps } from '../../shell/screenRegistry';
 import { useAppSelector } from '../../store/appStore';
 import { closeModal, openModal } from '../../store/modalStore';
-import { showToast } from '../../store/toastStore';
 import { asBool, asString } from '../dashboard/helpers';
 import '../../styles/routes.css';
 import { ConditionModal } from './ConditionModal';
 import { RuleTracerCard } from './RuleTracerCard';
+import {
+  StudioCardActions,
+  StudioDeckBody,
+  StudioOrderControls,
+  StudioSectionChips,
+  deleteRouteEntity,
+  execRouteSave,
+  indexRefsByEntity,
+  renderActionGlyph,
+  renderServiceGlyph,
+} from './studioHelpers';
 import { StudioDeckHeader } from './StudioDeckHeader';
 import {
   entityId,
@@ -26,6 +34,18 @@ import {
   type StudioViewMode,
 } from './types';
 
+function countDuplicates(values: string[]): number {
+  const seen = new Set<string>();
+  let dupes = 0;
+  for (const raw of values) {
+    const k = raw.trim().toLowerCase();
+    if (!k) continue;
+    if (seen.has(k)) dupes += 1;
+    else seen.add(k);
+  }
+  return dupes;
+}
+
 export default function ConditionsView(_props: ScreenProps) {
   const store = useAppSelector((s) => s.store);
   const uiPrefs = useAppSelector((s) => s.uiPrefs);
@@ -33,29 +53,25 @@ export default function ConditionsView(_props: ScreenProps) {
     readStudioViewMode(uiPrefs, 'conditions'),
   );
   const [search, setSearch] = useState('');
-  const [filterType, setFilterType] = useState('all');
+  const [selectedFilters, setSelectedFilters] = useState<string[]>([]);
 
   const entities = useMemo(() => readStoreEntities(store), [store]);
 
-  const usageByCondition = useMemo(() => {
-    const map = new Map<string, string[]>();
-    for (const sec of entities.sections) {
-      const label = entityLabel(sec);
-      for (const ref of parseStringList(sec.condition_refs)) {
-        const list = map.get(ref) ?? [];
-        list.push(label);
-        map.set(ref, list);
-      }
-    }
-    return map;
-  }, [entities.sections]);
+  const usageByCondition = useMemo(
+    () => indexRefsByEntity(entities.sections, (s) => parseStringList(s.condition_refs)),
+    [entities.sections],
+  );
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return entities.conditions.filter((c) => {
       const ct = asString(c.condition_type, 'atomic').toLowerCase();
-      if (filterType === 'atomic' && ct !== 'atomic') return false;
-      if (filterType === 'composite' && ct === 'atomic') return false;
+      if (selectedFilters.length > 0) {
+        const match = selectedFilters.some((f) =>
+          f === 'atomic' ? ct === 'atomic' : ct !== 'atomic',
+        );
+        if (!match) return false;
+      }
       if (!q) return true;
       return (
         entityLabel(c).toLowerCase().includes(q) ||
@@ -64,7 +80,7 @@ export default function ConditionsView(_props: ScreenProps) {
         parseStringList(c.domains).join(' ').toLowerCase().includes(q)
       );
     });
-  }, [entities.conditions, search, filterType]);
+  }, [entities.conditions, search, selectedFilters]);
 
   const activeCount = entities.conditions.filter((c) => isEnabled(c)).length;
 
@@ -75,9 +91,7 @@ export default function ConditionsView(_props: ScreenProps) {
 
   const openEditor = (cond: JsonRecord | null) => {
     const modalId = openModal({
-      title: cond
-        ? `${tr('Редактировать условие:', 'Edit condition:')} ${entityLabel(cond)}`
-        : tr('Новое условие трафика', 'New traffic condition'),
+      title: cond ? `${tr('Условие:', 'Cond:')} ${entityLabel(cond)}` : tr('Новое условие', 'New'),
       size: 'xl',
       content: (
         <ConditionModal
@@ -90,167 +104,177 @@ export default function ConditionsView(_props: ScreenProps) {
     });
   };
 
-  const handleToggle = async (cond: JsonRecord, next: boolean) => {
-    try {
-      const resp = await endpoints.conditions.save({ ...cond, enabled: next });
-      if (resp.ok === false) {
-        showToast(asString(resp.error, tr('Ошибка сохранения', 'Save failed')), 'error');
-        return;
-      }
-      await refreshStoreSnapshot();
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err), 'error');
-    }
+  const handleToggle = (cond: JsonRecord, next: boolean) =>
+    execRouteSave(endpoints.conditions.save({ ...cond, enabled: next }));
+
+  const handleDelete = (cond: JsonRecord) =>
+    deleteRouteEntity(tr('Удалить?', 'Delete?'), entityLabel(cond), () => endpoints.conditions.delete(entityId(cond)), tr('Удалено', 'Deleted'));
+
+  const renderConditionCard = (cond: JsonRecord, idx: number, listLen: number) => {
+    const cid = entityId(cond);
+    const enabled = isEnabled(cond);
+    const ctype = asString(cond.condition_type, 'atomic').toLowerCase();
+    const isInvert = asBool(cond.invert, false);
+    const lists = parseStringList(cond.community_lists);
+    const rawDomains = [
+      ...(Array.isArray(cond.domains) ? cond.domains : []),
+      ...(Array.isArray(cond.user_domains) ? cond.user_domains : []),
+    ].map(String);
+    const rawSubnets = [
+      ...(Array.isArray(cond.user_subnets) ? cond.user_subnets : []),
+      ...(Array.isArray(cond.ip_cidr) ? cond.ip_cidr : []),
+    ].map(String);
+    const domains = parseStringList(rawDomains);
+    const subnets = parseStringList(rawSubnets);
+    const geoip = parseStringList(cond.geoip);
+    const ports = parseStringList(cond.ports ?? cond.port);
+    const inbounds = parseStringList(cond.inbound_refs ?? cond.inbound);
+    const dupes = countDuplicates(rawDomains) + countDuplicates(rawSubnets);
+    const usedIn = usageByCondition.get(cid) ?? [];
+
+    return (
+      <article
+        key={cid}
+        class={`tachyon-studio-card${enabled ? '' : ' is-disabled'}`}
+        data-condition-card={cid}
+      >
+        <div class="tachyon-studio-card__head">
+          <div class="tachyon-studio-card__identity">
+            <StudioOrderControls id={cid} index={idx} total={listLen} />
+            <span class="tachyon-studio-card__icon">
+              {renderActionGlyph('dns', lists[0] || entityLabel(cond), 16)}
+            </span>
+            <div class="tachyon-studio-card__title-wrap">
+              <div class="tachyon-studio-card__title-row">
+                <span class="tachyon-studio-card__title">{entityLabel(cond)}</span>
+                <span class="tachyon-studio-badge tachyon-studio-badge--proto">
+                  {ctype === 'atomic' ? tr('АТОМАРНОЕ', 'ATOMIC') : tr('СОСТАВНОЕ', 'COMP')}
+                </span>
+                {isInvert && (
+                  <span class="tachyon-studio-badge tachyon-studio-badge--block">
+                    {tr('NOT (ИНВЕРСИЯ)', 'NOT')}
+                  </span>
+                )}
+                {dupes > 0 && (
+                  <span class="tachyon-studio-badge tachyon-studio-badge--warning">
+                    {tr(`Дубли: ${dupes}`, `Dupes: ${dupes}`)}
+                  </span>
+                )}
+              </div>
+              <div class="tachyon-studio-card__sid">
+                {usedIn.length > 0
+                  ? `${tr('Секции:', 'Sec:')} ${usedIn.join(', ')}`
+                  : tr('Не привязано к секциям', 'None')}
+              </div>
+            </div>
+          </div>
+
+          <div class="tachyon-studio-card__head-right">
+            <Switch checked={enabled} onChange={(next) => void handleToggle(cond, next)} />
+          </div>
+        </div>
+
+        <div class="tachyon-studio-card__pipeline">
+          <div class="tachyon-studio-card__pipe-stage">
+              <span class="tachyon-studio-card__pipe-label">{tr('Сводка правила', 'Summary')}</span>
+            <div class="tachyon-studio-card__chips">
+              {lists.map((l) => (
+                <span key={l} class="tachyon-studio-chip tachyon-studio-chip--cond">
+                  {renderServiceGlyph(l, 12)}
+                  <span>{`${l}.trs`}</span>
+                </span>
+              ))}
+              {inbounds.length > 0 && (
+                <span class="tachyon-studio-chip tachyon-studio-chip--cond">
+                  {`Inbound: ${inbounds.join(', ')}`}
+                </span>
+              )}
+              {domains.slice(0, 4).map((d) => (
+                <span key={d} class="tachyon-studio-chip tachyon-studio-chip--cond mono">{d}</span>
+              ))}
+              {domains.length > 4 && (
+                <span class="tachyon-studio-chip tachyon-studio-chip--muted">
+                  {`+${domains.length - 4} ${tr('доменов', 'domains')}`}
+                </span>
+              )}
+              {subnets.slice(0, 3).map((s) => (
+                <span key={s} class="tachyon-studio-chip tachyon-studio-chip--cond mono">{s}</span>
+              ))}
+              {subnets.length > 3 && (
+                <span class="tachyon-studio-chip tachyon-studio-chip--muted">
+                  {`+${subnets.length - 3} ${tr('подсетей', 'subnets')}`}
+                </span>
+              )}
+              {geoip.length > 0 && (
+                <span class="tachyon-studio-chip tachyon-studio-chip--cond">{`GeoIP: ${geoip.join(', ')}`}</span>
+              )}
+              {ports.length > 0 && (
+                <span class="tachyon-studio-chip tachyon-studio-chip--cond">{`${tr('Порты:', 'Ports:')} ${ports.join(', ')}`}</span>
+              )}
+              {lists.length === 0 &&
+                domains.length === 0 &&
+                subnets.length === 0 &&
+                geoip.length === 0 &&
+                ports.length === 0 &&
+                inbounds.length === 0 && (
+                  <span class="tachyon-studio-chip tachyon-studio-chip--muted">
+                    {asString(cond.expression) || tr('Настроенные критерии', 'Custom')}
+                  </span>
+                )}
+            </div>
+          </div>
+
+          <span class="tachyon-studio-card__pipe-arrow" aria-hidden="true">➔</span>
+
+          <div class="tachyon-studio-card__pipe-stage">
+            <span class="tachyon-studio-card__pipe-label">{tr('Используется в секциях', 'Sections')}</span>
+            <div class="tachyon-studio-card__chips">
+              <StudioSectionChips names={usedIn} emptyLabel={tr('Не привязано', 'None')} />
+            </div>
+          </div>
+        </div>
+
+        <div class="tachyon-studio-card__footer">
+          <StudioCardActions editAttr={{ 'data-edit-condition': cid }} onEdit={() => openEditor(cond)} onDelete={() => void handleDelete(cond)} />
+        </div>
+      </article>
+    );
   };
 
-  const handleDelete = async (cond: JsonRecord) => {
-    const ok = await confirmDialog({
-      title: tr('Удалить условие?', 'Delete condition?'),
-      message: tr(
-        `Условие «${entityLabel(cond)}» будет удалено и отвязано от секций.`,
-        `Condition "${entityLabel(cond)}" will be deleted and detached from sections.`,
-      ),
-      danger: true,
-      confirmLabel: tr('Удалить', 'Delete'),
-    });
-    if (!ok) return;
-    try {
-      const resp = await endpoints.conditions.delete(entityId(cond));
-      if (resp.ok === false) {
-        showToast(asString(resp.error, tr('Ошибка удаления', 'Delete failed')), 'error');
-        return;
-      }
-      showToast(tr('Условие удалено', 'Condition deleted'), 'success');
-      await refreshStoreSnapshot();
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err), 'error');
-    }
-  };
+  const bodyClass =
+    viewMode === 'cards' ? 'tachyon-studio-body--cards' : 'tachyon-studio-body--pipeline';
 
   return (
     <section class="tachyon-studio-deck" data-view-mode={viewMode}>
       <StudioDeckHeader
-        kicker={tr('ПРАВИЛА ТРАФИКА', 'TRAFFIC MATCHERS')}
-        title={tr('Условия и списки', 'Conditions & lists')}
-        subtitle={tr(
-          'Атомарные предикаты и составные булевы правила (AND / OR / NOT) со списками .trs.',
-          'Atomic predicates and composite boolean rules (AND / OR / NOT) with .trs rule-sets.',
-        )}
+        kicker={tr('ПРАВИЛА ТРАФИКА', 'RULES')}
+        title={tr('Настройки условий и списков', 'Conditions')}
+        panelTitle={tr('Условия и списки', 'Conditions')}
+        subtitle={tr('Атомарные и составные правила .trs.', '.trs')}
         activeCount={activeCount}
         totalCount={entities.conditions.length}
         viewMode={viewMode}
         onViewModeChange={changeViewMode}
         search={search}
         onSearchChange={setSearch}
-        searchPlaceholder={tr('Поиск по имени, домену или списку…', 'Search by name, domain, or list…')}
-        filterValue={filterType}
-        onFilterChange={setFilterType}
+        searchPlaceholder={tr('Поиск…', 'Search…')}
+        selectedFilters={selectedFilters}
+        onSelectedFiltersChange={setSelectedFilters}
         filterOptions={[
-          { value: 'all', label: tr('Все условия', 'All conditions') },
           { value: 'atomic', label: tr('Атомарные', 'Atomic') },
-          { value: 'composite', label: tr('Составные (AND/OR/NOT)', 'Composite (AND/OR/NOT)') },
+          { value: 'composite', label: tr('Составные', 'Comp') },
         ]}
-        addLabel={tr('Добавить условие', 'Add condition')}
+        addLabel={tr('Добавить условие', 'Add')}
         onAdd={() => openEditor(null)}
-      />
-
-      {filtered.length === 0 ? (
-        <div class="tachyon-studio-panel">
-          <div class="ty-muted" style={{ fontSize: '13px' }}>
-            {tr('Условия не найдены.', 'No conditions found.')}
-          </div>
-        </div>
-      ) : (
-        <div
-          class={viewMode === 'cards' ? 'tachyon-studio-grid' : 'ty-stack'}
-          style={viewMode === 'pipeline' ? { gap: '8px' } : undefined}
-        >
-          {filtered.map((cond) => {
-            const cid = entityId(cond);
-            const enabled = isEnabled(cond);
-            const ctype = asString(cond.condition_type, 'atomic').toLowerCase();
-            const isInvert = asBool(cond.invert, false);
-            const lists = parseStringList(cond.community_lists);
-            const domains = parseStringList(cond.domains);
-            const usedIn = usageByCondition.get(cid) ?? [];
-
-            return (
-              <article
-                key={cid}
-                class={`tachyon-studio-card${enabled ? '' : ' is-disabled'}`}
-                data-condition-card={cid}
-              >
-                <div class="tachyon-studio-card__head">
-                  <div class="tachyon-studio-card__identity">
-                    <div style={{ minWidth: 0 }}>
-                      <div style={{ fontWeight: 600, fontSize: '13.5px' }}>{entityLabel(cond)}</div>
-                      <div class="ty-muted" style={{ fontSize: '11px', fontFamily: 'var(--mono)' }}>
-                        {cid}
-                      </div>
-                    </div>
-                  </div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                    {isInvert && (
-                      <span class="tachyon-studio-badge tachyon-studio-badge--warning">NOT</span>
-                    )}
-                    <span class="tachyon-studio-badge tachyon-studio-badge--proto">
-                      {ctype.toUpperCase()}
-                    </span>
-                    <Switch checked={enabled} onChange={(next) => void handleToggle(cond, next)} />
-                  </div>
-                </div>
-
-                <div class="tachyon-studio-card__pipeline">
-                  {lists.length > 0 && (
-                    <span class="tachyon-studio-chip">
-                      {lists.slice(0, 3).map((l) => `${l}.trs`).join(', ')}
-                      {lists.length > 3 ? ` +${lists.length - 3}` : ''}
-                    </span>
-                  )}
-                  {domains.length > 0 && (
-                    <span class="tachyon-studio-chip">
-                      {`${domains.length} ${tr('доменов', 'domains')}`}
-                    </span>
-                  )}
-                  {lists.length === 0 && domains.length === 0 && (
-                    <span class="tachyon-studio-chip">
-                      {asString(cond.expression) || tr('Настроенные критерии', 'Custom criteria')}
-                    </span>
-                  )}
-                </div>
-
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap', fontSize: '12px' }}>
-                  <span class="ty-muted">
-                    {usedIn.length > 0
-                      ? `${tr('В секциях:', 'Used in:')} ${usedIn.join(', ')}`
-                      : tr('Не привязано к секциям', 'Not linked to sections')}
-                  </span>
-
-                  <div style={{ display: 'flex', gap: '4px' }}>
-                    <button
-                      type="button"
-                      class="btn btn-sm"
-                      data-edit-condition={cid}
-                      onClick={() => openEditor(cond)}
-                    >
-                      <IconEdit size={13} />
-                      <span>{tr('Изменить', 'Edit')}</span>
-                    </button>
-                    <button
-                      type="button"
-                      class="btn btn-sm btn-danger"
-                      aria-label={tr('Удалить условие', 'Delete condition')}
-                      onClick={() => void handleDelete(cond)}
-                    >
-                      <IconTrash size={13} />
-                    </button>
-                  </div>
-                </div>
-              </article>
-            );
-          })}
-        </div>
-      )}
+      >
+        <StudioDeckBody
+          items={filtered}
+          isActive={(c) => isEnabled(c)}
+          bodyClass={bodyClass}
+          emptyText={tr('Нет условий.', 'Empty.')}
+          renderItem={renderConditionCard}
+        />
+      </StudioDeckHeader>
 
       <RuleTracerCard />
     </section>

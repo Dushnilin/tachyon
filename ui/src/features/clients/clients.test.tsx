@@ -381,7 +381,7 @@ describe('LocalDevicesView & DeviceEnrollModal', () => {
     ) as HTMLInputElement;
     setInputValue(downInput, '100');
     setInputValue(upInput, '20');
-    clickButtonByText(card, /Лимит|Применить лимит/i);
+    clickButtonByText(card, /^(ОК|Лимит|Применить лимит)$/i);
     await flushPromises();
     expect(limitSpy).toHaveBeenCalledWith({
       ip: '192.168.1.50',
@@ -1052,5 +1052,29 @@ describe('GuestModeView allowed_ports validation', () => {
         client: expect.objectContaining({ id: 'c_exp', expiry_time: expectedUnix }),
       }),
     );
+  });
+
+  it('preserves real hostname and vendor in mergeLanDevices when custom_name and hint.name are empty', async () => {
+    const { mergeLanDevices } = await import('./types');
+    const store = {
+      settings: {},
+      sections: [],
+      device_registry: {
+        '192.168.1.50': { mac: 'AA:BB:CC:DD:EE:50', custom_name: '' },
+      },
+    };
+    const liveLan = [
+      { ip: '192.168.1.50', mac: 'AA:BB:CC:DD:EE:50', hostname: 'MacBook-Pro', vendor: 'Apple', online: true },
+    ];
+    const netPayload = {
+      host_hints: {
+        'AA:BB:CC:DD:EE:50': { ipaddrs: ['192.168.1.50'], name: '', offline: false },
+      },
+      dhcp_leases: { dhcp_leases: [] },
+    };
+    const list = mergeLanDevices(netPayload, null, store, liveLan);
+    const dev = list.find((d) => d.ip === '192.168.1.50');
+    expect(dev?.name).toBe('MacBook-Pro');
+    expect(dev?.vendor).toBe('Apple');
   });
 });

@@ -900,18 +900,76 @@ pub(super) fn derp_cache_status_json(
     }
 }
 
+pub(super) fn merge_lan_device_lists(
+    base: &mut Vec<sys_info::LanDevice>,
+    extra: &[sys_info::LanDevice],
+) {
+    for src in extra {
+        let src_ip = src.ip.trim();
+        let src_mac = src.mac.trim();
+        if src_ip.is_empty() && src_mac.is_empty() {
+            continue;
+        }
+        let pos = base.iter().position(|d| {
+            (!src_ip.is_empty() && d.ip.eq_ignore_ascii_case(src_ip))
+                || (!src_mac.is_empty() && !d.mac.is_empty() && d.mac.eq_ignore_ascii_case(src_mac))
+        });
+        if let Some(idx) = pos {
+            let dst = &mut base[idx];
+            if dst.ip.trim().is_empty() && !src_ip.is_empty() {
+                dst.ip = src.ip.clone();
+            }
+            if dst.mac.trim().is_empty() && !src_mac.is_empty() {
+                dst.mac = src.mac.clone();
+            }
+            if dst.hostname.trim().is_empty() && !src.hostname.trim().is_empty() {
+                dst.hostname = src.hostname.clone();
+            }
+            if dst.custom_name.trim().is_empty() && !src.custom_name.trim().is_empty() {
+                dst.custom_name = src.custom_name.clone();
+            }
+            if dst.vendor.trim().is_empty() && !src.vendor.trim().is_empty() {
+                dst.vendor = src.vendor.clone();
+            }
+            if src.reachable {
+                dst.reachable = true;
+            }
+            if dst.offline_rule && !src.offline_rule {
+                dst.offline_rule = false;
+            }
+        } else {
+            base.push(src.clone());
+        }
+    }
+}
+
+#[cfg(test)]
 pub(super) fn build_network_interfaces_payload(store: &RouterStoreData) -> Value {
+    build_network_interfaces_payload_with_devices(store, &[])
+}
+
+pub(super) fn build_network_interfaces_payload_with_devices(
+    store: &RouterStoreData,
+    live_lan: &[sys_info::LanDevice],
+) -> Value {
     let mut host_hints = serde_json::Map::new();
     let mut devices_list = sys_info::discover_lan_devices();
+    if !live_lan.is_empty() {
+        merge_lan_device_lists(&mut devices_list, live_lan);
+    }
     let raw_leases: Vec<Value> = devices_list
         .iter()
         .map(|c| {
-            json!({
+            let mut obj = json!({
                 "ipaddr": c.ip,
                 "macaddr": c.mac,
                 "hostname": c.hostname,
                 "expires": 3600
-            })
+            });
+            if !c.vendor.trim().is_empty() {
+                obj["vendor"] = json!(c.vendor);
+            }
+            obj
         })
         .collect();
     sys_info::merge_configured_offline_devices(&mut devices_list, store);
@@ -935,6 +993,9 @@ pub(super) fn build_network_interfaces_payload(store: &RouterStoreData) -> Value
         entry.insert("name".to_string(), json!(name));
         entry.insert("ipaddrs".to_string(), json!(ipaddrs));
         entry.insert("ip6addrs".to_string(), json!([]));
+        if !c.vendor.trim().is_empty() {
+            entry.insert("vendor".to_string(), json!(c.vendor));
+        }
         if c.offline_rule {
             entry.insert("offline".to_string(), json!(true));
         }

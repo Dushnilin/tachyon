@@ -1,34 +1,37 @@
 import { useEffect, useMemo, useState } from 'preact/hooks';
 import { endpoints } from '../../api/endpoints';
 import type { JsonRecord, RuntimeSectionStateResponse } from '../../api/types';
-import { confirmDialog } from '../../components/ConfirmDialog';
-import {
-  IconChevronDown,
-  IconChevronRight,
-  IconEdit,
-  IconTrash,
-  IconWarning,
-} from '../../components/Icons';
+import { IconCopy, IconWarning } from '../../components/Icons';
 import { Switch } from '../../components/Switch';
 import { tr } from '../../i18n';
 import type { ScreenProps } from '../../shell/screenRegistry';
-import { useAppSelector } from '../../store/appStore';
+import { appStore, useAppSelector } from '../../store/appStore';
 import { closeModal, openModal } from '../../store/modalStore';
-import { showToast } from '../../store/toastStore';
 import { asNumber, asRecord, asString, prettyBytes } from '../dashboard/helpers';
 import '../../styles/routes.css';
 import { SectionModal } from './SectionModal';
+import {
+  StudioCardActions,
+  StudioDeckBody,
+  StudioOrderControls,
+  cloneRouteEntity,
+  deleteRouteEntity,
+  execRouteSave,
+  extractSourceNodes,
+  renderActionGlyph,
+  renderServiceGlyph,
+} from './studioHelpers';
 import { StudioDeckHeader } from './StudioDeckHeader';
 import {
   entityId,
   entityLabel,
   isEnabled,
+  normalizeSourceType,
   parseStringList,
   persistStudioViewMode,
   readStoreEntities,
   readStudioViewMode,
   refreshStoreSnapshot,
-  sectionActionBadge,
   sectionActionValue,
   type StudioViewMode,
 } from './types';
@@ -49,6 +52,19 @@ function readRuntimeInfo(
   };
 }
 
+const SIMPLE_ACTIONS = new Set(['block', 'direct', 'bypass', 'dns', 'hosts', 'desync']);
+
+function resolveSectionActionDisplay(action: string): {
+  label: string;
+  tone: 'proxy' | 'dpi' | 'block' | 'bypass' | 'dns';
+} {
+  if (action === 'block') return { label: tr('Блокировка (Block)', 'Block'), tone: 'block' };
+  if (action === 'bypass' || action === 'direct') return { label: tr('Напрямую (Bypass)', 'Bypass'), tone: 'bypass' };
+  if (action === 'dns' || action === 'hosts') return { label: 'DNS', tone: 'dns' };
+  if (action === 'desync') return { label: tr('Десинхронизация (Desync)', 'Desync'), tone: 'dpi' };
+  return { label: tr('Туннель / Прокси', 'Proxy'), tone: 'proxy' };
+}
+
 export default function SectionsView(_props: ScreenProps) {
   const store = useAppSelector((s) => s.store);
   const uiPrefs = useAppSelector((s) => s.uiPrefs);
@@ -56,12 +72,13 @@ export default function SectionsView(_props: ScreenProps) {
     readStudioViewMode(uiPrefs, 'sections'),
   );
   const [search, setSearch] = useState('');
-  const [filterType, setFilterType] = useState('all');
+  const [selectedFilters, setSelectedFilters] = useState<string[]>([]);
   const [runtime, setRuntime] = useState<RuntimeSectionStateResponse | null>(null);
   const [dragId, setDragId] = useState<string | null>(null);
   const [dragOverId, setDragOverId] = useState<string | null>(null);
 
   const entities = useMemo(() => readStoreEntities(store), [store]);
+  const proxyMode = asString(asRecord(store?.settings).proxy_mode, 'redirect').toLowerCase();
 
   useEffect(() => {
     let active = true;
@@ -70,54 +87,47 @@ export default function SectionsView(_props: ScreenProps) {
       .then((res) => {
         if (active) setRuntime(res);
       })
-      .catch(() => {
-        // runtime state is optional when core is stopped
-      });
+      .catch(() => null);
     return () => {
       active = false;
     };
   }, [store]);
 
-  const condMap = useMemo(() => {
-    const map = new Map<string, string>();
-    for (const c of entities.conditions) map.set(entityId(c), entityLabel(c));
-    return map;
-  }, [entities.conditions]);
-
-  const srcMap = useMemo(() => {
-    const map = new Map<string, string>();
-    for (const s of entities.sources) map.set(entityId(s), entityLabel(s));
-    return map;
-  }, [entities.sources]);
-
-  const balMap = useMemo(() => {
-    const map = new Map<string, string>();
-    for (const b of entities.balancers) map.set(entityId(b), entityLabel(b));
-    return map;
-  }, [entities.balancers]);
+  const toMap = (list: JsonRecord[]) => new Map(list.map((x) => [entityId(x), x]));
+  const condMap = useMemo(() => toMap(entities.conditions), [entities.conditions]);
+  const srcMap = useMemo(() => toMap(entities.sources), [entities.sources]);
+  const balMap = useMemo(() => toMap(entities.balancers), [entities.balancers]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return entities.sections.filter((sec) => {
       const act = sectionActionValue(sec);
-      if (filterType !== 'all') {
-        if (filterType === 'enabled' && !isEnabled(sec)) return false;
-        if (filterType === 'disabled' && isEnabled(sec)) return false;
-        if (filterType !== 'enabled' && filterType !== 'disabled' && act !== filterType) {
-          return false;
-        }
+      if (selectedFilters.length > 0) {
+        const match = selectedFilters.some((f) => {
+          if (f === 'enabled') return isEnabled(sec);
+          if (f === 'disabled') return !isEnabled(sec);
+          if (f === 'direct') return act === 'direct' || act === 'bypass';
+          return act === f;
+        });
+        if (!match) return false;
       }
       if (!q) return true;
       return (
         entityLabel(sec).toLowerCase().includes(q) ||
         entityId(sec).toLowerCase().includes(q) ||
-        act.includes(q)
+        act.includes(q) ||
+        parseStringList(sec.community_lists).join(' ').toLowerCase().includes(q)
       );
     });
-  }, [entities.sections, search, filterType]);
+  }, [entities.sections, search, selectedFilters]);
 
   const activeCount = useMemo(
     () => entities.sections.filter((s) => isEnabled(s)).length,
+    [entities.sections],
+  );
+
+  const firstProxyIdx = useMemo(
+    () => entities.sections.findIndex((s) => isEnabled(s) && !SIMPLE_ACTIONS.has(sectionActionValue(s))),
     [entities.sections],
   );
 
@@ -128,9 +138,7 @@ export default function SectionsView(_props: ScreenProps) {
 
   const openEditor = (sec: JsonRecord | null) => {
     const modalId = openModal({
-      title: sec && entityId(sec)
-        ? `${tr('Редактировать секцию:', 'Edit section:')} ${entityLabel(sec)}`
-        : tr('Новая секция маршрутизации', 'New routing section'),
+      title: sec && entityId(sec) ? `${tr('Секция:', 'Sec:')} ${entityLabel(sec)}` : tr('Новая секция', 'New'),
       size: 'xl',
       content: (
         <SectionModal
@@ -149,344 +157,323 @@ export default function SectionsView(_props: ScreenProps) {
 
   const openQuickCreate = () => {
     void import('./QuickCreateModal').then((mod) => {
-      mod.openQuickCreateSectionModal((draft) => {
-        openEditor(draft);
-      });
+      mod.openQuickCreateSectionModal((draft) => openEditor(draft));
     });
   };
 
-  const handleToggle = async (sec: JsonRecord, next: boolean) => {
-    try {
-      const resp = await endpoints.sections.save({ ...sec, enabled: next });
-      if (resp.ok === false) {
-        showToast(asString(resp.error, tr('Ошибка сохранения', 'Save failed')), 'error');
-        return;
+  const handleToggle = (sec: JsonRecord, next: boolean) =>
+    execRouteSave(endpoints.sections.save({ ...sec, enabled: next }));
+
+  const handleClone = (sec: JsonRecord) =>
+    cloneRouteEntity(sec, 'sec', endpoints.sections.save, tr('Клонировано', 'Cloned'));
+
+  const handleMove = (id: string, dir: number, toIndex?: number) =>
+    execRouteSave(endpoints.sections.reorder(toIndex !== undefined ? { id, to_index: toIndex } : { id, dir }));
+
+  const handleDelete = (sec: JsonRecord) =>
+    deleteRouteEntity(tr('Удалить?', 'Delete?'), entityLabel(sec), () => endpoints.sections.delete(entityId(sec)), tr('Удалено', 'Deleted'));
+
+  const renderSectionCard = (sec: JsonRecord) => {
+    const sid = entityId(sec);
+    const enabled = isEnabled(sec);
+    const action = sectionActionValue(sec);
+    const actDisp = resolveSectionActionDisplay(action);
+    const rt = readRuntimeInfo(runtime, sid);
+    const condRefs = parseStringList(sec.condition_refs);
+    const srcRefs = parseStringList(sec.outbound_source_refs);
+    const balRefs = parseStringList(sec.balancer_refs);
+    const globalIdx = entities.sections.findIndex((item) => entityId(item) === sid);
+    const label = entityLabel(sec);
+
+    const serviceTags: string[] = [];
+    const protoSet = new Set<string>();
+    const transSet = new Set<string>();
+    for (const cid of condRefs) {
+      const cObj = condMap.get(cid);
+      if (!cObj) continue;
+      for (const tag of parseStringList(cObj.community_lists)) {
+        if (!serviceTags.includes(tag)) serviceTags.push(tag);
       }
-      await refreshStoreSnapshot();
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err), 'error');
     }
+    if (serviceTags.length === 0) {
+      for (const tag of parseStringList(sec.community_lists)) {
+        if (!serviceTags.includes(tag)) serviceTags.push(tag);
+      }
+    }
+    if (action === 'desync') protoSet.add('DESYNC');
+    for (const srcId of srcRefs) {
+      const sObj = srcMap.get(srcId);
+      if (!sObj) continue;
+      const st = normalizeSourceType(sObj.source_type);
+      if (st === 'subscription') protoSet.add(tr('Подписка', 'Sub'));
+      else if (st === 'desync') protoSet.add('DESYNC');
+      else protoSet.add(st.toUpperCase());
+      for (const n of extractSourceNodes(sObj).slice(0, 6)) {
+        if (n.protocol && n.protocol !== 'NODE') protoSet.add(n.protocol);
+        if (n.transport) transSet.add(n.transport);
+      }
+    }
+    const protos = Array.from(protoSet).slice(0, 3);
+    const transports = Array.from(transSet).slice(0, 3);
+    const hasSourcePolicies = Array.isArray(sec.source_policies) && sec.source_policies.length > 0;
+    const isUdpDesyncBelowProxy =
+      action === 'desync' &&
+      firstProxyIdx >= 0 &&
+      globalIdx > firstProxyIdx &&
+      (asString(sec.desync_proto, '').toLowerCase().includes('udp') ||
+        label.toLowerCase().includes('udp'));
+
+    const iconHint = `${sid} ${label} ${serviceTags.join(' ')}`;
+
+    return (
+      <article
+        key={sid}
+        draggable
+        onDragStart={() => setDragId(sid)}
+        onDragOver={(e: DragEvent) => {
+          e.preventDefault();
+          setDragOverId(sid);
+        }}
+        onDragLeave={() => {
+          if (dragOverId === sid) setDragOverId(null);
+        }}
+        onDrop={(e: DragEvent) => {
+          e.preventDefault();
+          setDragOverId(null);
+          if (dragId && dragId !== sid && globalIdx >= 0) {
+            void handleMove(dragId, 0, globalIdx);
+          }
+          setDragId(null);
+        }}
+        class={`tachyon-studio-card${enabled ? '' : ' is-disabled'}${dragOverId === sid ? ' is-drag-over' : ''}`}
+        data-section-card={sid}
+        data-pipeline-row={viewMode === 'pipeline' ? sid : undefined}
+      >
+        <div class="tachyon-studio-card__head">
+          <div class="tachyon-studio-card__identity">
+            <StudioOrderControls
+              id={sid}
+              index={globalIdx >= 0 ? globalIdx : 0}
+              total={entities.sections.length}
+              onMove={(dir) => void handleMove(sid, dir)}
+            />
+                <span class={`tachyon-studio-card__icon${actDisp.tone === 'block' ? ' tachyon-studio-card__icon--block' : ''}`}>{renderActionGlyph(sid.toLowerCase() === 'main' && actDisp.tone === 'proxy' ? 'main' : action, iconHint, 16)}</span>
+            <div class="tachyon-studio-card__title-wrap">
+              <div class="tachyon-studio-card__title-row">
+                <span class="tachyon-studio-card__title">{label}</span>
+                <span class={`tachyon-studio-badge tachyon-studio-badge--${actDisp.tone}`}>
+                  {actDisp.label}
+                </span>
+                {hasSourcePolicies && proxyMode !== 'tproxy' && (
+                  <span class="tachyon-studio-badge tachyon-studio-badge--warning">TProxy</span>
+                )}
+                {protos.map((p) => (
+                  <span key={p} class="tachyon-studio-badge tachyon-studio-badge--proto">
+                    {p}
+                  </span>
+                ))}
+                {transports.map((t) => (
+                  <span key={t} class="tachyon-studio-badge tachyon-studio-badge--transport">
+                    {t}
+                  </span>
+                ))}
+              </div>
+              <div class="tachyon-studio-card__sid">
+                ID: {sid} • {serviceTags.length > 0 ? serviceTags.slice(0, 5).join(', ') : actDisp.label}
+              </div>
+            </div>
+          </div>
+
+          <div class="tachyon-studio-card__head-right">
+            <Switch checked={enabled} onChange={(next) => void handleToggle(sec, next)} />
+          </div>
+        </div>
+
+        {isUdpDesyncBelowProxy && (
+          <div class="tachyon-studio-card__order-warn">
+            <IconWarning size={13} />
+            <span>{tr('UDP Desync ниже прокси — поднимите выше.', 'Move up')}</span>
+          </div>
+        )}
+
+        <div class="tachyon-studio-card__pipeline">
+          <div class="tachyon-studio-card__pipe-stage">
+            <span class="tachyon-studio-card__pipe-label">{tr('Условия', 'Rules')}</span>
+            <div class="tachyon-studio-card__chips">
+              {condRefs.length > 0 ? (
+                condRefs.map((cid) => {
+                  const cObj = condMap.get(cid);
+                  const cLabel = cObj ? entityLabel(cObj) : cid;
+                  const cLists = cObj ? parseStringList(cObj.community_lists) : [];
+                  return (
+                    <button
+                      key={cid}
+                      type="button"
+                      class="tachyon-studio-chip tachyon-studio-chip--cond"
+                      onClick={() => appStore.setState({ activeNav: 'section:conditions' })}
+                    >
+                      {renderServiceGlyph(cLists[0] || cLabel, 12)}
+                      <span>{cLabel}</span>
+                    </button>
+                  );
+                })
+              ) : serviceTags.length > 0 ? (
+                serviceTags.slice(0, 5).map((tag) => (
+                  <span key={tag} class="tachyon-studio-chip tachyon-studio-chip--cond">
+                    {renderServiceGlyph(tag, 12)}
+                    <span>{tag}</span>
+                  </span>
+                ))
+              ) : (
+                <span class="tachyon-studio-chip tachyon-studio-chip--muted">{tr('Встроенные правила секции', 'Built-in')}</span>
+              )}
+            </div>
+          </div>
+
+          <span class="tachyon-studio-card__pipe-arrow" aria-hidden="true">➔</span>
+
+          <div class="tachyon-studio-card__pipe-stage">
+            <span class="tachyon-studio-card__pipe-label">{tr('Выход', 'Outbound')}</span>
+            <div class="tachyon-studio-card__chips">
+              {action === 'block' && (
+                <span class="tachyon-studio-chip tachyon-studio-chip--muted">
+                  {tr('Блокировка (Reject)', 'Reject')}
+                </span>
+              )}
+              {(action === 'direct' || action === 'bypass') && (
+                <span class="tachyon-studio-chip tachyon-studio-chip--muted">
+                  {tr('Прямой выход (WAN)', 'WAN')}
+                </span>
+              )}
+              {(action === 'dns' || action === 'hosts') && (
+                <span class="tachyon-studio-chip tachyon-studio-chip--cond">
+                  {asString(sec.dns_server) || tr('Глобальный DNS', 'DNS')}
+                </span>
+              )}
+              {action === 'desync' && (
+                <span class="tachyon-studio-chip tachyon-studio-chip--source">
+                  {`Desync · ${asString(sec.desync_preset, 'auto')}`}
+                </span>
+              )}
+              {srcRefs.map((srcId) => {
+                const sObj = srcMap.get(srcId);
+                return (
+                  <button
+                    key={srcId}
+                    type="button"
+                    class="tachyon-studio-chip tachyon-studio-chip--source"
+                    onClick={() => appStore.setState({ activeNav: 'section:outbounds' })}
+                  >
+                    {sObj ? entityLabel(sObj) : srcId}
+                  </button>
+                );
+              })}
+              {balRefs.map((balId) => {
+                const bObj = balMap.get(balId);
+                const bt = asString(bObj?.balancer_type, 'urltest').toUpperCase();
+                return (
+                  <button
+                    key={balId}
+                    type="button"
+                    class="tachyon-studio-chip tachyon-studio-chip--balancer"
+                    onClick={() => appStore.setState({ activeNav: 'section:balancers' })}
+                  >
+                    {`${bObj ? entityLabel(bObj) : balId} (${bt === 'PRIORITY' ? 'PRIORITY' : 'URLTEST'})`}
+                  </button>
+                );
+              })}
+              {!SIMPLE_ACTIONS.has(action) && srcRefs.length === 0 && balRefs.length === 0 && (
+                <span class="tachyon-studio-chip tachyon-studio-chip--muted">{tr('Не назначено', 'None')}</span>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {(rt.active || rt.latencyMs > 0 || rt.down > 0 || rt.up > 0) && (
+          <div class="ty-muted tabnum" style={{ fontSize: '11px', display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+            {rt.active && (
+              <span>
+                {tr('Активен:', 'Active:')} <strong style={{ color: 'var(--text)' }}>{rt.active}</strong>
+              </span>
+            )}
+            {rt.latencyMs > 0 && <span>{rt.latencyMs} ms</span>}
+            {(rt.down > 0 || rt.up > 0) && <span>{`${prettyBytes(rt.down)} / ${prettyBytes(rt.up)}`}</span>}
+          </div>
+        )}
+
+        {rt.error && (
+          <div role="alert" class="tachyon-studio-card__order-warn is-danger">
+            <IconWarning size={13} />
+            <span>{rt.error}</span>
+          </div>
+        )}
+
+        <div class="tachyon-studio-card__footer">
+          <button
+            type="button"
+            class="tachyon-studio-action-btn"
+            onClick={() => openEditor(sec)}
+          >
+            {tr('Правила', 'Rules')}
+          </button>
+          <button
+            type="button"
+            class="tachyon-studio-action-btn"
+            onClick={() => void handleClone(sec)}
+          >
+            <IconCopy size={12} />
+            <span>{tr('Клон', 'Clone')}</span>
+          </button>
+          <StudioCardActions
+            editAttr={{ 'data-edit-section': sid }}
+            onEdit={() => openEditor(sec)}
+            onDelete={() => void handleDelete(sec)}
+          />
+        </div>
+      </article>
+    );
   };
 
-  const handleMove = async (id: string, dir: number, toIndex?: number) => {
-    try {
-      const payload = toIndex !== undefined ? { id, to_index: toIndex } : { id, dir };
-      const resp = await endpoints.sections.reorder(payload);
-      if (resp.ok === false) {
-        showToast(asString(resp.error, tr('Не удалось изменить порядок', 'Reorder failed')), 'error');
-        return;
-      }
-      await refreshStoreSnapshot();
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err), 'error');
-    }
-  };
-
-  const handleDelete = async (sec: JsonRecord) => {
-    const ok = await confirmDialog({
-      title: tr('Удалить секцию?', 'Delete section?'),
-      message: tr(
-        `Секция «${entityLabel(sec)}» будет удалена из конфигурации.`,
-        `Section "${entityLabel(sec)}" will be removed from configuration.`,
-      ),
-      danger: true,
-      confirmLabel: tr('Удалить', 'Delete'),
-    });
-    if (!ok) return;
-    try {
-      const resp = await endpoints.sections.delete(entityId(sec));
-      if (resp.ok === false) {
-        showToast(asString(resp.error, tr('Ошибка удаления', 'Delete failed')), 'error');
-        return;
-      }
-      showToast(tr('Секция удалена', 'Section deleted'), 'success');
-      await refreshStoreSnapshot();
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err), 'error');
-    }
-  };
+  const bodyClass =
+    viewMode === 'cards' ? 'tachyon-studio-body--cards' : 'tachyon-studio-body--pipeline';
 
   return (
     <section class="tachyon-studio-deck" data-view-mode={viewMode}>
       <StudioDeckHeader
         kicker={tr('МАРШРУТИЗАЦИЯ', 'ROUTING')}
-        title={tr('Секции маршрутизации', 'Routing sections')}
-        subtitle={tr(
-          'Порядок обработки трафика, привязка условий, узлов, балансировщиков и Desync.',
-          'Traffic evaluation order, linked conditions, outbounds, balancers, and Desync.',
-        )}
+        title={tr('Настройки секций маршрутизации', 'Sections')}
+        panelTitle={tr('Секции маршрутизации', 'Sections')}
+        subtitle={tr('Порядок, условия, узлы и Desync.', 'Order')}
         activeCount={activeCount}
         totalCount={entities.sections.length}
         viewMode={viewMode}
         onViewModeChange={changeViewMode}
         search={search}
         onSearchChange={setSearch}
-        searchPlaceholder={tr('Поиск по названию, ID или типу…', 'Search by name, ID, or type…')}
-        filterValue={filterType}
-        onFilterChange={setFilterType}
+        searchPlaceholder={tr('Поиск…', 'Search…')}
+        selectedFilters={selectedFilters}
+        onSelectedFiltersChange={setSelectedFilters}
         filterOptions={[
-          { value: 'all', label: tr('Все секции', 'All sections') },
-          { value: 'enabled', label: tr('Активные', 'Enabled') },
-          { value: 'disabled', label: tr('Выключенные', 'Disabled') },
+          { value: 'enabled', label: tr('Активные', 'On') },
+          { value: 'disabled', label: tr('Выключенные', 'Off') },
           { value: 'proxy', label: tr('Прокси', 'Proxy') },
           { value: 'desync', label: 'Desync' },
           { value: 'direct', label: tr('Напрямую', 'Direct') },
-          { value: 'block', label: tr('Блокировка', 'Block') },
+          { value: 'block', label: tr('Блок', 'Block') },
           { value: 'dns', label: 'DNS' },
         ]}
-        addLabel={tr('Добавить секцию', 'Add section')}
+        addLabel={tr('Добавить секцию', 'Add')}
         onAdd={openQuickCreate}
-      />
-
-      {filtered.length === 0 ? (
-        <div class="tachyon-studio-panel">
-          <div class="ty-muted" style={{ fontSize: '13px' }}>
-            {tr('Секции не найдены.', 'No sections found.')}
-          </div>
-        </div>
-      ) : (
-        <div
-          class={viewMode === 'cards' ? 'tachyon-studio-grid' : 'ty-stack'}
-          style={viewMode === 'pipeline' ? { gap: '8px' } : undefined}
-        >
-          {filtered.map((sec, idx) => {
-            const sid = entityId(sec);
-            const enabled = isEnabled(sec);
-            const action = sectionActionValue(sec);
-            const badge = sectionActionBadge(action);
-            const rt = readRuntimeInfo(runtime, sid);
-            const condRefs = parseStringList(sec.condition_refs);
-            const srcRefs = parseStringList(sec.outbound_source_refs);
-            const balRefs = parseStringList(sec.balancer_refs);
-            const globalIdx = entities.sections.findIndex((item) => entityId(item) === sid);
-            const canMoveUp = globalIdx > 0;
-            const canMoveDown = globalIdx >= 0 && globalIdx < entities.sections.length - 1;
-
-            const condText =
-              condRefs.length > 0
-                ? condRefs.map((id) => condMap.get(id) ?? id).slice(0, 2).join(', ') +
-                  (condRefs.length > 2 ? ` +${condRefs.length - 2}` : '')
-                : tr('Весь трафик', 'All traffic');
-            const targetText =
-              action === 'desync'
-                ? `Desync · ${asString(sec.desync_preset, 'auto')}`
-                : balRefs.length > 0
-                  ? balRefs.map((id) => balMap.get(id) ?? id).join(', ')
-                  : srcRefs.length > 0
-                    ? srcRefs.map((id) => srcMap.get(id) ?? id).slice(0, 2).join(', ') +
-                      (srcRefs.length > 2 ? ` +${srcRefs.length - 2}` : '')
-                    : badge.label;
-
-            const dragProps = {
-              draggable: true,
-              onDragStart: () => setDragId(sid),
-              onDragOver: (e: DragEvent) => {
-                e.preventDefault();
-                setDragOverId(sid);
-              },
-              onDragLeave: () => {
-                if (dragOverId === sid) setDragOverId(null);
-              },
-              onDrop: (e: DragEvent) => {
-                e.preventDefault();
-                setDragOverId(null);
-                if (dragId && dragId !== sid && globalIdx >= 0) {
-                  void handleMove(dragId, 0, globalIdx);
-                }
-                setDragId(null);
-              },
-            };
-
-            if (viewMode === 'pipeline') {
-              return (
-                <article
-                  key={sid}
-                  {...dragProps}
-                  class={`tachyon-studio-pipeline-row${enabled ? '' : ' is-disabled'}${dragOverId === sid ? ' is-drag-over' : ''}`}
-                  data-section-card={sid}
-                  data-pipeline-row={sid}
-                >
-                  <div class="ty-row" style={{ gap: '8px', minWidth: '170px' }}>
-                    <span class="tachyon-studio-card__order">#{globalIdx >= 0 ? globalIdx + 1 : idx + 1}</span>
-                    <strong style={{ fontSize: '13px', whiteSpace: 'nowrap' }}>{entityLabel(sec)}</strong>
-                  </div>
-                  <div class="ty-row" style={{ gap: '6px', flex: '1 1 auto', minWidth: 0 }}>
-                    <span class="tachyon-studio-chip">{condText}</span>
-                    <IconChevronRight size={12} />
-                    <span class={`tachyon-studio-badge tachyon-studio-badge--${badge.variant}`}>
-                      {targetText}
-                    </span>
-                  </div>
-                  <div class="ty-row" style={{ gap: '8px', flexShrink: 0 }}>
-                    {(rt.down > 0 || rt.up > 0) && (
-                      <span class="ty-muted tabnum" style={{ fontSize: '11.5px', whiteSpace: 'nowrap' }}>
-                        {`${prettyBytes(rt.down)} / ${prettyBytes(rt.up)}`}
-                      </span>
-                    )}
-                    {rt.latencyMs > 0 && (
-                      <span class="tachyon-studio-chip tabnum">{rt.latencyMs} ms</span>
-                    )}
-                    <Switch checked={enabled} onChange={(next) => void handleToggle(sec, next)} />
-                    <button
-                      type="button"
-                      class="btn btn-sm"
-                      aria-label={tr('Поднять выше', 'Move up')}
-                      data-move-up={sid}
-                      disabled={!canMoveUp}
-                      onClick={() => void handleMove(sid, -1)}
-                    >
-                      ↑
-                    </button>
-                    <button
-                      type="button"
-                      class="btn btn-sm"
-                      aria-label={tr('Опустить ниже', 'Move down')}
-                      data-move-down={sid}
-                      disabled={!canMoveDown}
-                      onClick={() => void handleMove(sid, 1)}
-                    >
-                      ↓
-                    </button>
-                    <button
-                      type="button"
-                      class="btn btn-sm"
-                      data-edit-section={sid}
-                      onClick={() => openEditor(sec)}
-                    >
-                      <IconEdit size={13} />
-                    </button>
-                    <button
-                      type="button"
-                      class="btn btn-sm btn-danger"
-                      aria-label={tr('Удалить секцию', 'Delete section')}
-                      onClick={() => void handleDelete(sec)}
-                    >
-                      <IconTrash size={13} />
-                    </button>
-                  </div>
-                </article>
-              );
-            }
-
-            return (
-              <article
-                key={sid}
-                {...dragProps}
-                class={`tachyon-studio-card${enabled ? '' : ' is-disabled'}${dragOverId === sid ? ' is-drag-over' : ''}`}
-                data-section-card={sid}
-              >
-                <div class="tachyon-studio-card__head">
-                  <div class="tachyon-studio-card__identity">
-                    <span class="tachyon-studio-card__order">#{globalIdx >= 0 ? globalIdx + 1 : idx + 1}</span>
-                    <div style={{ minWidth: 0 }}>
-                      <div style={{ fontWeight: 600, fontSize: '13.5px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                        {entityLabel(sec)}
-                      </div>
-                      <div class="ty-muted" style={{ fontSize: '11px', fontFamily: 'var(--mono)' }}>
-                        {sid}
-                      </div>
-                    </div>
-                  </div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                    <span class={`tachyon-studio-badge tachyon-studio-badge--${badge.variant}`}>
-                      {badge.label}
-                    </span>
-                    <Switch checked={enabled} onChange={(next) => void handleToggle(sec, next)} />
-                  </div>
-                </div>
-
-                <div class="tachyon-studio-card__pipeline">
-                  <span class="tachyon-studio-chip">{condText}</span>
-                  <span class="tachyon-studio-card__pipe-arrow">
-                    <IconChevronRight size={12} />
-                  </span>
-                  <span class="tachyon-studio-chip">{targetText}</span>
-                </div>
-
-                <div
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    flexWrap: 'wrap',
-                    gap: '8px',
-                    fontSize: '12px',
-                  }}
-                >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap', fontVariantNumeric: 'tabular-nums' }} class="ty-muted">
-                    {rt.active && <span>{tr('Активен:', 'Active:')} <strong style={{ color: 'var(--text)' }}>{rt.active}</strong></span>}
-                    {rt.latencyMs > 0 && <span>{rt.latencyMs} ms</span>}
-                    {(rt.down > 0 || rt.up > 0) && (
-                      <span>{`${prettyBytes(rt.down)} / ${prettyBytes(rt.up)}`}</span>
-                    )}
-                  </div>
-
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
-                    <button
-                      type="button"
-                      class="btn btn-sm"
-                      aria-label={tr('Поднять выше', 'Move up')}
-                      data-move-up={sid}
-                      disabled={!canMoveUp}
-                      onClick={() => void handleMove(sid, -1)}
-                    >
-                      <span style={{ display: 'inline-flex', transform: 'rotate(180deg)' }}>
-                        <IconChevronDown size={13} />
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      class="btn btn-sm"
-                      aria-label={tr('Опустить ниже', 'Move down')}
-                      data-move-down={sid}
-                      disabled={!canMoveDown}
-                      onClick={() => void handleMove(sid, 1)}
-                    >
-                      <IconChevronDown size={13} />
-                    </button>
-                    <button
-                      type="button"
-                      class="btn btn-sm"
-                      data-edit-section={sid}
-                      onClick={() => openEditor(sec)}
-                    >
-                      <IconEdit size={13} />
-                      <span>{tr('Изменить', 'Edit')}</span>
-                    </button>
-                    <button
-                      type="button"
-                      class="btn btn-sm btn-danger"
-                      aria-label={tr('Удалить секцию', 'Delete section')}
-                      onClick={() => void handleDelete(sec)}
-                    >
-                      <IconTrash size={13} />
-                    </button>
-                  </div>
-                </div>
-
-                {rt.error && (
-                  <div
-                    role="alert"
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: '6px',
-                      padding: '6px 8px',
-                      borderRadius: 'var(--r-btn)',
-                      background: 'var(--danger-soft)',
-                      color: 'var(--danger)',
-                      fontSize: '11.5px',
-                    }}
-                  >
-                    <IconWarning size={13} />
-                    <span>{rt.error}</span>
-                  </div>
-                )}
-              </article>
-            );
-          })}
-        </div>
-      )}
+      >
+        <StudioDeckBody
+          items={filtered}
+          isActive={(s) => isEnabled(s)}
+          bodyClass={bodyClass}
+          emptyText={tr('Нет секций.', 'Empty.')}
+          forcedTrayOpen={selectedFilters.includes('disabled')}
+          renderItem={(sec) => renderSectionCard(sec)}
+        />
+      </StudioDeckHeader>
     </section>
   );
 }

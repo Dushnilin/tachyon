@@ -2,9 +2,8 @@ import { useState } from 'preact/hooks';
 import { endpoints } from '../../api/endpoints';
 import type { JsonRecord } from '../../api/types';
 import { IconCheck } from '../../components/Icons';
-import { ModalActions } from '../../components/Modal';
 import { tr } from '../../i18n';
-import { appStore } from '../../store/appStore';
+import { appStore, useAppSelector } from '../../store/appStore';
 import { showToast } from '../../store/toastStore';
 import { asString } from '../dashboard/helpers';
 import { makeId } from '../routes/types';
@@ -96,12 +95,21 @@ export function InboundWizardSteps({
   onClose,
   onApplied,
 }: InboundWizardStepsProps) {
+  const store = useAppSelector((s) => s.store);
+  const existingSections = Array.isArray(store?.sections)
+    ? (store.sections as JsonRecord[]).filter((x) => Boolean(x) && typeof x === 'object')
+    : [];
+
   const [subStep, setSubStep] = useState<2 | 3>(2);
   const [protocol, setProtocol] = useState<string>('vless');
   const [label, setLabel] = useState('Home VLESS Reality');
   const [listenPort, setListenPort] = useState('443');
   const [publicHost, setPublicHost] = useState('');
   const [sni, setSni] = useState('www.microsoft.com');
+  const [routingMode, setRoutingMode] = useState<'rules' | 'direct' | 'section'>('rules');
+  const [targetSection, setTargetSection] = useState('');
+  const [country, setCountry] = useState('');
+  const [openFirewall, setOpenFirewall] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
@@ -125,9 +133,7 @@ export function InboundWizardSteps({
       let autoDefaults: JsonRecord = {};
       try {
         const autoRes = await endpoints.servers.autoConfigure({ protocol: selectedProto.id });
-        if (autoRes && typeof autoRes === 'object') {
-          autoDefaults = autoRes;
-        }
+        if (autoRes && typeof autoRes === 'object') autoDefaults = autoRes;
       } catch {
         // Fallback to manual fields if auto-configure is unavailable
       }
@@ -142,8 +148,10 @@ export function InboundWizardSteps({
         public_host: publicHost.trim() || asString(autoDefaults.public_host),
         public_port: portNum,
         security: selectedProto.security || asString(autoDefaults.security, 'none'),
-        open_firewall_port: true,
-        routing_mode: 'rules',
+        country: country.trim().toUpperCase(),
+        open_firewall_port: openFirewall,
+        routing_mode: routingMode,
+        target_section_id: routingMode === 'section' ? targetSection : '',
       };
       if (selectedProto.security === 'reality') {
         payload.reality_handshake_server = sni.trim() || 'www.microsoft.com';
@@ -180,29 +188,23 @@ export function InboundWizardSteps({
 
   return (
     <div class="ty-wizard__body" data-inbound-wizard>
-      <div class="ty-wizard__steps" role="tablist">
-        <button
-          type="button"
-          class="ty-wizard__step-pill is-done"
-          onClick={onBackToOutbound}
-        >
-          <span class="ty-wizard__step-num">
-            <IconCheck size={12} />
-          </span>
+      <div class="tachyon-wizard__steps" role="tablist">
+        <button type="button" class="tachyon-wizard__step-pill is-done" onClick={onBackToOutbound}>
+          <span class="ty-wizard__step-num"><IconCheck size={11} /></span>
           <span class="ty-wizard__step-label">{tr('Шаг 1 · Направление', 'Step 1 · Direction')}</span>
         </button>
         <button
           type="button"
-          class={`ty-wizard__step-pill${subStep === 2 ? ' is-active' : ' is-done'}`}
+          class={`tachyon-wizard__step-pill${subStep === 2 ? ' is-active' : ' is-done'}`}
           data-inbound-step="2"
           onClick={() => setSubStep(2)}
         >
-          <span class="ty-wizard__step-num">{subStep > 2 ? <IconCheck size={12} /> : 2}</span>
+          <span class="ty-wizard__step-num">{subStep > 2 ? <IconCheck size={11} /> : 2}</span>
           <span class="ty-wizard__step-label">{tr('Шаг 2 · Протокол сервера', 'Step 2 · Protocol')}</span>
         </button>
         <button
           type="button"
-          class={`ty-wizard__step-pill${subStep === 3 ? ' is-active' : ''}`}
+          class={`tachyon-wizard__step-pill${subStep === 3 ? ' is-active' : ''}`}
           data-inbound-step="3"
           onClick={() => setSubStep(3)}
         >
@@ -222,20 +224,20 @@ export function InboundWizardSteps({
           <div class="ty-wizard__section-title">
             {tr('Выберите протокол входящего сервера', 'Choose inbound server protocol')}
           </div>
-          <div class="ty-wizard__presets">
+          <div class="tachyon-wizard__methods-grid">
             {INBOUND_PROTOCOLS.map((opt) => (
               <button
                 key={opt.id}
                 type="button"
                 data-inbound-proto={opt.id}
-                class={`ty-wizard__preset-card${protocol === opt.id ? ' is-selected' : ''}`}
+                class={`tachyon-wizard__choice-card${protocol === opt.id ? ' is-selected' : ''}`}
                 onClick={() => handlePickProtocol(opt)}
               >
-                <div class="ty-wizard__preset-head">
-                  <span class="ty-wizard__preset-title">{opt.title}</span>
-                  <span class="badge badge-proto">{opt.badge}</span>
+                <div class="tachyon-wizard__choice-head">
+                  <span class="ty-wizard__method-title">{opt.title}</span>
+                  <span class="tachyon-wizard__choice-badge">{opt.badge}</span>
                 </div>
-                <span class="ty-wizard__preset-desc">{tr(opt.descRu, opt.descEn)}</span>
+                <span class="ty-wizard__method-desc">{tr(opt.descRu, opt.descEn)}</span>
               </button>
             ))}
           </div>
@@ -278,6 +280,51 @@ export function InboundWizardSteps({
                 onInput={(e) => setPublicHost((e.currentTarget as HTMLInputElement).value)}
               />
             </label>
+            <label class="ty-wizard__field">
+              <span class="ty-wizard__label">{tr('Код страны (опц.)', 'Country code (opt.)')}</span>
+              <input
+                type="text"
+                maxLength={2}
+                class="ty-input mono"
+                placeholder="NL"
+                value={country}
+                onInput={(e) => setCountry((e.currentTarget as HTMLInputElement).value)}
+              />
+            </label>
+            <label class="ty-wizard__field">
+              <span class="ty-wizard__label">{tr('Маршрутизация клиентов', 'Client routing')}</span>
+              <select
+                class="ty-select"
+                value={routingMode}
+                onChange={(e) =>
+                  setRoutingMode((e.currentTarget as HTMLSelectElement).value as 'rules' | 'direct' | 'section')
+                }
+              >
+                <option value="rules">{tr('По правилам роутера (rules)', 'Router rules (rules)')}</option>
+                <option value="direct">{tr('Напрямую через WAN (direct)', 'Direct WAN (direct)')}</option>
+                <option value="section">{tr('В выбранную секцию (section)', 'Target section (section)')}</option>
+              </select>
+            </label>
+            {routingMode === 'section' && (
+              <label class="ty-wizard__field">
+                <span class="ty-wizard__label">{tr('Целевая секция', 'Target section')}</span>
+                <select
+                  class="ty-select"
+                  value={targetSection}
+                  onChange={(e) => setTargetSection((e.currentTarget as HTMLSelectElement).value)}
+                >
+                  <option value="">{tr('— Выберите секцию —', '— Select section —')}</option>
+                  {existingSections.map((sec) => {
+                    const sid = asString(sec.id) || asString(sec['.name']);
+                    return (
+                      <option key={sid} value={sid}>
+                        {asString(sec.label) || asString(sec.name) || sid}
+                      </option>
+                    );
+                  })}
+                </select>
+              </label>
+            )}
             {(selectedProto.security === 'reality' || selectedProto.security === 'tls') && (
               <label class="ty-wizard__field">
                 <span class="ty-wizard__label">SNI / Handshake</span>
@@ -290,34 +337,59 @@ export function InboundWizardSteps({
               </label>
             )}
           </div>
+          <div class="tachyon-wizard__toggle-box">
+            <label class="tachyon-wizard__checkbox-label">
+              <input
+                type="checkbox"
+                checked={openFirewall}
+                onChange={(e) => setOpenFirewall((e.currentTarget as HTMLInputElement).checked)}
+              />
+              <div>
+                <div class="tachyon-wizard__checkbox-title">
+                  {tr('Открыть порт в межсетевом экране (firewall)', 'Open port in firewall')}
+                </div>
+                <div class="tachyon-wizard__checkbox-desc">
+                  {tr(
+                    'Автоматически разрешить входящие подключения на выбранном порту.',
+                    'Automatically allow inbound traffic on the configured port.',
+                  )}
+                </div>
+              </div>
+            </label>
+          </div>
         </div>
       )}
 
-      <ModalActions>
+      <div class="tachyon-wizard__footer">
         <button type="button" class="btn" onClick={subStep === 2 ? onBackToOutbound : () => setSubStep(2)}>
-          {tr('Назад', 'Back')}
+          {tr('← Назад', '← Back')}
         </button>
-        {subStep === 2 ? (
-          <button
-            type="button"
-            class="btn btn-primary"
-            data-inbound-next
-            onClick={() => setSubStep(3)}
-          >
-            {tr('Далее', 'Next')}
+        <div class="tachyon-wizard__footer-right">
+          <button type="button" class="btn" disabled={saving} onClick={onClose}>
+            {tr('Отмена', 'Cancel')}
           </button>
-        ) : (
-          <button
-            type="button"
-            class="btn btn-primary"
-            disabled={saving}
-            data-inbound-create
-            onClick={() => void handleCreateServer()}
-          >
-            {saving ? tr('Создание...', 'Creating...') : tr('Создать сервер', 'Create server')}
-          </button>
-        )}
-      </ModalActions>
+          {subStep === 2 ? (
+            <button
+              type="button"
+              class="btn btn-primary"
+              data-inbound-next
+              onClick={() => setSubStep(3)}
+            >
+              {tr('Далее →', 'Next →')}
+            </button>
+          ) : (
+            <button
+              type="button"
+              class="btn btn-primary"
+              disabled={saving}
+              data-inbound-create
+              onClick={() => void handleCreateServer()}
+            >
+              {saving ? tr('Создание...', 'Creating...') : tr('Создать сервер', 'Create server')}
+            </button>
+          )}
+        </div>
+      </div>
     </div>
   );
 }
