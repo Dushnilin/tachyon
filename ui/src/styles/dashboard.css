@@ -3107,3 +3107,10 @@
     --dashboard-grid-columns: 1;
   }
 }
+
+@media (max-width: 560px) {
+  .tachyon_dashboard-page__auto-group-card .tachyon-sec-modal__card-head,
+  .tachyon_dashboard-page__auto-group-card .tachyon-sec-modal__card-title-row {
+    flex-wrap: wrap;
+  }
+}

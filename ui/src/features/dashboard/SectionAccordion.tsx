@@ -397,6 +397,7 @@ export function SectionAccordion({
         data-outbound-tag={member.tag}
         onClick={() => onSelectNode(section.id, member.tag)}
         onKeyDown={(ev) => {
+          if ((ev.target as Element | null)?.closest('button, a')) return;
           if (ev.key === 'Enter' || ev.key === ' ') {
             ev.preventDefault();
             onSelectNode(section.id, member.tag);
@@ -1000,6 +1001,7 @@ export function SectionAccordion({
                       class={`tachyon_dashboard-page__auto-group-card${isActiveGroup ? ' is-active' : ''}`}
                       onClick={() => onSelectNode(section.id, ag.groupTag)}
                       onKeyDown={(ev) => {
+                        if ((ev.target as Element | null)?.closest('button, a')) return;
                         if (ev.key === 'Enter' || ev.key === ' ') {
                           ev.preventDefault();
                           onSelectNode(section.id, ag.groupTag);

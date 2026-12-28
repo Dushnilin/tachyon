@@ -623,11 +623,23 @@ export default function DashboardView(_props: ScreenProps) {
           endpoints.core.telemetrySnapshot(),
         ]).then(([rtRes, snapRes]) => {
           if (!mountedRef.current) return;
-          const gotRt = rtRes.status === 'fulfilled' && Boolean(rtRes.value);
-          const gotSnap = snapRes.status === 'fulfilled' && Boolean(snapRes.value);
-          if (gotRt && rtRes.status === 'fulfilled') setRuntimeState(rtRes.value);
-          if (gotSnap && snapRes.status === 'fulfilled') setTelemetrySnapshot(snapRes.value);
-          if (gotRt || gotSnap) {
+          const rtVal = rtRes.status === 'fulfilled' ? rtRes.value : null;
+          const snapVal = snapRes.status === 'fulfilled' ? snapRes.value : null;
+          if (rtVal) setRuntimeState(rtVal);
+          if (snapVal) setTelemetrySnapshot(snapVal);
+          const prioSelected = asString(asRecord(asRecord(rtVal?.priority)[sectionId]).selected_tag).trim();
+          const snapGroups = Array.isArray(asRecord(snapVal?.failover).groups)
+            ? (asRecord(snapVal?.failover).groups as unknown[])
+            : [];
+          const snapConfirmed = snapGroups.some((raw) => {
+            const g = asRecord(raw);
+            const gTag = asString(g.tag ?? g.group).trim();
+            return (
+              (gTag === `sel-${sectionId}` || gTag === sectionId) &&
+              asString(g.current ?? g.selected ?? g.selected_tag).trim() === tag
+            );
+          });
+          if (prioSelected === tag || snapConfirmed) {
             setSelectedOverrides((prev) => {
               if (prev.get(sectionId) !== tag) return prev;
               const next = new Map(prev);
