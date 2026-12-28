@@ -874,21 +874,66 @@ pub(super) async fn dispatch_api(
         }
         ("GET", "/api/diagnostics/device-trace") => {
             let ip_raw = extract_single_query_param(query, "ip").unwrap_or_default();
-            let ip_trimmed = ip_raw.trim();
-            if ip_trimmed.parse::<std::net::IpAddr>().is_err() {
+            let mac_raw = extract_single_query_param(query, "mac").unwrap_or_default();
+            let ip_input = ip_raw.trim();
+            let mac_input = mac_raw.trim();
+            let data_snap = state.data.read().await.clone();
+            let mut cached_lan_dev: Option<crate::sys_info::LanDevice> = None;
+            let resolved_ip = if !ip_input.is_empty() {
+                if ip_input.parse::<std::net::IpAddr>().is_err() {
+                    return send_json(
+                        stream,
+                        400,
+                        &json!({"ok": false, "error": "Invalid or missing 'ip' query parameter"}),
+                    )
+                    .await;
+                }
+                ip_input.to_string()
+            } else if !mac_input.is_empty() {
+                let from_registry = data_snap
+                    .device_registry
+                    .iter()
+                    .find(|(_, meta)| meta.mac.trim().eq_ignore_ascii_case(mac_input))
+                    .map(|(reg_ip, _)| reg_ip.clone());
+                if let Some(reg_ip) = from_registry {
+                    reg_ip
+                } else {
+                    let found = crate::sys_info::discover_lan_devices_async()
+                        .await
+                        .into_iter()
+                        .find(|d| d.mac.trim().eq_ignore_ascii_case(mac_input));
+                    let Some(dev) = found else {
+                        return send_json(
+                            stream,
+                            400,
+                            &json!({
+                                "ok": false,
+                                "error": format!("Could not resolve IP address for MAC '{mac_input}'")
+                            }),
+                        )
+                        .await;
+                    };
+                    let ip_found = dev.ip.clone();
+                    cached_lan_dev = Some(dev);
+                    ip_found
+                }
+            } else {
                 return send_json(
                     stream,
                     400,
                     &json!({"ok": false, "error": "Invalid or missing 'ip' query parameter"}),
                 )
                 .await;
-            }
-            let data_snap = state.data.read().await.clone();
+            };
+            let ip_trimmed = resolved_ip.as_str();
             let stored_meta = data_snap.device_registry.get(ip_trimmed).cloned();
-            let need_lan_lookup = stored_meta
-                .as_ref()
-                .is_none_or(|m| m.mac.trim().is_empty() || m.custom_name.trim().is_empty());
-            let lan_dev = if need_lan_lookup {
+            let need_lan_lookup = cached_lan_dev.is_none()
+                && stored_meta
+                    .as_ref()
+                    .is_none_or(|m| m.mac.trim().is_empty() || m.custom_name.trim().is_empty());
+            let lan_dev = if cached_lan_dev.is_some() {
+                cached_lan_dev
+            } else if need_lan_lookup {
                 crate::sys_info::discover_lan_devices_async()
                     .await
                     .into_iter()
@@ -6080,13 +6125,19 @@ async fn handle_component_action(
     }
 
     let v = Box::pin(core.component_action(component, raw_action, variant)).await;
-    let ok = v.get("ok").and_then(Value::as_bool).unwrap_or(true);
-    let msg = v
-        .pointer("/result/message")
-        .or_else(|| v.pointer("/result/error"))
+    let inner = v.get("result").filter(|r| r.is_object());
+    let ok = inner
+        .and_then(|r| r.get("ok").and_then(Value::as_bool))
+        .or_else(|| v.get("ok").and_then(Value::as_bool))
+        .unwrap_or(true);
+    let msg = inner
+        .and_then(|r| r.get("message").or_else(|| r.get("error")))
+        .or_else(|| v.pointer("/result/result/message"))
+        .or_else(|| v.pointer("/result/result/error"))
         .or_else(|| v.get("message"))
         .or_else(|| v.get("error"))
         .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
         .unwrap_or("OK");
     let public_comp = match component.to_ascii_lowercase().as_str() {
         "tachyon-core" | "tachyon_core" | "tachyoncore" | "sing-box" | "sing_box" | "singbox" => {
@@ -6104,6 +6155,6 @@ async fn handle_component_action(
         "completed": true,
         "exit_code": i32::from(!ok),
         "message": msg,
-        "result": v,
+        "result": inner.cloned().unwrap_or(v),
     })
 }

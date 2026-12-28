@@ -175,6 +175,14 @@ function UpdateProgressBody({
   const autoCloseRef = useRef<number | null>(null);
   const reloadActiveRef = useRef(false);
   const logPreRef = useRef<HTMLPreElement | null>(null);
+  const targetVersionRef = useRef(initialTargetVersion);
+  const targetShaRef = useRef(initialTargetSha);
+  const onCompleteRef = useRef(onComplete);
+  onCompleteRef.current = onComplete;
+  const onInstallRef = useRef(onInstall);
+  onInstallRef.current = onInstall;
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   useEffect(() => {
     if (done) return;
@@ -211,7 +219,7 @@ function UpdateProgressBody({
       if (delay > 0) {
         autoCloseRef.current = window.setTimeout(() => {
           autoCloseRef.current = null;
-          if (active) onClose();
+          if (active) onCloseRef.current();
         }, delay);
       }
     };
@@ -314,8 +322,14 @@ function UpdateProgressBody({
       if (st.phase) setPhaseRaw(String(st.phase));
       const latestVer = String(st.latest_version ?? '').trim();
       const latestShaVal = String(st.latest_sha ?? '').trim();
-      if (latestVer) setTargetVersion(latestVer);
-      if (latestShaVal) setTargetSha(latestShaVal);
+      if (latestVer) {
+        targetVersionRef.current = latestVer;
+        setTargetVersion(latestVer);
+      }
+      if (latestShaVal) {
+        targetShaRef.current = latestShaVal;
+        setTargetSha(latestShaVal);
+      }
 
       const pct = Number(st.progress_pct ?? 0);
       if (Number.isFinite(pct) && pct > 0) setProgressPct(pct);
@@ -352,7 +366,7 @@ function UpdateProgressBody({
                 : tr('Операция завершена', 'Operation complete')),
           ),
         );
-        onComplete?.(!isFailed, st);
+        onCompleteRef.current?.(!isFailed, st);
         if (!isFailed) {
           setProgressPct(100);
           const foundUpdate = isCheckAction && isOutdatedCheckStatus(statusStr);
@@ -364,9 +378,12 @@ function UpdateProgressBody({
             });
           }
           if (reloadOnComplete) {
-            triggerReloadProbe(latestVer || targetVersion, latestShaVal || targetSha);
+            triggerReloadProbe(
+              latestVer || targetVersionRef.current,
+              latestShaVal || targetShaRef.current,
+            );
           } else {
-            scheduleAutoClose(isCheckAction ? foundUpdate : Boolean(onInstall));
+            scheduleAutoClose(isCheckAction ? foundUpdate : Boolean(onInstallRef.current));
           }
         }
         return;
@@ -428,10 +445,13 @@ function UpdateProgressBody({
                   : tr('Операция завершена', 'Operation complete')),
             ),
           );
-          onComplete?.(!isFailed, resObj);
+          onCompleteRef.current?.(!isFailed, resObj);
           if (!isFailed) {
-            if (reloadOnComplete) triggerReloadProbe(targetVersion, targetSha);
-            else scheduleAutoClose(Boolean(onInstall));
+            if (reloadOnComplete) {
+              triggerReloadProbe(targetVersionRef.current, targetShaRef.current);
+            } else {
+              scheduleAutoClose(Boolean(onInstallRef.current));
+            }
           }
           return;
         }
@@ -469,11 +489,6 @@ function UpdateProgressBody({
     expectedVersion,
     expectedSha,
     expectedEdition,
-    onInstall,
-    onComplete,
-    onClose,
-    targetVersion,
-    targetSha,
   ]);
 
   const phaseInfo = PHASE_LABELS[phaseRaw.toLowerCase()];

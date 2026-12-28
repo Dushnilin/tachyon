@@ -1650,4 +1650,137 @@ describe('Settings 9 tabs (100% parity + widgets + Updates + Telegram)', () => {
     expect(document.body.querySelector('[data-version-picker-channel]')).not.toBeNull();
     expect(document.body.querySelector('[data-version-picker-custom-tag]')).not.toBeNull();
   });
+
+  it('Round 1 regressions: UpdateProgressModal single onComplete, sequential Update All (core before tachyon), rollback unwrap, nested list update message', async () => {
+    const { openUpdateProgressModal } = await import('./UpdateProgressModal');
+    const { UpdateListsNowWidget } = await import('./widgets/SystemWidgets');
+
+    // 1. UpdateProgressModal fires onComplete ONCE even when job status updates targetVersion & targetSha
+    const onCompleteSpy = vi.fn();
+    let statusCalls = 0;
+    vi.spyOn(endpoints.components, 'jobStatus').mockImplementation(async () => {
+      statusCalls += 1;
+      if (statusCalls === 1) {
+        return {
+          success: true,
+          running: true,
+          completed: false,
+          phase: 'downloading',
+          latest_version: '2.0.6',
+          latest_sha: '1234567abcdef',
+          message: 'Downloading…',
+        };
+      }
+      return {
+        success: true,
+        running: false,
+        completed: true,
+        status: 'completed',
+        phase: 'completed',
+        latest_version: '2.0.6',
+        latest_sha: '1234567abcdef',
+        message: 'Updated!',
+      };
+    });
+    vi.spyOn(endpoints.components, 'jobLog').mockResolvedValue({ log: 'line\n', offset: 5 });
+
+    vi.useFakeTimers();
+    try {
+      const host = mount(<ModalHost />);
+      act(() => {
+        openUpdateProgressModal({
+          component: 'tachyon-core',
+          componentTitle: 'Tachyon Core',
+          action: 'install',
+          jobId: 'comp-tachyon-core-install-1',
+          useComponentJobStatus: true,
+          currentVersion: '0.4.4',
+          onComplete: onCompleteSpy,
+        });
+      });
+      await vi.advanceTimersByTimeAsync(100);
+      expect(host.querySelector('[data-update-version-badge]')?.textContent).toContain('2.0.6');
+      expect(onCompleteSpy).toHaveBeenCalledTimes(0);
+
+      await vi.advanceTimersByTimeAsync(1300);
+      expect(onCompleteSpy).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(2500);
+      expect(onCompleteSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+      closeAllModals();
+    }
+
+    // 2. handleUpdateAll runs tachyon-core strictly BEFORE tachyon and awaits completion
+    const order: string[] = [];
+    vi.spyOn(endpoints.updates, 'check').mockResolvedValue({
+      ok: true,
+      components: [
+        { id: 'tachyon', version: '2.0.5', latest: '2.0.6', status: 'outdated', backup_version: '2.0.4', can_rollback: true },
+        { id: 'tachyon-core', version: '0.4.4', latest: '0.4.5', status: 'outdated' },
+      ],
+    });
+    vi.spyOn(endpoints.updates, 'safeUpdateStatus').mockResolvedValue({ ok: true, pending: false });
+    vi.spyOn(endpoints.updates, 'editionPreflight').mockResolvedValue({ ok: true });
+    vi.spyOn(endpoints.components, 'action').mockImplementation(async (payload) => {
+      const comp = String(payload.component);
+      const actName = String(payload.action);
+      if (actName === 'rollback') {
+        return {
+          ok: true,
+          success: true,
+          result: { ok: true, result: { message: 'Восстановлен бэкап 2.0.4' } },
+        };
+      }
+      order.push(comp);
+      return { ok: true, success: true, result: { ok: true, message: `${comp} updated` } };
+    });
+
+    const updRoot = mount(
+      <>
+        <UpdatesView navKey="updates" />
+        <ModalHost />
+        <ToastHost />
+      </>,
+    );
+    await flushPromises(8);
+    const updateAllBtn = Array.from(updRoot.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Обновить всё'),
+    ) as HTMLButtonElement;
+    expect(updateAllBtn).toBeDefined();
+    act(() => updateAllBtn.click());
+    await flushPromises(10);
+    expect(order).toEqual(['tachyon-core', 'tachyon']);
+
+    // 3. Rollback unwraps nested result.result.message
+    closeAllModals();
+    const moreBtn = updRoot.querySelector('[data-component-card="tachyon"] button[aria-label]') as HTMLButtonElement;
+    act(() => moreBtn.click());
+    await flushPromises(4);
+    const rollbackBtn = Array.from(updRoot.querySelectorAll('.tachyon-updates-menu__item')).find((b) =>
+      b.textContent?.includes('Откатить (2.0.4)'),
+    ) as HTMLButtonElement;
+    expect(rollbackBtn).toBeDefined();
+    act(() => rollbackBtn.click());
+    await flushPromises(10);
+    expect(document.body.textContent).toContain('Восстановлен бэкап 2.0.4');
+
+    // 4. ListUpdateProgressBody reads nested result.message on sync completion
+    closeAllModals();
+    vi.spyOn(endpoints.updates, 'updateLists').mockResolvedValue({
+      ok: true,
+      result: { message: 'Синхронизировано списков: 14' },
+    });
+    const listsHost = mount(
+      <>
+        <UpdateListsNowWidget />
+        <ModalHost />
+        <ToastHost />
+      </>,
+    );
+    const listsBtn = listsHost.querySelector('button') as HTMLButtonElement;
+    act(() => listsBtn.click());
+    await flushPromises(8);
+    expect(document.body.textContent).toContain('Синхронизировано списков: 14');
+  });
 });

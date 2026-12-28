@@ -836,15 +836,22 @@ function ListUpdateProgressBody({
         setMessage(tr('Загрузка удалённых списков…', 'Downloading remote lists…'));
         const resp = await endpoints.updates.updateLists({});
         if (!active) return;
+        const nestedResult =
+          resp.result && typeof resp.result === 'object'
+            ? (resp.result as Record<string, unknown>)
+            : null;
         const applyMsg = String(
-          resp.message ?? tr('Обновление списков запущено', 'List update started'),
+          resp.message ||
+            nestedResult?.message ||
+            tr('Обновление списков запущено', 'List update started'),
         );
         const rawStatus = String(resp.status ?? '').toLowerCase();
         if (resp.ok === false || rawStatus === 'failed' || rawStatus === 'error') {
+          const errMsg = String(resp.error || nestedResult?.error || applyMsg);
           setFailed(true);
           setDone(true);
-          setMessage(String(resp.error ?? applyMsg));
-          onDone(String(resp.error ?? applyMsg), false);
+          setMessage(errMsg);
+          onDone(errMsg, false);
           return;
         }
         setStep(2);

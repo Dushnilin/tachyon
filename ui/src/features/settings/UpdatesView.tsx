@@ -460,7 +460,8 @@ export default function UpdatesView(_props: ScreenProps) {
   const runAction = async (
     comp: ComponentInfo,
     action: 'update' | 'check_update' | 'reinstall' | 'rollback',
-  ) => {
+    opts?: { waitForCompletion?: boolean },
+  ): Promise<boolean> => {
     if (action === 'reinstall') {
       const confirmed = await confirmDialog({
         title: tr(`Переустановить ${comp.title}?`, `Reinstall ${comp.title}?`),
@@ -470,7 +471,7 @@ export default function UpdatesView(_props: ScreenProps) {
         ),
         confirmLabel: tr('Переустановить', 'Reinstall'),
       });
-      if (!confirmed) return;
+      if (!confirmed) return false;
     }
     setBusyComp(comp.id);
     try {
@@ -478,10 +479,39 @@ export default function UpdatesView(_props: ScreenProps) {
         component: comp.id,
         action,
       });
-      const resultObj =
+      const outerResult =
         resp.result && typeof resp.result === 'object'
           ? (resp.result as Record<string, unknown>)
           : null;
+      const innerResult =
+        outerResult?.result && typeof outerResult.result === 'object'
+          ? (outerResult.result as Record<string, unknown>)
+          : null;
+      const unwrappedResult: Record<string, unknown> | null = outerResult
+        ? {
+            ...outerResult,
+            ok: outerResult.ok ?? innerResult?.ok ?? resp.ok !== false,
+            message:
+              outerResult.message ??
+              innerResult?.message ??
+              outerResult.error ??
+              innerResult?.error ??
+              resp.message,
+            error: outerResult.error ?? innerResult?.error ?? resp.error,
+          }
+        : null;
+      const initialMessage = String(
+        unwrappedResult?.message ?? resp.message ?? resp.error ?? '',
+      );
+
+      let completedOk = true;
+      let resolveWait: (ok: boolean) => void = () => undefined;
+      const waitPromise = opts?.waitForCompletion
+        ? new Promise<boolean>((resolve) => {
+            resolveWait = resolve;
+          })
+        : null;
+
       openUpdateProgressModal({
         component: comp.id,
         componentTitle: comp.title,
@@ -496,18 +526,27 @@ export default function UpdatesView(_props: ScreenProps) {
         expectedSha: action === 'update' && comp.id === 'tachyon' ? comp.latestSha || undefined : undefined,
         releaseUrl: comp.releaseUrl || undefined,
         reloadOnComplete: comp.id === 'tachyon' && action !== 'check_update',
-        result: resultObj,
-        initialMessage: String(resultObj?.message ?? resp.message ?? ''),
+        result: unwrappedResult,
+        initialMessage,
         onInstall:
           action === 'check_update'
             ? () => void runAction(comp, 'update')
             : undefined,
-        onComplete: () => {
+        onComplete: (ok) => {
+          completedOk = ok;
           void loadCachedUpdates();
           void refreshSafeUpdate();
+          resolveWait(ok);
         },
       });
       await refreshSafeUpdate();
+      if (unwrappedResult) {
+        completedOk = unwrappedResult.ok !== false;
+        resolveWait(completedOk);
+      } else if (waitPromise) {
+        completedOk = await waitPromise;
+      }
+      return completedOk;
     } catch (err) {
       showToast(
         err instanceof Error
@@ -515,6 +554,7 @@ export default function UpdatesView(_props: ScreenProps) {
           : tr('Ошибка запуска обновления', 'Failed to start update'),
         'error',
       );
+      return false;
     } finally {
       setBusyComp(null);
     }
@@ -557,10 +597,14 @@ export default function UpdatesView(_props: ScreenProps) {
   };
 
   const handleUpdateAll = async () => {
-    const outdatedList = components.filter((c) => isOutdatedStatus(c.status));
+    // Always upgrade tachyon-core before tachyon, since upgrading tachyon restarts the daemon.
+    const outdatedList = components
+      .filter((c) => isOutdatedStatus(c.status))
+      .sort((a, b) => (a.id === 'tachyon-core' ? -1 : b.id === 'tachyon-core' ? 1 : 0));
     if (outdatedList.length === 0) return;
     for (const comp of outdatedList) {
-      await runAction(comp, 'update');
+      const ok = await runAction(comp, 'update', { waitForCompletion: true });
+      if (!ok) break;
     }
   };
 

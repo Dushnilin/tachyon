@@ -1,6 +1,7 @@
 import { render } from 'preact';
 import { act } from 'preact/test-utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { endpoints } from '../../api/endpoints';
 import { ModalHost } from '../../components/Modal';
 import { ToastHost } from '../../components/ToastHost';
 import { initI18n } from '../../i18n';
@@ -2066,5 +2067,44 @@ describe('Analytics: DiagnosticView & MonitoringView', () => {
     const monNoHosts = mount(<MonitoringView navKey="monitoring" />);
     await flushPromises(4);
     expect(monNoHosts.textContent).not.toContain('Заблокированные');
+
+    // RouteExplainModal Device Trace resolves MAC from store.device_registry and surfaces backend errors
+    const { openRouteExplainModal } = await import('./modals/RouteExplainModal');
+    const traceSpy = vi.spyOn(endpoints.diagnostics, 'deviceTrace').mockResolvedValue({
+      ok: true,
+      ip: '192.168.1.55',
+      device: { mac: 'aa:bb:cc:dd:ee:55', custom_name: 'Laptop' },
+      connections: { total: 0, tcp_count: 0, udp_count: 0, by_outbound: {}, sample: [] },
+    });
+    appStore.setState({
+      store: {
+        devices: [],
+        device_registry: { '192.168.1.55': { mac: 'AA:BB:CC:DD:EE:55', custom_name: 'Laptop' } },
+      } as never,
+    });
+    const modalRoot = mount(<ModalHost />);
+    act(() => {
+      openRouteExplainModal({ initialTab: 'device', initialClientIp: 'aa:bb:cc:dd:ee:55' });
+    });
+    await flushPromises(6);
+    expect(traceSpy).toHaveBeenCalledWith({
+      ip: '192.168.1.55',
+      mac: 'aa:bb:cc:dd:ee:55',
+    });
+    expect(modalRoot.textContent).toContain('192.168.1.55');
+    act(() => {
+      closeAllModals();
+    });
+    await flushPromises(2);
+
+    // Unresolvable MAC forwards { mac } and renders clear error banner from backend
+    traceSpy.mockRejectedValueOnce(new Error("Could not resolve IP address for MAC '00:11:22:33:44:99'"));
+    act(() => {
+      openRouteExplainModal({ initialTab: 'device', initialClientIp: '00:11:22:33:44:99' });
+    });
+    await flushPromises(6);
+    expect(traceSpy).toHaveBeenCalledWith({ mac: '00:11:22:33:44:99' });
+    expect(modalRoot.textContent).toContain('00:11:22:33:44:99');
+    closeAllModals();
   });
 });

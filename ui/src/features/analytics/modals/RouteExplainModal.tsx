@@ -228,17 +228,34 @@ function RouteExplainModalContent({ modalId, options }: { modalId: string; optio
       } else {
         const input = clientIp.trim();
         const isMacInput = /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/i.test(input);
-        const devices = asArray(appStore.getState().store?.devices).map(asRecord);
+        const storeSnap = appStore.getState().store;
+        const devices = asArray(storeSnap?.devices).map(asRecord);
+        const registryEntries = Object.entries(asRecord(storeSnap?.device_registry));
         const matchedDev = devices.find(
           (d) =>
             (isMacInput && asString(d.mac).toLowerCase() === input.toLowerCase()) ||
             (!isMacInput && input && asString(d.ip) === input),
         );
-        const resolvedIp = isMacInput ? asString(matchedDev?.ip) : input;
-        const resolvedMac = isMacInput ? input : asString(matchedDev?.mac);
+        const matchedReg = registryEntries.find(([regIp, rawMeta]) => {
+          const meta = asRecord(rawMeta);
+          return (
+            (isMacInput && asString(meta.mac).toLowerCase() === input.toLowerCase()) ||
+            (!isMacInput && input && regIp === input)
+          );
+        });
+        const resolvedIp = isMacInput
+          ? asString(matchedDev?.ip) || matchedReg?.[0] || ''
+          : input;
+        const resolvedMac = isMacInput
+          ? input
+          : asString(matchedDev?.mac) || asString(asRecord(matchedReg?.[1]).mac);
         const payload: Record<string, string> = {};
         if (resolvedIp) payload.ip = resolvedIp;
         if (resolvedMac) payload.mac = resolvedMac;
+        if (!payload.ip && !payload.mac) {
+          setError(tr('Укажите IP или MAC адрес устройства', 'Enter a device IP or MAC address'));
+          return;
+        }
         const res = asRecord(await endpoints.diagnostics.deviceTrace(payload));
         setDeviceResult(res);
       }

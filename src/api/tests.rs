@@ -4216,3 +4216,82 @@ fn test_updates_check_and_component_action_contract() {
         .join()
         .unwrap();
 }
+
+#[test]
+fn test_device_trace_resolves_mac_and_rejects_unknown_mac() {
+    std::thread::Builder::new()
+        .stack_size(8 * 1024 * 1024)
+        .spawn(|| {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            rt.block_on(async {
+                let dir = std::env::temp_dir()
+                    .join(format!("tachyon-devtrace-mac-{}", std::process::id()));
+                let _ = std::fs::remove_dir_all(&dir);
+                std::fs::create_dir_all(&dir).unwrap();
+                let state = AppState::load_or_create(dir.join("tachyon.json")).unwrap();
+                {
+                    let mut d = state.data.write().await;
+                    d.settings.panel_auth_enabled = false;
+                    d.device_registry.insert(
+                        "192.168.1.77".to_string(),
+                        crate::store::DeviceMeta {
+                            mac: "aa:bb:cc:dd:ee:77".to_string(),
+                            custom_name: "TV".to_string(),
+                            ..Default::default()
+                        },
+                    );
+                }
+                let core = Arc::new(CoreManager::new(Arc::clone(&state)));
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let addr = listener.local_addr().unwrap();
+                let srv = tokio::spawn(run_server_on_listener(
+                    listener,
+                    addr.to_string(),
+                    String::new(),
+                    Arc::clone(&state),
+                    Arc::clone(&core),
+                ));
+
+                let (ok_st, ok_val) = send_http_request(
+                    addr,
+                    "GET",
+                    "/api/diagnostics/device-trace?mac=AA:BB:CC:DD:EE:77",
+                    None,
+                )
+                .await;
+                assert_eq!(ok_st, 200, "{ok_val}");
+                assert_eq!(ok_val["ok"], true, "{ok_val}");
+                assert_eq!(ok_val["ip"], "192.168.1.77", "{ok_val}");
+
+                let (err_st, err_val) = send_http_request(
+                    addr,
+                    "GET",
+                    "/api/diagnostics/device-trace?mac=00:11:22:33:44:99",
+                    None,
+                )
+                .await;
+                assert_eq!(err_st, 400, "{err_val}");
+                assert_eq!(err_val["ok"], false, "{err_val}");
+                assert!(
+                    err_val["error"]
+                        .as_str()
+                        .unwrap_or("")
+                        .contains("00:11:22:33:44:99"),
+                    "expected unresolved MAC error, got {err_val}"
+                );
+
+                let (miss_st, _) =
+                    send_http_request(addr, "GET", "/api/diagnostics/device-trace", None).await;
+                assert_eq!(miss_st, 400);
+
+                srv.abort();
+                let _ = std::fs::remove_dir_all(&dir);
+            });
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
