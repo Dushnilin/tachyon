@@ -208,6 +208,8 @@ export function CoreTelemetryWorkbench({
   const [snap, setSnap] = useState<JsonRecord | null>(null);
   const [fallbackMem, setFallbackMem] = useState<JsonRecord | null>(null);
   const [fallbackConns, setFallbackConns] = useState<JsonRecord[]>([]);
+  const [fallbackLive, setFallbackLive] = useState<JsonRecord | null>(null);
+  const [fallbackSystem, setFallbackSystem] = useState<JsonRecord | null>(null);
   const [trimming, setTrimming] = useState(false);
   const [rechecking, setRechecking] = useState(false);
   const [restoring, setRestoring] = useState(false);
@@ -230,9 +232,10 @@ export function CoreTelemetryWorkbench({
         }).catch(() => undefined);
       }
     } catch {
-      const [memRes, connsRes] = await Promise.allSettled([
+      const [memRes, connsRes, telRes] = await Promise.allSettled([
         endpoints.core.memory(),
         endpoints.core.connections(),
+        endpoints.monitoring.telemetry(),
       ]);
       if (memRes.status === 'fulfilled') {
         const mem = asRecord(memRes.value);
@@ -243,6 +246,13 @@ export function CoreTelemetryWorkbench({
       if (connsRes.status === 'fulfilled') {
         const connsObj = asRecord(connsRes.value);
         setFallbackConns(asArray(connsObj.connections).map(asRecord));
+      }
+      if (telRes.status === 'fulfilled') {
+        const telObj = asRecord(telRes.value);
+        const telLive = asRecord(telObj.live);
+        const telSys = asRecord(telObj.system);
+        if (Object.keys(telLive).length > 0) setFallbackLive(telLive);
+        if (Object.keys(telSys).length > 0) setFallbackSystem(telSys);
       }
     }
   }, [onMemoryUpdated]);
@@ -305,8 +315,8 @@ export function CoreTelemetryWorkbench({
     }
   };
 
-  const live = asRecord(bootstrapLive);
-  const system = asRecord(bootstrapSystem);
+  const live = fallbackLive ? { ...asRecord(bootstrapLive), ...fallbackLive } : asRecord(bootstrapLive);
+  const system = fallbackSystem ? { ...asRecord(bootstrapSystem), ...fallbackSystem } : asRecord(bootstrapSystem);
   const traffic = asRecord(snap?.traffic);
   const rawMemory = asRecord(snap?.memory);
   const memory = Object.keys(rawMemory).length > 0 ? rawMemory : fallbackMem || {};

@@ -181,7 +181,7 @@
 .tachyon-routing-sections-block,
 .tachyon-router-services-bar,
 .tachyon-inbounds-strip,
-.tachyon-adguard-card {
+.tachyon-adblock-card {
   border-radius: var(--r-card);
   background: var(--surface-glass);
   border: 1px solid var(--border);
@@ -1379,10 +1379,15 @@
 }
 
 /* AdGuard Card */
-.tachyon-adguard-card {
+.tachyon-adblock-card {
   display: flex;
   flex-direction: column;
   gap: 10px;
+}
+
+.tachyon-adblock-card.is-minimal {
+  gap: 6px;
+  padding: 10px 14px;
 }
 
 .tachyon-adblock-header {
@@ -2788,34 +2793,6 @@
   color: var(--text2);
 }
 
-/* Details modal parameter list */
-.tachyon-details-dl {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
-  gap: 6px 12px;
-  margin: 0;
-  padding: 10px;
-  border-radius: 9px;
-  border: 1px solid var(--border);
-  background: var(--bg);
-  font-size: 12px;
-}
-
-.tachyon-details-dl__row {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.tachyon-details-dl__row dt {
-  font-size: 11px;
-  color: var(--text2);
-}
-
-.tachyon-details-dl__row dd {
-  margin: 0;
-}
-
 /* Inbound clients modal & error pill */
 .tachyon-inbound-chip__error-pill {
   display: inline-flex;
@@ -2948,21 +2925,6 @@
   gap: 6px;
   font-size: 11.5px;
   color: var(--text2);
-}
-
-.tachyon-adblock-card {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 14px 16px;
-  border-radius: var(--r-card);
-  background: var(--surface-glass);
-  border: 1px solid var(--border);
-}
-
-.tachyon-adblock-card.is-minimal {
-  gap: 6px;
-  padding: 10px 14px;
 }
 
 .tachyon-adblock-badge {

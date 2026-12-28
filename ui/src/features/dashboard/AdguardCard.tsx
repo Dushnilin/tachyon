@@ -124,7 +124,7 @@ export function AdguardCard({
       : tr('Нет блокировок за период', 'No blocks in period');
     return (
       <div
-        class="tachyon-adguard-card tachyon-adblock-card is-minimal tachyon-adblock-minimal"
+        class="tachyon-adblock-card is-minimal tachyon-adblock-minimal"
         data-adblock-period={period}
         data-adblock-view="minimal_pill"
       >
@@ -146,7 +146,7 @@ export function AdguardCard({
   const maxClientCount = Math.max(1, stats.clients[0]?.blocked_count ?? 1);
 
   return (
-    <div class="tachyon-adguard-card tachyon-adblock-card" data-adblock-period={period} data-adblock-view={viewMode}>
+    <div class="tachyon-adblock-card" data-adblock-period={period} data-adblock-view={viewMode}>
       {renderHeader()}
 
       <div class="tachyon-adblock-metrics">

@@ -154,7 +154,7 @@ export default function DiagnosticView(_props: ScreenProps) {
       tachyonComponent?.version,
     ]
       .map((v) => asString(v).trim())
-      .find((v) => v && v !== '—' && !v.includes('COMPILED')) || '';
+      .find((v) => v && v !== '—' && v.toLowerCase() !== 'dev' && !v.includes('COMPILED')) || '';
   const tachyonShaRaw = asString(system.tachyon_commit_sha, '');
   const tachyonVersionDisplay = normalizeCompiledVersion(tachyonVersion, tachyonShaRaw);
   const uptime = asNumber(status?.uptime_seconds ?? status?.uptime, 0);

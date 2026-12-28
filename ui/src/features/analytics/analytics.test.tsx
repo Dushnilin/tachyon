@@ -2227,7 +2227,9 @@ describe('Analytics: DiagnosticView & MonitoringView', () => {
       status: { ok: true, running: true, core_running: true },
       bootstrap: {
         ok: true,
+        version: 'dev',
         system: {
+          tachyon_version: 'dev',
           router_model: 'GL-MT6000',
           mem_total_bytes: 512 * 1024 * 1024,
           mem_used_bytes: 128 * 1024 * 1024,
@@ -2238,8 +2240,8 @@ describe('Analytics: DiagnosticView & MonitoringView', () => {
         },
         live: {
           core_running: true,
-          total_down_bps: 2048,
-          total_up_bps: 1024,
+          total_down_bps: 512,
+          total_up_bps: 256,
           total_down_bytes: 10240,
           total_up_bytes: 4096,
           dns_cache_entries: 77,
@@ -2261,6 +2263,17 @@ describe('Analytics: DiagnosticView & MonitoringView', () => {
       const url = String(input);
       if (url.startsWith('/api/core/telemetry-snapshot')) {
         return jsonResponse({ error: 'not found' }, 404);
+      }
+      if (url.startsWith('/api/telemetry')) {
+        return jsonResponse({
+          live: {
+            total_down_bps: 2048,
+            total_up_bps: 1024,
+            throughput_history: [
+              [1700000001, 1024, 2048],
+            ],
+          },
+        });
       }
       if (url.startsWith('/api/core/connections')) {
         return jsonResponse({

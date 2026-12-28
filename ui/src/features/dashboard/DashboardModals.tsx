@@ -412,8 +412,8 @@ function NodeDetailsModal({
 
   return (
     <div class="tachyon_dashboard-page__urltest-details ty-stack">
-      <dl class="tachyon_dashboard-page__urltest-details__params tachyon-details-dl">
-        <div class="tachyon_dashboard-page__urltest-details__param tachyon-details-dl__row">
+      <dl class="tachyon_dashboard-page__urltest-details__params">
+        <div class="tachyon_dashboard-page__urltest-details__param">
           <dt>{tr('Выбран', 'Selected')}</dt>
           <dd class="tachyon_dashboard-page__urltest-details__selected-value ty-row" style={{ gap: '6px', flexWrap: 'wrap' }}>
             <strong class="tachyon_dashboard-page__urltest-details__selected-name">{activeMember?.label || selectedTag || '—'}</strong>
@@ -433,18 +433,18 @@ function NodeDetailsModal({
             )}
           </dd>
         </div>
-        <div class="tachyon_dashboard-page__urltest-details__param tachyon-details-dl__row">
+        <div class="tachyon_dashboard-page__urltest-details__param">
           <dt>{tr('Алгоритм', 'Algorithm')}</dt>
           <dd>{algoLabel}</dd>
         </div>
         {group?.url && (
-          <div class="tachyon_dashboard-page__urltest-details__param tachyon-details-dl__row">
+          <div class="tachyon_dashboard-page__urltest-details__param">
             <dt>{tr('URL проверки', 'Health URL')}</dt>
             <dd class="tachyon_dashboard-page__urltest-details__url mono" style={{ fontSize: '11.5px', wordBreak: 'break-all' }}>{group.url}</dd>
           </div>
         )}
         {group && group.testingUrls.length > 0 && (
-          <div class="tachyon_dashboard-page__urltest-details__param tachyon-details-dl__row">
+          <div class="tachyon_dashboard-page__urltest-details__param">
             <dt>{tr('Мульти-URL', 'Multi-URL')}</dt>
             <dd>
               {group.testingUrls.length} URL
@@ -452,7 +452,7 @@ function NodeDetailsModal({
             </dd>
           </div>
         )}
-        <div class="tachyon_dashboard-page__urltest-details__param tachyon-details-dl__row">
+        <div class="tachyon_dashboard-page__urltest-details__param">
           <dt>{tr('Живая проверка', 'Live check')}</dt>
           <dd class="tachyon_dashboard-page__urltest-details__live-check tabnum">
             {countdownSec !== null ? (
@@ -464,47 +464,47 @@ function NodeDetailsModal({
             )}
           </dd>
         </div>
-        <div class="tachyon_dashboard-page__urltest-details__param tachyon-details-dl__row">
+        <div class="tachyon_dashboard-page__urltest-details__param">
           <dt>{tr('Интервал проверки', 'Check interval')}</dt>
           <dd class="tabnum">{intervalRaw}</dd>
         </div>
         {!isPriority && group?.tolerance !== undefined && (
-          <div class="tachyon_dashboard-page__urltest-details__param tachyon-details-dl__row">
+          <div class="tachyon_dashboard-page__urltest-details__param">
             <dt>{tr('Допуск', 'Tolerance')}</dt>
             <dd class="tabnum">{group.tolerance} ms</dd>
           </div>
         )}
         {isPriority && group?.checkTimeout && (
-          <div class="tachyon_dashboard-page__urltest-details__param tachyon-details-dl__row">
+          <div class="tachyon_dashboard-page__urltest-details__param">
             <dt>{tr('Таймаут недоступности', 'Unavailability timeout')}</dt>
             <dd class="tabnum">{group.checkTimeout}</dd>
           </div>
         )}
         {isPriority && group?.recoveryCheckInterval && (
-          <div class="tachyon_dashboard-page__urltest-details__param tachyon-details-dl__row">
+          <div class="tachyon_dashboard-page__urltest-details__param">
             <dt>{tr('Интервал проверки высших уровней', 'Higher-level check interval')}</dt>
             <dd class="tabnum">{group.recoveryCheckInterval}</dd>
           </div>
         )}
         {isPriority && (
-          <div class="tachyon_dashboard-page__urltest-details__param tachyon-details-dl__row">
+          <div class="tachyon_dashboard-page__urltest-details__param">
             <dt>{tr('Выбирать самый быстрый узел', 'Select the fastest node')}</dt>
             <dd>{group?.pickFastest ? tr('Да', 'Yes') : tr('Нет', 'No')}</dd>
           </div>
         )}
         {isPriority && (
-          <div class="tachyon_dashboard-page__urltest-details__param tachyon-details-dl__row">
+          <div class="tachyon_dashboard-page__urltest-details__param">
             <dt>{tr('Автовыбор самого быстрого узла уровня', 'Automatically select the fastest node in the current level')}</dt>
             <dd>{group?.switchToFasterSamePriority ? tr('Да', 'Yes') : tr('Нет', 'No')}</dd>
           </div>
         )}
         {isPriority && group?.switchToFasterSamePriority && group?.fastestCheckInterval && (
-          <div class="tachyon_dashboard-page__urltest-details__param tachyon-details-dl__row">
+          <div class="tachyon_dashboard-page__urltest-details__param">
             <dt>{tr('Интервал поиска более быстрого сервера', 'Faster server search interval')}</dt>
             <dd class="tabnum">{group.fastestCheckInterval}</dd>
           </div>
         )}
-        <div class="tachyon_dashboard-page__urltest-details__param tachyon-details-dl__row">
+        <div class="tachyon_dashboard-page__urltest-details__param">
           <dt>{tr('Прерывать соединения', 'Interrupt connections')}</dt>
           <dd>{group?.interruptExistConnections ? tr('Да', 'Yes') : tr('Нет', 'No')}</dd>
         </div>
@@ -605,8 +605,10 @@ function NodeDetailsModal({
                     <td>
                       <div class="ty-stack" style={{ gap: '2px' }}>
                         <div class="ty-row" style={{ gap: '6px', flexWrap: 'wrap' }}>
-                          <span class={`tachyon-status-dot ${isActive ? 'is-ok' : ''}`} />
-                          <strong>{member.label}</strong>
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', minWidth: 0, maxWidth: '100%' }}>
+                            <span class={`tachyon-status-dot ${isActive ? 'is-ok' : ''}`} style={{ flexShrink: 0 }} />
+                            <strong style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{member.label}</strong>
+                          </span>
                           {tel?.quarantined && (
                             <span class="badge badge-danger tabnum">
                               {tr('Quarantine', 'Quarantine')} {tel.quarantine_rem_s ?? 0}s
