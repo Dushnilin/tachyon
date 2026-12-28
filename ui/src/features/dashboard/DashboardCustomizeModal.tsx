@@ -101,6 +101,17 @@ function DashboardCustomizeBody({ initialLayout }: { initialLayout: DashboardLay
             return next;
           });
         }}
+        onReorderWidget={(fromIdx, toIdx) => {
+          if (fromIdx === toIdx) return;
+          setPreset('custom');
+          setWidgets((prev) => {
+            const next = [...prev];
+            const [moved] = next.splice(fromIdx, 1);
+            next.splice(toIdx, 0, moved);
+            applyLive({ preset: 'custom', widgets: next });
+            return next;
+          });
+        }}
       />
       <ModalActions>
         <button type="button" class="btn" onClick={() => pickPreset('standard')}>

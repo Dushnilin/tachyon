@@ -85,26 +85,7 @@ export function normalizeDashboardPresetId(raw: unknown): DashboardPresetId {
   return DASHBOARD_PRESET_ALIASES[s] ?? 'standard';
 }
 
-export function computeAutoFullWidgetIds(
-  widgets: readonly DashboardWidgetPlacement[],
-): Set<DashboardWidgetId> {
-  const autoFull = new Set<DashboardWidgetId>();
-  const enabledList = widgets.filter((w) => w.enabled);
-  let i = 0;
-  while (i < enabledList.length) {
-    const cur = enabledList[i];
-    if (cur.width === 'half') {
-      const next = enabledList[i + 1];
-      if (next && next.width === 'half') {
-        i += 2;
-        continue;
-      }
-      autoFull.add(cur.id);
-    }
-    i += 1;
-  }
-  return autoFull;
-}
+export { computeAutoFullWidgetIds } from '../../helpers/dashboardCatalog';
 
 export interface TrafficHistoryPoint {
   ts: number;

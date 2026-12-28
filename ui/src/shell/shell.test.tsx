@@ -321,7 +321,7 @@ describe('native AppShell & chrome', () => {
     }
   });
 
-  it('opens CommandPalette on Ctrl+K and ThemeModal with all 18 themes', async () => {
+  it('opens CommandPalette on Ctrl+K, inline topbar theme dropdown, and ThemeModal with all 18 themes', async () => {
     const root = mount(
       <>
         <AppShell />
@@ -352,8 +352,24 @@ describe('native AppShell & chrome', () => {
       '.tachyon-topbar__theme-btn',
     ) as HTMLButtonElement;
     expect(themeBtn).not.toBeNull();
+    expect(themeBtn.classList.contains('tachyon-theme-trigger')).toBe(true);
     act(() => {
       themeBtn.click();
+    });
+
+    // Inline dropdown renders auto modes, all themes with swatch pairs, anim toggle, create & settings
+    const dropdown = root.querySelector('.tachyon-theme-menu') as HTMLElement;
+    expect(dropdown).not.toBeNull();
+    expect(dropdown.querySelectorAll('[data-theme-auto-mode]').length).toBe(2);
+    expect(dropdown.querySelectorAll('[data-theme-id]').length).toBe(BUILTIN_THEMES.length);
+    expect(dropdown.querySelector('.tachyon-theme-menu__swatch-pair')).not.toBeNull();
+    expect(dropdown.querySelector('[data-theme-menu-anim]')).not.toBeNull();
+    expect(dropdown.querySelector('[data-theme-menu-create]')).not.toBeNull();
+
+    const settingsBtn = dropdown.querySelector('[data-theme-menu-settings]') as HTMLButtonElement;
+    expect(settingsBtn).not.toBeNull();
+    act(() => {
+      settingsBtn.click();
     });
     for (let i = 0; i < 40 && document.querySelectorAll('[data-theme-card-id]').length < 18; i++) {
       await act(async () => {
@@ -435,14 +451,17 @@ describe('native AppShell & chrome', () => {
     // Hidden via show_tab_balancers=false
     expect(root.querySelector('[data-nav-key="section:balancers"]')).toBeNull();
 
-    // Eco Mode toggle calls saveSettings({ lite_mode: true })
+    // Eco Mode toggle calls saveSettings({ lite_mode: true }) and refreshes status
+    const refreshSpy = vi.spyOn(appStore, 'refreshStatus').mockResolvedValue();
     const ecoBtn = root.querySelector('.tachyon-topbar__eco-btn') as HTMLButtonElement;
     expect(ecoBtn).not.toBeNull();
+    expect(ecoBtn.title).toContain('nice 15');
     await act(async () => {
       ecoBtn.click();
       await Promise.resolve();
     });
     expect(saveSettingsSpy).toHaveBeenCalledWith({ lite_mode: true });
+    expect(refreshSpy).toHaveBeenCalledTimes(1);
 
     // CommandPalette live search finds configured section & navigates
     act(() => {
@@ -462,18 +481,12 @@ describe('native AppShell & chrome', () => {
     });
     expect(appStore.getState().activeNav).toBe('section:sections');
 
-    // ThemeModal opens lazy ThemeBuilderModal with 12 color pickers & JSON import
+    // Topbar theme dropdown opens ThemeBuilderModal with 12 color pickers & JSON import
     const themeBtn = root.querySelector('.tachyon-topbar__theme-btn') as HTMLButtonElement;
     act(() => {
       themeBtn.click();
     });
-    for (let i = 0; i < 40 && !document.querySelector('[data-open-theme-builder]'); i++) {
-      await act(async () => {
-        await new Promise((r) => setTimeout(r, 15));
-      });
-    }
-    await flushPromises();
-    const builderTrigger = document.querySelector('[data-open-theme-builder]') as HTMLButtonElement;
+    const builderTrigger = root.querySelector('[data-theme-menu-create]') as HTMLButtonElement;
     expect(builderTrigger).not.toBeNull();
     await act(async () => {
       builderTrigger.click();
@@ -719,5 +732,66 @@ describe('native AppShell & chrome', () => {
       });
     });
     expect(root.querySelector('.tachyon-sidebar__status-row')?.textContent).toContain('Система работает');
+  });
+
+  it('renders SVG language flags, updates document.title, shows simple-mode quickbar hint, and dismisses update banner with id@latest', async () => {
+    appStore.setState({
+      activeNav: 'settings:dns',
+      uiMode: 'simple',
+      meta: { version: '2.0.5-beta.9', auth_enabled: false, edition: 'full', router_name: 'Office-GW' },
+      uiPrefs: { sidebar_pos: 'left' },
+      bootstrap: {
+        updates: {
+          tachyon: {
+            status: 'outdated',
+            current_version: '2.0.5-beta.8',
+            latest_version: '2.0.5-beta.9',
+          },
+        },
+      },
+    });
+    localStorage.setItem('tachyon_sidebar_pos_v1', 'left');
+
+    const root = mount(
+      <>
+        <AppShell />
+        <ModalHost />
+      </>,
+    );
+
+    // Inline SVG flag (no emoji) in language selector and dropdown
+    const langBtn = root.querySelector('.tachyon-lang-btn') as HTMLButtonElement;
+    expect(langBtn.querySelector('svg')).not.toBeNull();
+    expect(langBtn.textContent).not.toMatch(/🇷🇺|🇬🇧/);
+    act(() => {
+      langBtn.click();
+    });
+    expect(root.querySelectorAll('.tachyon-lang-option svg').length).toBeGreaterThanOrEqual(2);
+    expect(root.querySelector('.tachyon-lang-option__native')).not.toBeNull();
+
+    // Document title includes custom router name and active section
+    expect(document.title).toContain('Office-GW');
+    expect(document.title).toContain('— Tachyon');
+
+    // Subitem dot + Save & Apply icon + simple-mode hint button
+    expect(root.querySelector('.tachyon-sidebar__subitem-dot')).not.toBeNull();
+    const saveBtn = root.querySelector('.tachyon-pane-quickbar__save-btn') as HTMLButtonElement;
+    expect(saveBtn?.querySelector('svg')).not.toBeNull();
+    const modeHint = root.querySelector('.tachyon-pane-quickbar__mode-hint') as HTMLButtonElement;
+    expect(modeHint).not.toBeNull();
+    act(() => {
+      modeHint.click();
+    });
+    expect(appStore.getState().uiMode).toBe('advanced');
+
+    // Update banner classes + id@latest dismiss key
+    expect(root.querySelector('.tachyon-update-banner__action')).not.toBeNull();
+    const dismissBtn = root.querySelector('.tachyon-update-banner__dismiss') as HTMLButtonElement;
+    expect(dismissBtn).not.toBeNull();
+    act(() => {
+      dismissBtn.click();
+    });
+    expect(localStorage.getItem('tachyon_dismissed_update_sig_v1')).toBe('tachyon@2.0.5-beta.9');
+    expect(root.querySelector('.tachyon-update-banner')).toBeNull();
   });
 });

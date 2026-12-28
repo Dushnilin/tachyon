@@ -69,11 +69,14 @@ export default defineConfig(({ mode }) => {
           manualChunks(id) {
             const norm = id.replace(/\\/g, '/');
             if (
+              norm.endsWith('/src/main.tsx') ||
               norm.includes('/node_modules/preact/') ||
               norm.includes('/src/api/') ||
               (norm.includes('/src/components/') &&
                 !norm.includes('ThemeBuilderModal') &&
+                !norm.includes('ThemePickerPanel') &&
                 !norm.includes('ThemeModal') &&
+                !norm.includes('DashboardLayoutEditor') &&
                 !norm.includes('ConfigHistoryModal')) ||
               norm.includes('/src/helpers/') ||
               norm.includes('/src/i18n/') ||
@@ -85,36 +88,25 @@ export default defineConfig(({ mode }) => {
             }
             if (
               norm.includes('ThemeBuilderModal') ||
+              norm.includes('ThemePickerPanel') ||
               norm.includes('ThemeModal') ||
+              norm.includes('DashboardLayoutEditor') ||
               norm.includes('ConfigHistoryModal') ||
               norm.includes('DashboardCustomizeModal') ||
               norm.includes('PinSitesModal') ||
               norm.includes('SectionInspectorModal') ||
-              norm.includes('TempOverrideModal')
+              norm.includes('TempOverrideModal') ||
+              norm.includes('/src/features/routes/') ||
+              norm.includes('/src/features/analytics/') ||
+              (norm.includes('/src/features/settings/') &&
+                (edition === 'full' ||
+                  (!norm.includes('TelegramView') && !norm.includes('ServiceWidgets')))) ||
+              (norm.includes('/src/features/wizard/') &&
+                (edition === 'full' ||
+                  !/\/(InboundWizardSteps|WarpAutoWizardPanel)/.test(norm))) ||
+              norm.includes('/src/features/clients/')
             ) {
-              return 'modals';
-            }
-            if (norm.includes('/src/features/routes/')) {
-              return 'routes';
-            }
-            if (norm.includes('/src/features/analytics/')) {
-              return 'analytics';
-            }
-            if (
-              norm.includes('/src/features/settings/') &&
-              (edition === 'full' ||
-                (!norm.includes('TelegramView') && !norm.includes('ServiceWidgets')))
-            ) {
-              return 'settings';
-            }
-            if (norm.includes('/src/features/wizard/')) {
-              if (edition !== 'full' && /\/(InboundWizardSteps|WarpAutoWizardPanel)/.test(norm)) {
-                return undefined;
-              }
-              return 'wizard';
-            }
-            if (norm.includes('/src/features/clients/')) {
-              return edition === 'full' ? 'clients' : 'modals';
+              return 'panels';
             }
             return undefined;
           },

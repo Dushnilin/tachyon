@@ -13,7 +13,7 @@ import { ALL_SETTINGS_SCHEMAS, type SettingsSubTab } from './schemas';
 import SettingsTabView from './SettingsTabView';
 import UpdatesView from './UpdatesView';
 import TelegramView from './TelegramView';
-import { PanelAuthWidget, DashboardLayoutWidget, TabsOrderWidget, ComponentsVisibilityWidget } from './widgets/InterfaceWidgets';
+import { PanelAuthWidget, DashboardLayoutWidget, TabsOrderWidget, ComponentsVisibilityWidget, UiThemeWidget } from './widgets/InterfaceWidgets';
 import { RoutingProfilesWidget, Ipv6SummaryWidget, KeeneticRciWidget } from './widgets/NetworkWidgets';
 import { SnapshotsWidget, WebRtcStunWidget, RecoveryBundleWidget } from './widgets/SystemWidgets';
 import { TvSkipPanelWidget, SmartDetectDomainsWidget, SmartDetectSectionsWidget } from './widgets/ServiceWidgets';
@@ -1076,7 +1076,10 @@ describe('Settings 9 tabs (100% parity + widgets + Updates + Telegram)', () => {
     await flushPromises();
     expect(
       dashW.querySelector('[data-dashboard-preset-btn="command_center"]')?.className,
-    ).toContain('btn-primary');
+    ).toContain('is-active');
+    expect(
+      dashW.querySelector('[data-dashboard-preset-btn="command_center"]')?.getAttribute('aria-pressed'),
+    ).toBe('true');
     expect(dashW.querySelectorAll('[data-layout-widget-row]').length).toBe(8);
     expect((sdSecW.querySelector('input[type="checkbox"]') as HTMLInputElement).checked).toBe(false);
     act(() => {
@@ -1085,7 +1088,10 @@ describe('Settings 9 tabs (100% parity + widgets + Updates + Telegram)', () => {
     await flushPromises();
     expect(
       dashW.querySelector('[data-dashboard-preset-btn="standard"]')?.className,
-    ).toContain('btn-primary');
+    ).toContain('is-active');
+    expect(
+      dashW.querySelector('[data-dashboard-preset-btn="standard"]')?.getAttribute('aria-pressed'),
+    ).toBe('true');
     expect((sdSecW.querySelector('input[type="checkbox"]') as HTMLInputElement).checked).toBe(true);
     expect(tabsW.textContent).toContain('Дашборд');
     expect(tabsW.textContent).toContain('Устройства LAN');
@@ -1565,7 +1571,8 @@ describe('Settings 9 tabs (100% parity + widgets + Updates + Telegram)', () => {
 
     const nocBtn = root.querySelector('[data-dashboard-preset-btn="noc_analytics"]') as HTMLButtonElement;
     expect(nocBtn).not.toBeNull();
-    expect(nocBtn.classList.contains('btn-primary')).toBe(true);
+    expect(nocBtn.classList.contains('is-active')).toBe(true);
+    expect(nocBtn.getAttribute('aria-pressed')).toBe('true');
   });
 
   it('matches Wave 3 parity: pinned settings:navigation, 18 themes copy, Updates 3-block order, Telegram notify descs', async () => {
@@ -2071,5 +2078,17 @@ describe('Settings 9 tabs (100% parity + widgets + Updates + Telegram)', () => {
       'Updated OK',
     );
     closeAllModals();
+
+    // 10. Wave 10: inline UiThemeWidget renders full theme grid, mode bar, typography controls, and anim button
+    const themeRoot = mount(<UiThemeWidget />);
+    expect(themeRoot.querySelector('[data-theme-settings-card]')).not.toBeNull();
+    expect(themeRoot.textContent).toContain('Цветовая тема интерфейса');
+    expect(themeRoot.textContent).toContain('Активная тема:');
+    expect(themeRoot.querySelectorAll('[data-theme-mode-btn]').length).toBe(3);
+    expect(themeRoot.querySelector('#tachyon-font-sans-select')).not.toBeNull();
+    expect(themeRoot.querySelector('#tachyon-font-mono-select')).not.toBeNull();
+    expect(themeRoot.querySelectorAll('[data-font-size-btn]').length).toBe(3);
+    expect(themeRoot.querySelector('[data-theme-anim-btn]')).not.toBeNull();
+    expect(themeRoot.querySelectorAll('[data-theme-card-id]').length).toBe(18);
   });
 });

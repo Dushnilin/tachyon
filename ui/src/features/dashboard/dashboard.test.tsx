@@ -1541,14 +1541,53 @@ describe('DashboardView (1-to-1 with v2.0.5-beta.8)', () => {
     );
     expect(abErr.textContent).toContain('Ожидание');
 
-    // Rich DashboardLayoutEditor preset cards
+    // Rich 2-column DashboardLayoutEditor preset cards, mini-schematics, width toggle, hidden tray & drag-and-drop
     act(() => {
       openDashboardCustomizeModal(parseDashboardLayout({}));
     });
     const cust = document.querySelector('[data-dashboard-customize-modal]') as HTMLElement;
-    expect(cust.querySelectorAll('.tachyon-layout-preset-card').length).toBe(5);
-    expect(cust.querySelectorAll('.tachyon-layout-view-btn').length).toBeGreaterThan(20);
+    expect(cust.querySelectorAll('.tachyon-dash-preset-card').length).toBe(5);
+    expect(cust.querySelectorAll('.tachyon-dash-preset-card__preview').length).toBe(5);
+    expect(cust.querySelectorAll('.tachyon-visual-canvas-grid').length).toBe(1);
+    expect(cust.querySelectorAll('.tachyon-dash-view-chip').length).toBeGreaterThan(20);
+    expect(cust.querySelectorAll('.tachyon-dash-view-chip svg.tachyon-view-mini-schematic').length).toBeGreaterThan(20);
+
+    // Toggle first widget to 50% and hide it -> moves to hidden tray
+    const kpiCard = cust.querySelector('[data-customize-widget="kpi"]') as HTMLElement;
+    const hideBtn = kpiCard.querySelector('.tachyon-dash-widget-row__check') as HTMLButtonElement;
+    act(() => {
+      hideBtn.click();
+    });
+    const tray = cust.querySelector('[data-dashboard-hidden-tray]') as HTMLElement;
+    expect(tray).not.toBeNull();
+    expect(tray.querySelector('[data-customize-widget="kpi"]')).not.toBeNull();
     expect(root).not.toBeNull();
+
+    // Drag-and-drop reorders slots inside the visual board
+    const beforeIds = Array.from(
+      cust.querySelectorAll('[data-dashboard-widget-editor] [data-customize-widget]'),
+    ).map((el) => el.getAttribute('data-customize-widget'));
+    const firstSlot = cust.querySelector('[data-dashboard-widget-editor] [data-customize-widget]') as HTMLElement;
+    const thirdSlot = cust.querySelectorAll('[data-dashboard-widget-editor] [data-customize-widget]')[2] as HTMLElement;
+    const fromIdx = firstSlot.getAttribute('data-slot-idx') ?? '0';
+    const dt = {
+      effectAllowed: 'move',
+      setData: () => {},
+      getData: () => fromIdx,
+    };
+    act(() => {
+      const ds = new Event('dragstart', { bubbles: true });
+      Object.defineProperty(ds, 'dataTransfer', { value: dt });
+      firstSlot.dispatchEvent(ds);
+      const dp = new Event('drop', { bubbles: true, cancelable: true });
+      Object.defineProperty(dp, 'dataTransfer', { value: dt });
+      thirdSlot.dispatchEvent(dp);
+    });
+    const afterIds = Array.from(
+      cust.querySelectorAll('[data-dashboard-widget-editor] [data-customize-widget]'),
+    ).map((el) => el.getAttribute('data-customize-widget'));
+    expect(afterIds).not.toEqual(beforeIds);
+    expect(afterIds[2]).toBe(beforeIds[0]);
   });
 
   it('matches real Rust contracts: schema fields, object findings/regressions, hiddenOutboundTags map, source refresh id, prefixed dedup, balancerSummaries, failed probe ERR, switch-to-auto, and customize revert', async () => {

@@ -5,6 +5,7 @@ import type { SidebarPos, UiMode } from '../api/types';
 import { CommandPalette } from '../components/CommandPalette';
 import {
   IconActivity,
+  IconCheck,
   IconChevronDown,
   IconChevronLeft,
   IconChevronRight,
@@ -48,7 +49,7 @@ import { getLang, setLang, tr, useLang } from '../i18n';
 import { appStore, useAppSelector } from '../store/appStore';
 import { draftStore, useDraft } from '../store/draftStore';
 import { showToast } from '../store/toastStore';
-import { loadThemeConfig } from '../theme/engine';
+import { getAllThemes, loadThemeConfig } from '../theme/engine';
 import {
   NAV_GROUPS,
   collectAvailableUpdates,
@@ -300,6 +301,48 @@ function formatNavLabel(item: NavItemDef, uiMode: UiMode): string {
   return tr(item.labelRu, item.labelEn);
 }
 
+function formatPanelDocumentTitle(
+  routerName: string,
+  sectionLabel?: string,
+  fallbackTitle = 'Tachyon',
+): string {
+  const cleanName = routerName.trim();
+  if (!cleanName) return fallbackTitle || 'Tachyon';
+  const cleanSection = typeof sectionLabel === 'string' ? sectionLabel.trim() : '';
+  return cleanSection
+    ? `${cleanName} · ${cleanSection} — Tachyon`
+    : `${cleanName} — Tachyon`;
+}
+
+function FlagSvg({ code }: { code: 'ru' | 'en' }) {
+  if (code === 'ru') {
+    return (
+      <svg viewBox="0 0 60 40" width={20} height={14} aria-hidden="true">
+        <rect width="60" height="13.34" y="0" fill="#fff" />
+        <rect width="60" height="13.34" y="13.33" fill="#0039a6" />
+        <rect width="60" height="13.34" y="26.66" fill="#d52b1e" />
+      </svg>
+    );
+  }
+  return (
+    <svg viewBox="0 0 60 30" width={20} height={14} aria-hidden="true">
+      <clipPath id="ty-uk-c">
+        <path d="M0 0v30h60V0z" />
+      </clipPath>
+      <clipPath id="ty-uk-d">
+        <path d="M30 15h30v15zv15H0zH0V0zv0h30z" />
+      </clipPath>
+      <g clip-path="url(#ty-uk-c)">
+        <path d="M0 0v30h60V0z" fill="#012169" />
+        <path d="M0 0l60 30M60 0L0 30" stroke="#fff" stroke-width="6" />
+        <path d="M0 0l60 30M60 0L0 30" clip-path="url(#ty-uk-d)" stroke="#c8102e" stroke-width="4" />
+        <path d="M30 0v30M0 15h60" stroke="#fff" stroke-width="10" />
+        <path d="M30 0v30M0 15h60" stroke="#c8102e" stroke-width="6" />
+      </g>
+    </svg>
+  );
+}
+
 export interface AppShellProps {
   onOpenWizard?: () => void;
   children?: ComponentChildren;
@@ -338,6 +381,7 @@ export function AppShell({ onOpenWizard, children }: AppShellProps) {
   const [expandedMenus, setExpandedMenus] = useState<Record<string, boolean>>({});
   const [cmdkOpen, setCmdkOpen] = useState(false);
   const [langMenuOpen, setLangMenuOpen] = useState(false);
+  const [themeMenuOpen, setThemeMenuOpen] = useState(false);
   const [serviceBusy, setServiceBusy] = useState<'start' | 'stop' | 'restart' | null>(null);
   const [savingDraft, setSavingDraft] = useState(false);
   const [bgAnimEnabled, setBgAnimEnabled] = useState(
@@ -348,6 +392,7 @@ export function AppShell({ onOpenWizard, children }: AppShellProps) {
   );
 
   const langWrapRef = useRef<HTMLDivElement>(null);
+  const themeWrapRef = useRef<HTMLDivElement>(null);
   const lastChildByParentRef = useRef<Partial<Record<ParentMenuId, NavKey>>>({});
 
   const liveSettings = {
@@ -448,6 +493,9 @@ export function AppShell({ onOpenWizard, children }: AppShellProps) {
       if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'k') {
         ev.preventDefault();
         setCmdkOpen((prev) => !prev);
+      } else if (ev.key === 'Escape') {
+        setLangMenuOpen(false);
+        setThemeMenuOpen(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -455,19 +503,19 @@ export function AppShell({ onOpenWizard, children }: AppShellProps) {
   }, []);
 
   useEffect(() => {
-    if (!langMenuOpen) return;
+    if (!langMenuOpen && !themeMenuOpen) return;
     const onClickOutside = (ev: MouseEvent) => {
-      if (
-        langWrapRef.current &&
-        ev.target instanceof Node &&
-        !langWrapRef.current.contains(ev.target)
-      ) {
+      if (!(ev.target instanceof Node)) return;
+      if (langMenuOpen && langWrapRef.current && !langWrapRef.current.contains(ev.target)) {
         setLangMenuOpen(false);
+      }
+      if (themeMenuOpen && themeWrapRef.current && !themeWrapRef.current.contains(ev.target)) {
+        setThemeMenuOpen(false);
       }
     };
     document.addEventListener('mousedown', onClickOutside);
     return () => document.removeEventListener('mousedown', onClickOutside);
-  }, [langMenuOpen]);
+  }, [langMenuOpen, themeMenuOpen]);
 
   const navigateTo = useCallback((key: NavKey) => {
     appStore.setState({ activeNav: key });
@@ -527,6 +575,7 @@ export function AppShell({ onOpenWizard, children }: AppShellProps) {
     try {
       await endpoints.config.saveSettings({ lite_mode: next });
       setEcoOverride(next);
+      void appStore.refreshStatus();
       showToast(
         next
           ? tr('Эко-режим Lite включён', 'Eco Mode (Lite) enabled')
@@ -678,12 +727,19 @@ export function AppShell({ onOpenWizard, children }: AppShellProps) {
     ? ''
     : rawRouterName;
   const currentLang = getLang();
+  const activeNavLabel = activeItem ? formatNavLabel(activeItem, uiMode) : '';
+
+  useEffect(() => {
+    if (typeof document !== 'undefined') {
+      document.title = formatPanelDocumentTitle(routerName, activeNavLabel, 'Tachyon');
+    }
+  }, [routerName, activeNavLabel, currentLang]);
 
   const updates = useMemo(
     () => collectAvailableUpdates(bootstrap, status),
     [bootstrap, status],
   );
-  const updateSig = updates.map((u) => `${u.id}:${u.latest}`).join('|');
+  const updateSig = updates.map((u) => `${u.id}@${u.latest}`).join('|');
   const showUpdateBanner =
     updates.length > 0 &&
     updateSig !== dismissedSig &&
@@ -811,52 +867,72 @@ export function AppShell({ onOpenWizard, children }: AppShellProps) {
     </div>
   );
 
-  const renderLangDropdown = () => (
-    <div ref={langWrapRef} class="tachyon-topbar__lang-slot">
-      <button
-        type="button"
-        class="tachyon-topbar__icon-btn tachyon-topbar__lang-btn"
-        aria-expanded={langMenuOpen}
-        aria-haspopup="menu"
-        title={tr('Язык интерфейса', 'Interface language')}
-        onClick={() => setLangMenuOpen((prev) => !prev)}
-      >
-        <span aria-hidden="true">{currentLang === 'ru' ? '🇷🇺' : '🇬🇧'}</span>
-        <span>{currentLang === 'ru' ? 'RU' : 'EN'}</span>
-        <span aria-hidden="true" style={{ fontSize: '10px', opacity: 0.7 }}>
-          ▾
-        </span>
-      </button>
-      {langMenuOpen && (
-        <div class="tachyon-lang-menu" role="menu">
+  const renderLangDropdown = () => {
+    const langLabel = tr('Язык интерфейса', 'Interface language');
+    return (
+      <div ref={langWrapRef} class="tachyon-topbar__lang-slot">
+        <div class={`tachyon-lang-selector${langMenuOpen ? ' is-open' : ''}`}>
           <button
             type="button"
-            role="menuitem"
-            data-lang-option="ru"
-            class={`tachyon-lang-menu__item${currentLang === 'ru' ? ' is-active' : ''}`}
+            class="tachyon-topbar__icon-btn tachyon-topbar__lang-btn tachyon-lang-btn"
+            aria-expanded={langMenuOpen}
+            aria-haspopup="listbox"
+            title={langLabel}
             onClick={() => {
-              setLangMenuOpen(false);
-              void setLang('ru');
+              setThemeMenuOpen(false);
+              setLangMenuOpen((prev) => !prev);
             }}
           >
-            <span>🇷🇺 Русский (RU)</span>
+            <span class="tachyon-lang-flag">
+              <FlagSvg code={currentLang === 'ru' ? 'ru' : 'en'} />
+            </span>
+            <span class="tachyon-lang-code">{currentLang === 'ru' ? 'RU' : 'EN'}</span>
+            <span class="tachyon-lang-caret" aria-hidden="true">▾</span>
           </button>
-          <button
-            type="button"
-            role="menuitem"
-            data-lang-option="en"
-            class={`tachyon-lang-menu__item${currentLang === 'en' ? ' is-active' : ''}`}
-            onClick={() => {
-              setLangMenuOpen(false);
-              void setLang('en');
-            }}
-          >
-            <span>🇬🇧 English (EN)</span>
-          </button>
-        </div>
-      )}
+          {langMenuOpen && (
+            <div class="tachyon-lang-menu" role="listbox">
+              <div class="tachyon-lang-menu__header">{langLabel}</div>
+            {(
+              [
+                { code: 'en', native: 'English', sub: 'English' },
+                { code: 'ru', native: 'Русский', sub: 'Russian' },
+              ] as const
+            ).map((opt) => {
+              const isCurrent = currentLang === opt.code;
+              return (
+                <button
+                  key={opt.code}
+                  type="button"
+                  role="option"
+                  aria-selected={isCurrent}
+                  data-lang-option={opt.code}
+                  class={`tachyon-lang-option${isCurrent ? ' is-active' : ''}`}
+                  onClick={() => {
+                    setLangMenuOpen(false);
+                    void setLang(opt.code);
+                  }}
+                >
+                  <span class="tachyon-lang-flag">
+                    <FlagSvg code={opt.code} />
+                  </span>
+                  <span class="tachyon-lang-option__text">
+                    <span class="tachyon-lang-option__native">{opt.native}</span>
+                    <span class="tachyon-lang-option__sub">{opt.sub}</span>
+                  </span>
+                  {isCurrent && (
+                    <span class="tachyon-lang-option__badge tachyon-lang-option__badge--active">
+                      <IconCheck size={12} />
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </div>
     </div>
-  );
+    );
+  };
 
   const renderEcoButton = () => (
     <button
@@ -864,11 +940,10 @@ export function AppShell({ onOpenWizard, children }: AppShellProps) {
       class={`tachyon-topbar__eco-btn${ecoActive ? ' is-active' : ''}`}
       aria-pressed={ecoActive}
       disabled={ecoBusy}
-      title={
-        ecoActive
-          ? tr('Эко-режим Lite включён (снижена нагрузка)', 'Eco Mode (Lite) active')
-          : tr('Включить эко-режим Lite (снизить нагрузку CPU/RAM)', 'Enable Eco Mode (Lite) to reduce CPU/RAM')
-      }
+      title={tr(
+        'Эко-режим (Tachyon Lite) для слабых роутеров: пониженный приоритет прокси (nice 15), ct mark Short-Circuit + connlimit и гибернация фоновых проверок при нагрузке',
+        'Tachyon Lite eco mode for low-power routers: lower proxy priority (nice 15), ct mark Short-Circuit + connlimit and background check hibernation under load',
+      )}
       onClick={() => void handleToggleEco()}
     >
       <IconZap size={14} />
@@ -967,37 +1042,155 @@ export function AppShell({ onOpenWizard, children }: AppShellProps) {
     </button>
   );
 
-  const renderThemeAndLang = () => (
-    <>
-      <button
-        type="button"
-        class="tachyon-topbar__icon-btn tachyon-topbar__theme-btn"
-        title={tr('Выбрать тему и шрифты', 'Choose theme and fonts')}
-        onClick={() => openThemeModalLazy()}
-      >
-        <span
-          class="tachyon-theme-pill-dot"
-          style={{ background: activeTheme.colors.accent }}
-          aria-hidden="true"
-        />
-        <span>{activeTheme.name}</span>
-      </button>
+  const renderThemeAndLang = () => {
+    const themeCfg = loadThemeConfig();
+    const browserLabel = tr('Как в браузере', 'Browser');
+    const scheduleLabel = tr('По расписанию', 'Schedule');
+    const modeLabel =
+      themeCfg.mode === 'system'
+        ? browserLabel
+        : themeCfg.mode === 'schedule'
+          ? `${scheduleLabel} ${themeCfg.scheduleStart}–${themeCfg.scheduleEnd}`
+          : '';
+    const allThemes = themeMenuOpen ? getAllThemes() : [];
+    const checkMark = (
+      <span class="tachyon-theme-menu__check">
+        <IconCheck size={13} />
+      </span>
+    );
 
-      {renderLangDropdown()}
+    return (
+      <>
+        <div ref={themeWrapRef} class="tachyon-theme-dropdown-wrap">
+          <button
+            type="button"
+            class={`tachyon-topbar__icon-btn tachyon-topbar__theme-btn tachyon-theme-trigger${themeMenuOpen ? ' is-open' : ''}`}
+            aria-expanded={themeMenuOpen}
+            aria-haspopup="menu"
+            title={`${tr('Тема интерфейса', 'Interface Theme')}: ${activeTheme.name}${modeLabel ? ` (${modeLabel})` : ''}`}
+            onClick={() => {
+              setLangMenuOpen(false);
+              setThemeMenuOpen((prev) => !prev);
+            }}
+          >
+            <span
+              class="tachyon-theme-trigger__dot tachyon-theme-pill-dot"
+              style={{ background: activeTheme.colors.accent }}
+              aria-hidden="true"
+            />
+            <span class="tachyon-theme-trigger__name">{activeTheme.name}</span>
+          </button>
+          {themeMenuOpen && (
+            <div class="tachyon-theme-menu tachyon-theme-dropdown" role="menu">
+              {(
+                [
+                  ['system', browserLabel],
+                  ['schedule', `${scheduleLabel} (${themeCfg.scheduleStart}–${themeCfg.scheduleEnd})`],
+                ] as const
+              ).map(([mode, label]) => (
+                <button
+                  key={mode}
+                  type="button"
+                  role="menuitem"
+                  class={`tachyon-theme-menu__item${themeCfg.mode === mode ? ' is-active' : ''}`}
+                  data-theme-auto-mode={mode}
+                  onClick={() => {
+                    void applyAndBroadcastTheme({ mode });
+                    setThemeMenuOpen(false);
+                  }}
+                >
+                  <span class="tachyon-theme-menu__label">{label}</span>
+                  {themeCfg.mode === mode && checkMark}
+                </button>
+              ))}
+              <div class="tachyon-theme-menu__sep" />
+              {allThemes.map((t) => {
+                const isCurrent = t.id === activeTheme.id;
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    role="menuitem"
+                    class={`tachyon-theme-menu__item${isCurrent ? ' is-active' : ''}`}
+                    data-theme-id={t.id}
+                    onClick={() => {
+                      void applyAndBroadcastTheme({ mode: 'manual', themeId: t.id });
+                      setThemeMenuOpen(false);
+                    }}
+                  >
+                    <span class="tachyon-theme-menu__swatch-pair">
+                      <span
+                        class="tachyon-theme-menu__swatch-bg"
+                        style={{ background: t.colors.bg }}
+                      />
+                      <span
+                        class="tachyon-theme-menu__swatch-accent"
+                        style={{ background: t.colors.accent }}
+                      />
+                    </span>
+                    <span class="tachyon-theme-menu__label">{t.name}</span>
+                    {isCurrent && checkMark}
+                  </button>
+                );
+              })}
+              <div class="tachyon-theme-menu__sep" />
+              <button
+                type="button"
+                role="menuitem"
+                class={`tachyon-theme-menu__item${bgAnimEnabled ? ' is-active' : ''}`}
+                data-theme-menu-anim
+                onClick={() => handleToggleBgAnim()}
+              >
+                <span class="tachyon-theme-menu__label">
+                  {bgAnimEnabled
+                    ? tr('✓ Анимация фона: Вкл', '✓ Background animation: On')
+                    : tr('○ Анимация фона: Выкл', '○ Background animation: Off')}
+                </span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                class="tachyon-theme-menu__item tachyon-theme-menu__item--create"
+                data-theme-menu-create
+                onClick={() => {
+                  setThemeMenuOpen(false);
+                  openThemeBuilderLazy();
+                }}
+              >
+                {tr('+ Создать свою тему…', '+ Create custom theme…')}
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                class="tachyon-theme-menu__item"
+                data-theme-menu-settings
+                onClick={() => {
+                  setThemeMenuOpen(false);
+                  openThemeModalLazy();
+                }}
+              >
+                {tr('Все настройки тем…', 'All theme settings…')}
+              </button>
+            </div>
+          )}
+        </div>
 
-      {authEnabled && (
-        <button
-          type="button"
-          class="tachyon-topbar__icon-btn tachyon-topbar__logout-btn"
-          title={tr('Выйти из панели', 'Sign out')}
-          aria-label={tr('Выйти из панели', 'Sign out')}
-          onClick={() => void handleLogout()}
-        >
-          <IconLogOut size={14} />
-        </button>
-      )}
-    </>
-  );
+        {renderLangDropdown()}
+
+        {authEnabled && (
+          <button
+            type="button"
+            class="tachyon-topbar__icon-btn tachyon-topbar__logout-btn"
+            title={tr('Выйти из панели', 'Sign out')}
+            aria-label={tr('Выйти из панели', 'Sign out')}
+            onClick={() => void handleLogout()}
+          >
+            <IconLogOut size={14} />
+          </button>
+        )}
+      </>
+    );
+  };
 
   const renderTopbarControls = (compact: boolean) => (
     <>
@@ -1038,17 +1231,18 @@ export function AppShell({ onOpenWizard, children }: AppShellProps) {
     </>
   );
 
-  const renderBrandBlock = (inlineStatus: boolean) => (
-    <div class="tachyon-sidebar__brand">
-      <div
-        class="tachyon-sidebar__logo-wrap"
-        role="button"
-        tabIndex={0}
-        aria-label={
-          sidebarCollapsed
-            ? tr('Развернуть боковое меню', 'Expand sidebar')
-            : tr('Открыть дашборд', 'Open dashboard')
-        }
+  const renderBrandBlock = (inlineStatus: boolean) => {
+    const logoLabel = sidebarCollapsed
+      ? tr('Развернуть боковое меню', 'Expand sidebar')
+      : tr('Открыть дашборд', 'Open dashboard');
+    return (
+      <div class="tachyon-sidebar__brand">
+        <div
+          class="tachyon-sidebar__logo-wrap"
+          role="button"
+          tabIndex={0}
+          title={logoLabel}
+          aria-label={logoLabel}
         onClick={() => {
           if (sidebarCollapsed && sidebarPos === 'left') {
             handleToggleSidebarCollapsed();
@@ -1071,7 +1265,7 @@ export function AppShell({ onOpenWizard, children }: AppShellProps) {
       </div>
       <div class="tachyon-sidebar__brand-text">
         <div class="tachyon-sidebar__brand-title">
-          <span>Tachyon</span>
+          <span class="tachyon-sidebar__brand-name">Tachyon</span>
           {routerName && (
             <span class="tachyon-sidebar__brand-router" title={routerName}>
               {routerName}
@@ -1116,7 +1310,8 @@ export function AppShell({ onOpenWizard, children }: AppShellProps) {
         </button>
       )}
     </div>
-  );
+    );
+  };
 
   const showNestedMenu = sidebarPos === 'left' || mobileMenuOpen;
 
@@ -1227,6 +1422,7 @@ export function AppShell({ onOpenWizard, children }: AppShellProps) {
                       class={`tachyon-sidebar__subitem${isSubActive ? ' is-active' : ''}`}
                       onClick={() => navigateTo(sub.key)}
                     >
+                      <span class="tachyon-sidebar__subitem-dot" aria-hidden="true" />
                       <span class="tachyon-sidebar__subitem-label">
                         {formatNavLabel(sub, uiMode)}
                       </span>
@@ -1358,14 +1554,14 @@ export function AppShell({ onOpenWizard, children }: AppShellProps) {
               <div class="tachyon-update-banner__controls">
                 <button
                   type="button"
-                  class="btn btn-primary"
+                  class="tachyon-update-banner__action"
                   onClick={() => navigateTo('updates')}
                 >
                   {tr('Открыть обновления', 'Open Updates')}
                 </button>
                 <button
                   type="button"
-                  class="tachyon-topbar__icon-btn"
+                  class="tachyon-update-banner__dismiss"
                   title={tr('Скрыть уведомление', 'Dismiss notice')}
                   aria-label={tr('Скрыть уведомление', 'Dismiss notice')}
                   onClick={() => {
@@ -1408,18 +1604,33 @@ export function AppShell({ onOpenWizard, children }: AppShellProps) {
 
               {showSaveBar && (
                 <div class="tachyon-subnav-actions">
+                  {uiMode === 'simple' && isSaveBarNavKey(resolvedNavKey) && (
+                    <button
+                      type="button"
+                      class="tachyon-pane-quickbar__mode-hint"
+                      onClick={() => handleSetUiMode('advanced')}
+                    >
+                      {tr(
+                        'Нужны тонкие параметры? Расширенный режим →',
+                        'Need expert knobs? Advanced Mode →',
+                      )}
+                    </button>
+                  )}
                   {/* @tachyon-full-only:start */}
                   {renderHistoryButton('tachyon-subnav-history-btn', false)}
                   {/* @tachyon-full-only:end */}
                   <button
                     type="button"
-                    class="btn btn-primary"
+                    class="btn btn-primary tachyon-pane-quickbar__save-btn"
                     disabled={savingDraft || dirtyCount === 0}
                     onClick={() => void handleSaveAndApply()}
                   >
-                    {savingDraft
-                      ? tr('Применение...', 'Applying...')
-                      : tr('Сохранить и применить', 'Save & Apply')}
+                    <IconCheck size={14} />
+                    <span>
+                      {savingDraft
+                        ? tr('Применение...', 'Applying...')
+                        : tr('Сохранить и применить', 'Save & Apply')}
+                    </span>
                   </button>
                 </div>
               )}

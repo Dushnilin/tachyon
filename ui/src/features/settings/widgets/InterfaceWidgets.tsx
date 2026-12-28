@@ -1,19 +1,13 @@
 import { useEffect, useState } from 'preact/hooks';
 import { endpoints } from '../../../api/endpoints';
 import type { SidebarPos, UiMode } from '../../../api/types';
-import { IconEye, IconPalette, IconPlus } from '../../../components/Icons';
+import { IconEye } from '../../../components/Icons';
 import { Switch } from '../../../components/Switch';
-import {
-  applyAndBroadcastTheme,
-  openThemeBuilderLazy,
-  openThemeModalLazy,
-  useActiveTheme,
-} from '../../../theme/activeTheme';
+import { ThemePickerPanel } from '../../../components/ThemePickerPanel';
 import { tr } from '../../../i18n';
 import { appStore, isFullFeatureAvailable, useAppSelector } from '../../../store/appStore';
 import { draftStore, useDraft } from '../../../store/draftStore';
 import { showToast } from '../../../store/toastStore';
-import { loadThemeConfig } from '../../../theme/engine';
 import {
   loadSectionTypeFilter,
   normalizeDashboardPresetId,
@@ -195,64 +189,7 @@ export function UiQuickControlsWidget() {
 }
 
 export function UiThemeWidget() {
-  const activeTheme = useActiveTheme();
-  const [cfg, setCfg] = useState(() => loadThemeConfig());
-
-  const modeLabel =
-    cfg.mode === 'system'
-      ? tr('Как в браузере', 'Follow browser')
-      : cfg.mode === 'schedule'
-        ? `${tr('По расписанию', 'Schedule')} (${cfg.scheduleStart}–${cfg.scheduleEnd})`
-        : tr('Вручную', 'Manual');
-
-  const toggleAnim = (checked: boolean) => {
-    setCfg((prev) => ({ ...prev, bgAnimation: checked }));
-    void applyAndBroadcastTheme({ bgAnimation: checked });
-  };
-
-  return (
-    <div class="tachyon-settings-list-card" data-theme-settings-card>
-      <div class="ty-row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: '10px' }}>
-        <div class="ty-row" style={{ gap: '10px', flexWrap: 'wrap' }}>
-          <span
-            class="tachyon-theme-pill-dot"
-            style={{ width: '12px', height: '12px', background: activeTheme.colors.accent }}
-          />
-          <div>
-            <div style={{ fontSize: '13px', fontWeight: 600 }}>{activeTheme.name}</div>
-            <div class="ty-muted" style={{ fontSize: '11.5px' }}>
-              {activeTheme.scheme === 'light' ? tr('Светлая', 'Light') : tr('Тёмная', 'Dark')} · {modeLabel}
-            </div>
-          </div>
-        </div>
-        <label class="ty-row" style={{ gap: '8px', fontSize: '12px' }}>
-          <Switch checked={cfg.bgAnimation} onChange={toggleAnim} />
-          {tr('Анимация фона', 'Background animation')}
-        </label>
-      </div>
-      <div class="ty-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
-        <button type="button" class="btn btn-sm btn-primary" onClick={() => openThemeModalLazy()}>
-          <IconPalette size={14} />
-          <span>{tr('Настроить тему оформления', 'Customize theme')}</span>
-        </button>
-        <button
-          type="button"
-          class="btn btn-sm"
-          onClick={() => openThemeBuilderLazy({ openJsonInitially: true })}
-        >
-          {tr('Импорт JSON', 'Import JSON')}
-        </button>
-        <button
-          type="button"
-          class="btn btn-sm"
-          onClick={() => openThemeBuilderLazy()}
-        >
-          <IconPlus size={13} />
-          <span>{tr('Своя тема', 'Custom theme')}</span>
-        </button>
-      </div>
-    </div>
-  );
+  return <ThemePickerPanel inline />;
 }
 
 export function PanelAuthWidget() {
@@ -684,8 +621,24 @@ export function DashboardLayoutWidget() {
     commitLayout({ preset: 'custom', widgets: nextWidgets });
   };
 
+  const reorderWidget = (fromIdx: number, toIdx: number) => {
+    if (
+      fromIdx < 0 ||
+      toIdx < 0 ||
+      fromIdx >= layout.widgets.length ||
+      toIdx >= layout.widgets.length ||
+      fromIdx === toIdx
+    ) {
+      return;
+    }
+    const nextWidgets = [...layout.widgets];
+    const [moved] = nextWidgets.splice(fromIdx, 1);
+    nextWidgets.splice(toIdx, 0, moved);
+    commitLayout({ preset: 'custom', widgets: nextWidgets });
+  };
+
   return (
-    <div class="tachyon-settings-list-card ty-stack" style={{ gap: '12px' }} data-dashboard-layout-widget>
+    <div class="tachyon-settings-list-card ty-stack" style={{ gap: '16px' }} data-dashboard-layout-widget>
       <DashboardLayoutEditor
         preset={selectedPreset}
         widgets={layout.widgets}
@@ -693,17 +646,20 @@ export function DashboardLayoutWidget() {
         onPickPreset={pickPreset}
         onUpdateWidget={updateWidget}
         onMoveWidget={moveWidget}
+        onReorderWidget={reorderWidget}
       />
-      <div class="ty-stack" style={{ gap: '6px', paddingTop: '8px', borderTop: '1px solid var(--border)' }} data-dashboard-section-types>
-        <strong style={{ fontSize: '12.5px' }}>
-          {tr('3. Отображаемые типы секций маршрутизации', '3. Displayed Routing Section Types')}
-        </strong>
-        <span class="ty-hint">
-          {tr(
-            'Включайте или отключайте категории правил в блоке секций дашборда',
-            'Enable or disable rule categories in the dashboard sections block',
-          )}
-        </span>
+      <div class="tachyon-dash-editor__section" style={{ paddingTop: '10px', borderTop: '1px solid var(--border)' }} data-dashboard-section-types>
+        <div class="tachyon-dash-editor__section-head">
+          <span class="tachyon-dash-editor__section-title">
+            {tr('3. Отображаемые типы секций маршрутизации', '3. Displayed Routing Section Types')}
+          </span>
+          <span class="tachyon-dash-editor__section-sub">
+            {tr(
+              'Включайте или отключайте категории правил в блоке секций дашборда',
+              'Enable or disable rule categories in the dashboard sections block',
+            )}
+          </span>
+        </div>
         <div class="ty-row" style={{ gap: '12px', flexWrap: 'wrap' }}>
           {SECTION_TYPE_META.map((item) => (
             <label key={item.id} class="ty-row" style={{ gap: '6px', fontSize: '12px' }}>
