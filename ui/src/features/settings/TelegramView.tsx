@@ -153,6 +153,7 @@ export default function TelegramView(_props: ScreenProps) {
   const [diagChecks, setDiagChecks] = useState<DiagCheck[]>([]);
   const [diagUsername, setDiagUsername] = useState('');
   const [testMessage, setTestMessage] = useState('');
+  const [adminIdsTouched, setAdminIdsTouched] = useState(false);
   const [busy, setBusy] = useState(false);
 
   const loadStatus = useCallback(async () => {
@@ -250,6 +251,10 @@ export default function TelegramView(_props: ScreenProps) {
       key: 'enabled',
       type: 'switch',
       label: tr('Включить Telegram-бота', 'Enable Telegram Bot'),
+      description: tr(
+        'Фоновый бот для уведомлений о состоянии роутера и удалённого управления.',
+        'Background bot for router alerts and remote management.',
+      ),
     },
     {
       key: 'bot_token',
@@ -275,6 +280,10 @@ export default function TelegramView(_props: ScreenProps) {
       type: 'dynlist',
       depends: isBotEnabled,
       label: tr('Разрешённые Admin ID', 'Allowed Admin IDs'),
+      description: tr(
+        'Список Telegram User ID через запятую с правами управления ботом.',
+        'Comma-separated list of Telegram User IDs allowed to control the bot.',
+      ),
       placeholder: '123456789',
       validate: (val, vals) => {
         if (!isBotEnabled(vals)) return true;
@@ -284,7 +293,7 @@ export default function TelegramView(_props: ScreenProps) {
             ? true
             : tr('Admin ID должен быть числом', 'Admin ID must be numeric');
         }
-        if (Array.isArray(val) && val.length === 0) {
+        if (adminIdsTouched && Array.isArray(val) && val.length === 0) {
           return tr('Укажите хотя бы один Admin ID', 'At least one Admin ID is required');
         }
         return true;
@@ -295,12 +304,22 @@ export default function TelegramView(_props: ScreenProps) {
       type: 'text',
       depends: isBotEnabled,
       label: tr('Имя роутера в сообщениях', 'Router Name in Messages'),
+      placeholder: tr('Домашний роутер / Офис / Дача', 'Home Router / Office / Dacha'),
+      description: tr(
+        'Подпись роутера в заголовках уведомлений Telegram.',
+        'Router label shown in Telegram notification headers.',
+      ),
     },
     {
       key: 'poll_interval',
       type: 'number',
       depends: isBotEnabled,
       label: tr('Интервал опроса (сек)', 'Poll Interval (s)'),
+      placeholder: '5',
+      description: tr(
+        'Частота проверки новых команд от Telegram API (по умолчанию 5 сек).',
+        'Polling interval for incoming Telegram bot commands (default 5 s).',
+      ),
       min: 1,
       max: 60,
       validate: (val) => {
@@ -316,12 +335,19 @@ export default function TelegramView(_props: ScreenProps) {
       type: 'number',
       depends: isBotEnabled,
       label: tr('Пауза между повторными алертами (сек)', 'Alert Cooldown (s)'),
-      min: 0,
+      placeholder: '300',
+      description: tr(
+        'Минимальный интервал между повторяющимися уведомлениями одного типа (30..86400 сек, по умолчанию 300).',
+        'Minimum interval between repeated notifications of the same type (30..86400 s, default 300).',
+      ),
+      min: 30,
+      max: 86400,
       validate: (val) => {
+        if (val === '' || val === null || val === undefined) return true;
         const n = Number(val);
-        return Number.isFinite(n) && n >= 0
+        return Number.isFinite(n) && n >= 30 && n <= 86400
           ? true
-          : tr('Значение не может быть отрицательным', 'Must be >= 0');
+          : tr('Введите значение от 30 до 86400 сек', 'Enter a value between 30 and 86400 s');
       },
     },
     {
@@ -329,6 +355,10 @@ export default function TelegramView(_props: ScreenProps) {
       type: 'select',
       depends: isBotEnabled,
       label: tr('Секция прокси для бота', 'Proxy Section for Bot'),
+      description: tr(
+        'Секция маршрутизации для доступа к api.telegram.org.',
+        'Routing section used to reach api.telegram.org.',
+      ),
       options: sectionOptions,
     },
     {
@@ -336,6 +366,10 @@ export default function TelegramView(_props: ScreenProps) {
       type: 'select',
       depends: isBotEnabled,
       label: tr('Язык сообщений', 'Message Language'),
+      description: tr(
+        'Язык ответов и уведомлений Telegram-бота.',
+        'Language used for bot replies and alerts.',
+      ),
       options: [
         { value: '', label: tr('Авто (как в панели)', 'Auto (follow panel)') },
         { value: 'ru', label: 'Русский' },
@@ -347,6 +381,10 @@ export default function TelegramView(_props: ScreenProps) {
       type: 'select',
       depends: isBotEnabled,
       label: tr('Стиль маркеров статуса', 'Status Marker Style'),
+      description: tr(
+        'Формат индикаторов состояния в сообщениях бота.',
+        'Indicator format used in bot status messages.',
+      ),
       options: [
         { value: '', label: tr('Текстовые ([OK], [!], [ON])', 'Text ([OK], [!], [ON])') },
         { value: 'emoji', label: tr('Эмодзи', 'Emoji') },
@@ -357,6 +395,10 @@ export default function TelegramView(_props: ScreenProps) {
       type: 'text',
       depends: isBotEnabled,
       label: tr('Резервный SOCKS5 прокси', 'Fallback SOCKS5 Proxy'),
+      description: tr(
+        'Используется, если основной канал до Telegram API недоступен.',
+        'Used if the primary route to Telegram API is unreachable.',
+      ),
       placeholder: 'socks5://127.0.0.1:1080',
     },
     {
@@ -364,12 +406,21 @@ export default function TelegramView(_props: ScreenProps) {
       type: 'switch',
       depends: isBotEnabled,
       label: tr('Ежедневный отчёт', 'Daily Report'),
+      description: tr(
+        'Отправлять сводку о трафике и состоянии роутера раз в сутки.',
+        'Send a daily summary of router traffic and health.',
+      ),
     },
     {
       key: 'daily_report_hour',
       type: 'number',
       depends: (vals) => isBotEnabled(vals) && isEnabledFlag(vals.daily_report_enabled),
       label: tr('Час ежедневного отчёта (0–23)', 'Daily Report Hour (0–23)'),
+      placeholder: '8',
+      description: tr(
+        'Локальный час отправки ежедневной сводки (по умолчанию 8).',
+        'Local hour to send the daily report (default 8).',
+      ),
       min: 0,
       max: 23,
       validate: (val) => {
@@ -384,12 +435,20 @@ export default function TelegramView(_props: ScreenProps) {
       type: 'switch',
       depends: isBotEnabled,
       label: tr('Тихие часы', 'Quiet Hours'),
+      description: tr(
+        'Отключает звук или доставку обычных уведомлений в заданный период.',
+        'Suppresses regular notifications during the configured window.',
+      ),
     },
     {
       key: 'quiet_hours_start',
       type: 'text',
       depends: (vals) => isBotEnabled(vals) && isEnabledFlag(vals.quiet_hours_enabled),
       label: tr('Начало тихих часов (час или ЧЧ:ММ)', 'Quiet Hours Start (hour or HH:MM)'),
+      description: tr(
+        'Время начала тихих часов в локальном часовом поясе.',
+        'Start time of quiet hours in local time.',
+      ),
       placeholder: '23:00',
       validate: (val, vals) => {
         if (!isEnabledFlag(vals.quiet_hours_enabled)) return true;
@@ -401,6 +460,10 @@ export default function TelegramView(_props: ScreenProps) {
       type: 'text',
       depends: (vals) => isBotEnabled(vals) && isEnabledFlag(vals.quiet_hours_enabled),
       label: tr('Окончание тихих часов (час или ЧЧ:ММ)', 'Quiet Hours End (hour or HH:MM)'),
+      description: tr(
+        'Время окончания тихих часов в локальном часовом поясе.',
+        'End time of quiet hours in local time.',
+      ),
       placeholder: '07:00',
       validate: (val, vals) => {
         if (!isEnabledFlag(vals.quiet_hours_enabled)) return true;
@@ -412,6 +475,10 @@ export default function TelegramView(_props: ScreenProps) {
       type: 'switch',
       depends: (vals) => isBotEnabled(vals) && isEnabledFlag(vals.quiet_hours_enabled),
       label: tr('Пропускать критичные алерты в тихие часы', 'Bypass Quiet Hours for Critical Alerts'),
+      description: tr(
+        'Сбои ядра и аварийные события доставляются даже в тихие часы.',
+        'Deliver critical core crashes and emergency alerts even during quiet hours.',
+      ),
     },
     {
       key: 'bot_direct_fallback',
@@ -430,6 +497,7 @@ export default function TelegramView(_props: ScreenProps) {
 
   const handleFieldChange = (key: string, val: unknown) => {
     if (key === 'admin_ids' && Array.isArray(val)) {
+      setAdminIdsTouched(true);
       const nums = val
         .map((x) => Number(String(x).trim()))
         .filter((n) => Number.isFinite(n) && n !== 0);
@@ -504,10 +572,7 @@ export default function TelegramView(_props: ScreenProps) {
                 <span style={{ fontSize: '12.5px' }}>
                   {check.name || check.title || `#${idx + 1}`}
                 </span>
-                <span
-                  class="tachyon-stream-tag"
-                  style={{ color: passed ? 'var(--ok, var(--text))' : 'var(--bad)' }}
-                >
+                <span class={`badge ${passed ? 'badge-ok' : 'badge-danger'}`}>
                   {passed ? 'OK' : check.detail || check.message || tr('Ошибка', 'Fail')}
                 </span>
               </div>

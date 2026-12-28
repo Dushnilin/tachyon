@@ -22,6 +22,7 @@
   --accent-text: #409cff;
   --accent-text-hover: #64d2ff;
   --danger: #ff453a;
+  --bad: var(--danger);
   --success: #30d158;
   --ok: #30d158;
   --warn: #ff9f0a;

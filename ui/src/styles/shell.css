@@ -938,6 +938,16 @@
   border-color: var(--warn-border);
 }
 
+.tachyon-auth-note {
+  padding: 8px 10px;
+  border-radius: var(--r-btn);
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text2);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
 .tachyon-auth-switch-row {
   display: flex;
   align-items: center;
@@ -1649,4 +1659,37 @@
   align-items: center;
   flex-wrap: wrap;
   gap: 6px;
+}
+
+.tachyon-theme-modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: 100%;
+}
+
+.tachyon-theme-builder {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: 100%;
+}
+
+.tachyon-theme-builder__preview {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border-radius: var(--r-btn);
+  border: 1px solid var(--border);
+}
+
+.tachyon-theme-custom-preview-btn {
+  background: transparent;
+  border: none;
+  padding: 0;
+  text-align: left;
+  cursor: pointer;
+  width: 100%;
+  color: inherit;
 }

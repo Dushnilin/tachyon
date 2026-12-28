@@ -292,14 +292,7 @@ export function ThemeModalContent() {
                 >
                   <button
                     type="button"
-                    style={{
-                      background: 'transparent',
-                      border: 'none',
-                      padding: 0,
-                      textAlign: 'left',
-                      cursor: 'pointer',
-                      width: '100%',
-                    }}
+                    class="tachyon-theme-custom-preview-btn"
                     onClick={() => {
                       if (cfg.mode === 'manual') {
                         update({ themeId: theme.id });

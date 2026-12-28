@@ -4,6 +4,7 @@ import {
   asText,
   isTruthy,
   sectionSelectOptions,
+  validateCidrNoOverlap,
   validateDuration,
   validateMin,
   validatePort,
@@ -425,12 +426,18 @@ export const DNS_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: 'dns_cache_size',
     type: 'number',
+    hideOnEntware: true,
     labelRu: 'Размер DNS-кэша (записей)',
     labelEn: 'DNS Cache Size (entries)',
-    descRu:
-      'Максимум записей в кэше dnsmasq (10000 ≈ 1.2 МБ RAM). Для роутеров с 64 МБ RAM рекомендуется 2500–5000.',
-    descEn:
-      'Maximum number of cached domain entries in dnsmasq (10000 ≈ 1.2 MB RAM). Recommended: 2500–5000 on 64 MB devices.',
+    dynamicDesc: (ctx) => {
+      const size = Number(ctx.dnsCacheSize ?? 10000);
+      const safeSize = Number.isFinite(size) && size >= 0 ? size : 10000;
+      const mb = ((safeSize * 120) / (1024 * 1024)).toFixed(1);
+      return tr(
+        `Максимум записей в кэше dnsmasq (~${mb} МБ, выделяется динамически по мере заполнения). Для роутеров с 64 МБ RAM рекомендуется 2500–5000.`,
+        `Maximum entries in dnsmasq cache (~${mb} MB, allocated dynamically as entries fill). Recommended: 2500–5000 on 64 MB devices.`,
+      );
+    },
     defaultValue: 10000,
     placeholder: '10000',
     min: 0,
@@ -540,6 +547,13 @@ export const DNS_SCHEMA: readonly SettingsFieldSpec[] = [
     defaultValue: '198.18.0.0/15',
     placeholder: '198.18.0.0/15',
     depends: (values) => isTruthy(values.fakeip_enabled),
+    validate: validateCidrNoOverlap(
+      4,
+      'tun_inet4',
+      '172.19.0.1/30',
+      'Диапазон FakeIP IPv4 пересекается с адресом TUN IPv4',
+      'FakeIP IPv4 range overlaps with TUN IPv4 address',
+    ),
   },
   {
     uciKey: 'fakeip_inet6_range',
@@ -553,6 +567,13 @@ export const DNS_SCHEMA: readonly SettingsFieldSpec[] = [
     defaultValue: '2001:2::/48',
     placeholder: '2001:2::/48',
     depends: (values) => isTruthy(values.fakeip_enabled),
+    validate: validateCidrNoOverlap(
+      6,
+      'tun_inet6',
+      'fdfe:dcba:9876::1/126',
+      'Диапазон FakeIP IPv6 пересекается с адресом TUN IPv6',
+      'FakeIP IPv6 range overlaps with TUN IPv6 address',
+    ),
   },
   {
     uciKey: 'fakeip_exclude',

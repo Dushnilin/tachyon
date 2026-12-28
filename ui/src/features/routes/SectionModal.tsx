@@ -169,6 +169,7 @@ export function SectionModal({
       dns_type: asString(base.dns_type, 'udp'),
       dns_upstream_mode: asString(base.dns_upstream_mode, 'parallel'),
       fptn_bypass_method: asString(base.fptn_bypass_method, 'obfuscation'),
+      fail_policy: asString(base.fail_policy, 'keep') || 'keep',
       fail_policy_check_direct: base.fail_policy_check_direct === undefined ? true : asBool(base.fail_policy_check_direct, true),
       geoip_mode: asString(base.geoip_mode, 'include'),
       geoip_codes: parseStringList(base.geoip_codes ?? base.geoip_country),
@@ -612,16 +613,16 @@ export function SectionModal({
 
           <FormRow label={tr('Политика отказа секции', 'Section fail policy')}>
             <Select
-              value={asString(draft.fail_policy)}
+              value={asString(draft.fail_policy, 'keep') || 'keep'}
               onChange={(val) => patch({ fail_policy: val })}
               options={[
-                { value: '', label: tr('По умолчанию', 'Default') },
+                { value: 'keep', label: tr('Сохранить (по умолчанию)', 'Keep (default behavior)') },
                 { value: 'block', label: tr('Fail-Closed (блокировать)', 'Fail-Closed (block)') },
                 { value: 'direct', label: tr('Fail-Open (напрямую)', 'Fail-Open (direct)') },
               ]}
             />
           </FormRow>
-          {Boolean(asString(draft.fail_policy)) && (
+          {(asString(draft.fail_policy) === 'block' || asString(draft.fail_policy) === 'direct') && (
             <div class="ty-stack" data-section-fail-policy-tuning style={{ paddingLeft: '12px', borderLeft: '2px solid var(--border)' }}>
               {failTuningNums.map(([k, label]) => (
                 <FormRow key={k} label={label}>

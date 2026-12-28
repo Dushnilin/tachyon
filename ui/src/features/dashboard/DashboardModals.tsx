@@ -536,8 +536,8 @@ function NodeDetailsModal({
             <colgroup>
               {isPriority && <col style={{ width: '52px' }} />}
               <col />
-              <col style={{ width: '96px' }} />
-              <col style={{ width: '76px' }} />
+              <col style={{ width: '104px' }} />
+              <col style={{ width: '84px' }} />
               <col style={{ width: '136px' }} />
             </colgroup>
             <thead>

@@ -624,7 +624,7 @@ export function InboundWizardSteps({
             )}
             {resolvedApiProto === 'tewfai' && (
               <label class="ty-wizard__field">
-                <span class="ty-wizard__label">TewFai Transport</span>
+                <span class="ty-wizard__label">{tr('Транспорт TewFai', 'TewFai Transport')}</span>
                 <select
                   class="ty-select"
                   value={tewfaiTransport}
@@ -639,7 +639,7 @@ export function InboundWizardSteps({
             )}
             {resolvedApiProto === 'wdtt' && (
               <label class="ty-wizard__field">
-                <span class="ty-wizard__label">WDTT Mode</span>
+                <span class="ty-wizard__label">{tr('Режим WDTT', 'WDTT Mode')}</span>
                 <select
                   class="ty-select"
                   value={wdttMode}

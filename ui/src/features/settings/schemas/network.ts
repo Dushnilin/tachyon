@@ -3,6 +3,7 @@ import {
   interfaceSelectOptions,
   isTruthy,
   sectionSelectOptions,
+  validateCidrNoOverlap,
   validateDuration,
   validateIpOrHost,
   validateMin,
@@ -347,6 +348,13 @@ export const NETWORK_SCHEMA: readonly SettingsFieldSpec[] = [
       'IPv4 CIDR address for the TUN interface (default: 172.19.0.1/30). Must not overlap with FakeIP IPv4.',
     placeholder: '172.19.0.1/30',
     depends: (values) => asText(values.proxy_mode, 'tproxy') === 'tun',
+    validate: validateCidrNoOverlap(
+      4,
+      'fakeip_inet4_range',
+      '198.18.0.0/15',
+      'Адрес TUN IPv4 пересекается с диапазоном FakeIP IPv4',
+      'TUN IPv4 address overlaps with FakeIP IPv4 range',
+    ),
   },
   {
     uciKey: 'tun_inet6',
@@ -359,6 +367,13 @@ export const NETWORK_SCHEMA: readonly SettingsFieldSpec[] = [
       'IPv6 CIDR address for the TUN interface (e.g. fdfe:dcba:9876::1/126). Must not overlap with FakeIPv6.',
     placeholder: 'fdfe:dcba:9876::1/126',
     depends: (values) => asText(values.proxy_mode, 'tproxy') === 'tun',
+    validate: validateCidrNoOverlap(
+      6,
+      'fakeip_inet6_range',
+      '2001:2::/48',
+      'Адрес TUN IPv6 пересекается с диапазоном FakeIP IPv6',
+      'TUN IPv6 address overlaps with FakeIP IPv6 range',
+    ),
   },
   {
     uciKey: 'smart_queue',
@@ -453,6 +468,7 @@ export const NETWORK_SCHEMA: readonly SettingsFieldSpec[] = [
     descEn:
       'Local client IPs, CIDRs, or MAC addresses whose traffic completely bypasses TPROXY/TUN and DNS interception.',
     placeholder: '192.168.1.50, 192.168.10.0/24',
+    dynamicDynlistChoices: (ctx) => ctx.lanClients ?? {},
   },
   {
     uciKey: 'enable_output_network_interface',

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
 import { endpoints } from '../../../api/endpoints';
 import { confirmDialog } from '../../../components/ConfirmDialog';
 import { ModalActions } from '../../../components/Modal';
+import { Switch } from '../../../components/Switch';
 import { tr } from '../../../i18n';
 import { refreshBootstrap } from '../../../store/appStore';
 import { draftStore } from '../../../store/draftStore';
@@ -38,11 +39,24 @@ export function WatchdogWidget() {
     }
   };
 
+  const WATCHDOG_MODE_LABELS: Record<string, { ru: string; en: string }> = {
+    observe: { ru: 'Только наблюдение', en: 'Observe only' },
+    safe_auto: { ru: 'Безопасное автовосстановление', en: 'Safe auto-recovery' },
+    full_auto: { ru: 'Полное автовосстановление', en: 'Full auto-recovery' },
+    off: { ru: 'Выключен', en: 'Off' },
+  };
   const running = Boolean(status?.running);
-  const backoffs = Number(status?.backoff_count ?? status?.backoffs ?? 0);
+  const backoffs = Number(
+    status?.backoff_count ??
+      status?.backoffs ??
+      (Array.isArray(status?.active_backoffs) ? status.active_backoffs.length : 0),
+  );
   const restarts = Number(status?.restarts_10m ?? status?.restarts ?? 0);
-  const mode = String(status?.mode ?? status?.recovery_mode ?? '').trim();
-  const lastAction = String(status?.last_action ?? '').trim();
+  const modeRaw = String(status?.mode ?? status?.recovery_mode ?? '').trim();
+  const mode = WATCHDOG_MODE_LABELS[modeRaw]
+    ? tr(WATCHDOG_MODE_LABELS[modeRaw].ru, WATCHDOG_MODE_LABELS[modeRaw].en)
+    : modeRaw;
+  const lastAction = String(status?.last_action ?? '').trim().replace(/:(?=[^\s])/g, ': ');
   const emergencyBypass = Boolean(status?.emergency_bypass_active ?? status?.emergency_direct_bypass);
 
   return (
@@ -86,7 +100,7 @@ export function WatchdogWidget() {
       <div class="ty-muted ty-tabnum" style={{ fontSize: '12px' }}>
         {mode ? `${tr('Режим', 'Mode')}: ${mode} · ` : ''}
         {lastAction ? `${tr('Последнее действие', 'Last action')}: ${lastAction} · ` : ''}
-        {tr('Перезапуски (10 мин)', 'Restarts (10m)')}: {restarts} · Backoffs: {backoffs}
+        {tr('Перезапуски (10 мин)', 'Restarts (10m)')}: {restarts} · {tr('Паузы (backoff)', 'Backoffs')}: {backoffs}
       </div>
     </div>
   );
@@ -256,6 +270,7 @@ export function SnapshotsWidget() {
         <input
           type="text"
           class="ty-input"
+          style={{ flex: '1 1 200px', width: 'auto' }}
           value={label}
           placeholder={tr('Имя нового снимка…', 'New snapshot name…')}
           onInput={(e) => setLabel((e.currentTarget as HTMLInputElement).value)}
@@ -308,6 +323,13 @@ export function SnapshotsWidget() {
           </div>
         </div>
       )}
+
+      <div class="ty-hint">
+        {tr(
+          'Хранится до 10 снимков; самые старые удаляются автоматически.',
+          'Up to 10 snapshots are retained; the oldest are pruned automatically.',
+        )}
+      </div>
 
       {items.length === 0 ? (
         <span class="ty-muted" style={{ fontSize: '12px' }}>
@@ -406,7 +428,10 @@ export function RecoveryBundleWidget() {
     try {
       const parsed = JSON.parse(await file.text()) as Record<string, unknown>;
       const resp = await endpoints.diagnostics.verifyRecovery(parsed);
-      const ok = resp.ok !== false && (!Array.isArray(resp.errors) || resp.errors.length === 0);
+      const ok =
+        resp.ok !== false &&
+        resp.valid !== false &&
+        (!Array.isArray(resp.errors) || resp.errors.length === 0);
       setVerifyOk(ok);
       if (ok) {
         const filesCount = Number(
@@ -430,11 +455,7 @@ export function RecoveryBundleWidget() {
   return (
     <div class="tachyon-settings-list-card" data-recovery-bundle-widget>
       <label class="ty-row" style={{ gap: '8px', fontSize: '12.5px' }}>
-        <input
-          type="checkbox"
-          checked={includeSecrets}
-          onChange={(e) => setIncludeSecrets((e.currentTarget as HTMLInputElement).checked)}
-        />
+        <Switch checked={includeSecrets} onChange={setIncludeSecrets} />
         {tr('Включить секреты, пароли и ключи', 'Include secrets, passwords and keys')}
       </label>
 
@@ -518,8 +539,17 @@ export function AdaptiveCheckpointWidget() {
     }
   };
 
-  const count = Number(status?.count ?? status?.snapshots_count ?? 0);
+  const generations = Array.isArray(status?.generations) ? status.generations : [];
+  const count = Number(status?.count ?? status?.snapshots_count ?? generations.length);
   const dir = String(status?.dir ?? status?.path ?? '').trim();
+  const mountValid = status?.mount_valid !== false;
+  const coreObj = status?.core && typeof status.core === 'object' ? (status.core as Record<string, unknown>) : null;
+  const runtimeObj = status?.runtime && typeof status.runtime === 'object' ? (status.runtime as Record<string, unknown>) : null;
+  const schemaVersion = coreObj?.schema_version ?? status?.schema_version;
+  const lastRestore =
+    runtimeObj?.last_restore && typeof runtimeObj.last_restore === 'object'
+      ? (runtimeObj.last_restore as Record<string, unknown>)
+      : null;
   const shaOk = status?.sha_valid ?? status?.verified;
 
   return (
@@ -534,15 +564,25 @@ export function AdaptiveCheckpointWidget() {
           <span class="ty-muted mono" style={{ fontSize: '11px' }}>
             {status?.enabled === false ? tr('Выключено', 'Disabled') : tr('Активно', 'Enabled')}
             {dir ? ` · ${dir}` : ''}
-            {` · #${count}`}
+            {` · ${tr('поколений', 'generations')}: ${count}`}
+            {schemaVersion !== undefined ? ` · schema v${String(schemaVersion)}` : ''}
+            {lastRestore?.state ? ` · restore: ${String(lastRestore.state)}` : ''}
             {typeof shaOk === 'boolean' ? (shaOk ? ' · SHA OK' : ' · SHA ERR') : ''}
           </span>
+          {!mountValid && status?.mount_error && (
+            <span class="ty-bad" style={{ fontSize: '11.5px' }}>{String(status.mount_error)}</span>
+          )}
         </div>
         <div class="ty-row" style={{ gap: '6px' }}>
           <button type="button" class="btn btn-sm" disabled={busy} onClick={() => void load()}>
             {tr('Обновить', 'Refresh')}
           </button>
-          <button type="button" class="btn btn-sm btn-primary" disabled={busy} onClick={() => void save()}>
+          <button
+            type="button"
+            class="btn btn-sm btn-primary"
+            disabled={busy || !mountValid}
+            onClick={() => void save()}
+          >
             {tr('Сохранить сейчас', 'Save now')}
           </button>
         </div>
@@ -678,7 +718,7 @@ export function WebRtcStunWidget() {
 
       {derpInfo && (
         <div class="ty-muted mono" style={{ fontSize: '11.5px' }}>
-          DERP: {derpCount} CIDR
+          {tr('База DERP', 'DERP list')}: {derpCount} CIDR
           {derpInfo.updated_at ? ` · ${formatSnapshotTime(String(derpInfo.updated_at))}` : ''}
         </div>
       )}
@@ -749,8 +789,7 @@ export function WebRtcStunWidget() {
             return (
               <div key={e.id} class="ty-snapshot-row">
                 <label class="ty-row" style={{ gap: '8px', flex: '1 1 200px' }}>
-                  <input
-                    type="checkbox"
+                  <Switch
                     checked={e.enabled !== false}
                     disabled={busy}
                     onChange={() => void toggleEntry(e.id)}
@@ -926,7 +965,7 @@ function ListUpdateProgressBody({
           );
         })}
       </div>
-      <p style={{ margin: 0, fontSize: '13px', color: failed ? 'var(--bad)' : 'var(--text2)' }}>
+      <p style={{ margin: 0, fontSize: '13px', color: failed ? 'var(--danger)' : 'var(--text2)' }}>
         {message}
       </p>
       <ModalActions>

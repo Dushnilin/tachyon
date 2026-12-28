@@ -1,11 +1,16 @@
+import { tr } from '../../../i18n';
 import {
   asText,
   isTruthy,
   sectionSelectOptions,
   validateDuration,
+  validateHttpUrl,
   validateMin,
+  validateTimeHHMM,
   type SettingsFieldSpec,
 } from './types';
+
+const GITHUB_TOKEN_RE = /^(?:gh[pousr]_[A-Za-z0-9_]{36,255}|github_pat_[A-Za-z0-9_]{22,255}|[A-Fa-f0-9]{40})$/;
 
 export const UPDATES_SCHEMA: readonly SettingsFieldSpec[] = [
   {
@@ -27,6 +32,16 @@ export const UPDATES_SCHEMA: readonly SettingsFieldSpec[] = [
       'Персональный токен для снятия ограничения 60 запросов/час GitHub API при проверке обновлений.',
     descEn:
       'Personal access token to avoid the 60 req/hour GitHub API limit during update checks.',
+    validate: (value) => {
+      const text = String(value ?? '').trim();
+      if (!text || text === '[REDACTED]') return true;
+      return GITHUB_TOKEN_RE.test(text)
+        ? true
+        : tr(
+            'Некорректный формат токена GitHub (ghp_…, github_pat_… или 40 hex-символов)',
+            'Invalid GitHub token format (ghp_…, github_pat_…, or 40 hex chars)',
+          );
+    },
   },
   {
     uciKey: 'update_interval',
@@ -134,6 +149,7 @@ export const UPDATES_SCHEMA: readonly SettingsFieldSpec[] = [
     depends: (values) =>
       isTruthy(values.component_auto_update_enabled) &&
       asText(values.component_auto_update_mode, 'immediate') === 'schedule',
+    validate: validateTimeHHMM,
   },
   {
     uciKey: 'component_auto_update_window_start',
@@ -147,6 +163,7 @@ export const UPDATES_SCHEMA: readonly SettingsFieldSpec[] = [
     depends: (values) =>
       isTruthy(values.component_auto_update_enabled) &&
       asText(values.component_auto_update_mode, 'immediate') === 'schedule',
+    validate: validateTimeHHMM,
   },
   {
     uciKey: 'component_auto_update_window_end',
@@ -160,6 +177,7 @@ export const UPDATES_SCHEMA: readonly SettingsFieldSpec[] = [
     depends: (values) =>
       isTruthy(values.component_auto_update_enabled) &&
       asText(values.component_auto_update_mode, 'immediate') === 'schedule',
+    validate: validateTimeHHMM,
   },
   {
     uciKey: 'component_auto_update_max_connections',
@@ -219,13 +237,19 @@ export const UPDATES_SCHEMA: readonly SettingsFieldSpec[] = [
   },
   {
     uciKey: 'latency_test_url',
-    type: 'text',
+    type: 'combobox',
     labelRu: 'URL для теста задержки',
     labelEn: 'Latency test URL',
     descRu: 'Адрес по умолчанию для проверки доступности и задержки серверов.',
     descEn: 'Default address for checking server availability and latency.',
     defaultValue: 'https://www.gstatic.com/generate_204',
     placeholder: 'https://www.gstatic.com/generate_204',
+    options: [
+      { value: 'https://www.gstatic.com/generate_204', labelRu: 'Google (gstatic.com/generate_204)', labelEn: 'Google (gstatic.com/generate_204)' },
+      { value: 'https://cp.cloudflare.com/generate_204', labelRu: 'Cloudflare (cp.cloudflare.com/generate_204)', labelEn: 'Cloudflare (cp.cloudflare.com/generate_204)' },
+      { value: 'https://connectivitycheck.gstatic.com/generate_204', labelRu: 'Android (connectivitycheck.gstatic.com/generate_204)', labelEn: 'Android (connectivitycheck.gstatic.com/generate_204)' },
+    ],
+    validate: validateHttpUrl(true),
   },
   {
     uciKey: 'latency_test_mode',

@@ -545,9 +545,19 @@ function UpdateProgressBody({
         </span>
       </div>
 
-      <p style={{ margin: 0, fontSize: '13px', color: failed ? 'var(--bad)' : 'var(--text2)' }}>
-        {reloading ? reloadStatus || tr('Служба перезапускается, ожидание готовности…', 'Services restarting, waiting for panel…') : statusText}
-      </p>
+      {done && !reloading ? (
+        <div
+          class={failed ? 'tachyon-update-modal__error-banner' : 'tachyon-update-modal__success-banner'}
+          role="status"
+        >
+          <span aria-hidden="true">{failed ? '!' : '✓'}</span>
+          <span>{statusText}</span>
+        </div>
+      ) : (
+        <p style={{ margin: 0, fontSize: '13px', color: failed ? 'var(--danger)' : 'var(--text2)' }}>
+          {reloading ? reloadStatus || tr('Служба перезапускается, ожидание готовности…', 'Services restarting, waiting for panel…') : statusText}
+        </p>
+      )}
 
       <div class="tachyon-update-modal__log-panel">
         <div class="tachyon-update-modal__log-header">

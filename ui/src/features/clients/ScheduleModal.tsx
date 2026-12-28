@@ -194,7 +194,7 @@ export function ScheduleModal({
           choices={deviceChoices}
           allowCustom
           showChips
-          placeholder="192.168.1.150 or AA:BB:CC:DD:EE:FF"
+          placeholder={tr('192.168.1.150 или AA:BB:CC:DD:EE:FF', '192.168.1.150 or AA:BB:CC:DD:EE:FF')}
           onChange={setDeviceIps}
         />
       </FormRow>

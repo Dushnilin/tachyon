@@ -266,7 +266,7 @@ function DomainsEditorModal({
         }}
       />
       {error && (
-        <p style={{ margin: 0, color: 'var(--bad)', fontSize: '12.5px' }} role="alert">
+        <p style={{ margin: 0, color: 'var(--danger)', fontSize: '12.5px' }} role="alert">
           {error}
         </p>
       )}
@@ -328,7 +328,7 @@ export function useDnsSpeedTestController(
     }
   }, []);
 
-  const poll = useCallback(async () => {
+  const poll = useCallback(async (silent = false) => {
     stopTimer();
     const myGen = genRef.current;
     try {
@@ -371,27 +371,31 @@ export function useDnsSpeedTestController(
           `${tr('Проверка выбранных DNS…', 'Testing selected DNS…')} ${pct}%`,
         );
         timerRef.current = window.setTimeout(() => {
-          void poll();
+          void poll(false);
         }, 1000);
       } else if (state.error) {
-        setStatusText(tr('Ошибка проверки скорости DNS.', 'DNS speed test failed.'));
+        if (!silent) {
+          setStatusText(tr('Ошибка проверки скорости DNS.', 'DNS speed test failed.'));
+        }
       } else {
         setStatusText('');
       }
     } catch (err) {
       if (!mountedRef.current || myGen !== genRef.current) return;
       setRunning(false);
-      setStatusText(
-        err instanceof Error
-          ? err.message
-          : tr('Не удалось прочитать результаты проверки.', 'Unable to read DNS speed test results.'),
-      );
+      if (!silent) {
+        setStatusText(
+          err instanceof Error
+            ? err.message
+            : tr('Не удалось прочитать результаты проверки.', 'Unable to read DNS speed test results.'),
+        );
+      }
     }
   }, [stopTimer]);
 
   useEffect(() => {
     mountedRef.current = true;
-    void poll();
+    void poll(true);
     return () => {
       mountedRef.current = false;
       stopTimer();
@@ -499,20 +503,20 @@ export function useDnsSpeedTestController(
   const renderPingPill = useCallback(
     (server: string) => {
       const result = results.get(server);
+      if (!result && !running) {
+        return null;
+      }
       const label = result
         ? result.stats.success > 0
           ? formatSpeedMs(result.stats.median)
           : tr('Недоступно', 'Unavailable')
-        : '—';
+        : '…';
       const title = result
         ? tr(
             `Медиана; успешных запросов: ${result.stats.success} / ${result.stats.total}. Нажмите для деталей.`,
             `Median; successful queries: ${result.stats.success} / ${result.stats.total}. Click for details.`,
           )
-        : tr(
-            'Запустите тест скорости DNS, чтобы увидеть результаты.',
-            'Run the DNS speed test to see results.',
-          );
+        : tr('Идёт проверка скорости DNS…', 'Testing DNS speed…');
       return (
         <button
           type="button"
@@ -534,7 +538,7 @@ export function useDnsSpeedTestController(
         </button>
       );
     },
-    [results],
+    [results, running],
   );
 
   return {

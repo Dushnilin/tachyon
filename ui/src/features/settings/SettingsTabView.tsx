@@ -118,7 +118,38 @@ const FAIL_CLOSED_GUARD_KEYS = new Set([
   'webrtc_leak_protect',
   'webrtc_leak_protect_mode',
   'emergency_direct_bypass',
+  'proxy_mode',
+  'dont_touch_dhcp',
 ]);
+
+function extractLanClientChoices(resp: Record<string, unknown>): Record<string, string> {
+  const out: Record<string, string> = {};
+  const add = (ip: string, mac: string, name: string) => {
+    const key = ip || mac;
+    if (!key) return;
+    const parts = [key];
+    if (name && name !== key) parts.push(name);
+    if (mac && mac !== key && !name.includes(mac)) parts.push(mac);
+    out[key] = parts.join(' — ');
+  };
+  const clients = Array.isArray(resp.clients) ? resp.clients : [];
+  for (const c of clients) {
+    if (!c || typeof c !== 'object') continue;
+    const r = c as Record<string, unknown>;
+    add(String(r.ip ?? '').trim(), String(r.mac ?? '').trim(), String(r.hostname ?? r.name ?? '').trim());
+  }
+  const hints = resp.host_hints && typeof resp.host_hints === 'object' ? (resp.host_hints as Record<string, unknown>) : {};
+  const leases = Array.isArray(resp.raw_leases) ? resp.raw_leases : [];
+  for (const l of leases) {
+    if (!l || typeof l !== 'object') continue;
+    const r = l as Record<string, unknown>;
+    const ip = String(r.ipaddr ?? r.ip ?? '').trim();
+    const mac = String(r.macaddr ?? r.mac ?? '').trim();
+    const hint = (hints[mac.toUpperCase()] ?? hints[ip]) as Record<string, unknown> | undefined;
+    add(ip, mac, String(hint?.name ?? r.hostname ?? '').trim());
+  }
+  return out;
+}
 
 function isKeeneticRuntime(
   meta: { platform?: { is_keenetic?: boolean; kind?: string } } | null | undefined,
@@ -197,6 +228,7 @@ function DnsSpeedBindings({
     isDnsSpeedProtocolSupported(protocol) ||
     asStringArray(values.dns_fallback_servers).length > 0;
 
+  const dnsCacheSize = Number(values.dns_cache_size ?? 10000);
   const ctx: SettingsSchemaContext = useMemo(
     () => ({
       sections,
@@ -205,6 +237,8 @@ function DnsSpeedBindings({
       isFullAvailable,
       isKeenetic,
       isEntware,
+      uiMode,
+      dnsCacheSize: Number.isFinite(dnsCacheSize) ? dnsCacheSize : 10000,
       capabilities,
       failClosedSections,
       dnsType: protocol,
@@ -222,6 +256,7 @@ function DnsSpeedBindings({
       failClosedSections,
       protocol,
       uiMode,
+      dnsCacheSize,
       dnsSpeed.renderPingPill,
     ],
   );
@@ -262,6 +297,7 @@ export default function SettingsTabView({ navKey }: ScreenProps) {
   const appMeta = useAppSelector((s) => s.meta);
   const bootstrap = useAppSelector((s) => s.bootstrap);
   const [interfaces, setInterfaces] = useState<string[]>([]);
+  const [lanClients, setLanClients] = useState<Record<string, string>>({});
 
   useEffect(() => {
     if (subTab !== 'network') return;
@@ -277,6 +313,7 @@ export default function SettingsTabView({ navKey }: ScreenProps) {
           .map((item) => (typeof item === 'string' ? item : String(item?.name ?? '')))
           .filter(Boolean);
         if (names.length > 0) setInterfaces(Array.from(new Set(names)));
+        setLanClients(extractLanClientChoices(resp));
       })
       .catch(() => undefined);
     return () => {
@@ -375,9 +412,11 @@ export default function SettingsTabView({ navKey }: ScreenProps) {
       const isRiskyDisable =
         failClosedSections.length > 0 &&
         FAIL_CLOSED_GUARD_KEYS.has(key) &&
-        (key === 'emergency_direct_bypass'
+        (key === 'emergency_direct_bypass' || key === 'dont_touch_dhcp'
           ? val === true || val === '1'
-          : val === false || val === '0' || val === 'off');
+          : key === 'proxy_mode'
+            ? val === 'socks'
+            : val === false || val === '0' || val === 'off');
       if (isRiskyDisable) {
         void confirmDialog({
           title: tr('Активна политика Fail-Closed', 'Fail-Closed policy is active'),
@@ -439,7 +478,10 @@ export default function SettingsTabView({ navKey }: ScreenProps) {
         case '_dns_strategy_ipv4_locked':
           return (
             <span class="ty-ipv6-badge">
-              {tr('Фиксировано: IPv4 Only (A)', 'Locked: IPv4 Only (A)')}
+              {tr(
+                'Только DNS IPv4 (A) — фиксировано в режиме «Только IPv4»',
+                'IPv4 only (A) — locked in IPv4 Only mode',
+              )}
             </span>
           );
         case 'keenetic_policy_mode':
@@ -488,14 +530,17 @@ export default function SettingsTabView({ navKey }: ScreenProps) {
       isFullAvailable,
       isKeenetic,
       isEntware,
+      uiMode,
+      lanClients,
       capabilities,
       failClosedSections,
     };
     return buildSettingsFields(ALL_SETTINGS_SCHEMAS[subTab], ctx);
-  }, [subTab, sections, interfaces, clashUiUrl, isFullAvailable, isKeenetic, isEntware, capabilities, failClosedSections]);
+  }, [subTab, sections, interfaces, clashUiUrl, isFullAvailable, isKeenetic, isEntware, uiMode, lanClients, capabilities, failClosedSections]);
 
   const showFailClosedBanner =
-    failClosedSections.length > 0 && (subTab === 'dns' || subTab === 'services');
+    failClosedSections.length > 0 &&
+    (subTab === 'dns' || subTab === 'services' || subTab === 'advanced' || subTab === 'ai');
 
   return (
     <section class="card ty-stack" data-settings-tab={subTab}>
@@ -513,6 +558,15 @@ export default function SettingsTabView({ navKey }: ScreenProps) {
           {tr(
             `Fail-Closed активен для секций: ${failClosedSections.join(', ')}. Отключение защиты от утечек потребует подтверждения.`,
             `Fail-Closed is active on sections: ${failClosedSections.join(', ')}. Disabling leak protection requires confirmation.`,
+          )}
+        </div>
+      )}
+
+      {subTab === 'dns' && values.dns_strategy === 'ipv6_only' && (
+        <div class="tachyon-ipv6-warning-banner" role="status" data-dns-ipv6-only-warning>
+          {tr(
+            'Режим «Только DNS IPv6 (AAAA)»: домены без записи AAAA перестанут открываться.',
+            'IPv6 Only (AAAA) DNS mode: domains without AAAA records will fail to resolve.',
           )}
         </div>
       )}

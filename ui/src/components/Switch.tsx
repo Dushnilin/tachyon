@@ -1,4 +1,10 @@
-export interface SwitchProps {
+import type { JSX } from 'preact';
+
+export interface SwitchProps
+  extends Omit<
+    JSX.IntrinsicElements['input'],
+    'onChange' | 'type' | 'checked' | 'disabled' | 'id' | 'role' | 'label' | 'className' | 'class'
+  > {
   checked: boolean;
   onChange: (next: boolean) => void;
   disabled?: boolean;
@@ -12,10 +18,12 @@ export function Switch({
   disabled = false,
   id,
   label,
+  ...rest
 }: SwitchProps) {
   return (
     <label class={`ty-switch${disabled ? ' is-disabled' : ''}`}>
       <input
+        {...rest}
         id={id}
         type="checkbox"
         role="switch"

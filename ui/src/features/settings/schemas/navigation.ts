@@ -14,14 +14,14 @@ export const NAVIGATION_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: 'router_name',
     type: 'text',
-    labelRu: 'Имя роутера',
+    labelRu: 'Название роутера',
     labelEn: 'Router Name',
     descRu:
       'Своё название роутера, отображаемое в заголовке вкладки браузера и рядом с надписью Tachyon в верхнем меню.',
     descEn:
       'Custom router name displayed in the browser tab title and next to Tachyon in the navigation header.',
-    placeholderRu: 'Например: Home-GW',
-    placeholderEn: 'For example: Home-GW',
+    placeholderRu: 'Домашний роутер / Офис / Дача',
+    placeholderEn: 'Home Router / Office / Dacha',
   },
   {
     uciKey: '_ui_theme_widget',

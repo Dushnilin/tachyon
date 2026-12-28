@@ -1,3 +1,4 @@
+import { tr } from '../../../i18n';
 import {
   isTruthy,
   sectionSelectOptions,
@@ -72,7 +73,7 @@ export const ADVANCED_SCHEMA: readonly SettingsFieldSpec[] = [
   },
   {
     uciKey: 'cache_path',
-    type: 'text',
+    type: 'combobox',
     labelRu: 'Путь к файлу кэша',
     labelEn: 'Cache File Path',
     descRu:
@@ -81,6 +82,20 @@ export const ADVANCED_SCHEMA: readonly SettingsFieldSpec[] = [
       'Path for tachyon-core cache file (/tmp/tachyon-core/cache.db is recommended to spare flash).',
     defaultValue: '/tmp/tachyon-core/cache.db',
     placeholder: '/tmp/tachyon-core/cache.db',
+    options: [
+      { value: '/usr/share/tachyon-core/cache.db', labelRu: 'Flash (/usr/share/tachyon-core/cache.db)', labelEn: 'Flash (/usr/share/tachyon-core/cache.db)' },
+      { value: '/tmp/tachyon-core/cache.db', labelRu: 'RAM (/tmp/tachyon-core/cache.db)', labelEn: 'RAM (/tmp/tachyon-core/cache.db)' },
+    ],
+    validate: (value) => {
+      const text = String(value ?? '').trim();
+      if (!text || !text.startsWith('/') || !text.endsWith('cache.db')) {
+        return tr(
+          'Путь должен начинаться с / и заканчиваться на cache.db',
+          'Path must start with / and end with cache.db',
+        );
+      }
+      return true;
+    },
   },
   {
     uciKey: 'adaptive_checkpoint_enabled',

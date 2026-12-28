@@ -172,25 +172,36 @@ export function RoutingProfilesWidget() {
   const [profiles, setProfiles] = useState<RoutingProfile[]>([]);
   const [probeStates, setProbeStates] = useState<Record<string, Record<string, unknown>>>({});
   const [activeId, setActiveId] = useState('');
+  const [profileMode, setProfileMode] = useState<'auto' | 'manual'>('auto');
+  const [mwan3Info, setMwan3Info] = useState<Record<string, unknown> | null>(null);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [newName, setNewName] = useState('');
   const [busy, setBusy] = useState(false);
 
+  const applyOverview = useCallback((resp: Record<string, unknown>) => {
+    if (Array.isArray(resp.profiles)) {
+      setProfiles(resp.profiles as RoutingProfile[]);
+    }
+    setActiveId(String(resp.active_profile ?? resp.active ?? ''));
+    if (resp.mode === 'manual' || resp.mode === 'auto') {
+      setProfileMode(resp.mode);
+    }
+    if (resp.whitelist_probe_states && typeof resp.whitelist_probe_states === 'object') {
+      setProbeStates(resp.whitelist_probe_states as Record<string, Record<string, unknown>>);
+    }
+    if (resp.mwan3 && typeof resp.mwan3 === 'object') {
+      setMwan3Info(resp.mwan3 as Record<string, unknown>);
+    }
+  }, []);
+
   const load = useCallback(async () => {
     try {
       const resp = await endpoints.routingProfiles.list();
-      const list = Array.isArray(resp.profiles)
-        ? (resp.profiles as RoutingProfile[])
-        : [];
-      setProfiles(list);
-      setActiveId(String(resp.active_profile ?? resp.active ?? ''));
-      if (resp.whitelist_probe_states && typeof resp.whitelist_probe_states === 'object') {
-        setProbeStates(resp.whitelist_probe_states as Record<string, Record<string, unknown>>);
-      }
+      applyOverview(resp);
     } catch {
       // Optional subsystem when unconfigured.
     }
-  }, []);
+  }, [applyOverview]);
 
   useEffect(() => {
     void load();
@@ -224,16 +235,33 @@ export function RoutingProfilesWidget() {
     setBusy(true);
     try {
       const resp = await endpoints.routingProfiles.activate({ profile: id });
-      if (Array.isArray(resp.profiles)) {
-        setProfiles(resp.profiles as RoutingProfile[]);
-      }
+      applyOverview(resp);
       setActiveId(String(resp.active_profile ?? id));
+      if (id === 'auto') setProfileMode('auto');
       showToast(tr('Сценарий активирован', 'Routing profile activated'), 'success');
     } catch (err) {
       showToast(
         err instanceof Error ? err.message : tr('Ошибка активации', 'Activation failed'),
         'error',
       );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const toggleMwan3Hook = async (enable: boolean) => {
+    setBusy(true);
+    try {
+      const resp = await endpoints.routingProfiles.mwan3Hook({ enabled: enable });
+      applyOverview(resp);
+      showToast(
+        enable
+          ? tr('Хук mwan3 подключён', 'mwan3 hook installed')
+          : tr('Хук mwan3 отключён', 'mwan3 hook removed'),
+        'success',
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : tr('Ошибка хука mwan3', 'mwan3 hook error'), 'error');
     } finally {
       setBusy(false);
     }
@@ -274,8 +302,10 @@ export function RoutingProfilesWidget() {
               routing_strategy_override: 'full_tunnel',
               kick_connections: 'all',
               priority: 30,
+              probe_baseline_targets: ['77.88.8.8:443', 'vk.com:443', 'yandex.ru:443'],
+              probe_restricted_targets: ['1.1.1.1:443', '8.8.8.8:443', '9.9.9.9:443'],
               probe_interval_secs: 30,
-              probe_timeout_ms: 2500,
+              probe_timeout_ms: 3000,
               probe_activate_count: 3,
               probe_recover_count: 3,
               probe_check_tunnel: true,
@@ -304,8 +334,55 @@ export function RoutingProfilesWidget() {
     await persistProfiles(next, 'Сценарий удалён', 'Scenario removed');
   };
 
+  const activeProfileObj = profiles.find((p) => p.active || (activeId && p.id === activeId));
+  const mwan3Installed = Boolean(mwan3Info?.installed);
+  const mwan3HookInstalled = Boolean(mwan3Info?.hook_installed);
+
   return (
     <div class="tachyon-settings-list-card" data-routing-profiles-widget>
+      {(activeId || activeProfileObj || mwan3Installed) && (
+        <div class="ty-row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
+          <div class="ty-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
+            <span class="ty-muted" style={{ fontSize: '12px' }}>
+              {tr('Активный сценарий:', 'Active profile:')}{' '}
+              <strong style={{ color: 'var(--text)' }}>
+                {activeProfileObj?.label || activeProfileObj?.name || activeId || tr('Базовый', 'Default')}
+              </strong>
+            </span>
+            <span class={`badge ${profileMode === 'manual' ? 'badge-warn' : 'badge-ok'}`}>
+              {profileMode === 'manual' ? tr('Вручную', 'Manual') : tr('Авто', 'Auto')}
+            </span>
+            {profileMode === 'manual' && (
+              <button
+                type="button"
+                class="btn btn-sm"
+                disabled={busy}
+                onClick={() => void activate('auto')}
+              >
+                {tr('Вернуть в Авто', 'Return to Auto')}
+              </button>
+            )}
+          </div>
+          {mwan3Installed && (
+            <div class="ty-row" style={{ gap: '6px', flexWrap: 'wrap' }}>
+              <span class={`badge ${mwan3HookInstalled ? 'badge-ok' : 'badge-off'}`}>
+                mwan3: {mwan3Info?.running ? tr('активен', 'running') : tr('установлен', 'installed')}
+              </span>
+              <button
+                type="button"
+                class="btn btn-sm"
+                disabled={busy}
+                onClick={() => void toggleMwan3Hook(!mwan3HookInstalled)}
+              >
+                {mwan3HookInstalled
+                  ? tr('Отключить хук mwan3', 'Remove mwan3 hook')
+                  : tr('Подключить хук mwan3', 'Install mwan3 hook')}
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
       <div class="ty-row" style={{ gap: '6px', flexWrap: 'wrap' }}>
         <button type="button" class="btn btn-sm" disabled={busy} onClick={() => void addPreset('wan_backup')}>
           {tr('+ Резервный WAN', '+ Backup WAN')}
@@ -322,6 +399,7 @@ export function RoutingProfilesWidget() {
         <input
           type="text"
           class="ty-input"
+          style={{ flex: '1 1 220px', width: 'auto' }}
           value={newName}
           placeholder={tr('Название нового сценария…', 'New profile name…')}
           onInput={(e) => setNewName((e.currentTarget as HTMLInputElement).value)}
@@ -391,181 +469,220 @@ export function RoutingProfilesWidget() {
               {isExpanded && (
                 <div class="ty-stack" style={{ gap: '8px', paddingTop: '6px' }}>
                   <div class="tachyon-stream-settings-grid">
-                    <input
-                      type="text"
-                      class="ty-input"
-                      aria-label={tr('Имя сценария', 'Profile name')}
-                      value={p.name ?? p.label ?? ''}
-                      onInput={(e) =>
-                        patchProfile(p.id, { name: (e.currentTarget as HTMLInputElement).value })
-                      }
-                    />
-                    <select
-                      class="ty-select"
-                      aria-label={tr('Триггер активации', 'Trigger mode')}
-                      value={p.trigger_mode ?? 'manual'}
-                      onChange={(e) =>
-                        patchProfile(p.id, {
-                          trigger_mode: (e.currentTarget as HTMLSelectElement).value,
-                        })
-                      }
-                    >
-                      <option value="manual">{tr('Вручную', 'Manual')}</option>
-                      <option value="wan_backup">{tr('Резервный WAN', 'Backup WAN')}</option>
-                      <option value="wan_primary">{tr('Основной WAN', 'Primary WAN')}</option>
-                      <option value="wan_iface">{tr('Интерфейс WAN (mwan3)', 'WAN interface (mwan3)')}</option>
-                      <option value="whitelist_probe">{tr('Проверка белых списков', 'Whitelist probe')}</option>
-                    </select>
-                    <input
-                      type="text"
-                      class="ty-input"
-                      aria-label={tr('Интерфейсы триггера', 'Trigger interfaces')}
-                      placeholder="wanb, wg0"
-                      value={(p.trigger_ifaces ?? []).join(', ')}
-                      onInput={(e) =>
-                        patchProfile(p.id, {
-                          trigger_ifaces: splitCsvList((e.currentTarget as HTMLInputElement).value),
-                        })
-                      }
-                    />
-                    <select
-                      class="ty-select"
-                      aria-label={tr('Переопределение стратегии', 'Strategy override')}
-                      value={p.routing_strategy_override ?? ''}
-                      onChange={(e) =>
-                        patchProfile(p.id, {
-                          routing_strategy_override: (e.currentTarget as HTMLSelectElement).value,
-                        })
-                      }
-                    >
-                      <option value="">{tr('По умолчанию', 'Default')}</option>
-                      <option value="split">{tr('Выборочно (split)', 'Split routing')}</option>
-                      <option value="full_tunnel">{tr('Всё в туннель', 'Full tunnel')}</option>
-                    </select>
-                    <select
-                      class="ty-select"
-                      aria-label={tr('Секция туннеля', 'Default tunnel section')}
-                      value={p.default_tunnel_section ?? ''}
-                      onChange={(e) =>
-                        patchProfile(p.id, {
-                          default_tunnel_section: (e.currentTarget as HTMLSelectElement).value,
-                        })
-                      }
-                    >
-                      <option value="">{tr('— Без переопределения —', '— Unchanged —')}</option>
-                      {sectionChoices.map((s) => (
-                        <option key={s.id} value={String(s.id)}>
-                          {s.label || s.id}
-                        </option>
-                      ))}
-                    </select>
-                    <select
-                      class="ty-select"
-                      aria-label={tr('Сброс сессий', 'Kick connections')}
-                      value={p.kick_connections ?? 'none'}
-                      onChange={(e) =>
-                        patchProfile(p.id, {
-                          kick_connections: (e.currentTarget as HTMLSelectElement).value,
-                        })
-                      }
-                    >
-                      <option value="none">{tr('Не сбрасывать', 'None')}</option>
-                      <option value="affected">{tr('Затронутые сессии', 'Affected only')}</option>
-                      <option value="all">{tr('Все сессии', 'All connections')}</option>
-                    </select>
-                    <input
-                      type="number"
-                      class="ty-input ty-tabnum"
-                      aria-label={tr('Приоритет', 'Priority')}
-                      value={String(p.priority ?? 10)}
-                      onInput={(e) =>
-                        patchProfile(p.id, {
-                          priority: Number((e.currentTarget as HTMLInputElement).value) || 0,
-                        })
-                      }
-                    />
+                    <label class="tachyon-auth-field">
+                      <span class="tachyon-auth-label">{tr('Имя сценария', 'Profile name')}</span>
+                      <input
+                        type="text"
+                        class="ty-input"
+                        aria-label={tr('Имя сценария', 'Profile name')}
+                        value={p.name ?? p.label ?? ''}
+                        onInput={(e) =>
+                          patchProfile(p.id, { name: (e.currentTarget as HTMLInputElement).value })
+                        }
+                      />
+                    </label>
+                    <label class="tachyon-auth-field">
+                      <span class="tachyon-auth-label">{tr('Триггер активации', 'Trigger mode')}</span>
+                      <select
+                        class="ty-select"
+                        aria-label={tr('Триггер активации', 'Trigger mode')}
+                        value={p.trigger_mode ?? 'manual'}
+                        onChange={(e) =>
+                          patchProfile(p.id, {
+                            trigger_mode: (e.currentTarget as HTMLSelectElement).value,
+                          })
+                        }
+                      >
+                        <option value="manual">{tr('Вручную', 'Manual')}</option>
+                        <option value="wan_backup">{tr('Резервный WAN', 'Backup WAN')}</option>
+                        <option value="wan_primary">{tr('Основной WAN', 'Primary WAN')}</option>
+                        <option value="wan_iface">{tr('Интерфейс WAN (mwan3)', 'WAN interface (mwan3)')}</option>
+                        <option value="whitelist_probe">{tr('Проверка белых списков', 'Whitelist probe')}</option>
+                      </select>
+                    </label>
+                    <label class="tachyon-auth-field">
+                      <span class="tachyon-auth-label">{tr('Интерфейсы триггера', 'Trigger interfaces')}</span>
+                      <input
+                        type="text"
+                        class="ty-input"
+                        aria-label={tr('Интерфейсы триггера', 'Trigger interfaces')}
+                        placeholder="wanb, wg0"
+                        value={(p.trigger_ifaces ?? []).join(', ')}
+                        onInput={(e) =>
+                          patchProfile(p.id, {
+                            trigger_ifaces: splitCsvList((e.currentTarget as HTMLInputElement).value),
+                          })
+                        }
+                      />
+                    </label>
+                    <label class="tachyon-auth-field">
+                      <span class="tachyon-auth-label">{tr('Переопределение стратегии', 'Strategy override')}</span>
+                      <select
+                        class="ty-select"
+                        aria-label={tr('Переопределение стратегии', 'Strategy override')}
+                        value={p.routing_strategy_override ?? ''}
+                        onChange={(e) =>
+                          patchProfile(p.id, {
+                            routing_strategy_override: (e.currentTarget as HTMLSelectElement).value,
+                          })
+                        }
+                      >
+                        <option value="">{tr('По умолчанию', 'Default')}</option>
+                        <option value="split">{tr('Выборочно (split)', 'Split routing')}</option>
+                        <option value="full_tunnel">{tr('Всё в туннель', 'Full tunnel')}</option>
+                      </select>
+                    </label>
+                    <label class="tachyon-auth-field">
+                      <span class="tachyon-auth-label">{tr('Секция туннеля', 'Default tunnel section')}</span>
+                      <select
+                        class="ty-select"
+                        aria-label={tr('Секция туннеля', 'Default tunnel section')}
+                        value={p.default_tunnel_section ?? ''}
+                        onChange={(e) =>
+                          patchProfile(p.id, {
+                            default_tunnel_section: (e.currentTarget as HTMLSelectElement).value,
+                          })
+                        }
+                      >
+                        <option value="">{tr('— Без переопределения —', '— Unchanged —')}</option>
+                        {sectionChoices.map((s) => (
+                          <option key={s.id} value={String(s.id)}>
+                            {s.label || s.id}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label class="tachyon-auth-field">
+                      <span class="tachyon-auth-label">{tr('Сброс сессий', 'Kick connections')}</span>
+                      <select
+                        class="ty-select"
+                        aria-label={tr('Сброс сессий', 'Kick connections')}
+                        value={p.kick_connections ?? 'none'}
+                        onChange={(e) =>
+                          patchProfile(p.id, {
+                            kick_connections: (e.currentTarget as HTMLSelectElement).value,
+                          })
+                        }
+                      >
+                        <option value="none">{tr('Не сбрасывать', 'None')}</option>
+                        <option value="affected">{tr('Затронутые сессии', 'Affected only')}</option>
+                        <option value="all">{tr('Все сессии', 'All connections')}</option>
+                      </select>
+                    </label>
+                    <label class="tachyon-auth-field">
+                      <span class="tachyon-auth-label">{tr('Приоритет', 'Priority')}</span>
+                      <input
+                        type="number"
+                        class="ty-input ty-tabnum"
+                        aria-label={tr('Приоритет', 'Priority')}
+                        value={String(p.priority ?? 10)}
+                        onInput={(e) =>
+                          patchProfile(p.id, {
+                            priority: Number((e.currentTarget as HTMLInputElement).value) || 0,
+                          })
+                        }
+                      />
+                    </label>
                   </div>
 
                   {p.trigger_mode === 'whitelist_probe' && (
                     <div class="tachyon-stream-settings-grid" data-whitelist-probe-grid>
-                      <input
-                        type="text"
-                        class="ty-input mono"
-                        aria-label={tr('Базовые цели проверки', 'Baseline probe targets')}
-                        placeholder="ya.ru:443, vk.com:443"
-                        value={(p.probe_baseline_targets ?? []).join(', ')}
-                        onInput={(e) =>
-                          patchProfile(p.id, {
-                            probe_baseline_targets: splitCsvList((e.currentTarget as HTMLInputElement).value),
-                          })
-                        }
-                      />
-                      <input
-                        type="text"
-                        class="ty-input mono"
-                        aria-label={tr('Цели ограниченного доступа', 'Restricted probe targets')}
-                        placeholder="example.org:443"
-                        value={(p.probe_restricted_targets ?? []).join(', ')}
-                        onInput={(e) =>
-                          patchProfile(p.id, {
-                            probe_restricted_targets: splitCsvList((e.currentTarget as HTMLInputElement).value),
-                          })
-                        }
-                      />
-                      <input
-                        type="number"
-                        class="ty-input ty-tabnum"
-                        aria-label={tr('Интервал (сек)', 'Interval (s)')}
-                        value={String(p.probe_interval_secs ?? 30)}
-                        onInput={(e) =>
-                          patchProfile(p.id, {
-                            probe_interval_secs: Number((e.currentTarget as HTMLInputElement).value) || 30,
-                          })
-                        }
-                      />
-                      <input
-                        type="number"
-                        class="ty-input ty-tabnum"
-                        aria-label={tr('Таймаут (мс)', 'Timeout (ms)')}
-                        value={String(p.probe_timeout_ms ?? 2500)}
-                        onInput={(e) =>
-                          patchProfile(p.id, {
-                            probe_timeout_ms: Number((e.currentTarget as HTMLInputElement).value) || 2500,
-                          })
-                        }
-                      />
-                      <input
-                        type="number"
-                        min={1}
-                        class="ty-input ty-tabnum"
-                        aria-label={tr('Порог активации (сбоев)', 'Activate threshold (failures)')}
-                        placeholder="3"
-                        value={String(p.probe_activate_count ?? 3)}
-                        onInput={(e) =>
-                          patchProfile(p.id, {
-                            probe_activate_count: Math.max(
-                              1,
-                              Number((e.currentTarget as HTMLInputElement).value) || 3,
-                            ),
-                          })
-                        }
-                      />
-                      <input
-                        type="number"
-                        min={1}
-                        class="ty-input ty-tabnum"
-                        aria-label={tr('Порог восстановления (успехов)', 'Recover threshold (successes)')}
-                        placeholder="3"
-                        value={String(p.probe_recover_count ?? 3)}
-                        onInput={(e) =>
-                          patchProfile(p.id, {
-                            probe_recover_count: Math.max(
-                              1,
-                              Number((e.currentTarget as HTMLInputElement).value) || 3,
-                            ),
-                          })
-                        }
-                      />
+                      <label class="tachyon-auth-field">
+                        <span class="tachyon-auth-label">{tr('Базовые цели проверки', 'Baseline probe targets')}</span>
+                        <input
+                          type="text"
+                          class="ty-input mono"
+                          aria-label={tr('Базовые цели проверки', 'Baseline probe targets')}
+                          placeholder="77.88.8.8:443, vk.com:443"
+                          value={(p.probe_baseline_targets ?? []).join(', ')}
+                          onInput={(e) =>
+                            patchProfile(p.id, {
+                              probe_baseline_targets: splitCsvList((e.currentTarget as HTMLInputElement).value),
+                            })
+                          }
+                        />
+                      </label>
+                      <label class="tachyon-auth-field">
+                        <span class="tachyon-auth-label">{tr('Цели ограниченного доступа', 'Restricted probe targets')}</span>
+                        <input
+                          type="text"
+                          class="ty-input mono"
+                          aria-label={tr('Цели ограниченного доступа', 'Restricted probe targets')}
+                          placeholder="1.1.1.1:443, 8.8.8.8:443"
+                          value={(p.probe_restricted_targets ?? []).join(', ')}
+                          onInput={(e) =>
+                            patchProfile(p.id, {
+                              probe_restricted_targets: splitCsvList((e.currentTarget as HTMLInputElement).value),
+                            })
+                          }
+                        />
+                      </label>
+                      <label class="tachyon-auth-field">
+                        <span class="tachyon-auth-label">{tr('Интервал (сек)', 'Interval (s)')}</span>
+                        <input
+                          type="number"
+                          class="ty-input ty-tabnum"
+                          aria-label={tr('Интервал (сек)', 'Interval (s)')}
+                          value={String(p.probe_interval_secs ?? 30)}
+                          onInput={(e) =>
+                            patchProfile(p.id, {
+                              probe_interval_secs: Number((e.currentTarget as HTMLInputElement).value) || 30,
+                            })
+                          }
+                        />
+                      </label>
+                      <label class="tachyon-auth-field">
+                        <span class="tachyon-auth-label">{tr('Таймаут (мс)', 'Timeout (ms)')}</span>
+                        <input
+                          type="number"
+                          class="ty-input ty-tabnum"
+                          aria-label={tr('Таймаут (мс)', 'Timeout (ms)')}
+                          value={String(p.probe_timeout_ms ?? 3000)}
+                          onInput={(e) =>
+                            patchProfile(p.id, {
+                              probe_timeout_ms: Number((e.currentTarget as HTMLInputElement).value) || 3000,
+                            })
+                          }
+                        />
+                      </label>
+                      <label class="tachyon-auth-field">
+                        <span class="tachyon-auth-label">{tr('Порог активации (сбоев)', 'Activate threshold (failures)')}</span>
+                        <input
+                          type="number"
+                          min={1}
+                          class="ty-input ty-tabnum"
+                          aria-label={tr('Порог активации (сбоев)', 'Activate threshold (failures)')}
+                          placeholder="3"
+                          value={String(p.probe_activate_count ?? 3)}
+                          onInput={(e) =>
+                            patchProfile(p.id, {
+                              probe_activate_count: Math.max(
+                                1,
+                                Number((e.currentTarget as HTMLInputElement).value) || 3,
+                              ),
+                            })
+                          }
+                        />
+                      </label>
+                      <label class="tachyon-auth-field">
+                        <span class="tachyon-auth-label">{tr('Порог восстановления (успехов)', 'Recover threshold (successes)')}</span>
+                        <input
+                          type="number"
+                          min={1}
+                          class="ty-input ty-tabnum"
+                          aria-label={tr('Порог восстановления (успехов)', 'Recover threshold (successes)')}
+                          placeholder="3"
+                          value={String(p.probe_recover_count ?? 3)}
+                          onInput={(e) =>
+                            patchProfile(p.id, {
+                              probe_recover_count: Math.max(
+                                1,
+                                Number((e.currentTarget as HTMLInputElement).value) || 3,
+                              ),
+                            })
+                          }
+                        />
+                      </label>
                       <label class="ty-row" style={{ gap: '8px', fontSize: '12px' }}>
                         <Switch
                           checked={p.probe_check_tunnel !== false}
@@ -658,6 +775,12 @@ export function KeeneticRciWidget() {
                 ? tr('Токен настроен и проверен (0600)', 'Token set and valid (0600)')
                 : tr('Токен настроен (файл 0600)', 'Token configured (0600)')}
         </span>
+      </div>
+      <div class="ty-hint">
+        {tr(
+          'Создайте токен в веб-интерфейсе Keenetic: Пользователи → Токены доступа → Добавить токен.',
+          'Create a token in Keenetic web UI: Users → Access tokens → Add token.',
+        )}
       </div>
       <div class="ty-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
         <input

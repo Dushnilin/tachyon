@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
 import { endpoints } from '../../api/endpoints';
 import { confirmDialog } from '../../components/ConfirmDialog';
+import { Switch } from '../../components/Switch';
 import { closeModal } from '../../store/modalStore';
 import { tr, useLang } from '../../i18n';
 import { useAppSelector } from '../../store/appStore';
@@ -754,14 +755,11 @@ export default function UpdatesView(_props: ScreenProps) {
         <div class="tachyon_updates-safe-settings" data-safe-update-settings>
           <div class="tachyon_updates-safe-settings__row">
             <label>
-              <input
-                type="checkbox"
+              <Switch
                 data-safe-update-toggle
                 checked={Boolean(safeUpdate?.safe_update_enabled)}
-                onChange={(e) =>
-                  void persistSafeUpdateSetting({
-                    safe_update_enabled: (e.currentTarget as HTMLInputElement).checked,
-                  })
+                onChange={(checked) =>
+                  void persistSafeUpdateSetting({ safe_update_enabled: checked })
                 }
               />
               {tr('Безопасное обновление (commit-confirm)', 'Safe update (commit-confirm)')}

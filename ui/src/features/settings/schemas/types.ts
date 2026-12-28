@@ -31,6 +31,9 @@ export interface SettingsSchemaContext {
   isFullAvailable?: boolean;
   isKeenetic?: boolean;
   isEntware?: boolean;
+  uiMode?: string;
+  lanClients?: Record<string, string>;
+  dnsCacheSize?: number;
   capabilities?: Record<string, unknown>;
 }
 
@@ -71,11 +74,13 @@ export interface SettingsFieldSpec {
   fullOnly?: boolean;
   keeneticOnly?: boolean;
   entwareOnly?: boolean;
+  hideOnEntware?: boolean;
   capability?: string;
   depends?: (values: Record<string, unknown>) => boolean;
   validate?: (
     value: unknown,
     values: Record<string, unknown>,
+    ctx?: SettingsSchemaContext,
   ) => true | string;
 }
 
@@ -176,6 +181,129 @@ export function validateIpOrHost(
   };
 }
 
+export function validateHttpUrl(
+  optional = true,
+): (value: unknown) => true | string {
+  return (value: unknown) => {
+    const text = String(value ?? '').trim();
+    if (!text) return optional ? true : tr('Укажите URL', 'Enter a URL');
+    try {
+      const parsed = new URL(text);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        throw new Error('proto');
+      }
+      return true;
+    } catch {
+      return tr(
+        'Укажите корректный HTTP/HTTPS URL',
+        'Enter a valid HTTP/HTTPS URL',
+      );
+    }
+  };
+}
+
+function parseIpv4Cidr(raw: string): [number, number] | null {
+  const parts = raw.trim().split('/');
+  if (parts.length !== 2 || !/^\d{1,2}$/.test(parts[1])) return null;
+  const prefix = Number(parts[1]);
+  if (prefix < 0 || prefix > 32) return null;
+  const octets = parts[0].split('.');
+  if (octets.length !== 4) return null;
+  let addr = 0;
+  for (const o of octets) {
+    if (!/^\d{1,3}$/.test(o)) return null;
+    const n = Number(o);
+    if (n < 0 || n > 255) return null;
+    addr = ((addr << 8) | n) >>> 0;
+  }
+  return [addr, prefix];
+}
+
+function expandIpv6(ip: string): number[] | null {
+  const halves = ip.split('::');
+  if (halves.length > 2) return null;
+  const parsePart = (p: string): number[] | null => {
+    if (!p) return [];
+    const segs = p.split(':');
+    const out: number[] = [];
+    for (const s of segs) {
+      if (!/^[0-9a-fA-F]{1,4}$/.test(s)) return null;
+      out.push(parseInt(s, 16));
+    }
+    return out;
+  };
+  const left = parsePart(halves[0]);
+  if (!left) return null;
+  if (halves.length === 1) return left.length === 8 ? left : null;
+  const right = parsePart(halves[1]);
+  if (!right || left.length + right.length >= 8) return null;
+  return [...left, ...new Array<number>(8 - left.length - right.length).fill(0), ...right];
+}
+
+function parseIpv6Cidr(raw: string): [bigint, number] | null {
+  const parts = raw.trim().split('/');
+  if (parts.length !== 2 || !/^\d{1,3}$/.test(parts[1])) return null;
+  const prefix = Number(parts[1]);
+  if (prefix < 0 || prefix > 128) return null;
+  const groups = expandIpv6(parts[0]);
+  if (!groups) return null;
+  let addr = 0n;
+  for (const g of groups) {
+    addr = (addr << 16n) | BigInt(g);
+  }
+  return [addr, prefix];
+}
+
+function cidrsOverlap(a: string, b: string, family: 4 | 6): boolean {
+  if (family === 4) {
+    const pa = parseIpv4Cidr(a);
+    const pb = parseIpv4Cidr(b);
+    if (!pa || !pb) return false;
+    const minPrefix = Math.min(pa[1], pb[1]);
+    if (minPrefix === 0) return true;
+    const mask = (~0 << (32 - minPrefix)) >>> 0;
+    return ((pa[0] & mask) >>> 0) === ((pb[0] & mask) >>> 0);
+  }
+  const pa = parseIpv6Cidr(a);
+  const pb = parseIpv6Cidr(b);
+  if (!pa || !pb) return false;
+  const shift = BigInt(128 - Math.min(pa[1], pb[1]));
+  return (pa[0] >> shift) === (pb[0] >> shift);
+}
+
+export function validateCidrNoOverlap(
+  family: 4 | 6,
+  otherKey: string,
+  otherDefault: string,
+  overlapRu: string,
+  overlapEn: string,
+): (value: unknown, values: Record<string, unknown>) => true | string {
+  return (value: unknown, values: Record<string, unknown>) => {
+    const text = String(value ?? '').trim();
+    if (!text) return true;
+    const parsed = family === 4 ? parseIpv4Cidr(text) : parseIpv6Cidr(text);
+    if (!parsed) {
+      return family === 4
+        ? tr('Некорректный IPv4 CIDR (пример: 198.18.0.0/15)', 'Invalid IPv4 CIDR (e.g. 198.18.0.0/15)')
+        : tr('Некорректный IPv6 CIDR (пример: 2001:2::/48)', 'Invalid IPv6 CIDR (e.g. 2001:2::/48)');
+    }
+    const other = String(values[otherKey] ?? '').trim() || otherDefault;
+    if (other && cidrsOverlap(text, other, family)) {
+      return tr(overlapRu, overlapEn);
+    }
+    return true;
+  };
+}
+
+export function validateTimeHHMM(value: unknown): true | string {
+  const text = String(value ?? '').trim();
+  if (!text) return true;
+  if (!/^([01]?[0-9]|2[0-3]):[0-5][0-9]$/.test(text)) {
+    return tr('Формат времени: ЧЧ:ММ (24ч, например 04:00)', 'Time format: HH:MM (24h, e.g. 04:00)');
+  }
+  return true;
+}
+
 export function sectionSelectOptions(
   ctx: SettingsSchemaContext,
   includeEmpty?: { labelRu: string; labelEn: string },
@@ -229,6 +357,9 @@ export function buildSettingsFields(
       continue;
     }
     if (spec.entwareOnly && !ctx.isEntware) {
+      continue;
+    }
+    if (spec.hideOnEntware && ctx.isEntware) {
       continue;
     }
     if (spec.capability && ctx.capabilities) {
@@ -286,7 +417,9 @@ export function buildSettingsFields(
       step: spec.step,
       rows: spec.rows,
       depends: spec.depends,
-      validate: spec.validate,
+      validate: spec.validate
+        ? (value, values) => spec.validate!(value, values, ctx)
+        : undefined,
     });
   }
   return out;

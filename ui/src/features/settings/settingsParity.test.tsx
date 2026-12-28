@@ -500,14 +500,13 @@ describe('Settings 9 tabs (100% parity + widgets + Updates + Telegram)', () => {
     );
     await flushPromises();
 
-    // Verify all 3 initial DNS lists have `—` ping pills outside-right
+    // Idle DNS lists omit empty [—] ping pills until a test runs or completes
     let pills = Array.from(
       root.querySelectorAll('.tachyon-dns-speed-value'),
     ) as HTMLButtonElement[];
-    expect(pills.length).toBe(3);
-    expect(pills.every((p) => p.textContent?.trim() === '—')).toBe(true);
+    expect(pills.length).toBe(0);
 
-    // Add a new unsaved draft server to dns_servers via SearchableMultiSelect and verify it gets a pill too
+    // Add a new unsaved draft server to dns_servers via SearchableMultiSelect
     const dnsRow = root.querySelector('[data-field-key="dns_servers"]');
     expect(dnsRow).not.toBeNull();
     const msTrigger = dnsRow!.querySelector(
@@ -530,7 +529,7 @@ describe('Settings 9 tabs (100% parity + widgets + Updates + Telegram)', () => {
     pills = Array.from(
       root.querySelectorAll('.tachyon-dns-speed-value'),
     ) as HTMLButtonElement[];
-    expect(pills.length).toBe(4);
+    expect(pills.length).toBe(0);
     expect(draftStore.dirtyCount).toBe(1);
 
     // Open "Домены для проверки" modal via gear button and save custom domain list
@@ -1499,7 +1498,7 @@ describe('Settings 9 tabs (100% parity + widgets + Updates + Telegram)', () => {
     });
     const stunRoot = mount(<WebRtcStunWidget />);
     await flushPromises();
-    expect(stunRoot.textContent).toContain('DERP: 20 CIDR');
+    expect(stunRoot.textContent).toContain('База DERP: 20 CIDR');
 
     // 8. RecoveryBundleWidget reads checked_files
     vi.spyOn(endpoints.diagnostics, 'verifyRecovery').mockResolvedValue({
@@ -1788,7 +1787,7 @@ describe('Settings 9 tabs (100% parity + widgets + Updates + Telegram)', () => {
     const labelOf = (tab: SettingsSubTab, uciKey: string) =>
       ALL_SETTINGS_SCHEMAS[tab].find((f) => f.uciKey === uciKey)?.labelRu;
 
-    expect(labelOf('navigation', 'router_name')).toBe('Имя роутера');
+    expect(labelOf('navigation', 'router_name')).toBe('Название роутера');
     expect(labelOf('dns', '_dns_speed_test')).toBe('Проверка скорости DNS');
     expect(labelOf('dns', 'dns_server')).toBe('DNS-серверы');
     expect(
@@ -1884,5 +1883,171 @@ describe('Settings 9 tabs (100% parity + widgets + Updates + Telegram)', () => {
     expect(updRoot.querySelector('.tachyon_updates-status-dot')).not.toBeNull();
     expect(updRoot.querySelector('.tachyon_updates-channel-select')).not.toBeNull();
     expect(updRoot.querySelector('.tachyon_updates-menu-trigger')).not.toBeNull();
+  });
+
+  it('Wave 7 parity: silent DNS 404, CIDR/PAT/HH:MM/JSON/URL validators, Watchdog RU, PanelAuth, Recovery valid:false, mwan3 & AdaptiveCheckpoint', async () => {
+    // 1. Silent DNS speed-test 404 on mount must not show error text
+    vi.spyOn(endpoints.dns, 'speedTestStatus').mockRejectedValue(new Error('not found'));
+    const dnsSilentRoot = mount(<SettingsTabView navKey="settings:dns" />);
+    await flushPromises();
+    expect(dnsSilentRoot.textContent).not.toContain('not found');
+
+    // 2. Schema validators
+    const fakeip4 = ALL_SETTINGS_SCHEMAS.dns.find((f) => f.uciKey === 'fakeip_inet4_range')!;
+    expect(fakeip4.validate?.('bad-cidr', {})).not.toBe(true);
+    expect(fakeip4.validate?.('172.19.0.0/24', { tun_inet4: '172.19.0.1/30' })).not.toBe(true);
+    expect(fakeip4.validate?.('198.18.0.0/15', { tun_inet4: '172.19.0.1/30' })).toBe(true);
+
+    const tun4 = ALL_SETTINGS_SCHEMAS.network.find((f) => f.uciKey === 'tun_inet4')!;
+    expect(tun4.validate?.('198.18.0.1/30', { fakeip_inet4_range: '198.18.0.0/15' })).not.toBe(true);
+
+    const ghTok = ALL_SETTINGS_SCHEMAS.updates.find((f) => f.uciKey === 'github_token')!;
+    expect(ghTok.validate?.('bad', {})).not.toBe(true);
+    expect(ghTok.validate?.('[REDACTED]', {})).toBe(true);
+    expect(ghTok.validate?.('ghp_' + 'a'.repeat(36), {})).toBe(true);
+
+    const winStart = ALL_SETTINGS_SCHEMAS.updates.find((f) => f.uciKey === 'component_auto_update_window_start')!;
+    expect(winStart.validate?.('25:99', {})).not.toBe(true);
+    expect(winStart.validate?.('04:30', {})).toBe(true);
+
+    const latUrl = ALL_SETTINGS_SCHEMAS.updates.find((f) => f.uciKey === 'latency_test_url')!;
+    expect(latUrl.type).toBe('combobox');
+    expect(latUrl.validate?.('ftp://bad', {})).not.toBe(true);
+
+    const desyncExtra = ALL_SETTINGS_SCHEMAS.services.find((f) => f.uciKey === 'desync_extra')!;
+    expect(desyncExtra.validate?.('[1,2]', {})).not.toBe(true);
+    expect(desyncExtra.validate?.('{"repeats":2}', {})).toBe(true);
+
+    const cachePath = ALL_SETTINGS_SCHEMAS.advanced.find((f) => f.uciKey === 'cache_path')!;
+    expect(cachePath.type).toBe('combobox');
+    expect(cachePath.validate?.('relative/cache.db', {})).not.toBe(true);
+    expect(cachePath.validate?.('/tmp/tachyon-core/cache.db', {})).toBe(true);
+
+    const yacdKey = ALL_SETTINGS_SCHEMAS.services.find((f) => f.uciKey === 'yacd_secret_key')!;
+    expect(
+      yacdKey.validate?.('', { enable_yacd: true, enable_yacd_wan_access: true }, {
+        sections: [],
+        interfaces: [],
+        clashUiUrl: '',
+        uiMode: 'simple',
+      }),
+    ).toBe(true);
+
+    // 3. TabsOrderWidget, DashboardLayoutWidget section 3, ComponentsVisibilityWidget subtitles
+    const tabsRoot = mount(<TabsOrderWidget />);
+    expect(tabsRoot.textContent).toContain('Обзор');
+    expect(tabsRoot.textContent).toContain('Сбросить порядок по умолчанию');
+    expect(tabsRoot.textContent).toContain('1.');
+    const dlRoot = mount(<DashboardLayoutWidget />);
+    expect(dlRoot.querySelector('[data-dashboard-section-types]')).not.toBeNull();
+    expect(dlRoot.textContent).toContain('3. Отображаемые типы секций маршрутизации');
+    const compVisRoot = mount(<ComponentsVisibilityWidget />);
+    expect(compVisRoot.textContent).toContain('Панель управления и фоновые службы оркестратора');
+
+    // 4. PanelAuthWidget custom badge includes username and handles supported: false
+    vi.spyOn(endpoints.auth, 'status').mockResolvedValueOnce({
+      ok: true,
+      supported: true,
+      auth_enabled: true,
+      auth_mode: 'custom',
+      username: 'opsadmin',
+    });
+    const authCustom = mount(<PanelAuthWidget />);
+    await flushPromises();
+    expect(authCustom.querySelector('[data-panel-auth-badge]')?.textContent).toContain('(opsadmin)');
+
+    vi.spyOn(endpoints.auth, 'status').mockResolvedValueOnce({
+      ok: true,
+      supported: false,
+    });
+    const authUnsupported = mount(<PanelAuthWidget />);
+    await flushPromises();
+    expect(authUnsupported.querySelector('[data-panel-auth-badge]')?.textContent).toContain('Встроен в LuCI');
+
+    // 5. WatchdogWidget localized mode, backoffs, colon spacing
+    const { WatchdogWidget, AdaptiveCheckpointWidget } = await import('./widgets/SystemWidgets');
+    vi.spyOn(endpoints.diagnostics, 'selfHealStatus').mockResolvedValue({
+      ok: true,
+      running: true,
+      mode: 'safe_auto',
+      last_action: 'L1:reset_outbound_pool',
+      active_backoffs: [{ target: 'wg0' }],
+    });
+    const wdRoot = mount(<WatchdogWidget />);
+    await flushPromises();
+    expect(wdRoot.textContent).toContain('Безопасное автовосстановление');
+    expect(wdRoot.textContent).toContain('L1: reset_outbound_pool');
+    expect(wdRoot.textContent).toContain('Паузы (backoff): 1');
+
+    // 6. AdaptiveCheckpointWidget disables Save now when mount_valid === false
+    vi.spyOn(endpoints.diagnostics, 'desyncCheckpointStatus').mockResolvedValue({
+      ok: true,
+      mount_valid: false,
+      mount_error: 'USB not mounted',
+      generations: [],
+      core: { schema_version: 2 },
+    });
+    const cpRoot = mount(<AdaptiveCheckpointWidget />);
+    await flushPromises();
+    const saveCpBtn = Array.from(cpRoot.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Сохранить сейчас'),
+    ) as HTMLButtonElement;
+    expect(saveCpBtn.disabled).toBe(true);
+    expect(cpRoot.textContent).toContain('schema v2');
+
+    // 7. RecoveryBundleWidget rejects valid: false
+    vi.spyOn(endpoints.diagnostics, 'verifyRecovery').mockResolvedValue({
+      ok: true,
+      valid: false,
+      errors: [],
+    });
+    const recBad = mount(<RecoveryBundleWidget />);
+    const recInput = recBad.querySelector('input[type="file"]') as HTMLInputElement;
+    Object.defineProperty(recInput, 'files', {
+      value: [{ text: () => Promise.resolve('{}') } as unknown as File],
+      configurable: true,
+    });
+    await act(async () => {
+      recInput.dispatchEvent(new Event('change', { bubbles: true }));
+      await Promise.resolve();
+    });
+    await flushPromises();
+    expect(recBad.querySelector('.tachyon-auth-error')).not.toBeNull();
+
+    // 8. RoutingProfilesWidget active strip, Return to Auto, and mwan3 hook button
+    vi.spyOn(endpoints.routingProfiles, 'list').mockResolvedValue({
+      ok: true,
+      active_profile: 'wl_1',
+      mode: 'manual',
+      profiles: [{ id: 'wl_1', name: 'Белые списки', enabled: true }],
+      mwan3: { installed: true, running: true, hook_installed: false },
+    });
+    const mwanSpy = vi.spyOn(endpoints.routingProfiles, 'mwan3Hook').mockResolvedValue({
+      ok: true,
+      mwan3: { installed: true, running: true, hook_installed: true },
+    });
+    const rpWave7 = mount(<RoutingProfilesWidget />);
+    await flushPromises();
+    expect(rpWave7.textContent).toContain('Вернуть в Авто');
+    const hookBtn = Array.from(rpWave7.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Подключить хук mwan3'),
+    ) as HTMLButtonElement;
+    expect(hookBtn).toBeDefined();
+    act(() => hookBtn.click());
+    await flushPromises();
+    expect(mwanSpy).toHaveBeenCalledWith({ enabled: true });
+
+    // 9. UpdateProgressModal success banner
+    mount(<ModalHost />);
+    openUpdateProgressModal({
+      component: 'tachyon-core',
+      action: 'update',
+      result: { ok: true, message: 'Updated OK' },
+    });
+    await flushPromises();
+    expect(document.querySelector('.tachyon-update-modal__success-banner')?.textContent).toContain(
+      'Updated OK',
+    );
+    closeAllModals();
   });
 });

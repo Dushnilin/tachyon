@@ -314,6 +314,13 @@ export function BalancerModal({ initial, allSections, onClose, onSaved }: Balanc
                 { value: '', label: tr('По умолчанию', 'Default') },
                 { value: 'worst_case', label: tr('По худшему (все URL)', 'Worst case (all URLs)') },
                 { value: 'best_case', label: tr('По лучшему (любой URL)', 'Best case (any URL)') },
+                {
+                  value: 'best_case_target',
+                  label: tr(
+                    'Лучший пинг + проверка целей (100% URL должны быть доступны, пинг по основному URL #1)',
+                    'Best-case + Target check (100% URLs must pass, latency measured by primary URL #1)',
+                  ),
+                },
                 { value: 'average', label: tr('Среднее значение', 'Average') },
               ]}
             />

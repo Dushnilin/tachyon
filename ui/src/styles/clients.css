@@ -5,7 +5,6 @@
   gap: 10px;
 }
 
-.ty-device-card,
 .ty-profile-card,
 .ty-schedule-card {
   display: flex;
@@ -17,24 +16,6 @@
   background: var(--surface-glass);
   box-shadow: var(--shadow-card);
   min-width: 0;
-}
-
-.ty-device-card__head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  flex-wrap: nowrap;
-  gap: 8px;
-  min-width: 0;
-}
-
-.ty-device-card__meta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 8px;
-  font-size: 11px;
-  color: var(--text2);
-  font-variant-numeric: tabular-nums;
 }
 
 .ty-device-table-input {
@@ -150,24 +131,6 @@
 .fkp-server-info-modal__copy-btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;align-self:flex-start;padding:4px 12px;font-size:12px;min-height:28px;border-radius:6px;cursor:pointer}
 @media (max-width:640px){.fkp-server-info-modal__container{flex-direction:column;align-items:center;gap:18px}.fkp-server-info-modal__qr-col{width:100%;max-width:268px}.fkp-server-info-modal__details-grid{padding:12px}.fkp-server-info-modal__detail-item{gap:4px 8px}}
 /* @tachyon-full-only:end */
-
-.ty-qr-frame {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: 12px;
-  border-radius: var(--r-btn);
-  border: 1px solid var(--border-strong);
-  background: #ffffff;
-}
-
-.ty-qr-frame svg,
-.ty-qr-frame canvas,
-.ty-qr-frame img {
-  display: block;
-  max-width: 220px;
-  height: auto;
-}
 
 @media (max-width: 640px) {
   .ty-clients-grid {

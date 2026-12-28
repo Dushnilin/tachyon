@@ -1338,6 +1338,22 @@ describe('Task 7: Маршруты (StudioDeck, SectionModal, AmneziaPremium, Ru
     expect('mode_overrides_json' in secPayload).toBe(false);
     expect(Object.keys(secPayload).some((k) => k.startsWith('awg_'))).toBe(false);
 
+    // Default fail_policy is 'keep' and hides fail-policy tuning block
+    const keepSecRoot = mount(
+      <SectionModal
+        initial={{ id: 'sec_keep', label: 'Keep', action: 'proxy' }}
+        allSections={[]}
+        conditions={[]}
+        sources={[]}
+        balancers={[]}
+        groups={[]}
+        onClose={() => undefined}
+        onSaved={() => undefined}
+      />,
+    );
+    expect(keepSecRoot.querySelector('[data-section-fail-policy-tuning]')).toBeNull();
+    expect(keepSecRoot.textContent).toContain('Сохранить (по умолчанию)');
+
     // 3. ConditionModal: no operator alias, numeric override_port, canonical user_subnets/geoip_codes
     const saveCond = vi.spyOn(endpoints.conditions, 'save').mockResolvedValue({ ok: true });
     const condRoot = mount(
@@ -1411,7 +1427,7 @@ describe('Task 7: Маршруты (StudioDeck, SectionModal, AmneziaPremium, Ru
     const musVals = Array.from(
       unlinkedBalRoot.querySelectorAll('[data-field="multi_url_strategy"] option'),
     ).map((o) => (o as HTMLOptionElement).value);
-    expect(musVals).toEqual(['', 'worst_case', 'best_case', 'average']);
+    expect(musVals).toEqual(['', 'worst_case', 'best_case', 'best_case_target', 'average']);
 
     // Wave 6 parity checks: no duplicate .trs preview buttons, no snake_case labels, multiline domains textarea, worst_case/best_case/average
     const condParity = mount(

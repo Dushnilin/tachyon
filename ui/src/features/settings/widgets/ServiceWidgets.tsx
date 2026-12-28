@@ -153,7 +153,9 @@ export function StreamPanelWidget() {
           <span class="tachyon-stream-tag">
             {running ? tr('Запущен', 'Running') : tr('Остановлен', 'Stopped')}
           </span>
-          <span class="tachyon-stream-tag">{tr('Встроенный модуль', 'Built-in engine')}</span>
+          <span class="tachyon-stream-tag">Pure Rust</span>
+          <span class="tachyon-stream-tag">TorrServer API</span>
+          <span class="tachyon-stream-tag">{tr('Защита NAND-памяти', 'NAND wear protection')}</span>
           {status?.version && <span class="tachyon-stream-tag mono">v{String(status.version)}</span>}
           <span class="tachyon-stream-tag ty-tabnum">
             {tr('Пиры', 'Peers')}: {Number(status?.active_peers ?? 0)} · {cachedMb.toFixed(1)} MB
@@ -192,9 +194,25 @@ export function StreamPanelWidget() {
         </div>
       </div>
 
+      {running && (
+        <div class="tachyon-stream-endpoint">
+          <span class="mono" style={{ fontSize: '12px' }}>{webPanelUrl}</span>
+          <button
+            type="button"
+            class="btn btn-sm"
+            onClick={() => {
+              void navigator.clipboard?.writeText(webPanelUrl);
+              showToast(tr('Адрес скопирован', 'Endpoint copied'), 'success');
+            }}
+          >
+            {tr('Копировать', 'Copy')}
+          </button>
+        </div>
+      )}
+
       <div class="tachyon-stream-settings-grid">
         <label class="tachyon-auth-field">
-          <span class="tachyon-auth-label">{tr('Порт HTTP', 'HTTP port')}</span>
+          <span class="tachyon-auth-label">{tr('Порт HTTP (1..65535)', 'HTTP port (1..65535)')}</span>
           <input
             type="number"
             class="ty-input ty-tabnum"
@@ -205,7 +223,7 @@ export function StreamPanelWidget() {
           />
         </label>
         <label class="tachyon-auth-field">
-          <span class="tachyon-auth-label">{tr('Кэш (МБ)', 'Cache (MB)')}</span>
+          <span class="tachyon-auth-label">{tr('Кэш (МБ, от 4)', 'Cache (MB, min 4)')}</span>
           <input
             type="number"
             class="ty-input ty-tabnum"
@@ -215,7 +233,7 @@ export function StreamPanelWidget() {
           />
         </label>
         <label class="tachyon-auth-field">
-          <span class="tachyon-auth-label">{tr('Предзагрузка (куски)', 'Readahead pieces')}</span>
+          <span class="tachyon-auth-label">{tr('Предзагрузка (куски, от 1)', 'Readahead pieces (min 1)')}</span>
           <input
             type="number"
             class="ty-input ty-tabnum"
@@ -225,7 +243,7 @@ export function StreamPanelWidget() {
           />
         </label>
         <label class="tachyon-auth-field">
-          <span class="tachyon-auth-label">{tr('Лимит соединений', 'Connection limit')}</span>
+          <span class="tachyon-auth-label">{tr('Лимит соединений (на торрент)', 'Connection limit (per torrent)')}</span>
           <input
             type="number"
             class="ty-input ty-tabnum"
@@ -235,7 +253,7 @@ export function StreamPanelWidget() {
           />
         </label>
         <label class="tachyon-auth-field">
-          <span class="tachyon-auth-label">{tr('Макс. пиров всего', 'Max total peers')}</span>
+          <span class="tachyon-auth-label">{tr('Макс. пиров всего (от 1)', 'Max total peers (min 1)')}</span>
           <input
             type="number"
             class="ty-input ty-tabnum"
@@ -245,7 +263,7 @@ export function StreamPanelWidget() {
           />
         </label>
         <label class="tachyon-auth-field">
-          <span class="tachyon-auth-label">{tr('Таймаут простоя (сек)', 'Idle timeout (s)')}</span>
+          <span class="tachyon-auth-label">{tr('Таймаут простоя (сек, от 5)', 'Idle timeout (s, min 5)')}</span>
           <input
             type="number"
             class="ty-input ty-tabnum"
@@ -341,6 +359,8 @@ interface TvDevice {
   enabled?: boolean;
   connected?: boolean;
   playback_state?: string;
+  skipped_segments?: number;
+  skipped_ads?: number;
 }
 
 interface DiscoveredTv {
@@ -365,6 +385,7 @@ export function TvSkipPanelWidget() {
   const [devices, setDevices] = useState<TvDevice[]>([]);
   const [discovered, setDiscovered] = useState<DiscoveredTv[]>([]);
   const [pairCode, setPairCode] = useState('');
+  const [pairName, setPairName] = useState('');
   const [categories, setCategories] = useState<string[]>(['sponsor', 'selfpromo', 'interaction']);
   const [skipAds, setSkipAds] = useState(true);
   const [muteAds, setMuteAds] = useState(true);
@@ -437,12 +458,20 @@ export function TvSkipPanelWidget() {
   };
 
   const pair = async (payload?: { tv_code?: string; screen_id?: string; name?: string }) => {
-    const req = payload ?? { tv_code: pairCode.trim() };
+    const trimmedName = pairName.trim();
+    const req =
+      payload ?? {
+        tv_code: pairCode.trim(),
+        ...(trimmedName ? { name: trimmedName } : {}),
+      };
     if (!req.tv_code && !req.screen_id) return;
     setBusy(true);
     try {
       await endpoints.tvSkip.pair(req);
-      if (!payload) setPairCode('');
+      if (!payload) {
+        setPairCode('');
+        setPairName('');
+      }
       await load();
       showToast(tr('Устройство привязано', 'Device paired'), 'success');
     } catch (err) {
@@ -533,9 +562,18 @@ export function TvSkipPanelWidget() {
         <input
           type="text"
           class="ty-input"
+          style={{ flex: '1 1 200px', width: 'auto' }}
           value={pairCode}
           placeholder={tr('Код сопряжения Smart TV…', 'Smart TV pairing code…')}
           onInput={(e) => setPairCode((e.currentTarget as HTMLInputElement).value)}
+        />
+        <input
+          type="text"
+          class="ty-input"
+          style={{ flex: '1 1 160px', width: 'auto' }}
+          value={pairName}
+          placeholder={tr('Имя устройства (опционально)', 'Device name (optional)')}
+          onInput={(e) => setPairName((e.currentTarget as HTMLInputElement).value)}
         />
         <button type="button" class="btn btn-sm btn-primary" disabled={busy || !pairCode.trim()} onClick={() => void pair()}>
           {tr('Привязать ТВ', 'Pair TV')}
@@ -546,14 +584,19 @@ export function TvSkipPanelWidget() {
         <div class="ty-stack">
           {devices.map((d) => (
             <div key={d.id} class="tachyon-stream-endpoint">
-              <span style={{ fontSize: '12.5px' }}>
-                {d.name || d.ip || d.id}
-                {d.connected ? (
-                  <span class="tachyon-stream-tag" style={{ marginLeft: '6px' }}>
-                    {d.playback_state || tr('Подключён', 'Connected')}
+              <div class="ty-row" style={{ gap: '6px', flexWrap: 'wrap', fontSize: '12.5px' }}>
+                <span>{d.name || d.ip || d.id}</span>
+                <span class="tachyon-stream-tag">
+                  {d.connected
+                    ? d.playback_state || tr('Подключён', 'Connected')
+                    : tr('Ожидание', 'Waiting')}
+                </span>
+                {(d.skipped_segments !== undefined || d.skipped_ads !== undefined) && (
+                  <span class="ty-muted ty-tabnum" style={{ fontSize: '11.5px' }}>
+                    {tr('сегментов', 'segments')}: {Number(d.skipped_segments ?? 0)} · {tr('реклам', 'ads')}: {Number(d.skipped_ads ?? 0)}
                   </span>
-                ) : null}
-              </span>
+                )}
+              </div>
               <div class="ty-row" style={{ gap: '6px' }}>
                 <button
                   type="button"
@@ -582,8 +625,7 @@ export function TvSkipPanelWidget() {
         <div class="tachyon-stream-settings-grid">
           {SPONSOR_CATEGORIES.map((cat) => (
             <label key={cat.id} class="ty-row" style={{ gap: '8px', fontSize: '12px' }}>
-              <input
-                type="checkbox"
+              <Switch
                 checked={categories.includes(cat.id)}
                 onChange={() => toggleCategory(cat.id)}
               />
@@ -654,6 +696,7 @@ export function SmartDetectSectionsWidget() {
     id: string;
     label?: string;
     action?: string;
+    section_selection_mode?: string;
   }>).filter((s) => !['block', 'bypass', 'direct', 'dns', 'desync'].includes(String(s.action ?? '').toLowerCase()));
   const raw = draftStore.getField('settings', 'smart_detect_sections');
   const selected = Array.isArray(raw) ? (raw as string[]) : [];
@@ -695,12 +738,16 @@ export function SmartDetectSectionsWidget() {
           return (
             <div key={sec.id} class="ty-row" style={{ justifyContent: 'space-between', gap: '8px' }}>
               <label class="ty-row" style={{ gap: '8px', fontSize: '12.5px' }}>
-                <input
-                  type="checkbox"
-                  checked={isChecked}
-                  onChange={() => toggle(sec.id)}
-                />
-                {sec.label || sec.id}
+                <Switch checked={isChecked} onChange={() => toggle(sec.id)} />
+                <span>{sec.label || sec.id}</span>
+                {selIdx === 0 && (
+                  <span class="badge badge-ok">#1</span>
+                )}
+                {(sec.section_selection_mode === 'urltest' ||
+                  sec.section_selection_mode === 'priority' ||
+                  sec.action === 'group') && (
+                  <span class="tachyon-stream-tag">{tr('Группа', 'Group')}</span>
+                )}
               </label>
               {isChecked && (
                 <div class="ty-row" style={{ gap: '4px' }}>
@@ -835,6 +882,7 @@ export function SmartDetectDomainsWidget() {
         <input
           type="text"
           class="ty-input"
+          style={{ flex: '1 1 200px', width: 'auto' }}
           value={probeDomain}
           placeholder="example.com"
           onInput={(e) => setProbeDomain((e.currentTarget as HTMLInputElement).value)}

@@ -15,6 +15,7 @@ import {
   type CatalogPresetId,
   type CatalogWidgetPlacement,
 } from '../helpers/dashboardCatalog';
+import { Switch } from './Switch';
 import { tr } from '../i18n';
 
 export interface DashboardLayoutEditorProps {
@@ -123,14 +124,9 @@ export function DashboardLayoutEditor({
             >
               <div class="tachyon-layout-widget-row__top">
                 <label class="tachyon-layout-widget-row__info">
-                  <input
-                    type="checkbox"
+                  <Switch
                     checked={w.enabled}
-                    onChange={(ev) =>
-                      onUpdateWidget(idx, {
-                        enabled: (ev.currentTarget as HTMLInputElement).checked,
-                      })
-                    }
+                    onChange={(next) => onUpdateWidget(idx, { enabled: next })}
                   />
                   <span class="tachyon-layout-widget-row__icon">{renderWidgetIcon(w.id)}</span>
                   <span class="tachyon-layout-widget-row__text">

@@ -15,8 +15,11 @@ import { draftStore, useDraft } from '../../../store/draftStore';
 import { showToast } from '../../../store/toastStore';
 import { loadThemeConfig } from '../../../theme/engine';
 import {
+  loadSectionTypeFilter,
   normalizeDashboardPresetId,
+  saveSectionTypeFilter,
   type DashboardLayoutConfig,
+  type DashboardSectionTypeFilter,
   type DashboardWidgetId,
   type DashboardWidgetPlacement,
 } from '../../dashboard/helpers';
@@ -266,6 +269,7 @@ export function PanelAuthWidget() {
   const [revealCurrent, setRevealCurrent] = useState(false);
   const [revealNew, setRevealNew] = useState(false);
   const [revealConfirm, setRevealConfirm] = useState(false);
+  const [authSupported, setAuthSupported] = useState(true);
   const [statusError, setStatusError] = useState('');
   const [statusOk, setStatusOk] = useState('');
   const [busy, setBusy] = useState(false);
@@ -276,6 +280,11 @@ export function PanelAuthWidget() {
       .status()
       .then((st) => {
         if (!active) return;
+        if (st.supported === false) {
+          setAuthSupported(false);
+          return;
+        }
+        setAuthSupported(true);
         if (typeof st.auth_enabled === 'boolean') setAuthEnabled(st.auth_enabled);
         if (st.auth_mode === 'custom' || st.auth_mode === 'luci') {
           setAuthMode(st.auth_mode);
@@ -284,32 +293,57 @@ export function PanelAuthWidget() {
           setUsername(st.username.trim());
         }
       })
-      .catch(() => undefined);
+      .catch(() => {
+        if (active) setAuthSupported(false);
+      });
     return () => {
       active = false;
     };
   }, []);
 
-  const badgeText = !authEnabled
-    ? tr('Защита отключена', 'Protection disabled')
-    : authMode === 'custom'
-      ? tr('Отдельный пароль', 'Custom password')
-      : tr('Пароль роутера (LuCI)', 'Router password (LuCI)');
-  const badgeClass = !authEnabled
-    ? 'tachyon-auth-badge is-warn'
-    : 'tachyon-auth-badge is-ok';
+  const badgeText = !authSupported
+    ? tr('Встроен в LuCI', 'Embedded in LuCI')
+    : !authEnabled
+      ? tr('Защита отключена', 'Protection disabled')
+      : authMode === 'custom'
+        ? tr(
+            `Отдельный пароль (${username.trim() || 'admin'})`,
+            `Custom password (${username.trim() || 'admin'})`,
+          )
+        : tr('Пароль роутера (LuCI)', 'Router password (LuCI)');
+  const badgeClass = !authSupported
+    ? 'tachyon-auth-badge'
+    : !authEnabled
+      ? 'tachyon-auth-badge is-warn'
+      : 'tachyon-auth-badge is-ok';
 
   const handleSave = async () => {
     setStatusError('');
     setStatusOk('');
-    if (authMode === 'custom' && newPassword) {
-      if (newPassword.length < 4) {
-        setStatusError(tr('Новый пароль должен быть не короче 4 символов', 'New password must be at least 4 characters'));
+    if (authMode === 'custom') {
+      if (!username.trim()) {
+        setStatusError(tr('Укажите логин для входа в панель', 'Username is required'));
         return;
       }
-      if (newPassword !== confirm) {
-        setStatusError(tr('Пароли не совпадают', 'Passwords do not match'));
+      const switchingToCustom = (metaAuthMode === 'custom' ? 'custom' : 'luci') === 'luci';
+      if (switchingToCustom && !newPassword) {
+        setStatusError(
+          tr(
+            'Укажите новый пароль при переключении на отдельный вход',
+            'Enter a new password when switching to custom credentials',
+          ),
+        );
         return;
+      }
+      if (newPassword) {
+        if (newPassword.length < 4) {
+          setStatusError(tr('Новый пароль должен быть не короче 4 символов', 'New password must be at least 4 characters'));
+          return;
+        }
+        if (newPassword !== confirm) {
+          setStatusError(tr('Пароли не совпадают', 'Passwords do not match'));
+          return;
+        }
       }
     }
     setBusy(true);
@@ -330,10 +364,16 @@ export function PanelAuthWidget() {
       setStatusOk(tr('Параметры входа обновлены', 'Login credentials updated'));
       showToast(tr('Параметры входа обновлены', 'Login credentials updated'), 'success');
     } catch (err) {
-      const msg =
+      const rawMsg =
         err instanceof Error
           ? err.message
           : tr('Ошибка сохранения учётных данных', 'Failed to save credentials');
+      const msg =
+        rawMsg === 'Invalid current password'
+          ? tr('Неверный текущий пароль', 'Invalid current password')
+          : rawMsg === 'Current password is required'
+            ? tr('Введите текущий пароль для подтверждения', 'Current password is required')
+            : rawMsg;
       setStatusError(msg);
       showToast(msg, 'error');
     } finally {
@@ -392,6 +432,15 @@ export function PanelAuthWidget() {
           {tr('Отдельный логин и пароль', 'Separate login & password')}
         </button>
       </div>
+
+      {authMode === 'luci' && (
+        <div class="tachyon-auth-note">
+          {tr(
+            'В этом режиме вход в панель Tachyon проверяется через ubus/LuCI с учётными данными роутера (обычно root).',
+            'In this mode, panel login is verified via ubus/LuCI using your router credentials (typically root).',
+          )}
+        </div>
+      )}
 
       <div class="tachyon-auth-fields">
         <div class="tachyon-auth-field">
@@ -561,9 +610,24 @@ function resolveCurrentLayout(
   };
 }
 
+const SECTION_TYPE_META: ReadonlyArray<{
+  id: keyof DashboardSectionTypeFilter;
+  ru: string;
+  en: string;
+}> = [
+  { id: 'proxy', ru: 'Прокси и туннели', en: 'Proxy & Tunnels' },
+  { id: 'dpi', ru: 'Десинхронизация (Desync)', en: 'Desync' },
+  { id: 'dns', ru: 'DNS-маршрутизация', en: 'DNS Routing' },
+  { id: 'direct', ru: 'Прямой выход (WAN)', en: 'Direct WAN' },
+  { id: 'block', ru: 'Блокировка (Reject)', en: 'Block (Reject)' },
+];
+
 export function DashboardLayoutWidget() {
   useDraft();
   const uiPrefs = useAppSelector((s) => s.uiPrefs);
+  const [sectionTypes, setSectionTypes] = useState<DashboardSectionTypeFilter>(() =>
+    loadSectionTypeFilter(),
+  );
   const selectedPreset = normalizeDashboardPresetId(
     draftStore.getField('settings', 'dashboard_preset') ??
       (uiPrefs.dashboard_layout as { preset?: string } | null)?.preset ??
@@ -616,7 +680,7 @@ export function DashboardLayoutWidget() {
   };
 
   return (
-    <div class="tachyon-settings-list-card" data-dashboard-layout-widget>
+    <div class="tachyon-settings-list-card ty-stack" style={{ gap: '12px' }} data-dashboard-layout-widget>
       <DashboardLayoutEditor
         preset={selectedPreset}
         widgets={layout.widgets}
@@ -625,6 +689,32 @@ export function DashboardLayoutWidget() {
         onUpdateWidget={updateWidget}
         onMoveWidget={moveWidget}
       />
+      <div class="ty-stack" style={{ gap: '6px', paddingTop: '8px', borderTop: '1px solid var(--border)' }} data-dashboard-section-types>
+        <strong style={{ fontSize: '12.5px' }}>
+          {tr('3. Отображаемые типы секций маршрутизации', '3. Displayed Routing Section Types')}
+        </strong>
+        <span class="ty-hint">
+          {tr(
+            'Включайте или отключайте категории правил в блоке секций дашборда',
+            'Enable or disable rule categories in the dashboard sections block',
+          )}
+        </span>
+        <div class="ty-row" style={{ gap: '12px', flexWrap: 'wrap' }}>
+          {SECTION_TYPE_META.map((item) => (
+            <label key={item.id} class="ty-row" style={{ gap: '6px', fontSize: '12px' }}>
+              <Switch
+                checked={Boolean(sectionTypes[item.id])}
+                onChange={(next) => {
+                  const updated = { ...sectionTypes, [item.id]: next };
+                  setSectionTypes(updated);
+                  saveSectionTypeFilter(updated);
+                }}
+              />
+              {tr(item.ru, item.en)}
+            </label>
+          ))}
+        </div>
+      </div>
     </div>
   );
 }
@@ -637,38 +727,40 @@ interface TabOrderItemDef {
   fullOnly?: boolean;
   ru: string;
   en: string;
+  descRu?: string;
+  descEn?: string;
 }
 
 const TAB_ITEMS: readonly TabOrderItemDef[] = [
-  { id: 'dashboard', flag: 'show_tab_dashboard', group: 'core', fixed: true, ru: 'Дашборд', en: 'Dashboard' },
-  { id: 'section', flag: 'show_tab_section', group: 'routing', ru: 'Секции маршрутов', en: 'Routing Sections' },
-  { id: 'outbounds', flag: 'show_tab_outbounds', group: 'routing', ru: 'Узлы и подписки', en: 'Nodes & Sources' },
-  { id: 'conditions', flag: 'show_tab_conditions', group: 'routing', ru: 'Условия трафика', en: 'Traffic Conditions' },
-  { id: 'balancers', flag: 'show_tab_balancers', group: 'routing', ru: 'Балансировщики', en: 'Balancers' },
+  { id: 'dashboard', flag: 'show_tab_dashboard', group: 'core', fixed: true, ru: 'Дашборд', en: 'Dashboard', descRu: 'Состояние служб, трафик, клиенты и секции', descEn: 'Services, traffic, clients and sections' },
+  { id: 'section', flag: 'show_tab_section', group: 'routing', ru: 'Секции маршрутов', en: 'Routing Sections', descRu: 'Правила и направления трафика', descEn: 'Traffic rules and targets' },
+  { id: 'outbounds', flag: 'show_tab_outbounds', group: 'routing', ru: 'Узлы и подписки', en: 'Nodes & Sources', descRu: 'Прокси-серверы и удалённые подписки', descEn: 'Outbound nodes and subscriptions' },
+  { id: 'conditions', flag: 'show_tab_conditions', group: 'routing', ru: 'Условия трафика', en: 'Traffic Conditions', descRu: 'Домены, подсети, порты и списки', descEn: 'Domains, CIDRs, ports and lists' },
+  { id: 'balancers', flag: 'show_tab_balancers', group: 'routing', ru: 'Балансировщики', en: 'Balancers', descRu: 'Группы URLTest и Priority', descEn: 'URLTest and Priority groups' },
   /* @tachyon-full-only:start */
-  { id: 'server', flag: 'show_tab_server', group: 'clients', fullOnly: true, ru: 'Серверы (Inbound)', en: 'Servers' },
-  { id: 'profile', flag: 'show_tab_profile', group: 'clients', fullOnly: true, ru: 'Семейные профили', en: 'Profiles' },
-  { id: 'schedule', flag: 'show_tab_schedule', group: 'clients', fullOnly: true, ru: 'Родительский контроль', en: 'Schedules' },
-  { id: 'guest_mode', flag: 'show_tab_guest_mode', group: 'clients', fullOnly: true, ru: 'Гостевой режим', en: 'Guest Mode' },
+  { id: 'server', flag: 'show_tab_server', group: 'clients', fullOnly: true, ru: 'Серверы (Inbound)', en: 'Servers', descRu: 'Входящие серверы на роутере', descEn: 'Hosted inbound servers' },
+  { id: 'profile', flag: 'show_tab_profile', group: 'clients', fullOnly: true, ru: 'Семейные профили', en: 'Profiles', descRu: 'Фильтры и дневные квоты устройств', descEn: 'Filters and daily quotas' },
+  { id: 'schedule', flag: 'show_tab_schedule', group: 'clients', fullOnly: true, ru: 'Родительский контроль', en: 'Schedules', descRu: 'Расписания доступа по времени', descEn: 'Time-based access schedules' },
+  { id: 'guest_mode', flag: 'show_tab_guest_mode', group: 'clients', fullOnly: true, ru: 'Гостевой режим', en: 'Guest Mode', descRu: 'Ограничения для гостевых клиентов', descEn: 'Guest client policies' },
   /* @tachyon-full-only:end */
-  { id: 'local_devices', flag: 'show_tab_local_devices', group: 'clients', ru: 'Устройства LAN', en: 'LAN Devices' },
-  { id: 'diagnostic', flag: 'show_tab_diagnostic', group: 'analytics', ru: 'Диагностика', en: 'Diagnostics' },
-  { id: 'monitoring', flag: 'show_tab_monitoring', group: 'analytics', ru: 'Мониторинг', en: 'Monitoring' },
-  { id: 'settings:navigation', flag: 'show_tab_settings_navigation', group: 'system', fixed: true, ru: 'Дашборд и интерфейс', en: 'Dashboard & Interface' },
-  { id: 'settings_dns', flag: 'show_tab_settings_dns', group: 'system', ru: 'DNS и защита', en: 'DNS & Protection' },
-  { id: 'settings_network', flag: 'show_tab_settings_network', group: 'system', ru: 'Сеть и TUN', en: 'Network & TUN' },
-  { id: 'settings_services', flag: 'show_tab_settings_services', group: 'system', ru: 'Сервисы и порты', en: 'Services & Ports' },
-  { id: 'updates', flag: 'show_tab_updates', group: 'system', ru: 'Компоненты и ядро', en: 'Components' },
-  { id: 'settings_updates', flag: 'show_tab_settings_updates', group: 'system', ru: 'Обновления списков', en: 'Lists & Presets' },
-  { id: 'settings_ai', flag: 'show_tab_settings_ai', group: 'system', ru: 'ИИ и Watchdog', en: 'AI & Watchdog' },
+  { id: 'local_devices', flag: 'show_tab_local_devices', group: 'clients', ru: 'Устройства LAN', en: 'LAN Devices', descRu: 'Список клиентов локальной сети', descEn: 'Local network devices' },
+  { id: 'diagnostic', flag: 'show_tab_diagnostic', group: 'analytics', ru: 'Диагностика', en: 'Diagnostics', descRu: 'Проверки сети, DNS, TLS и утечек', descEn: 'Network, DNS, TLS and leak checks' },
+  { id: 'monitoring', flag: 'show_tab_monitoring', group: 'analytics', ru: 'Мониторинг', en: 'Monitoring', descRu: 'Соединения, журналы и метрики', descEn: 'Connections, logs and metrics' },
+  { id: 'settings:navigation', flag: 'show_tab_settings_navigation', group: 'system', fixed: true, ru: 'Дашборд и интерфейс', en: 'Dashboard & Interface', descRu: 'Тема, вход, виджеты и порядок меню', descEn: 'Theme, auth, widgets and menu' },
+  { id: 'settings_dns', flag: 'show_tab_settings_dns', group: 'system', ru: 'DNS и защита', en: 'DNS & Protection', descRu: 'Резолверы, FakeIP и кэш', descEn: 'Resolvers, FakeIP and cache' },
+  { id: 'settings_network', flag: 'show_tab_settings_network', group: 'system', ru: 'Сеть и TUN', en: 'Network & TUN', descRu: 'TProxy/TUN/eBPF, IPv6 и WAN', descEn: 'TProxy/TUN/eBPF, IPv6 and WAN' },
+  { id: 'settings_services', flag: 'show_tab_settings_services', group: 'system', ru: 'Сервисы и порты', en: 'Services & Ports', descRu: 'YACD, QUIC, P2P и Smart Detect', descEn: 'YACD, QUIC, P2P and Smart Detect' },
+  { id: 'updates', flag: 'show_tab_updates', group: 'system', ru: 'Компоненты и ядро', en: 'Components', descRu: 'Обновление панели и ядра', descEn: 'Panel and core updates' },
+  { id: 'settings_updates', flag: 'show_tab_settings_updates', group: 'system', ru: 'Обновления списков', en: 'Lists & Presets', descRu: 'Канал и расписание обновлений', descEn: 'Channel and refresh schedule' },
+  { id: 'settings_ai', flag: 'show_tab_settings_ai', group: 'system', ru: 'ИИ и Watchdog', en: 'AI & Watchdog', descRu: 'Самовосстановление и проверки', descEn: 'Self-healing and probes' },
   /* @tachyon-full-only:start */
-  { id: 'telegram', flag: 'show_tab_telegram', group: 'system', fullOnly: true, ru: 'Telegram-бот', en: 'Telegram Bot' },
+  { id: 'telegram', flag: 'show_tab_telegram', group: 'system', fullOnly: true, ru: 'Telegram-бот', en: 'Telegram Bot', descRu: 'Уведомления и управление в Telegram', descEn: 'Telegram alerts and control' },
   /* @tachyon-full-only:end */
-  { id: 'settings_advanced', flag: 'show_tab_settings_advanced', group: 'system', ru: 'Расширенные настройки', en: 'Advanced' },
+  { id: 'settings_advanced', flag: 'show_tab_settings_advanced', group: 'system', ru: 'Расширенные настройки', en: 'Advanced', descRu: 'Снимки, WebRTC и оверлей ядра', descEn: 'Snapshots, WebRTC and overlay' },
 ];
 
 const TAB_GROUPS: ReadonlyArray<{ id: TabOrderItemDef['group']; ru: string; en: string }> = [
-  { id: 'core', ru: 'Основное', en: 'Core' },
+  { id: 'core', ru: 'Обзор', en: 'Overview' },
   { id: 'routing', ru: 'Маршруты', en: 'Routing' },
   { id: 'clients', ru: 'Клиенты и сеть', en: 'Clients & Network' },
   { id: 'analytics', ru: 'Аналитика', en: 'Analytics' },
@@ -734,7 +826,7 @@ export function TabsOrderWidget() {
           {tr('Показать все разделы', 'Show all sections')}
         </button>
         <button type="button" class="btn btn-sm" onClick={resetOrder}>
-          {tr('Сбросить порядок', 'Reset default order')}
+          {tr('Сбросить порядок по умолчанию', 'Reset default order')}
         </button>
       </div>
 
@@ -757,7 +849,7 @@ export function TabsOrderWidget() {
                   class="ty-row"
                   style={{ justifyContent: 'space-between', gap: '8px' }}
                 >
-                  <label class="ty-row" style={{ gap: '8px', fontSize: '12.5px' }}>
+                  <label class="ty-row" style={{ gap: '8px', fontSize: '12.5px', alignItems: 'flex-start' }}>
                     <Switch
                       checked={visible}
                       disabled={tab.fixed}
@@ -765,10 +857,18 @@ export function TabsOrderWidget() {
                         if (!tab.fixed) draftStore.setField('settings', tab.flag, next);
                       }}
                     />
-                    <span>{tr(tab.ru, tab.en)}</span>
-                    {tab.fixed && (
-                      <span class="tachyon-stream-tag">{tr('Закреплён', 'Pinned')}</span>
-                    )}
+                    <span class="ty-stack" style={{ gap: '1px' }}>
+                      <span class="ty-row" style={{ gap: '6px' }}>
+                        <span class="ty-muted ty-tabnum" style={{ fontSize: '11.5px' }}>{idx + 1}.</span>
+                        <span>{tr(tab.ru, tab.en)}</span>
+                        {tab.fixed && (
+                          <span class="tachyon-stream-tag">{tr('Закреплён', 'Pinned')}</span>
+                        )}
+                      </span>
+                      {tab.descRu && (
+                        <span class="ty-hint" style={{ fontSize: '11px' }}>{tr(tab.descRu, tab.descEn ?? tab.descRu)}</span>
+                      )}
+                    </span>
                   </label>
                   {!tab.fixed && (
                     <div class="ty-row" style={{ gap: '4px' }}>
@@ -806,10 +906,26 @@ const COMPONENT_CARDS: ReadonlyArray<{
   id: string;
   ru: string;
   en: string;
+  descRu: string;
+  descEn: string;
   fixed?: boolean;
 }> = [
-  { id: 'tachyon', ru: 'Tachyon', en: 'Tachyon', fixed: true },
-  { id: 'tachyon_core', ru: 'Tachyon Core', en: 'Tachyon Core', fixed: true },
+  {
+    id: 'tachyon',
+    ru: 'Tachyon',
+    en: 'Tachyon',
+    descRu: 'Панель управления и фоновые службы оркестратора',
+    descEn: 'Control panel and orchestrator background services',
+    fixed: true,
+  },
+  {
+    id: 'tachyon_core',
+    ru: 'Tachyon Core',
+    en: 'Tachyon Core',
+    descRu: 'Нативное ядро маршрутизации трафика',
+    descEn: 'Native traffic routing core',
+    fixed: true,
+  },
 ];
 
 export function ComponentsVisibilityWidget() {
@@ -834,13 +950,18 @@ export function ComponentsVisibilityWidget() {
           <label
             key={card.id}
             class="ty-row"
-            style={{ justifyContent: 'space-between', fontSize: '12.5px' }}
+            style={{ justifyContent: 'space-between', fontSize: '12.5px', alignItems: 'center' }}
           >
-            <span class="ty-row" style={{ gap: '6px' }}>
-              <span>{tr(card.ru, card.en)}</span>
-              {card.fixed && (
-                <span class="tachyon-stream-tag">{tr('Обязательный', 'Required')}</span>
-              )}
+            <span class="ty-stack" style={{ gap: '1px' }}>
+              <span class="ty-row" style={{ gap: '6px' }}>
+                <span>{tr(card.ru, card.en)}</span>
+                {card.fixed && (
+                  <span class="tachyon-stream-tag">{tr('Обязательный', 'Required')}</span>
+                )}
+              </span>
+              <span class="ty-hint" style={{ fontSize: '11px' }}>
+                {tr(card.descRu, card.descEn)}
+              </span>
             </span>
             <Switch
               checked={visible}

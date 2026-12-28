@@ -2,11 +2,24 @@ import { tr } from '../../../i18n';
 import {
   asText,
   isTruthy,
+  validateHttpUrl,
   validateRange,
   type SettingsFieldSpec,
 } from './types';
 /* @tachyon-full-only:start */
+import { LIST_CATALOG } from '../../../components/CommunityListPicker';
 import { tunnelSectionSelectOptions } from './types';
+
+const SMART_DETECT_IP_ONLY_LISTS = new Set([
+  'cloudflare',
+  'cloudfront',
+  'aws',
+  'gcp',
+  'akamai',
+  'hetzner',
+  'ovh',
+  'digitalocean',
+]);
 /* @tachyon-full-only:end */
 
 function escapeHtmlAttr(url: string): string {
@@ -46,6 +59,7 @@ export const SERVICES_SCHEMA: readonly SettingsFieldSpec[] = [
     descEn:
       'Custom HTTP or HTTPS URL used when opening Tachyon from LuCI. Leave empty for http://<host>:1680.',
     placeholder: 'https://tachyon.example.com',
+    validate: validateHttpUrl(true),
   },
   {
     uciKey: 'luci_launcher_auto_open',
@@ -92,7 +106,8 @@ export const SERVICES_SCHEMA: readonly SettingsFieldSpec[] = [
     descEn:
       'Secret key for authenticating YACD and Clash API (required when WAN access is enabled).',
     depends: (values) => isTruthy(values.enable_yacd),
-    validate: (value, values) => {
+    validate: (value, values, ctx) => {
+      if (ctx?.uiMode === 'simple') return true;
       if (
         isTruthy(values.enable_yacd) &&
         isTruthy(values.enable_yacd_wan_access) &&
@@ -285,6 +300,19 @@ export const SERVICES_SCHEMA: readonly SettingsFieldSpec[] = [
     descEn:
       'Optional JSON object merged into desync outbounds (e.g. {"repeats": 2}).',
     placeholder: '{"repeats": 2}',
+    validate: (value) => {
+      const text = String(value ?? '').trim();
+      if (!text) return true;
+      try {
+        const parsed: unknown = JSON.parse(text);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          return tr('Ожидается JSON-объект (например {"repeats": 2})', 'Expected a JSON object (e.g. {"repeats": 2})');
+        }
+        return true;
+      } catch {
+        return tr('Некорректный JSON-объект', 'Invalid JSON object');
+      }
+    },
   },
   /* @tachyon-full-only:start */
   {
@@ -390,7 +418,9 @@ export const SERVICES_SCHEMA: readonly SettingsFieldSpec[] = [
   },
   {
     uciKey: 'smart_detect_exclude_lists',
-    type: 'dynlist',
+    type: 'multiselect',
+    allowCustom: true,
+    showChips: true,
     fullOnly: true,
     labelRu: 'Готовые списки исключений Smart Detect',
     labelEn: 'Preset exclusions for Smart Detect',
@@ -398,8 +428,15 @@ export const SERVICES_SCHEMA: readonly SettingsFieldSpec[] = [
       'Выбранные пресеты исключают свои домены из автодобавления Smart Detect (например ru_whitelist, ru_only_inside).',
     descEn:
       'Selected presets exclude their domains from automatic Smart Detect additions.',
-    placeholderRu: 'Имя пресета (например ru_whitelist)',
-    placeholderEn: 'Preset name (e.g. ru_whitelist)',
+    placeholderRu: 'Выберите списки исключений…',
+    placeholderEn: 'Select exclusion lists…',
+    choices: LIST_CATALOG.filter((item) => !SMART_DETECT_IP_ONLY_LISTS.has(item.key)).map(
+      (item) => ({
+        value: item.key,
+        labelRu: `${item.label} (${item.key})`,
+        labelEn: `${item.label} (${item.key})`,
+      }),
+    ),
     depends: (values) => isTruthy(values.smart_detect),
   },
   {

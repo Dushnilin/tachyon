@@ -2,6 +2,7 @@ import type { ComponentChildren } from 'preact';
 import { useCallback, useEffect, useState } from 'preact/hooks';
 import { endpoints } from '../../api/endpoints';
 import { ModalActions } from '../../components/Modal';
+import { Switch } from '../../components/Switch';
 import { tr } from '../../i18n';
 import { closeModal, openModal } from '../../store/modalStore';
 import { showToast } from '../../store/toastStore';
@@ -298,7 +299,7 @@ function VersionPickerBody({
           {tr('Релизы не найдены.', 'No releases found.')}
         </div>
       ) : (
-        <div class="ty-stack" style={{ gap: '8px', maxHeight: '340px', overflow: 'auto' }}>
+        <div class="tachyon-version-picker__list">
           {releases.map((rel, idx) => {
             const tag = String(rel.tag ?? rel.version ?? '').trim();
             const ver = String(rel.version ?? tag.replace(/^v/i, '')).trim();
@@ -307,7 +308,7 @@ function VersionPickerBody({
                 (currentVersion === ver || currentVersion === tag || `v${currentVersion}` === tag),
             );
             return (
-              <div key={tag || idx} class="ty-snapshot-row" data-release-tag={tag}>
+              <div key={tag || idx} class="tachyon-version-picker__item" data-release-tag={tag}>
                 <div class="ty-stack" style={{ gap: '2px', minWidth: 0 }}>
                   <div class="ty-row" style={{ gap: '6px', flexWrap: 'wrap' }}>
                     <strong class="mono" style={{ fontSize: '13px' }}>{tag || ver}</strong>
@@ -477,11 +478,7 @@ function EditionSwitchBody({
         )}
       </p>
       <label class="ty-row" style={{ gap: '8px', fontSize: '12.5px' }}>
-        <input
-          type="checkbox"
-          checked={withCore}
-          onChange={(e) => setWithCore((e.currentTarget as HTMLInputElement).checked)}
-        />
+        <Switch checked={withCore} onChange={setWithCore} />
         {tr('Также переключить tachyon-core', 'Also switch tachyon-core')}
       </label>
       {warnings.length > 0 && (

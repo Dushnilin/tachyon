@@ -83,31 +83,62 @@ export default defineConfig(({ mode }) => {
             ) {
               return 'index';
             }
-            if (norm.includes('/src/features/routes/')) {
-              return 'routes';
+            if (
+              norm.includes('ThemeBuilderModal') ||
+              norm.includes('ThemeModal') ||
+              norm.includes('ConfigHistoryModal')
+            ) {
+              return 'shell-modals';
             }
             if (
-              norm.includes('/src/features/analytics/') &&
-              !norm.includes('/src/features/analytics/modals/')
+              norm.includes('DashboardCustomizeModal') ||
+              norm.includes('PinSitesModal') ||
+              norm.includes('SectionInspectorModal') ||
+              norm.includes('TempOverrideModal')
             ) {
-              return 'analytics';
+              return 'dashboard-modals';
+            }
+            if (norm.includes('/src/features/routes/')) {
+              return 'routes';
             }
             if (norm.includes('/src/features/analytics/modals/')) {
               const base = path.basename(norm);
               if (
-                !/^(StrategyFuzzer|FuzzerExtraTabs|FuzzerPathInspectorTab|AiDoctor|AiChat|fuzzerTypes|lanClientsHelper)/.test(
+                edition === 'full' &&
+                /^(StrategyFuzzer|FuzzerExtraTabs|FuzzerPathInspectorTab|AiDoctor|AiChat|fuzzerTypes|lanClientsHelper)/.test(
                   base,
                 )
               ) {
-                return 'analytics-modals';
+                return 'analytics-full';
               }
+              return 'analytics';
+            }
+            if (norm.includes('/src/features/analytics/')) {
+              return 'analytics';
             }
             if (
               norm.includes('/src/features/settings/') &&
-              !norm.includes('TelegramView') &&
-              !norm.includes('ServiceWidgets')
+              (edition === 'full' ||
+                (!norm.includes('TelegramView') && !norm.includes('ServiceWidgets')))
             ) {
               return 'settings';
+            }
+            if (norm.includes('/src/features/wizard/')) {
+              const base = path.basename(norm);
+              if (/^(InboundWizardSteps|WarpAutoWizardPanel)/.test(base)) {
+                return edition === 'full' ? 'wizard-full' : undefined;
+              }
+              return 'wizard';
+            }
+            if (edition === 'full' && norm.includes('/src/features/clients/')) {
+              const base = path.basename(norm);
+              if (
+                /^(ServersView|ServerModal|ServerShareModal|ProfilesView|SchedulesView|GuestModeView)/.test(
+                  base,
+                )
+              ) {
+                return 'clients-full';
+              }
             }
             return undefined;
           },
