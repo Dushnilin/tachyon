@@ -807,6 +807,112 @@ pub fn explain_domain_exclusion(host: &str, data: &RouterStoreData) -> Option<St
     None
 }
 
+pub fn explain_ip_cidr_exclusion(ips: &[String], data: &RouterStoreData) -> Option<String> {
+    for ip in ips {
+        let ip = ip.trim();
+        if ip.is_empty() {
+            continue;
+        }
+        if let Some(cidr) = data
+            .settings
+            .smart_detect_exclude_ips
+            .iter()
+            .find(|c| crate::store::ip_in_cidr(ip, c))
+        {
+            return Some(format!("smart_detect_exclude_ip:{}", cidr.trim()));
+        }
+        for sec in data.sections.iter().filter(|s| s.enabled) {
+            if let Some(cidr) = sec
+                .user_subnets
+                .iter()
+                .find(|c| crate::store::ip_in_cidr(ip, c))
+            {
+                return Some(format!("section_cidr:{}:{}", sec.id, cidr.trim()));
+            }
+            for cref in &sec.condition_refs {
+                if let Some(cond) = data.conditions.iter().find(|c| c.id == *cref)
+                    && let Some(cidr) = cond
+                        .user_subnets
+                        .iter()
+                        .find(|c| crate::store::ip_in_cidr(ip, c))
+                {
+                    return Some(format!("condition_cidr:{}:{}", cond.id, cidr.trim()));
+                }
+            }
+        }
+    }
+    None
+}
+
+fn evaluate_route_check_ip_exclusion(engine_res: &Value, data: &RouterStoreData) -> Option<String> {
+    let mut resolved_ips: Vec<String> = Vec::new();
+    for key in ["resolved_ips", "ips"] {
+        if let Some(arr) = engine_res.get(key).and_then(Value::as_array) {
+            for v in arr.iter().filter_map(Value::as_str) {
+                resolved_ips.push(v.to_string());
+            }
+        }
+    }
+    for key in ["resolved_ip", "ip", "dest_ip"] {
+        if let Some(s) = engine_res.get(key).and_then(Value::as_str) {
+            resolved_ips.push(s.to_string());
+        }
+    }
+    if let Some(reason) = explain_ip_cidr_exclusion(&resolved_ips, data) {
+        return Some(reason);
+    }
+    let outbound = engine_res
+        .get("outbound")
+        .or_else(|| engine_res.get("action"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    if outbound.is_empty() || is_direct_outbound_tag(outbound) {
+        return None;
+    }
+    let rule_hint = engine_res
+        .get("matched_rule")
+        .or_else(|| engine_res.get("rule"))
+        .and_then(|v| {
+            v.as_str()
+                .map(str::to_string)
+                .or_else(|| serde_json::to_string(v).ok())
+        })
+        .unwrap_or_default();
+    let rule_lc = rule_hint.to_ascii_lowercase();
+    if rule_lc.contains("ip_cidr")
+        || rule_lc.contains("geoip")
+        || rule_lc.contains("subnet")
+        || rule_lc.contains("rule_set")
+    {
+        return Some(format!("route_check_ip:{outbound}"));
+    }
+    None
+}
+
+async fn explain_route_check_ip_exclusion(
+    core: &CoreManager,
+    host: &str,
+    data: &RouterStoreData,
+) -> Option<String> {
+    let req_body = json!({
+        "target": host,
+        "port": 443u16,
+        "network": "tcp",
+        "probe": false,
+        "timeout": 2000
+    })
+    .to_string();
+    let engine_res = tokio::time::timeout(
+        Duration::from_secs(2),
+        core.clash_request("POST", "/tachyon/route-check", Some(&req_body)),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    evaluate_route_check_ip_exclusion(&engine_res, data)
+}
+
 /// Check if a domain is excluded by `smart_detect_exclude` or already matched by any active section
 /// (including `block`, `direct`, `bypass`, or already-learned `user_domains`).
 pub fn is_domain_excluded_or_routed(host: &str, data: &RouterStoreData) -> bool {
@@ -1714,6 +1820,8 @@ fn compute_smart_detect_config_fingerprint(data: &RouterStoreData) -> u64 {
     data.settings.smart_detect_sections.hash(&mut h);
     data.settings.smart_detect_exclude.hash(&mut h);
     data.settings.smart_detect_exclude_lists.hash(&mut h);
+    data.settings.smart_detect_exclude_clients.hash(&mut h);
+    data.settings.smart_detect_exclude_ips.hash(&mut h);
     data.settings.rulesets_dir.hash(&mut h);
     for sec in &data.sections {
         sec.id.hash(&mut h);
@@ -2019,7 +2127,7 @@ async fn probe_single_domain_inner(
         }
     }
 
-    let exclude_reason = if let Some(reason) = explain_domain_exclusion(&domain, &data) {
+    let mut exclude_reason = if let Some(reason) = explain_domain_exclusion(&domain, &data) {
         Some(reason)
     } else if let Some(reason) = explain_domain_exclusion(&saved_rule, &data) {
         Some(reason)
@@ -2040,6 +2148,10 @@ async fn probe_single_domain_inner(
     } else {
         None
     };
+
+    if exclude_reason.is_none() && direct_ms.is_none() && matched_section.is_some() {
+        exclude_reason = Box::pin(explain_route_check_ip_exclusion(core, &domain, &data)).await;
+    }
 
     let (verdict, applied) = if direct_ms.is_some() {
         ("direct_reachable".to_string(), false)
@@ -2101,6 +2213,21 @@ async fn probe_single_domain_inner(
         exclude_reason,
         applied,
     })
+}
+
+async fn record_removed_domain_cooldown(
+    rt_lock: &RwLock<SmartDetectRuntimeState>,
+    domain: &str,
+    now: i64,
+    cooldown_path: Option<&Path>,
+) {
+    let snap = {
+        let mut rt = rt_lock.write().await;
+        load_cooldowns_once(&mut rt, cooldown_path, now).await;
+        record_probe_feedback(&mut rt, domain, ProbeFeedback::DirectReachable, now);
+        rt.cooldowns.clone()
+    };
+    persist_cooldowns_tmpfs(&snap, cooldown_path);
 }
 
 /// Remove an auto-detected domain from a section (and optionally add it to `smart_detect_exclude`).
@@ -2182,9 +2309,13 @@ pub async fn remove_detected_domain(
     }
 
     if removed && !add_to_exclude {
-        let now = unix_now_secs();
-        let mut rt = runtime_state().write().await;
-        record_probe_feedback(&mut rt, &target_dom, ProbeFeedback::DirectReachable, now);
+        record_removed_domain_cooldown(
+            runtime_state(),
+            &target_dom,
+            unix_now_secs(),
+            Some(Path::new(TMPFS_COOLDOWN_PATH)),
+        )
+        .await;
     }
 
     Ok(json!({
@@ -2270,6 +2401,8 @@ fn snapshot_smart_detect_tick_store(data: &RouterStoreData) -> Box<RouterStoreDa
     snap.settings.smart_detect_sections = data.settings.smart_detect_sections.clone();
     snap.settings.smart_detect_exclude = data.settings.smart_detect_exclude.clone();
     snap.settings.smart_detect_exclude_lists = data.settings.smart_detect_exclude_lists.clone();
+    snap.settings.smart_detect_exclude_clients = data.settings.smart_detect_exclude_clients.clone();
+    snap.settings.smart_detect_exclude_ips = data.settings.smart_detect_exclude_ips.clone();
     snap.sections = data
         .sections
         .iter()
@@ -5888,6 +6021,108 @@ mod tests {
             explain_domain_exclusion("derp27b.tailscale.com", &data),
             None,
             "disabled section must not suppress Smart Detect"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_remove_domain_cooldown_loads_and_persists_direct_reachable() {
+        let uniq = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let tmp_dir = std::env::temp_dir().join(format!("tachyon_sd_rm_cd_{uniq}"));
+        std::fs::create_dir_all(&tmp_dir).expect("mkdir");
+        let cd_path = tmp_dir.join("smart_detect_seen.json");
+        let now = 1_800_000_000i64;
+        let seeded = json!({
+            "v": 2,
+            "entries": {
+                "other.example": {
+                    "expires_at": now + 600,
+                    "decay_at": now + 3600,
+                    "neg_step": 1,
+                    "kind": "unreachable_everywhere"
+                },
+                "removed.example": {
+                    "expires_at": now + 300,
+                    "decay_at": now + 300,
+                    "neg_step": 0,
+                    "kind": "positive"
+                }
+            }
+        });
+        std::fs::write(&cd_path, seeded.to_string()).expect("seed cooldown file");
+
+        let rt_lock = RwLock::new(SmartDetectRuntimeState::default());
+        record_removed_domain_cooldown(&rt_lock, "removed.example", now, Some(&cd_path)).await;
+
+        {
+            let rt = rt_lock.read().await;
+            assert!(
+                rt.cooldowns.contains_key("other.example"),
+                "must load existing entries before persisting"
+            );
+            assert_eq!(
+                rt.cooldowns.get("removed.example").map(|e| e.kind),
+                Some(CooldownKind::DirectReachable)
+            );
+        }
+
+        #[cfg(not(windows))]
+        {
+            let raw = std::fs::read_to_string(&cd_path).expect("read persisted cooldowns");
+            let parsed: PersistedCooldownCache = serde_json::from_str(&raw).expect("parse cache");
+            assert!(parsed.entries.contains_key("other.example"));
+            assert_eq!(
+                parsed.entries.get("removed.example").map(|e| e.kind),
+                Some(CooldownKind::DirectReachable)
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_explain_ip_cidr_and_route_check_exclusion() {
+        let mut data = RouterStoreData::default();
+        data.sections.clear();
+        let mut cf = mk_section("cf_sec", "proxy", "vless", &[]);
+        cf.enabled = true;
+        cf.user_subnets = vec!["104.16.0.0/12".to_string()];
+        data.sections.push(cf);
+        data.settings.smart_detect_exclude_ips = vec!["198.51.100.0/24".to_string()];
+
+        assert_eq!(
+            explain_ip_cidr_exclusion(&["104.20.1.5".to_string()], &data),
+            Some("section_cidr:cf_sec:104.16.0.0/12".to_string())
+        );
+        assert_eq!(
+            explain_ip_cidr_exclusion(&["198.51.100.42".to_string()], &data),
+            Some("smart_detect_exclude_ip:198.51.100.0/24".to_string())
+        );
+        assert_eq!(
+            explain_ip_cidr_exclusion(&["203.0.113.10".to_string()], &data),
+            None
+        );
+
+        let engine_cidr = json!({
+            "outbound": "cf_sec",
+            "matched_rule": "rule_set: builtin-cloudflare-subnets-ruleset",
+            "resolved_ips": ["203.0.113.10"]
+        });
+        assert_eq!(
+            evaluate_route_check_ip_exclusion(&engine_cidr, &data),
+            Some("route_check_ip:cf_sec".to_string())
+        );
+
+        let engine_direct = json!({
+            "outbound": "direct",
+            "matched_rule": "final",
+            "resolved_ips": ["203.0.113.10"]
+        });
+        assert_eq!(
+            evaluate_route_check_ip_exclusion(&engine_direct, &data),
+            None
         );
     }
 }

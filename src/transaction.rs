@@ -1364,6 +1364,46 @@ pub fn preview_section_reorder(store: &RouterStoreData, moves: &[SectionMove]) -
     }
 }
 
+/// Determine whether transitioning from `prev` to `next` requires a cold core restart
+/// instead of a hot reload.
+pub fn compute_restart_impact(prev: &RouterStoreData, next: &RouterStoreData) -> &'static str {
+    let a = &prev.settings;
+    let b = &next.settings;
+    let mode_changed = !a
+        .proxy_mode
+        .trim()
+        .eq_ignore_ascii_case(b.proxy_mode.trim());
+    let cold_field_changed = mode_changed
+        || a.tun_interface.trim() != b.tun_interface.trim()
+        || !a.tun_stack.trim().eq_ignore_ascii_case(b.tun_stack.trim())
+        || a.tun_auto_route != b.tun_auto_route
+        || a.tun_mtu != b.tun_mtu
+        || a.tun_inet4.trim() != b.tun_inet4.trim()
+        || a.tun_inet6.trim() != b.tun_inet6.trim()
+        || a.tun_gso != b.tun_gso
+        || a.tun_endpoint_independent_nat != b.tun_endpoint_independent_nat
+        || a.ebpf_interfaces != b.ebpf_interfaces
+        || a.ebpf_auto_fallback_tproxy != b.ebpf_auto_fallback_tproxy
+        || !a.ipv6_mode.trim().eq_ignore_ascii_case(b.ipv6_mode.trim())
+        || a.enable_ipv6 != b.enable_ipv6
+        || a.selective_tproxy != b.selective_tproxy
+        || a.fakeip_enabled != b.fakeip_enabled
+        || a.fakeip_inet4_range.trim() != b.fakeip_inet4_range.trim()
+        || a.fakeip_inet6_range.trim() != b.fakeip_inet6_range.trim()
+        || a.dns_intercept_all != b.dns_intercept_all
+        || !a
+            .dns_intercept_all_mode
+            .trim()
+            .eq_ignore_ascii_case(b.dns_intercept_all_mode.trim())
+        || a.entware_dns_port != b.entware_dns_port
+        || a.core_overlay_path.trim() != b.core_overlay_path.trim();
+    if cold_field_changed {
+        "cold_restart"
+    } else {
+        "hot_reload"
+    }
+}
+
 /// Analyze `candidate` while also computing bounded route regression diffs against `current`.
 #[cfg(feature = "monitoring-full")]
 pub fn analyze_config_plan_with_diff(
@@ -1371,6 +1411,7 @@ pub fn analyze_config_plan_with_diff(
     candidate: &RouterStoreData,
 ) -> (ConfigPlanReport, Option<Value>) {
     let (mut report, compiled) = analyze_config_plan_with_compiled(candidate);
+    report.restart_impact = compute_restart_impact(current, candidate).to_string();
     report.route_regressions = crate::route_guard::diff_route_regressions(current, candidate);
     (report, compiled)
 }
@@ -1604,7 +1645,7 @@ pub fn commit_transaction_boxed_checked_in_history_dir<'a>(
 
         // Phase 1: PLAN (deduplicate cloned conditions and enforce cascade invariants)
         // Phase 2: PREFLIGHT & Phase 5: VALIDATE (offloaded so single-thread Tokio runtime stays responsive)
-        let (candidate, plan, core_cfg) = prepare_transaction_candidate(candidate).await?;
+        let (candidate, mut plan, core_cfg) = prepare_transaction_candidate(candidate).await?;
 
         // Keep the data lock through persistence, rollback and history. No other
         // in-process writer may interleave with publication of these two files.
@@ -1613,6 +1654,7 @@ pub fn commit_transaction_boxed_checked_in_history_dir<'a>(
             if let Some(pre) = precondition {
                 verify_commit_precondition(state, &committed, pre)?;
             }
+            plan.restart_impact = compute_restart_impact(&committed, &candidate).to_string();
             commit_locked_swap_and_persist(
                 state,
                 &mut committed,
@@ -3167,6 +3209,27 @@ mod tests {
                 .any(|w| w.contains("Off") || w.contains("Empty")),
             "disabled/empty must not warn: {:?}",
             rs.warnings
+        );
+    }
+
+    #[test]
+    fn test_compute_restart_impact_detects_cold_restart_fields() {
+        let prev = RouterStoreData::factory_defaults();
+        let same = prev.clone();
+        assert_eq!(compute_restart_impact(&prev, &same), "hot_reload");
+
+        let mut changed_mode = prev.clone();
+        changed_mode.settings.proxy_mode = "tproxy".to_string();
+        if prev.settings.proxy_mode.eq_ignore_ascii_case("tproxy") {
+            changed_mode.settings.proxy_mode = "ebpf".to_string();
+        }
+        assert_eq!(compute_restart_impact(&prev, &changed_mode), "cold_restart");
+
+        let mut changed_dns_label = prev.clone();
+        changed_dns_label.settings.router_name = "Renamed".to_string();
+        assert_eq!(
+            compute_restart_impact(&prev, &changed_dns_label),
+            "hot_reload"
         );
     }
 }

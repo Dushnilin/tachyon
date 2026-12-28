@@ -375,6 +375,11 @@ pub(crate) struct SelectiveScopedRule {
     pub src_macs: Vec<String>,
     pub dst_v4: Vec<String>,
     pub dst_v6: Vec<String>,
+    pub exclude_src_v4: Vec<String>,
+    pub exclude_src_v6: Vec<String>,
+    pub exclude_src_macs: Vec<String>,
+    pub exclude_dst_v4: Vec<String>,
+    pub exclude_dst_v6: Vec<String>,
     pub l4_proto: String,
     pub ports: Vec<String>,
 }
@@ -969,6 +974,7 @@ fn collect_community_subnet_tokens_for_selective(
             dst_v6: voice_v6,
             l4_proto: "udp".to_string(),
             ports: normalize_nft_port_tokens(&voice_ports),
+            ..Default::default()
         };
         if !scoped_rules.contains(&udp_rule) {
             scoped_rules.push(udp_rule);
@@ -1281,7 +1287,20 @@ pub(crate) fn collect_selective_tproxy_targets_with_ipv6(
             .trim()
             .eq_ignore_ascii_case("plus")
     {
+        let (exclude_src_v4, exclude_src_v6, exclude_src_macs) =
+            crate::net_stack_iptables::split_excluded_client_entries(
+                &store.settings.smart_detect_exclude_clients,
+            );
+        let (exclude_dst_v4, exclude_dst_v6, _) =
+            crate::net_stack_iptables::split_excluded_client_entries(
+                &store.settings.smart_detect_exclude_ips,
+            );
         out.scoped_rules.push(SelectiveScopedRule {
+            exclude_src_v4,
+            exclude_src_v6,
+            exclude_src_macs,
+            exclude_dst_v4,
+            exclude_dst_v6,
             l4_proto: "tcp".to_string(),
             ports: vec!["80".to_string(), "443".to_string()],
             ..Default::default()
@@ -1632,6 +1651,27 @@ fn append_selective_scoped_nft_rules(
         !rule.src_v4.is_empty() || !rule.src_v6.is_empty() || !rule.src_macs.is_empty();
     let has_any_dst = !rule.dst_v4.is_empty() || !rule.dst_v6.is_empty();
 
+    let v4_excl_clause = {
+        let mut parts = String::new();
+        if !rule.exclude_src_v4.is_empty() {
+            let _ = write!(
+                parts,
+                "ip saddr != {{ {} }} ",
+                rule.exclude_src_v4.join(", ")
+            );
+        }
+        for mac in &rule.exclude_src_macs {
+            let _ = write!(parts, "ether saddr != {mac} ");
+        }
+        if !rule.exclude_dst_v4.is_empty() {
+            let _ = write!(
+                parts,
+                "ip daddr != {{ {} }} ",
+                rule.exclude_dst_v4.join(", ")
+            );
+        }
+        parts
+    };
     let v4_dst_clause = if !rule.dst_v4.is_empty() {
         Some(format!("ip daddr {{ {} }} ", rule.dst_v4.join(", ")))
     } else if has_any_dst {
@@ -1643,25 +1683,46 @@ fn append_selective_scoped_nft_rules(
         if !rule.src_v4.is_empty() {
             let _ = writeln!(
                 out,
-                "        ip saddr {{ {} }} {d4}{l4_expr} tproxy ip to 127.0.0.1:{TPROXY_PORT} meta mark set {TPROXY_FWMARK} ct mark set ct mark | {CT_TPROXY_MARK} counter accept",
+                "        {v4_excl_clause}ip saddr {{ {} }} {d4}{l4_expr} tproxy ip to 127.0.0.1:{TPROXY_PORT} meta mark set {TPROXY_FWMARK} ct mark set ct mark | {CT_TPROXY_MARK} counter accept",
                 rule.src_v4.join(", ")
             );
         }
         for mac in &rule.src_macs {
             let _ = writeln!(
                 out,
-                "        meta nfproto ipv4 ether saddr {mac} {d4}{l4_expr} tproxy ip to 127.0.0.1:{TPROXY_PORT} meta mark set {TPROXY_FWMARK} ct mark set ct mark | {CT_TPROXY_MARK} counter accept"
+                "        {v4_excl_clause}meta nfproto ipv4 ether saddr {mac} {d4}{l4_expr} tproxy ip to 127.0.0.1:{TPROXY_PORT} meta mark set {TPROXY_FWMARK} ct mark set ct mark | {CT_TPROXY_MARK} counter accept"
             );
         }
         if !has_any_src {
             let _ = writeln!(
                 out,
-                "        {d4}{l4_expr} tproxy ip to 127.0.0.1:{TPROXY_PORT} meta mark set {TPROXY_FWMARK} ct mark set ct mark | {CT_TPROXY_MARK} counter accept"
+                "        {v4_excl_clause}{d4}{l4_expr} tproxy ip to 127.0.0.1:{TPROXY_PORT} meta mark set {TPROXY_FWMARK} ct mark set ct mark | {CT_TPROXY_MARK} counter accept"
             );
         }
     }
 
     if ipv6_active && !TPROXY6_LISTEN_ADDR.trim().is_empty() {
+        let v6_excl_clause = {
+            let mut parts = String::new();
+            if !rule.exclude_src_v6.is_empty() {
+                let _ = write!(
+                    parts,
+                    "ip6 saddr != {{ {} }} ",
+                    rule.exclude_src_v6.join(", ")
+                );
+            }
+            for mac in &rule.exclude_src_macs {
+                let _ = write!(parts, "ether saddr != {mac} ");
+            }
+            if !rule.exclude_dst_v6.is_empty() {
+                let _ = write!(
+                    parts,
+                    "ip6 daddr != {{ {} }} ",
+                    rule.exclude_dst_v6.join(", ")
+                );
+            }
+            parts
+        };
         let v6_dst_clause = if !rule.dst_v6.is_empty() {
             Some(format!("ip6 daddr {{ {} }} ", rule.dst_v6.join(", ")))
         } else if has_any_dst {
@@ -1673,20 +1734,20 @@ fn append_selective_scoped_nft_rules(
             if !rule.src_v6.is_empty() {
                 let _ = writeln!(
                     out,
-                    "        ip6 saddr {{ {} }} {d6}{l4_expr} tproxy ip6 to [{TPROXY6_LISTEN_ADDR}]:{TPROXY_PORT} meta mark set {TPROXY_FWMARK} ct mark set ct mark | {CT_TPROXY_MARK} counter accept",
+                    "        {v6_excl_clause}ip6 saddr {{ {} }} {d6}{l4_expr} tproxy ip6 to [{TPROXY6_LISTEN_ADDR}]:{TPROXY_PORT} meta mark set {TPROXY_FWMARK} ct mark set ct mark | {CT_TPROXY_MARK} counter accept",
                     rule.src_v6.join(", ")
                 );
             }
             for mac in &rule.src_macs {
                 let _ = writeln!(
                     out,
-                    "        meta nfproto ipv6 ether saddr {mac} {d6}{l4_expr} tproxy ip6 to [{TPROXY6_LISTEN_ADDR}]:{TPROXY_PORT} meta mark set {TPROXY_FWMARK} ct mark set ct mark | {CT_TPROXY_MARK} counter accept"
+                    "        {v6_excl_clause}meta nfproto ipv6 ether saddr {mac} {d6}{l4_expr} tproxy ip6 to [{TPROXY6_LISTEN_ADDR}]:{TPROXY_PORT} meta mark set {TPROXY_FWMARK} ct mark set ct mark | {CT_TPROXY_MARK} counter accept"
                 );
             }
             if !has_any_src {
                 let _ = writeln!(
                     out,
-                    "        {d6}{l4_expr} tproxy ip6 to [{TPROXY6_LISTEN_ADDR}]:{TPROXY_PORT} meta mark set {TPROXY_FWMARK} ct mark set ct mark | {CT_TPROXY_MARK} counter accept"
+                    "        {v6_excl_clause}{d6}{l4_expr} tproxy ip6 to [{TPROXY6_LISTEN_ADDR}]:{TPROXY_PORT} meta mark set {TPROXY_FWMARK} ct mark set ct mark | {CT_TPROXY_MARK} counter accept"
                 );
             }
         }
@@ -4202,6 +4263,7 @@ fn compile_nftables_ruleset_full_with_opts(
             },
             l4_proto: "udp".to_string(),
             ports: voice_ports,
+            ..Default::default()
         };
         let _ = writeln!(out, "    chain console_discord_voice_tproxy {{");
         append_selective_scoped_nft_rules(&mut out, &console_discord_rule, ipv6_active);
@@ -12150,16 +12212,24 @@ pub(crate) fn build_ebpf_policy_json_with_tables(
             .eq_ignore_ascii_case("plus")
     {
         for web_port in [80u16, 443u16] {
-            let covered = dscp_rules.iter().any(|r| {
-                r.port == Some(web_port) && {
-                    let p = r.protocol.trim().to_ascii_lowercase();
-                    p.is_empty()
-                        || p.contains("tcp")
-                        || p.contains("both")
-                        || p.contains("all")
-                        || p.contains("any")
+            let mut covered = false;
+            for r in dscp_rules.iter_mut() {
+                if r.port != Some(web_port) || !r.cidr.as_deref().unwrap_or("").trim().is_empty() {
+                    continue;
                 }
-            });
+                let p = r.protocol.trim().to_ascii_lowercase();
+                if p.is_empty()
+                    || p.contains("tcp")
+                    || p.contains("both")
+                    || p.contains("all")
+                    || p.contains("any")
+                {
+                    if r.action.as_deref().unwrap_or("").trim().is_empty() {
+                        r.action = Some("proxy".to_string());
+                    }
+                    covered = true;
+                }
+            }
             if !covered {
                 dscp_rules.push(crate::store::EbpfDscpRule {
                     protocol: "tcp".to_string(),
@@ -12189,6 +12259,28 @@ pub(crate) fn build_ebpf_policy_json_with_tables(
         obj["default_dscp"] = serde_json::json!(default_dscp);
     }
     obj
+}
+
+/// Best-effort conntrack table flush used when switching proxy modes (`ebpf -> tproxy`)
+/// so established TCP flows with `ct mark == 0` do not bypass the new TProxy rules.
+pub(crate) async fn flush_conntrack_best_effort() -> bool {
+    #[cfg(windows)]
+    {
+        false
+    }
+    #[cfg(not(windows))]
+    {
+        match tokio::process::Command::new("conntrack")
+            .arg("-F")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .await
+        {
+            Ok(st) => st.success(),
+            Err(_) => false,
+        }
+    }
 }
 
 /// Mode-aware variant of `check_nft_table_active` used by watchdog/reconciler on iptables platforms.
@@ -15439,6 +15531,24 @@ table inet TachyonTable {
             !nft_plus.contains("\n        meta l4proto { tcp, udp } tproxy ip to 127.0.0.1:1602")
         );
 
+        // smart_detect_exclude_clients and smart_detect_exclude_ips skip only smart_detect plus capture
+        // without adding those clients/destinations to global excluded_clients
+        store.settings.smart_detect_exclude_clients = vec![
+            "10.100.100.185".to_string(),
+            "aa:bb:cc:dd:ee:ff".to_string(),
+            "2001:db8::10".to_string(),
+        ];
+        store.settings.smart_detect_exclude_ips =
+            vec!["194.221.250.50".to_string(), "2001:ac8:8:1::2".to_string()];
+        let nft_plus_excl = compile_nftables_ruleset_with_wan6(&store, true, &[]);
+        assert!(nft_plus_excl.contains(
+            "ip saddr != { 10.100.100.185 } ether saddr != aa:bb:cc:dd:ee:ff ip daddr != { 194.221.250.50 } tcp dport { 80, 443 } tproxy ip to 127.0.0.1:1602"
+        ));
+        assert!(nft_plus_excl.contains(
+            "ip6 saddr != { 2001:db8::10 } ether saddr != aa:bb:cc:dd:ee:ff ip6 daddr != { 2001:ac8:8:1::2 } tcp dport { 80, 443 } tproxy ip6 to"
+        ));
+        assert!(!nft_plus_excl.contains("ip saddr { 10.100.100.185 } counter return"));
+
         let ebpf_plus = build_ebpf_policy_json(&store, false);
         assert_eq!(ebpf_plus["mode"], "selective");
         let rules = ebpf_plus["dscp_rules"].as_array().expect("dscp_rules");
@@ -15450,6 +15560,83 @@ table inet TachyonTable {
                 "ebpf plus mode must proxy tcp port {p}: {rules:?}"
             );
         }
+    }
+
+    #[test]
+    fn test_ebpf_selective_plus_dscp_rules_action_and_cidr() {
+        let mut store = RouterStoreData::empty_base();
+        store.settings.proxy_mode = "ebpf".to_string();
+        store.settings.routing_strategy = "split".to_string();
+        store.settings.fakeip_enabled = true;
+        store.settings.selective_tproxy = true;
+        store.settings.smart_detect = true;
+        store.settings.smart_detect_mode = "plus".to_string();
+        store.settings.ebpf_dscp_rules = vec![
+            // Global DSCP-only rule on 80 must gain action="proxy" while preserving dscp.
+            crate::store::EbpfDscpRule {
+                protocol: "tcp".to_string(),
+                port: Some(80),
+                port_range: None,
+                cidr: None,
+                action: None,
+                dscp: Some("af21".to_string()),
+            },
+            // CIDR-scoped rule on 443 must not suppress global proxy rule on 443.
+            crate::store::EbpfDscpRule {
+                protocol: "tcp".to_string(),
+                port: Some(443),
+                port_range: None,
+                cidr: Some("203.0.113.0/24".to_string()),
+                action: Some("direct".to_string()),
+                dscp: None,
+            },
+        ];
+
+        let pol = build_ebpf_policy_json(&store, false);
+        let rules = pol["dscp_rules"].as_array().expect("dscp_rules");
+        let port80: Vec<_> = rules
+            .iter()
+            .filter(|r| r["port"] == 80 && r["cidr"].is_null())
+            .collect();
+        assert_eq!(
+            port80.len(),
+            1,
+            "expected single global tcp/80 rule: {rules:?}"
+        );
+        assert_eq!(port80[0]["action"], "proxy");
+        assert_eq!(port80[0]["dscp"], "af21");
+        assert!(
+            rules.iter().any(|r| r["protocol"] == "tcp"
+                && r["port"] == 443
+                && r["cidr"].is_null()
+                && r["action"] == "proxy"),
+            "cidr-scoped 443 rule must not suppress global proxy rule: {rules:?}"
+        );
+
+        // Explicit global action="direct" on 443 must be preserved without overwriting.
+        store
+            .settings
+            .ebpf_dscp_rules
+            .push(crate::store::EbpfDscpRule {
+                protocol: "tcp".to_string(),
+                port: Some(443),
+                port_range: None,
+                cidr: None,
+                action: Some("direct".to_string()),
+                dscp: None,
+            });
+        let pol_direct = build_ebpf_policy_json(&store, false);
+        let rules_direct = pol_direct["dscp_rules"].as_array().expect("dscp_rules");
+        let global443: Vec<_> = rules_direct
+            .iter()
+            .filter(|r| r["port"] == 443 && r["cidr"].is_null())
+            .collect();
+        assert_eq!(
+            global443.len(),
+            1,
+            "must not duplicate explicit global 443 rule: {rules_direct:?}"
+        );
+        assert_eq!(global443[0]["action"], "direct");
     }
 
     #[test]

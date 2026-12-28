@@ -4567,9 +4567,9 @@ config timeserver 'ntp'
 
         let fallback_outs = find_bal_outs("bal-Main-bal_all_excluded");
         assert_eq!(
-            fallback_outs.len(),
-            7,
-            "100%-excluded balancer must safely fall back to full candidate pool"
+            fallback_outs,
+            vec!["block".to_string()],
+            "non-empty filter matching zero nodes must not leak unfiltered candidate pool: {fallback_outs:?}"
         );
     }
 
@@ -19144,5 +19144,131 @@ proxies:
             !tags.contains(&"Orphan-Node") && !ep_tags.contains(&"Orphan-Node"),
             "unreferenced source outbound must be pruned: {tags:?} / {ep_tags:?}"
         );
+    }
+
+    #[test]
+    fn test_normalize_singbox_json_outbounds_sanitizes_unsafe_fp_and_bad_ech() {
+        let items = vec![
+            json!({
+                "type": "vless",
+                "tag": "node-bad-tls",
+                "server": "203.0.113.10",
+                "server_port": 443,
+                "uuid": "11111111-1111-1111-1111-111111111111",
+                "tls": {
+                    "enabled": true,
+                    "server_name": "example.com",
+                    "utls": { "enabled": true, "fingerprint": "unsafe" },
+                    "ech": {
+                        "enabled": true,
+                        "config": "cloudflare-ech.com+https://8.8.4.4/dns-query"
+                    }
+                }
+            }),
+            json!({
+                "type": "vless",
+                "tag": "node-good-ech",
+                "server": "203.0.113.11",
+                "server_port": 443,
+                "uuid": "11111111-1111-1111-1111-111111111111",
+                "tls": {
+                    "enabled": true,
+                    "server_name": "example.com",
+                    "utls": { "enabled": true, "fingerprint": "firefox" },
+                    "ech": {
+                        "enabled": true,
+                        "config": "domain+https://8.8.4.4/dns-query"
+                    }
+                }
+            }),
+            json!({
+                "type": "vless",
+                "tag": "node-auto-ech",
+                "server": "203.0.113.12",
+                "server_port": 443,
+                "uuid": "11111111-1111-1111-1111-111111111111",
+                "tls": {
+                    "enabled": true,
+                    "server_name": "example.com",
+                    "ech": { "enabled": true }
+                }
+            }),
+        ];
+
+        let parsed = normalize_singbox_json_outbounds(&items);
+        assert_eq!(parsed.len(), 3);
+
+        let bad = &parsed[0].outbound_json;
+        assert_eq!(bad["tls"]["utls"]["fingerprint"], "chrome");
+        assert!(
+            bad["tls"].get("ech").is_none(),
+            "invalid ECH URI scheme must be stripped: {bad}"
+        );
+
+        let good = &parsed[1].outbound_json;
+        assert_eq!(good["tls"]["utls"]["fingerprint"], "firefox");
+        assert_eq!(
+            good["tls"]["ech"]["config"],
+            "domain+https://8.8.4.4/dns-query"
+        );
+
+        let auto_ech = &parsed[2].outbound_json;
+        assert_eq!(auto_ech["tls"]["ech"]["enabled"], true);
+    }
+
+    #[test]
+    fn test_balancer_empty_country_filter_does_not_fallback_to_all_countries() {
+        let mut store = RouterStoreData::empty_base();
+        store.outbound_sources.push(crate::store::OutboundSource {
+            id: "src_de_us".to_string(),
+            enabled: true,
+            source_type: "urls".to_string(),
+            proxy_links: vec![
+                "vless://11111111-1111-1111-1111-111111111111@203.0.113.50:443#%F0%9F%87%A9%F0%9F%87%AA%20DE-1".to_string(),
+                "vless://11111111-1111-1111-1111-111111111111@203.0.113.51:443#%F0%9F%87%BA%F0%9F%87%B8%20US-1".to_string(),
+            ],
+            ..Default::default()
+        });
+        store.balancers.push(crate::store::BalancerConfig {
+            id: "bal_jp".to_string(),
+            enabled: true,
+            name: "JP Only".to_string(),
+            balancer_type: "priority".to_string(),
+            filter_mode: "mixed".to_string(),
+            include_country_flags: vec!["JP".to_string()],
+            ..Default::default()
+        });
+        store.sections.push(RoutingSection {
+            id: "sec_jp".to_string(),
+            enabled: true,
+            label: "JP Section".to_string(),
+            action: "proxy".to_string(),
+            connection_type: "proxy".to_string(),
+            outbound_source_refs: vec!["src_de_us".to_string()],
+            balancer_refs: vec!["bal_jp".to_string()],
+            user_domains: vec!["example.jp".to_string()],
+            ..Default::default()
+        });
+
+        let cfg = compile_core_config(&store).expect("compile core config");
+        let bal = cfg["outbounds"]
+            .as_array()
+            .expect("outbounds")
+            .iter()
+            .find(|o| o.get("tag").and_then(Value::as_str) == Some("bal-sec_jp-bal_jp"))
+            .expect("balancer outbound");
+        let outs: Vec<&str> = bal["outbounds"]
+            .as_array()
+            .expect("balancer outbounds")
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert!(
+            !outs
+                .iter()
+                .any(|t| t.contains("DE-1") || t.contains("US-1")),
+            "empty JP filter must not leak DE/US nodes: {outs:?}"
+        );
+        assert_eq!(outs, vec!["block"]);
     }
 }

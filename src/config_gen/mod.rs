@@ -15818,7 +15818,7 @@ fn resolve_section_outbound(
                         source_tag_map,
                         outbounds,
                     );
-                    if filtered.is_empty() {
+                    if filtered.is_empty() && !spec.has_any_rule() {
                         candidate_tags.clone()
                     } else {
                         filtered
@@ -15864,6 +15864,17 @@ fn resolve_section_outbound(
                     if final_candidates.is_empty() {
                         final_candidates.push("block".to_string());
                     }
+                    if pass_priority && priority_tiers.is_empty() {
+                        priority_tiers.push(vec!["block".to_string()]);
+                    }
+                } else if final_candidates.is_empty()
+                    && bal_spec
+                        .as_ref()
+                        .is_some_and(ServerFilterSpec::has_any_rule)
+                    && bal.fallback_section.trim().is_empty()
+                {
+                    // Explicit filter matched zero nodes: never silently leak unrelated countries.
+                    final_candidates.push("block".to_string());
                     if pass_priority && priority_tiers.is_empty() {
                         priority_tiers.push(vec!["block".to_string()]);
                     }
@@ -16748,7 +16759,7 @@ pub(crate) fn build_all_section_balancer_caches_with_prepared(
                         source_tag_map,
                         &outbounds,
                     );
-                    if filtered.is_empty() {
+                    if filtered.is_empty() && !spec.has_any_rule() {
                         candidate_tags.clone()
                     } else {
                         filtered

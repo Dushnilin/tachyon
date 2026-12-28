@@ -1670,6 +1670,28 @@ pub fn load_cached_subscription_nodes_from(src: &mut OutboundSource, cache_dir: 
         let Some(arr) = v.get("outbounds").and_then(Value::as_array) else {
             continue;
         };
+        let mut urltest_labels: std::collections::HashMap<String, String> =
+            std::collections::HashMap::new();
+        for item in arr {
+            let is_ut = item
+                .get("type")
+                .and_then(Value::as_str)
+                .is_some_and(|t| t.eq_ignore_ascii_case("urltest"));
+            if !is_ut {
+                continue;
+            }
+            let lbl = item
+                .get("remark")
+                .or_else(|| item.get("tag"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            if let Some(members) = item.get("outbounds").and_then(Value::as_array) {
+                for m in members.iter().filter_map(Value::as_str) {
+                    urltest_labels.insert(m.to_string(), lbl.to_string());
+                }
+            }
+        }
         for item in arr {
             let tag = item
                 .get("tag")
@@ -1681,6 +1703,11 @@ pub fn load_cached_subscription_nodes_from(src: &mut OutboundSource, cache_dir: 
                 .and_then(Value::as_str)
                 .unwrap_or("vless")
                 .to_string();
+            let is_urltest = proto.eq_ignore_ascii_case("urltest");
+            let has_outbounds = item
+                .get("outbounds")
+                .and_then(Value::as_array)
+                .is_some_and(|members| !members.is_empty());
             let server = item
                 .get("server")
                 .and_then(Value::as_str)
@@ -1688,7 +1715,7 @@ pub fn load_cached_subscription_nodes_from(src: &mut OutboundSource, cache_dir: 
                 .to_string();
             let mut server_port =
                 item.get("server_port").and_then(Value::as_u64).unwrap_or(0) as u16;
-            if server_port == 0 {
+            if server_port == 0 && !is_urltest {
                 server_port = item
                     .get("server_ports")
                     .and_then(Value::as_array)
@@ -1698,22 +1725,53 @@ pub fn load_cached_subscription_nodes_from(src: &mut OutboundSource, cache_dir: 
                     .and_then(|p| p.trim().parse::<u16>().ok())
                     .unwrap_or(443);
             }
-            if tag.is_empty() || server.is_empty() || !seen_tags.insert(tag.clone()) {
+            if tag.is_empty()
+                || (server.is_empty() && !(is_urltest && has_outbounds))
+                || !seen_tags.insert(tag.clone())
+            {
                 continue;
             }
-            let raw_uri = item
-                .get("share_link")
+            let remark = item
+                .get("remark")
                 .and_then(Value::as_str)
                 .unwrap_or("")
-                .to_string();
+                .trim();
+            let group_lbl = urltest_labels.get(&tag).map(String::as_str).unwrap_or("");
+            let is_hidden = item
+                .get("__tachyon_hidden")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+                || !group_lbl.is_empty();
+            let share_link = item.get("share_link").and_then(Value::as_str).unwrap_or("");
+            let raw_uri = if !share_link.is_empty() {
+                share_link.to_string()
+            } else if is_urltest {
+                if remark.is_empty() {
+                    format!("json:urltest|{tag}")
+                } else {
+                    format!("json:urltest|{remark}")
+                }
+            } else if is_hidden {
+                format!("json:hidden|{group_lbl}")
+            } else {
+                String::new()
+            };
             let mut outbound_json = item.clone();
             if let Some(obj) = outbound_json.as_object_mut() {
                 obj.remove("share_link");
             }
-            let country = crate::geo::detect_country_code(&tag);
+            let mut country =
+                crate::geo::detect_country_code(if remark.is_empty() { &tag } else { remark });
+            if country.is_empty() && !group_lbl.is_empty() {
+                country = crate::geo::detect_country_code(group_lbl);
+            }
             src.cached_nodes.push(ParsedProxyNode {
                 tag,
-                protocol: proto,
+                protocol: if is_urltest {
+                    "urltest".to_string()
+                } else {
+                    proto
+                },
                 server,
                 server_port,
                 country,

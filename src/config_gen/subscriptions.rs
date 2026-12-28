@@ -1,5 +1,108 @@
 use super::*;
 
+fn is_valid_ech_config_entry(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if trimmed.starts_with("-----BEGIN ") {
+        return true;
+    }
+    if let Some((scheme, rest)) = trimmed.split_once("://") {
+        let lower = scheme.to_ascii_lowercase();
+        let valid_scheme = matches!(
+            lower.as_str(),
+            "https"
+                | "http"
+                | "udp"
+                | "tcp"
+                | "tls"
+                | "quic"
+                | "h3"
+                | "h2"
+                | "dns"
+                | "doh"
+                | "dot"
+                | "doq"
+                | "domain+https"
+                | "domain+http"
+                | "domain+h3"
+                | "domain+tls"
+                | "domain+quic"
+                | "domain+udp"
+                | "domain+tcp"
+        );
+        if !valid_scheme {
+            return false;
+        }
+        let authority = rest.split(['/', '?']).next().unwrap_or("").trim();
+        return !authority.is_empty();
+    }
+    trimmed
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=' | b'-' | b'_'))
+}
+
+pub(crate) fn sanitize_outbound_tls_fields(item: &mut Value) {
+    let Some(tls) = item.get_mut("tls").and_then(Value::as_object_mut) else {
+        return;
+    };
+    if let Some(utls) = tls.get_mut("utls").and_then(Value::as_object_mut)
+        && let Some(raw_fp) = utls.get("fingerprint").and_then(Value::as_str)
+    {
+        let norm = normalize_utls_fingerprint(raw_fp);
+        if !norm.is_empty() && norm != raw_fp {
+            utls.insert("fingerprint".to_string(), Value::String(norm));
+        }
+    }
+    let drop_ech = if let Some(ech) = tls.get_mut("ech").and_then(Value::as_object_mut) {
+        let has_config_path = ech
+            .get("config_path")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty());
+        match ech.get("config") {
+            None => false,
+            Some(Value::String(s)) => {
+                if is_valid_ech_config_entry(s) {
+                    false
+                } else {
+                    ech.remove("config");
+                    !has_config_path
+                }
+            }
+            Some(Value::Array(arr)) => {
+                let valid: Vec<Value> = arr
+                    .iter()
+                    .filter(|v| v.as_str().is_some_and(is_valid_ech_config_entry))
+                    .cloned()
+                    .collect();
+                if valid.is_empty() {
+                    ech.remove("config");
+                    !has_config_path
+                } else {
+                    if valid.len() != arr.len() {
+                        ech.insert("config".to_string(), Value::Array(valid));
+                    }
+                    false
+                }
+            }
+            Some(Value::Null) => {
+                ech.remove("config");
+                false
+            }
+            Some(_) => {
+                ech.remove("config");
+                !has_config_path
+            }
+        }
+    } else {
+        false
+    };
+    if drop_ech {
+        tls.remove("ech");
+    }
+}
+
 pub(crate) fn normalize_singbox_json_outbounds(items: &[Value]) -> Vec<ParsedProxyNode> {
     let mut urltest_labels: HashMap<String, String> = HashMap::new();
     for item in items {
@@ -38,6 +141,7 @@ pub(crate) fn normalize_singbox_json_outbounds(items: &[Value]) -> Vec<ParsedPro
             m.set_val("tag", json!(tag));
         }
         sanitize_outbound_dialer_fragments(&mut clean_val);
+        sanitize_outbound_tls_fields(&mut clean_val);
         if otype == "snell" {
             let Some(m) = clean_val.as_object_mut() else {
                 continue;

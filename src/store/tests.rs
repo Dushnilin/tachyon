@@ -7112,3 +7112,75 @@ fn test_subscription_fetch_settings_change_clears_preferred_user_agent_and_keeps
     assert!(subscription_fetch_settings_changed(&base, &changed));
     assert!(!subscription_fetch_settings_changed(&base, &base));
 }
+
+#[test]
+fn test_load_cached_subscription_nodes_preserves_urltest_groups() {
+    let uniq = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_nanos();
+    let cache_dir = std::env::temp_dir().join(format!("tachyon_uci_ut_{uniq}"));
+    std::fs::create_dir_all(&cache_dir).expect("mkdir");
+    let cache_file = cache_dir.join("sub_legacy.json");
+    let payload = json!({
+        "outbounds": [
+            {
+                "type": "urltest",
+                "tag": "auto-nl",
+                "remark": "🇳🇱 Netherlands Auto",
+                "outbounds": ["proxy-t1-nl-103", "proxy-t1-nl-104"]
+            },
+            {
+                "type": "vless",
+                "tag": "proxy-t1-nl-103",
+                "server": "198.51.100.10",
+                "server_port": 443,
+                "__tachyon_hidden": true
+            }
+        ]
+    });
+    std::fs::write(&cache_file, payload.to_string()).expect("write cache");
+
+    let mut src = OutboundSource {
+        id: "sub_legacy".to_string(),
+        source_type: "subscription".to_string(),
+        ..Default::default()
+    };
+    load_cached_subscription_nodes_from(&mut src, &cache_dir);
+    let _ = std::fs::remove_dir_all(&cache_dir);
+
+    assert_eq!(src.cached_nodes.len(), 2);
+    let ut = src
+        .cached_nodes
+        .iter()
+        .find(|n| n.tag == "auto-nl")
+        .expect("urltest group must be preserved");
+    assert_eq!(ut.protocol, "urltest");
+    assert_eq!(ut.server_port, 0);
+    assert_eq!(ut.raw_uri, "json:urltest|🇳🇱 Netherlands Auto");
+
+    let member = src
+        .cached_nodes
+        .iter()
+        .find(|n| n.tag == "proxy-t1-nl-103")
+        .expect("member node preserved");
+    assert_eq!(member.raw_uri, "json:hidden|🇳🇱 Netherlands Auto");
+    assert_eq!(member.country, "NL");
+}
+
+#[test]
+fn test_section_dns_server_legacy_alias_deserializes() {
+    let legacy: RoutingSection = serde_json::from_value(json!({
+        "id": "sec_dns_legacy",
+        "dns_server": ["https://1.1.1.1/dns-query"]
+    }))
+    .expect("deserialize legacy dns_server alias");
+    assert_eq!(legacy.dns_servers, vec!["https://1.1.1.1/dns-query"]);
+
+    let canonical: RoutingSection = serde_json::from_value(json!({
+        "id": "sec_dns_canon",
+        "dns_servers": ["https://8.8.8.8/dns-query"]
+    }))
+    .expect("deserialize canonical dns_servers");
+    assert_eq!(canonical.dns_servers, vec!["https://8.8.8.8/dns-query"]);
+}

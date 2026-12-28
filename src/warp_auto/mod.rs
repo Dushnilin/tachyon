@@ -529,7 +529,7 @@ where
     };
 
     // Compile a transient preview for preflight validation without retaining a stale store snapshot.
-    let (changed_slot_tags, eff_core_path, compiled_cfg) = {
+    let changed_slot_tags = {
         let preview_opt = {
             let d = state.data.read().await;
             d.outbound_sources
@@ -577,28 +577,43 @@ where
             }
         };
         let eff_core_path = CoreManager::effective_core_config_path_for(state, &preview.settings);
-        (changed_slot_tags, eff_core_path, compiled_cfg)
-    };
-
-    if let Some(bin) = validate_core_bin
-        && !bin.trim().is_empty()
-        && Path::new(bin).is_file()
-    {
-        let check_res = if crate::store::is_yaml_store_path(&eff_core_path) {
-            Box::pin(CoreManager::run_core_check_on_yaml_value(
-                bin,
-                &compiled_cfg,
-            ))
-            .await
-        } else {
-            Box::pin(CoreManager::run_core_check_on_value(bin, &compiled_cfg)).await
-        };
-        if let Err(e) = check_res {
-            let msg = format!("tachyon-core check failed before commit: {e}");
-            record_error_on_prev(&msg);
-            anyhow::bail!("{msg}");
+        if let Some(bin) = validate_core_bin
+            && !bin.trim().is_empty()
+            && Path::new(bin).is_file()
+        {
+            let use_yaml = crate::store::is_yaml_store_path(&eff_core_path);
+            let overlay_opt = (!preview.settings.core_overlay_path.trim().is_empty())
+                .then_some(preview.settings.core_overlay_path.as_str());
+            let target_tags: std::collections::HashSet<String> = next_st
+                .slots
+                .iter()
+                .map(|s| s.tag.trim().to_string())
+                .filter(|t| !t.is_empty())
+                .collect();
+            let check_res = check_warp_auto_candidate_quarantine_aware(
+                &preview,
+                compiled_cfg,
+                source_id,
+                &target_tags,
+                |cfg| async move {
+                    CoreManager::run_core_check_with_ext_and_overlay(
+                        bin,
+                        &cfg,
+                        use_yaml,
+                        overlay_opt,
+                    )
+                    .await
+                },
+            )
+            .await;
+            if let Err(e) = check_res {
+                let msg = format!("tachyon-core check failed before commit: {e}");
+                record_error_on_prev(&msg);
+                anyhow::bail!("{msg}");
+            }
         }
-    }
+        changed_slot_tags
+    };
 
     let pending_path = pending_state_file_path(st_path);
     save_state_file(&pending_path, next_st)?;
@@ -2297,6 +2312,76 @@ pub async fn tick_due_warp_auto_sources(core: &Arc<CoreManager>) {
             .await;
         }
     }
+}
+
+async fn check_warp_auto_candidate_quarantine_aware<F, Fut>(
+    preview: &crate::store::RouterStoreData,
+    initial_cfg: Value,
+    source_id: &str,
+    target_tags: &std::collections::HashSet<String>,
+    mut checker: F,
+) -> Result<(), String>
+where
+    F: FnMut(Value) -> Fut,
+    Fut: std::future::Future<Output = Result<(), String>>,
+{
+    let present_tags = |cfg: &Value| -> std::collections::HashSet<String> {
+        cfg.get("outbounds")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|o| o.get("tag").and_then(Value::as_str))
+            .filter(|t| target_tags.contains(*t))
+            .map(str::to_string)
+            .collect()
+    };
+
+    let mut cfg = initial_cfg;
+    let initial_warp_tags = present_tags(&cfg);
+    let mut quarantined: std::collections::BTreeMap<String, String> =
+        std::collections::BTreeMap::new();
+    let mut last_err: Option<String> = None;
+
+    for _ in 0..16 {
+        match checker(cfg.clone()).await {
+            Ok(()) => {
+                let remaining = present_tags(&cfg);
+                if let Some(lost) = initial_warp_tags.difference(&remaining).next() {
+                    return Err(format!(
+                        "WARP Auto outbound '{lost}' was stripped during validation"
+                    ));
+                }
+                if let Some((k, msg)) = quarantined.iter().find(|(k, _)| {
+                    *k == "_core_runtime"
+                        || *k == source_id
+                        || k.strip_prefix("outbound:")
+                            .is_some_and(|t| target_tags.contains(t))
+                }) {
+                    return Err(format!("{k}: {msg}"));
+                }
+                return Ok(());
+            }
+            Err(reason) => {
+                let can_continue = CoreManager::apply_quarantine_failure_step(
+                    preview,
+                    &mut cfg,
+                    &mut quarantined,
+                    &reason,
+                );
+                let touches_target = target_tags.iter().any(|t| reason.contains(t.as_str()))
+                    || (!source_id.is_empty() && reason.contains(source_id));
+                if touches_target {
+                    return Err(reason);
+                }
+                last_err = Some(reason);
+                if !can_continue {
+                    break;
+                }
+            }
+        }
+    }
+
+    Err(last_err.unwrap_or_else(|| "tachyon-core check failed".to_string()))
 }
 
 #[cfg(test)]

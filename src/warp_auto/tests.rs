@@ -4152,3 +4152,63 @@ fn legacy_app_checks_reuse_service_discovery_outcome_without_duplicate_probes() 
     ));
     assert!(should_run_legacy_app_check(true, None, "youtube"));
 }
+
+#[tokio::test]
+async fn test_warp_auto_validation_ignores_unrelated_broken_subscription_node() {
+    let mut store = RouterStoreData::empty_base();
+    store.outbound_sources.push(OutboundSource {
+        id: "src_sub".to_string(),
+        enabled: true,
+        source_type: "subscription".to_string(),
+        ..Default::default()
+    });
+    let cfg = json!({
+        "outbounds": [
+            { "type": "direct", "tag": "direct" },
+            { "type": "vless", "tag": "bad-sub-node", "server": "203.0.113.99", "server_port": 443 },
+            { "type": "wireguard", "tag": "warp-slot-1" }
+        ]
+    });
+    let mut target_tags = std::collections::HashSet::new();
+    target_tags.insert("warp-slot-1".to_string());
+
+    let res = check_warp_auto_candidate_quarantine_aware(
+        &store,
+        cfg.clone(),
+        "warp_src",
+        &target_tags,
+        |candidate| async move {
+            let has_bad = candidate["outbounds"]
+                .as_array()
+                .is_some_and(|arr| arr.iter().any(|o| o["tag"] == "bad-sub-node"));
+            if has_bad {
+                Err(
+                    "outbounds[1] (tag=\"bad-sub-node\"): unsupported uTLS fingerprint \"unsafe\""
+                        .to_string(),
+                )
+            } else {
+                Ok(())
+            }
+        },
+    )
+    .await;
+    assert!(
+        res.is_ok(),
+        "unrelated broken subscription node must not fail WARP Auto validation: {res:?}"
+    );
+
+    let res_target = check_warp_auto_candidate_quarantine_aware(
+        &store,
+        cfg,
+        "warp_src",
+        &target_tags,
+        |_candidate| async move {
+            Err("outbounds[2] (tag=\"warp-slot-1\"): invalid private_key".to_string())
+        },
+    )
+    .await;
+    assert!(
+        res_target.is_err(),
+        "broken WARP Auto slot outbound must still fail validation"
+    );
+}

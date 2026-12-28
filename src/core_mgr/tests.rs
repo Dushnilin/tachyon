@@ -7337,3 +7337,30 @@ fn inbound_client_traffic_deltas_accumulate_across_protocols_and_restarts() {
     assert_eq!(servers[0].clients[0].down, 3300);
     assert_eq!(exc3, vec![("srv-s_vless".to_string(), "alice".to_string())]);
 }
+
+#[test]
+fn test_should_flush_conntrack_on_mode_switch() {
+    assert!(CoreManager::should_flush_conntrack_on_mode_switch(
+        Some("ebpf"),
+        "tproxy"
+    ));
+    assert!(CoreManager::should_flush_conntrack_on_mode_switch(
+        Some("EBPF"),
+        "TPROXY"
+    ));
+    assert!(!CoreManager::should_flush_conntrack_on_mode_switch(
+        Some("tproxy"),
+        "tproxy"
+    ));
+    assert!(!CoreManager::should_flush_conntrack_on_mode_switch(
+        Some("tun"),
+        "tproxy"
+    ));
+    assert!(!CoreManager::should_flush_conntrack_on_mode_switch(
+        Some("ebpf"),
+        "tun"
+    ));
+    assert!(!CoreManager::should_flush_conntrack_on_mode_switch(
+        None, "tproxy"
+    ));
+}

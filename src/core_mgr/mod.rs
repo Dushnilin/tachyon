@@ -392,6 +392,7 @@ pub struct CoreManager {
     sub_last_attempt: Mutex<HashMap<String, i64>>,
     prev_totals: Mutex<Option<TrafficSampleBaseline>>,
     last_net_stack_fingerprint: Mutex<Option<String>>,
+    last_proxy_mode: Mutex<Option<String>>,
     last_synced_network_id: Mutex<Option<String>>,
     intentional_stop: AtomicBool,
     shutting_down: AtomicBool,
@@ -565,6 +566,7 @@ impl CoreManager {
             sub_last_attempt: Mutex::new(HashMap::new()),
             prev_totals: Mutex::new(None),
             last_net_stack_fingerprint: Mutex::new(None),
+            last_proxy_mode: Mutex::new(None),
             last_synced_network_id: Mutex::new(None),
             intentional_stop: AtomicBool::new(false),
             shutting_down: AtomicBool::new(false),
@@ -2439,7 +2441,7 @@ impl CoreManager {
         has_group && has_rule
     }
 
-    fn apply_quarantine_failure_step(
+    pub(crate) fn apply_quarantine_failure_step(
         store_snapshot: &crate::store::RouterStoreData,
         cfg: &mut Value,
         quarantined: &mut BTreeMap<String, String>,
@@ -2540,7 +2542,7 @@ impl CoreManager {
         (safe_cfg, quarantined)
     }
 
-    async fn run_core_check_with_ext_and_overlay(
+    pub(crate) async fn run_core_check_with_ext_and_overlay(
         bin_path: &str,
         candidate_cfg: &Value,
         use_yaml: bool,
@@ -3460,6 +3462,8 @@ impl CoreManager {
         };
         let post_net_wan6 = crate::store::probe_wan6_runtime_state();
         let applied_net_fp = if net_res.is_ok() {
+            self.maybe_flush_conntrack_after_mode_switch(&store_snapshot.settings.proxy_mode)
+                .await;
             let fp = Self::compute_net_stack_fingerprint(
                 &store_snapshot,
                 safe_minimal_active,
@@ -3601,6 +3605,35 @@ impl CoreManager {
         cfg_matches: bool,
     ) -> bool {
         post_ipv6_state != startup_ipv6_state && !cfg_matches
+    }
+
+    pub(crate) fn should_flush_conntrack_on_mode_switch(
+        prev_mode: Option<&str>,
+        next_mode: &str,
+    ) -> bool {
+        prev_mode.is_some_and(|p| p.trim().eq_ignore_ascii_case("ebpf"))
+            && next_mode.trim().eq_ignore_ascii_case("tproxy")
+    }
+
+    async fn maybe_flush_conntrack_after_mode_switch(&self, next_mode: &str) {
+        let next_norm = next_mode.trim().to_ascii_lowercase();
+        let prev = {
+            let mut guard = self.last_proxy_mode.lock().await;
+            guard.replace(next_norm.clone())
+        };
+        if Self::should_flush_conntrack_on_mode_switch(prev.as_deref(), &next_norm) {
+            let flushed = net_stack::flush_conntrack_best_effort().await;
+            let msg = if flushed {
+                "ebpf -> tproxy: flushed conntrack table to prevent ct mark == 0 flow bypass"
+            } else {
+                "ebpf -> tproxy: conntrack flush skipped (utility missing or unavailable)"
+            };
+            self.state
+                .live
+                .write()
+                .await
+                .push_event("info", "net_stack", msg);
+        }
     }
 
     fn compute_net_stack_fingerprint(
@@ -4148,6 +4181,8 @@ impl CoreManager {
                     &format!("apply_network_stack failed: {e:#}"),
                 );
             } else {
+                self.maybe_flush_conntrack_after_mode_switch(&store_snapshot.settings.proxy_mode)
+                    .await;
                 *self.last_net_stack_fingerprint.lock().await = Some(desired_net_fp);
                 self.state.live.write().await.nft_table_active =
                     net_stack::check_nft_table_active_for_mode(&store_snapshot.settings.proxy_mode)
