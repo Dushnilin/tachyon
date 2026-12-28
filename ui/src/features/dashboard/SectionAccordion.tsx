@@ -885,7 +885,9 @@ export function SectionAccordion({
                             {ag.kind === 'urltest' ? <IconZap size={11} /> : <IconShield size={11} />}
                             <span>{ag.kind === 'urltest' ? 'URLTest' : 'Priority'}</span>
                           </span>
-                          <strong class="tachyon-sec-modal__card-title">{ag.displayName}</strong>
+                          <strong class="tachyon-sec-modal__card-title" title={ag.displayName}>
+                            {ag.displayName}
+                          </strong>
                         </div>
                         <button
                           type="button"
@@ -1231,7 +1233,9 @@ export function SectionAccordion({
                             {ag.kind === 'urltest' ? <IconZap size={11} /> : <IconShield size={11} />}
                             <span>{ag.kind === 'urltest' ? 'URLTest' : 'Priority'}</span>
                           </span>
-                          <strong class="tachyon-sec-modal__card-title">{ag.displayName}</strong>
+                          <strong class="tachyon-sec-modal__card-title" title={ag.displayName}>
+                            {ag.displayName}
+                          </strong>
                           {isSelected && (
                             <span class="tachyon-sec-modal__badge-active">
                               {tr('Активен', 'Active')}

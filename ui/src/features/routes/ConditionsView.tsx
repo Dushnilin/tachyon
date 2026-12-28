@@ -9,7 +9,6 @@ import { closeModal, openModal } from '../../store/modalStore';
 import { asBool, asString } from '../dashboard/helpers';
 import '../../styles/routes.css';
 import { ConditionModal } from './ConditionModal';
-import { openQuickCreateConditionModal } from './QuickCreateModal';
 import { RuleTracerCard } from './RuleTracerCard';
 import {
   StudioCardActions,
@@ -107,6 +106,12 @@ export default function ConditionsView(_props: ScreenProps) {
 
   const handleToggle = (cond: JsonRecord, next: boolean) =>
     execRouteSave(endpoints.conditions.save({ ...cond, enabled: next }));
+
+  const openQuickCreate = () => {
+    void import('./QuickCreateModal').then((mod) => {
+      mod.openQuickCreateConditionModal((draft) => openEditor(draft));
+    });
+  };
 
   const handleDelete = (cond: JsonRecord) =>
     deleteRouteEntity(tr('Удалить условие?', 'Delete condition?'), entityLabel(cond), () => endpoints.conditions.delete(entityId(cond)), tr('Удалено', 'Deleted'));
@@ -273,7 +278,7 @@ export default function ConditionsView(_props: ScreenProps) {
             type="button"
             class="tachyon-studio-btn tachyon-studio-btn--ghost"
             data-quick-conditions-btn
-            onClick={() => openQuickCreateConditionModal((draft) => openEditor(draft))}
+            onClick={openQuickCreate}
           >
             {tr('Шаблоны', 'Templates')}
           </button>

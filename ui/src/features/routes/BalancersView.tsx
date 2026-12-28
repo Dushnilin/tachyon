@@ -10,7 +10,6 @@ import { closeModal, openModal } from '../../store/modalStore';
 import { asBool, asNumber, asRecord, asString } from '../dashboard/helpers';
 import '../../styles/routes.css';
 import { BalancerModal } from './BalancerModal';
-import { openQuickCreateBalancerModal } from './QuickCreateModal';
 import {
   StudioCardActions,
   StudioDeckBody,
@@ -80,6 +79,7 @@ export default function BalancersView(_props: ScreenProps) {
       content: (
         <BalancerModal
           initial={bal}
+          allSections={entities.sections}
           onClose={() => closeModal(modalId)}
           onSaved={() => void refreshStoreSnapshot()}
         />
@@ -92,6 +92,12 @@ export default function BalancersView(_props: ScreenProps) {
       title: tr('История переключений', 'Switch history'),
       size: 'lg',
       content: <SwitchHistoryModal />,
+    });
+  };
+
+  const openQuickCreate = () => {
+    void import('./QuickCreateModal').then((mod) => {
+      mod.openQuickCreateBalancerModal((draft) => openEditor(draft));
     });
   };
 
@@ -258,7 +264,7 @@ export default function BalancersView(_props: ScreenProps) {
               type="button"
               class="tachyon-studio-btn tachyon-studio-btn--ghost"
               data-quick-balancers-btn
-              onClick={() => openQuickCreateBalancerModal((draft) => openEditor(draft))}
+              onClick={openQuickCreate}
             >
               {tr('Шаблоны', 'Templates')}
             </button>

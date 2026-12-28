@@ -1571,10 +1571,6 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
                           <span class="ty-wizard__label">TURN Server</span>
                           <input type="text" class="ty-input mono" value={String(draft.customExtra?.csqtt_turn_server ?? '')} onInput={(e) => patchDraft({ customExtra: { ...(draft.customExtra ?? {}), csqtt_turn_server: (e.currentTarget as HTMLInputElement).value } })} />
                         </label>
-                        <label class="ty-wizard__field">
-                          <span class="ty-wizard__label">VK Endpoint</span>
-                          <input type="text" class="ty-input mono" value={String(draft.customExtra?.csqtt_vk_endpoint ?? '')} onInput={(e) => patchDraft({ customExtra: { ...(draft.customExtra ?? {}), csqtt_vk_endpoint: (e.currentTarget as HTMLInputElement).value } })} />
-                        </label>
                       </>
                     )}
                     {draft.customProto === 'shadowtls' && (

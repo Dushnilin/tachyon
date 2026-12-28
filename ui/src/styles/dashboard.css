@@ -2025,6 +2025,35 @@
   border-radius: 9px;
   border: 1px solid var(--border);
   background: var(--bg);
+  min-width: 0;
+}
+
+.tachyon_dashboard-page__auto-group-card .tachyon-sec-modal__card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: nowrap;
+}
+
+.tachyon_dashboard-page__auto-group-card .tachyon-sec-modal__card-title-row {
+  min-width: 0;
+  flex: 1 1 auto;
+  flex-wrap: nowrap;
+  overflow: hidden;
+}
+
+.tachyon_dashboard-page__auto-group-card .tachyon-sec-modal__card-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tachyon_dashboard-page__auto-group-card .tachyon-sec-modal__badge-type,
+.tachyon_dashboard-page__auto-group-card .tachyon-sec-modal__card-head > .btn {
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .tachyon_dashboard-page__auto-group-card.is-active {

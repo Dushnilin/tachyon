@@ -530,14 +530,28 @@ function NodeDetailsModal({
               </tr>
             </thead>
             <tbody>
-              {sorted.map((member) => {
+              {sorted.map((member, idx) => {
                 const isActive = member.tag === effectiveSelectedTag;
                 const tone = nodeLatencyTone(member.latencyMs);
+                const matchedLevelIdx =
+                  group?.levels && group.levels.length > 0
+                    ? group.levels.findIndex((lvl) => lvl.outbounds.includes(member.tag))
+                    : -1;
+                const matchedLevel = matchedLevelIdx >= 0 ? group!.levels[matchedLevelIdx] : undefined;
+                const resolvedLevelName = matchedLevel?.displayName || member.levelName || '';
+                const resolvedLevelIndex =
+                  matchedLevelIdx >= 0
+                    ? matchedLevelIdx
+                    : member.levelIndex !== undefined
+                      ? member.levelIndex
+                      : member.level !== undefined
+                        ? Math.max(0, member.level - 1)
+                        : idx;
                 const levelBadge = isPriority
                   ? resolvePriorityLevelBadge(
                       {
-                        levelName: member.levelName || String(member.level ?? 1),
-                        levelIndex: member.levelIndex ?? ((member.level ?? 1) - 1),
+                        levelName: resolvedLevelName,
+                        levelIndex: resolvedLevelIndex,
                         displayName: member.label,
                       },
                       member.label,
@@ -558,26 +572,15 @@ function NodeDetailsModal({
                   <tr
                     key={member.tag}
                     class={isActive ? 'tachyon_dashboard-page__outbound-grid__item--selected' : undefined}
-                    style={{ position: isActive ? 'relative' : undefined }}
                   >
                     {isPriority && (
                       <td>
-                        <span class="badge badge-proto tabnum">{levelBadge || `[#${(member.levelIndex ?? 0) + 1}]`}</span>
+                        <span class="badge badge-proto tabnum">
+                          {levelBadge || `[#${resolvedLevelIndex + 1}]`}
+                        </span>
                       </td>
                     )}
-                    <td style={{ position: 'relative' }}>
-                      {isActive && (
-                        <svg
-                          class="tachyon_dashboard-page__outbound-grid__item__snake"
-                          width="100%"
-                          height="100%"
-                          viewBox="0 0 100 100"
-                          preserveAspectRatio="none"
-                          aria-hidden="true"
-                        >
-                          <rect x="1" y="1" width="98" height="98" rx="4" ry="4" fill="none" pathLength={100} />
-                        </svg>
-                      )}
+                    <td>
                       <div class="ty-stack" style={{ gap: '2px' }}>
                         <div class="ty-row" style={{ gap: '6px', flexWrap: 'wrap' }}>
                           <span class={`tachyon-status-dot ${isActive ? 'is-ok' : ''}`} />

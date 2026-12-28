@@ -784,7 +784,7 @@ describe('Task 7: Маршруты (StudioDeck, SectionModal, AmneziaPremium, Ru
       actionSelect.value = 'dns';
       actionSelect.dispatchEvent(new Event('change', { bubbles: true }));
     });
-    expect(modal.textContent).toContain('dns_servers');
+    expect(modal.textContent).toContain('DNS-серверы секции');
 
     for (const label of ['Условия', 'Серверы', 'Ручная настройка']) {
       const tabBtn = Array.from(modal.querySelectorAll('[role="tab"]')).find((b) =>
@@ -968,8 +968,8 @@ describe('Task 7: Маршруты (StudioDeck, SectionModal, AmneziaPremium, Ru
       b.textContent?.includes('Условия'),
     ) as HTMLButtonElement;
     act(() => condTab.click());
-    expect(modal.textContent).toContain('domains');
-    expect(modal.textContent).toContain('ports');
+    expect(modal.textContent).toContain('Домены');
+    expect(modal.textContent).toContain('Порты');
   });
 
   it('matches v2.0.5-beta.8 studio helpers: balancer badges, base64 sub headers, pluralRu, and URL Prober placement', async () => {
@@ -1247,10 +1247,36 @@ describe('Task 7: Маршруты (StudioDeck, SectionModal, AmneziaPremium, Ru
     expect(secRoot.querySelector('[data-field="desync_opts"]')).not.toBeNull();
     expect(secRoot.querySelector('[data-section-open-fuzzer]')).not.toBeNull();
     const awgTabBtn = Array.from(secRoot.querySelectorAll('[role="tab"]')).find((el) =>
-      el.textContent?.includes('AWG'),
+      el.textContent?.includes('Ручная настройка'),
     ) as HTMLButtonElement;
     act(() => awgTabBtn.click());
-    expect(secRoot.querySelector('[data-section-awg-manual]')).not.toBeNull();
+    expect(secRoot.querySelector('[data-section-awg-info]')).not.toBeNull();
+    expect(secRoot.querySelector('[data-section-awg-manual]')).toBeNull();
+    expect(secRoot.textContent).not.toContain('awg_private_key');
+    expect(secRoot.textContent).not.toContain('fail_policy_timeout');
+    expect(secRoot.textContent).not.toContain('sort_by_latency');
+    expect(secRoot.textContent).not.toContain('packet_encoding');
+    expect(secRoot.textContent).not.toContain('resolve_real_ip_for_routing');
+    // Switch to settings tab and verify translated fail_policy labels & responsive grid
+    const settingsTabBtn = Array.from(secRoot.querySelectorAll('[role="tab"]')).find((el) =>
+      el.textContent?.includes('Настройки'),
+    ) as HTMLButtonElement;
+    act(() => settingsTabBtn.click());
+    expect(secRoot.textContent).toContain('Таймаут (мс)');
+    expect(secRoot.textContent).toContain('Порог восстановления');
+    expect(secRoot.textContent).toContain('Кодирование UDP-пакетов');
+    expect(secRoot.textContent).toContain('Сортировать серверы по задержке');
+    expect(secRoot.textContent).toContain('Определять реальный IP для маршрутизации');
+    expect(secRoot.textContent).toContain('Проверять прямое соединение WAN');
+    const tuningGrid = secRoot.querySelector('[data-section-fail-policy-tuning] > div') as HTMLElement;
+    expect(tuningGrid.style.gridTemplateColumns).toContain('minmax(175px, 1fr)');
+    // Switch to servers tab and verify dead override_priority_levels control is removed
+    const serversTabBtn = Array.from(secRoot.querySelectorAll('[role="tab"]')).find((el) =>
+      el.textContent?.includes('Серверы'),
+    ) as HTMLButtonElement;
+    act(() => serversTabBtn.click());
+    expect(secRoot.textContent).not.toContain('override_priority_levels');
+    act(() => awgTabBtn.click());
     const saveSecBtn = Array.from(secRoot.querySelectorAll('button.btn-primary')).pop() as HTMLButtonElement;
     await act(async () => saveSecBtn.click());
     await flushPromises();
@@ -1297,11 +1323,15 @@ describe('Task 7: Маршруты (StudioDeck, SectionModal, AmneziaPremium, Ru
     expect(condPayload.user_subnets).toEqual(['1.1.1.0/24']);
     expect(condPayload.geoip_codes).toEqual(['nl']);
 
-    // 4. BalancerModal: numeric check_interval_jitter (u32), tri-state early_abort
+    // 4. BalancerModal: numeric check_interval_jitter (u32), tri-state early_abort, _target_sections
     const saveBal = vi.spyOn(endpoints.balancers, 'save').mockResolvedValue({ ok: true });
     const balRoot = mount(
       <BalancerModal
         initial={{ id: 'b_1', name: 'Bal', balancer_type: 'priority', check_interval_jitter: 30, priority_levels: [{ name: 'T1' }] }}
+        allSections={[
+          { id: 'sec_a', label: 'Секция A', balancer_refs: ['b_1'] },
+          { id: 'sec_b', label: 'Секция B', balancer_refs: ['other'] },
+        ]}
         onClose={() => undefined}
         onSaved={() => undefined}
       />,
@@ -1309,11 +1339,27 @@ describe('Task 7: Маршруты (StudioDeck, SectionModal, AmneziaPremium, Ru
     expect(balRoot.querySelector('[data-field="sticky_hash"]')).not.toBeNull();
     expect(balRoot.querySelector('[data-field="early_abort_quarantine"]')).not.toBeNull();
     expect(balRoot.querySelector('[data-field="expected_status_by_url"]')).not.toBeNull();
+    const targetSec = balRoot.querySelector('[data-field="_target_sections"]');
+    expect(targetSec?.textContent).toContain('Секция A');
+    expect(targetSec?.textContent).not.toContain('Секция B');
     await act(async () => (balRoot.querySelector('button.btn-primary') as HTMLButtonElement).click());
     await flushPromises();
     const balPayload = saveBal.mock.calls[0][0] as Record<string, unknown>;
     expect(balPayload.check_interval_jitter).toBe(30);
     expect(typeof balPayload.check_interval_jitter).toBe('number');
+    expect('_target_sections' in balPayload).toBe(false);
+
+    const unlinkedBalRoot = mount(
+      <BalancerModal
+        initial={{ id: 'b_unused', name: 'Unused', balancer_type: 'urltest' }}
+        allSections={[{ id: 'sec_a', label: 'Секция A', balancer_refs: ['b_1'] }]}
+        onClose={() => undefined}
+        onSaved={() => undefined}
+      />,
+    );
+    expect(unlinkedBalRoot.querySelector('[data-field="_target_sections"]')?.textContent).toContain(
+      'Пока не привязан к секциям',
+    );
 
     // 5. Quick templates wired into ConditionsView & BalancersView
     const cView = mount(<ConditionsView navKey="section:conditions" />);

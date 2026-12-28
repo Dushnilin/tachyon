@@ -848,4 +848,34 @@ describe('ConnectionWizard (native 4-step)', () => {
     expect(dSrc.desync_ttl).toBe(5);
     expect('desync_fake_ttl' in dSrc).toBe(false);
   });
+
+  it('does not render dead VK Endpoint input for csqtt in Step 2', async () => {
+    const { ConnectionWizardContent } = await import('./ConnectionWizardModal');
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    try {
+      const { render } = await import('preact');
+      const { act } = await import('preact/test-utils');
+      act(() => {
+        render(<ConnectionWizardContent modalId="w_test" />, host);
+      });
+      // Advance to Step 2 and pick custom_proto -> csqtt
+      const step2Btn = host.querySelector('[data-wizard-step="2"]') as HTMLButtonElement;
+      act(() => step2Btn.click());
+      const customBtn = host.querySelector('[data-wizard-method="custom_proto"]') as HTMLButtonElement;
+      act(() => customBtn.click());
+      const protoSel = host.querySelector('select') as HTMLSelectElement;
+      act(() => {
+        protoSel.value = 'csqtt';
+        protoSel.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+      expect(host.textContent).toContain('CSQTT Hashes');
+      expect(host.textContent).toContain('TURN Server');
+      expect(host.textContent).not.toContain('VK Endpoint');
+    } finally {
+      const { render } = await import('preact');
+      render(null, host);
+      host.remove();
+    }
+  });
 });

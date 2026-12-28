@@ -1,4 +1,4 @@
-import { useState } from 'preact/hooks';
+import { useMemo, useState } from 'preact/hooks';
 import { endpoints } from '../../api/endpoints';
 import type { JsonRecord } from '../../api/types';
 import { DynamicList } from '../../components/DynamicList';
@@ -16,6 +16,7 @@ import {
   SECURITY_FILTER_CHOICES,
   TRANSPORT_FILTER_CHOICES,
   entityId,
+  entityLabel,
   getBalancerModes,
   makeId,
   parseStringList,
@@ -23,6 +24,7 @@ import {
 
 export interface BalancerModalProps {
   initial?: JsonRecord | null;
+  allSections?: JsonRecord[];
   onClose: () => void;
   onSaved: () => void;
 }
@@ -56,7 +58,7 @@ function normalizePriorityTiers(raw: unknown): PriorityTierDraft[] {
     }));
 }
 
-export function BalancerModal({ initial, onClose, onSaved }: BalancerModalProps) {
+export function BalancerModal({ initial, allSections, onClose, onSaved }: BalancerModalProps) {
   const isNew = !initial || !entityId(initial);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -124,6 +126,11 @@ export function BalancerModal({ initial, onClose, onSaved }: BalancerModalProps)
 
   const patch = (partial: JsonRecord) => setDraft((prev) => ({ ...prev, ...partial }));
   const btype = asString(draft.balancer_type, 'urltest');
+  const currentId = entityId(draft);
+  const linkedSections = useMemo(() => {
+    if (isNew || !currentId || !Array.isArray(allSections)) return [];
+    return allSections.filter((sec) => parseStringList(sec.balancer_refs).includes(currentId));
+  }, [allSections, currentId, isNew]);
 
   const handleSave = async () => {
     const name = asString(draft.name).trim();
@@ -761,6 +768,25 @@ export function BalancerModal({ initial, onClose, onSaved }: BalancerModalProps)
             onInput={(e) => patch({ exclude_name_regex: (e.currentTarget as HTMLInputElement).value })}
           />
         </label>
+      </div>
+
+      <div class="ty-stack" style={{ gap: '4px' }} data-field="_target_sections">
+        <span style={{ fontSize: '12px', fontWeight: 500 }}>
+          {tr('Используется в секциях', 'Used in sections')}
+        </span>
+        {linkedSections.length > 0 ? (
+          <div class="tachyon-studio-card__chips">
+            {linkedSections.map((sec) => (
+              <span key={entityId(sec)} class="tachyon-studio-chip tachyon-studio-chip--source">
+                {entityLabel(sec)}
+              </span>
+            ))}
+          </div>
+        ) : (
+          <span class="ty-muted" style={{ fontSize: '12px' }}>
+            {tr('Пока не привязан к секциям', 'Not linked to any section yet')}
+          </span>
+        )}
       </div>
 
       <ModalActions>

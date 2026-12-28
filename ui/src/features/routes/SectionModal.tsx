@@ -80,7 +80,6 @@ export function SectionModal({
       condition_operator: asString(base.condition_operator, 'or'),
       condition_expression: asString(base.condition_expression, ''),
       outbound_source_refs: parseStringList(base.outbound_source_refs),
-      group_members: parseStringList(base.group_members),
       balancer_refs: parseStringList(base.balancer_refs),
       outbound_group_refs: parseStringList(base.outbound_group_refs),
       outbound_group_levels: parseStringList(base.outbound_group_levels),
@@ -131,11 +130,6 @@ export function SectionModal({
       hosts_list_urls: parseStringList(base.hosts_list_urls),
       hosts_list_auto_update: asBool(base.hosts_list_auto_update, false),
       hosts_list_update_interval: asString(base.hosts_list_update_interval, '24h'),
-      interrupt_exist_connections: asBool(base.interrupt_exist_connections, false),
-      check_interval: asNumber(base.check_interval, 180),
-      tolerance: asNumber(base.tolerance, 50),
-      testing_url: asString(base.testing_url, ''),
-      idle_timeout: asString(base.idle_timeout, ''),
       dns_type: asString(base.dns_type, 'udp'),
       dns_upstream_mode: asString(base.dns_upstream_mode, 'parallel'),
       dns_detour_enabled: asBool(base.dns_detour_enabled, false),
@@ -269,13 +263,23 @@ export function SectionModal({
         try {
           const parsed = JSON.parse(modeOverridesText);
           if (!Array.isArray(parsed)) {
-            setError(tr('mode_overrides должен быть JSON-массивом.', 'mode_overrides must be a JSON array.'));
+            setError(
+              tr(
+                'Переопределения режимов должны быть JSON-массивом.',
+                'Mode overrides must be a JSON array.',
+              ),
+            );
             setSaving(false);
             return;
           }
           parsedModeOverrides = parsed;
         } catch {
-          setError(tr('Некорректный JSON в mode_overrides.', 'Invalid JSON in mode_overrides.'));
+          setError(
+            tr(
+              'Некорректный JSON в переопределениях режимов.',
+              'Invalid JSON in mode overrides.',
+            ),
+          );
           setSaving(false);
           return;
         }
@@ -379,7 +383,7 @@ export function SectionModal({
     { id: 'settings', label: tr('Настройки', 'Settings') },
     { id: 'conditions', label: tr('Условия', 'Conditions') },
     { id: 'servers', label: tr('Серверы', 'Servers') },
-    { id: 'awg_manual', label: tr('AWG / Ручная настройка', 'AWG / Manual setup') },
+    { id: 'awg_manual', label: tr('Ручная настройка', 'Manual setup') },
   ];
 
   return (
@@ -517,7 +521,7 @@ export function SectionModal({
               </div>
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '8px' }}>
                 <label class="ty-stack" style={{ gap: '4px' }}>
-                  <span style={{ fontSize: '12px' }}>dns_type</span>
+                  <span style={{ fontSize: '12px' }}>{tr('Тип DNS', 'DNS type')}</span>
                   <Select
                     value={asString(draft.dns_type, 'udp')}
                     onChange={(val) => patch({ dns_type: val })}
@@ -525,7 +529,7 @@ export function SectionModal({
                   />
                 </label>
                 <label class="ty-stack" style={{ gap: '4px' }}>
-                  <span style={{ fontSize: '12px' }}>dns_upstream_mode</span>
+                  <span style={{ fontSize: '12px' }}>{tr('Режим запросов DNS', 'DNS upstream mode')}</span>
                   <Select
                     value={asString(draft.dns_upstream_mode, 'parallel')}
                     onChange={(val) => patch({ dns_upstream_mode: val })}
@@ -534,7 +538,7 @@ export function SectionModal({
                 </label>
                 {asBool(draft.dns_detour_enabled, false) && (
                   <label class="ty-stack" style={{ gap: '4px' }}>
-                    <span style={{ fontSize: '12px' }}>dns_detour_section</span>
+                    <span style={{ fontSize: '12px' }}>{tr('Секция detour для DNS', 'DNS detour section')}</span>
                     <Select
                       value={asString(draft.dns_detour_section)}
                       onChange={(val) => patch({ dns_detour_section: val })}
@@ -544,7 +548,7 @@ export function SectionModal({
                 )}
               </div>
               <span style={{ fontSize: '12px', fontWeight: 500 }}>
-                {tr('DNS-серверы секции (dns_servers)', 'Section DNS servers (dns_servers)')}
+                {tr('DNS-серверы секции', 'Section DNS servers')}
               </span>
               <DynamicList
                 values={parseStringList(draft.dns_servers)}
@@ -571,11 +575,11 @@ export function SectionModal({
                 />
               </div>
               <label class="ty-stack" style={{ gap: '4px' }}>
-                <span style={{ fontSize: '12px' }}>dns_hosts</span>
+                <span style={{ fontSize: '12px' }}>{tr('Записи hosts', 'Hosts entries')}</span>
                 <textarea class="ty-input mono" rows={3} value={asString(draft.dns_hosts)} placeholder="1.2.3.4 example.com" onInput={(e) => patch({ dns_hosts: (e.currentTarget as HTMLTextAreaElement).value })} />
               </label>
               <label class="ty-stack" style={{ gap: '4px' }}>
-                <span style={{ fontSize: '12px' }}>hosts_list_urls</span>
+                <span style={{ fontSize: '12px' }}>{tr('Ссылки на списки hosts', 'Hosts list URLs')}</span>
                 <textarea class="ty-input mono" rows={2} value={parseStringList(draft.hosts_list_urls).join('\n')} onInput={(e) => patch({ hosts_list_urls: parseLineList((e.currentTarget as HTMLTextAreaElement).value) })} />
               </label>
             </div>
@@ -585,7 +589,7 @@ export function SectionModal({
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '10px' }}>
               <label class="ty-stack" style={{ gap: '4px' }}>
                 <span style={{ fontSize: '12px', fontWeight: 500 }}>
-                  {tr('Токен доступа FPTN (fptn_access_token)', 'FPTN access token')}
+                  {tr('Токен доступа FPTN', 'FPTN access token')}
                 </span>
                 <input
                   type="text"
@@ -607,7 +611,7 @@ export function SectionModal({
                 />
               </label>
               <label class="ty-stack" style={{ gap: '4px' }}>
-                <span style={{ fontSize: '12px' }}>fptn_bypass_method</span>
+                <span style={{ fontSize: '12px' }}>{tr('Метод транспорта FPTN', 'FPTN transport method')}</span>
                 <Select
                   value={asString(draft.fptn_bypass_method, 'obfuscation')}
                   onChange={(val) => patch({ fptn_bypass_method: val })}
@@ -615,89 +619,32 @@ export function SectionModal({
                 />
               </label>
               <label class="ty-stack" style={{ gap: '4px' }}>
-                <span style={{ fontSize: '12px' }}>fptn_preferred_server</span>
+                <span style={{ fontSize: '12px' }}>{tr('Предпочитаемый сервер FPTN', 'Preferred FPTN server')}</span>
                 <input type="text" class="ty-input mono" value={asString(draft.fptn_preferred_server)} onInput={(e) => patch({ fptn_preferred_server: (e.currentTarget as HTMLInputElement).value })} />
               </label>
             </div>
           )}
 
           {action === 'group' && (
-            <div class="ty-stack" style={{ gap: '8px' }}>
-              <span style={{ fontSize: '12px', fontWeight: 500 }}>
-                {tr('Участники группы (group_members)', 'Group members (group_members)')}
+            <div class="ty-device-card" data-section-group-info>
+              <span style={{ fontSize: '12.5px', color: 'var(--text2)' }}>
+                {tr(
+                  'Состав группы, интервал проверки, допуск задержки и таймауты настраиваются в разделе «Балансировщики». Привяжите нужный балансировщик на вкладке «Серверы».',
+                  'Group members, check interval, latency tolerance, and timeouts are configured under "Balancers". Link the balancer on the "Servers" tab.',
+                )}
               </span>
-              <SearchableMultiSelect
-                values={parseStringList(draft.group_members)}
-                choices={[
-                  ...otherSections.map((s) => ({
-                    value: entityId(s),
-                    label: entityLabel(s),
-                    badge: tr('секция', 'section'),
-                  })),
-                  ...sourceChoices,
-                ]}
-                showChips
-                placeholder={tr('Выберите участников группы…', 'Select group members…')}
-                onChange={(next) => patch({ group_members: next })}
-              />
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '8px' }}>
-                <label class="ty-stack" style={{ gap: '4px' }}><span style={{ fontSize: '12px' }}>check_interval</span><input type="number" class="ty-input" value={asNumber(draft.check_interval, 180)} onInput={(e) => patch({ check_interval: Number((e.currentTarget as HTMLInputElement).value) || 0 })} /></label>
-                <label class="ty-stack" style={{ gap: '4px' }}><span style={{ fontSize: '12px' }}>tolerance (ms)</span><input type="number" class="ty-input" value={asNumber(draft.tolerance, 50)} onInput={(e) => patch({ tolerance: Number((e.currentTarget as HTMLInputElement).value) || 0 })} /></label>
-                <label class="ty-stack" style={{ gap: '4px' }}><span style={{ fontSize: '12px' }}>testing_url</span><input type="text" class="ty-input mono" value={asString(draft.testing_url)} onInput={(e) => patch({ testing_url: (e.currentTarget as HTMLInputElement).value })} /></label>
-                <label class="ty-stack" style={{ gap: '4px' }}><span style={{ fontSize: '12px' }}>idle_timeout</span><input type="text" class="ty-input mono" value={asString(draft.idle_timeout)} onInput={(e) => patch({ idle_timeout: (e.currentTarget as HTMLInputElement).value })} /></label>
-              </div>
-              <Switch checked={asBool(draft.interrupt_exist_connections, false)} label="interrupt_exist_connections" onChange={(next) => patch({ interrupt_exist_connections: next })} />
             </div>
           )}
 
           {['awg', 'warp', 'openvpn', 'anytls', 'snell', 'mieru', 'naive', 'masque', 'shadowtls', 'trusttunnel', 'tewfai', 'csqtt', 'wdtt', 'openconnect'].includes(action) && (
             <div class="ty-device-card" data-section-inline-proto={action}>
-              <div class="ty-row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: '6px' }}>
-                <strong>{action.toUpperCase()}</strong>
-                {(action === 'awg' || action === 'openvpn') && (
-                  <label class="btn btn-sm" style={{ cursor: 'pointer' }}>
-                    {action === 'awg' ? tr('Загрузить .conf', 'Load .conf') : tr('Загрузить .ovpn', 'Load .ovpn')}
-                    <input
-                      type="file"
-                      accept=".conf,.ovpn,.txt"
-                      hidden
-                      onChange={(e) => {
-                        const inp = e.currentTarget as HTMLInputElement;
-                        const file = inp.files?.[0];
-                        if (!file) return;
-                        void file.text().then((txt) => patch(action === 'openvpn' ? { openvpn_config: txt } : { amnezia_conf_text: txt }));
-                        inp.value = '';
-                      }}
-                    />
-                  </label>
+              <strong style={{ fontSize: '12.5px' }}>{action.toUpperCase()}</strong>
+              <span style={{ fontSize: '12.5px', color: 'var(--text2)' }}>
+                {tr(
+                  `Параметры подключения ${action.toUpperCase()} (адрес сервера, порт, ключи и конфиги .conf/.ovpn) настраиваются в разделе «Узлы и подписки». Привяжите созданный источник на вкладке «Серверы».`,
+                  `${action.toUpperCase()} connection parameters (server, port, keys, and .conf/.ovpn configs) are configured under "Nodes & Subscriptions". Link the created source on the "Servers" tab.`,
                 )}
-                {action === 'warp' && (
-                  <button
-                    type="button"
-                    class="btn btn-sm btn-primary"
-                    onClick={() =>
-                      void endpoints.sources.warpRegister().then((resp) => {
-                        patch({
-                          warp_device_id: asString(resp.device_id || resp.warp_device_id),
-                          awg_private_key: asString(resp.private_key || resp.warp_private_key),
-                          awg_peer_public_key: asString(resp.peer_public_key || resp.warp_peer_public_key),
-                          awg_local_address: asString(resp.local_address || resp.warp_local_address),
-                        });
-                        showToast(tr('WARP зарегистрирован', 'WARP registered'), 'success');
-                      }).catch(() => showToast(tr('Ошибка регистрации WARP', 'WARP registration failed'), 'error'))
-                    }
-                  >
-                    {tr('1-клик WARP', '1-click WARP')}
-                  </button>
-                )}
-              </div>
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '8px' }}>
-                <label class="ty-stack" style={{ gap: '4px' }}><span style={{ fontSize: '12px' }}>Server</span><input type="text" class="ty-input mono" value={asString(draft.server)} onInput={(e) => patch({ server: (e.currentTarget as HTMLInputElement).value })} /></label>
-                <label class="ty-stack" style={{ gap: '4px' }}><span style={{ fontSize: '12px' }}>Port</span><input type="number" class="ty-input" value={asNumber(draft.server_port, 0) || ''} onInput={(e) => patch({ server_port: Number((e.currentTarget as HTMLInputElement).value) || 0 })} /></label>
-              </div>
-              {action === 'openvpn' && (
-                <textarea class="ty-input mono" rows={4} value={asString(draft.openvpn_config)} placeholder="client&#10;dev tun&#10;remote ..." onInput={(e) => patch({ openvpn_config: (e.currentTarget as HTMLTextAreaElement).value })} />
-              )}
+              </span>
             </div>
           )}
 
@@ -744,7 +691,7 @@ export function SectionModal({
                 </label>
 
                 <label class="ty-stack" style={{ gap: '4px' }}>
-                  <span style={{ fontSize: '12px' }}>split_pos</span>
+                  <span style={{ fontSize: '12px' }}>{tr('Позиция разделения', 'Split position')}</span>
                   <input
                     type="text"
                     class="ty-input"
@@ -823,11 +770,11 @@ export function SectionModal({
                   />
                 </label>
                 <label class="ty-stack" style={{ gap: '4px' }}>
-                  <span style={{ fontSize: '12px' }}>desync_wsize</span>
+                  <span style={{ fontSize: '12px' }}>{tr('Размер окна TCP', 'TCP window size')}</span>
                   <input type="number" min={0} class="ty-input" value={asNumber(draft.desync_wsize, 0) || ''} onInput={(e) => patch({ desync_wsize: Number((e.currentTarget as HTMLInputElement).value) || 0 })} />
                 </label>
                 <label class="ty-stack" style={{ gap: '4px' }}>
-                  <span style={{ fontSize: '12px' }}>desync_opts</span>
+                  <span style={{ fontSize: '12px' }}>{tr('Доп. параметры Desync', 'Extra Desync flags')}</span>
                   <input type="text" class="ty-input mono" data-field="desync_opts" value={asString(draft.desync_opts)} onInput={(e) => patch({ desync_opts: (e.currentTarget as HTMLInputElement).value })} />
                 </label>
               </div>
@@ -840,17 +787,17 @@ export function SectionModal({
                 />
                 <Switch
                   checked={asBool(draft.desync_tlsrec_first, false)}
-                  label="tlsrec_first"
+                  label={tr('Сначала разделение TLS Record', 'Split TLS record first')}
                   onChange={(next) => patch({ desync_tlsrec_first: next })}
                 />
                 <Switch
                   checked={asBool(draft.desync_syndata, false)}
-                  label="syndata"
+                  label={tr('Данные в SYN', 'SYN data')}
                   onChange={(next) => patch({ desync_syndata: next })}
                 />
                 <Switch
                   checked={asBool(draft.desync_ipfrag, false)}
-                  label="ipfrag"
+                  label={tr('Фрагментация IP', 'IP fragmentation')}
                   onChange={(next) => patch({ desync_ipfrag: next })}
                 />
                 <Switch
@@ -896,16 +843,16 @@ export function SectionModal({
                     />
                   </label>
                   <label class="ty-stack" style={{ gap: '4px' }}>
-                    <span style={{ fontSize: '12px' }}>udp_fake_payload (HEX)</span>
+                    <span style={{ fontSize: '12px' }}>{tr('UDP fake-нагрузка (HEX)', 'UDP fake payload (HEX)')}</span>
                     <input type="text" class="ty-input mono" value={asString(draft.desync_udp_fake_payload)} onInput={(e) => patch({ desync_udp_fake_payload: (e.currentTarget as HTMLInputElement).value })} />
                   </label>
                   <label class="ty-stack" style={{ gap: '4px' }}>
-                    <span style={{ fontSize: '12px' }}>udp_out_range</span>
+                    <span style={{ fontSize: '12px' }}>{tr('Диапазон пакетов UDP', 'UDP packet range')}</span>
                     <input type="text" class="ty-input mono" value={asString(draft.desync_udp_out_range)} placeholder="a1-4" onInput={(e) => patch({ desync_udp_out_range: (e.currentTarget as HTMLInputElement).value })} />
                   </label>
                   <Switch
                     checked={draft.desync_udp_keep_socket === '1'}
-                    label="udp_keep_socket"
+                    label={tr('Удерживать UDP-сокет', 'Keep UDP socket')}
                     onChange={(next) => patch({ desync_udp_keep_socket: next ? '1' : '' })}
                   />
                 </div>
@@ -938,7 +885,7 @@ export function SectionModal({
 
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '10px' }}>
             <label class="ty-stack" style={{ gap: '4px' }}>
-              <span style={{ fontSize: '12px', fontWeight: 500 }}>{tr('Политика при сбое (fail_policy)', 'Fail policy')}</span>
+              <span style={{ fontSize: '12px', fontWeight: 500 }}>{tr('Политика при сбое', 'Fail policy')}</span>
               <Select
                 value={asString(draft.fail_policy)}
                 onChange={(val) => patch({ fail_policy: val })}
@@ -962,7 +909,9 @@ export function SectionModal({
               />
             </label>
             <label class="ty-stack" style={{ gap: '4px' }}>
-              <span style={{ fontSize: '12px' }}>packet_encoding</span>
+              <span style={{ fontSize: '12px', fontWeight: 500 }}>
+                {tr('Кодирование UDP-пакетов', 'UDP Packet Encoding')}
+              </span>
               <Select
                 value={asString(draft.packet_encoding)}
                 onChange={(val) => patch({ packet_encoding: val })}
@@ -971,26 +920,45 @@ export function SectionModal({
             </label>
           </div>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '12px' }}>
-            <Switch checked={asBool(draft.sort_by_latency, false)} label="sort_by_latency" onChange={(next) => patch({ sort_by_latency: next })} />
-            <Switch checked={asBool(draft.resolve_real_ip_for_routing, false)} label="resolve_real_ip_for_routing" onChange={(next) => patch({ resolve_real_ip_for_routing: next })} />
+            <Switch
+              checked={asBool(draft.sort_by_latency, false)}
+              label={tr('Сортировать серверы по задержке', 'Sort servers by latency')}
+              onChange={(next) => patch({ sort_by_latency: next })}
+            />
+            <Switch
+              checked={asBool(draft.resolve_real_ip_for_routing, false)}
+              label={tr('Определять реальный IP для маршрутизации', 'Resolve real IP for routing')}
+              onChange={(next) => patch({ resolve_real_ip_for_routing: next })}
+            />
           </div>
           {Boolean(asString(draft.fail_policy)) && (
             <div class="ty-device-card" data-section-fail-policy-tuning>
               <strong style={{ fontSize: '12.5px' }}>{tr('Тонкая настройка политики при сбое', 'Fail policy tuning')}</strong>
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '8px' }}>
-                {(['fail_policy_timeout', 'fail_policy_threshold', 'fail_policy_recover_threshold', 'fail_policy_cooldown', 'fail_policy_check_interval', 'fail_policy_recover_interval'] as const).map((k) => (
-                  <label key={k} class="ty-stack" style={{ gap: '4px' }}>
-                    <span class="mono" style={{ fontSize: '11px' }}>{k}</span>
-                    <input type="number" min={0} class="ty-input ty-tabnum" value={asNumber(draft[k], 0) || ''} onInput={(e) => patch({ [k]: Number((e.currentTarget as HTMLInputElement).value) || 0 })} />
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(175px, 1fr))', gap: '10px' }}>
+                {([
+                  ['fail_policy_timeout', tr('Таймаут (мс)', 'Timeout (ms)')],
+                  ['fail_policy_threshold', tr('Порог ошибок', 'Fail threshold')],
+                  ['fail_policy_recover_threshold', tr('Порог восстановления', 'Recover threshold')],
+                  ['fail_policy_cooldown', tr('Пауза (сек)', 'Cooldown (s)')],
+                  ['fail_policy_check_interval', tr('Интервал проверки (сек)', 'Check interval (s)')],
+                  ['fail_policy_recover_interval', tr('Интервал восстановления (сек)', 'Recover interval (s)')],
+                ] as const).map(([k, label]) => (
+                  <label key={k} class="ty-stack" style={{ gap: '4px', minWidth: 0 }}>
+                    <span style={{ fontSize: '12px' }}>{label}</span>
+                    <input type="number" min={0} class="ty-input ty-tabnum" data-field={k} value={asNumber(draft[k], 0) || ''} onInput={(e) => patch({ [k]: Number((e.currentTarget as HTMLInputElement).value) || 0 })} />
                   </label>
                 ))}
-                <label class="ty-stack" style={{ gap: '4px' }}>
-                  <span class="mono" style={{ fontSize: '11px' }}>fail_policy_expected_status</span>
-                  <input type="text" class="ty-input mono" placeholder="200,204" value={asString(draft.fail_policy_expected_status)} onInput={(e) => patch({ fail_policy_expected_status: (e.currentTarget as HTMLInputElement).value })} />
+                <label class="ty-stack" style={{ gap: '4px', minWidth: 0 }}>
+                  <span style={{ fontSize: '12px' }}>{tr('Коды ответа HTTP', 'Expected HTTP status')}</span>
+                  <input type="text" class="ty-input mono" data-field="fail_policy_expected_status" placeholder="200,204" value={asString(draft.fail_policy_expected_status)} onInput={(e) => patch({ fail_policy_expected_status: (e.currentTarget as HTMLInputElement).value })} />
                 </label>
               </div>
               <DynamicList values={parseStringList(draft.fail_policy_urls)} placeholder="https://www.gstatic.com/generate_204" onChange={(next) => patch({ fail_policy_urls: next })} />
-              <Switch checked={asBool(draft.fail_policy_check_direct, false)} label="fail_policy_check_direct" onChange={(next) => patch({ fail_policy_check_direct: next })} />
+              <Switch
+                checked={asBool(draft.fail_policy_check_direct, false)}
+                label={tr('Проверять прямое соединение WAN', 'Check direct WAN connectivity')}
+                onChange={(next) => patch({ fail_policy_check_direct: next })}
+              />
             </div>
           )}
         </div>
@@ -1000,7 +968,7 @@ export function SectionModal({
         <div class="ty-stack">
           <div class="ty-stack" style={{ gap: '4px' }}>
             <span style={{ fontSize: '12px', fontWeight: 500 }}>
-              {tr('Привязанные условия (condition_refs)', 'Linked conditions (condition_refs)')}
+              {tr('Привязанные условия', 'Linked conditions')}
             </span>
             <SearchableMultiSelect
               values={parseStringList(draft.condition_refs)}
@@ -1067,12 +1035,15 @@ export function SectionModal({
             />
           </div>
 
-          {(['domains', 'ports'] as const).map((k) => (
+          {([
+            ['domains', tr('Домены', 'Domains'), 'example.com'],
+            ['ports', tr('Порты', 'Ports'), '27015-27050'],
+          ] as const).map(([k, label, placeholder]) => (
             <div key={k} class="ty-stack" style={{ gap: '4px' }}>
-              <span style={{ fontSize: '12px', fontWeight: 500 }}>{k}</span>
+              <span style={{ fontSize: '12px', fontWeight: 500 }}>{label}</span>
               <DynamicList
                 values={parseStringList(draft[k])}
-                placeholder={k === 'domains' ? 'example.com' : '27015-27050'}
+                placeholder={placeholder}
                 onChange={(next) => patch({ [k]: next })}
               />
             </div>
@@ -1080,8 +1051,14 @@ export function SectionModal({
 
           <div class="ty-stack" style={{ gap: '6px' }}>
             <div class="ty-row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
-              <span style={{ fontSize: '12px', fontWeight: 500 }}>community_lists</span>
-              <Switch checked={asBool(draft.community_subnets, true)} label="community_subnets" onChange={(next) => patch({ community_subnets: next })} />
+              <span style={{ fontSize: '12px', fontWeight: 500 }}>
+                {tr('Готовые списки (.trs)', 'Community lists (.trs)')}
+              </span>
+              <Switch
+                checked={asBool(draft.community_subnets, true)}
+                label={tr('Включать подсети списков', 'Include list subnets')}
+                onChange={(next) => patch({ community_subnets: next })}
+              />
             </div>
             <CommunityListPicker values={parseStringList(draft.community_lists)} onChange={(next) => patch({ community_lists: next })} />
           </div>
@@ -1097,24 +1074,66 @@ export function SectionModal({
           </div>
 
           <div style={{ display: 'flex', gap: '14px', flexWrap: 'wrap' }}>
-            <Switch checked={asBool(draft.match_all, false)} label="match_all" onChange={(next) => patch({ match_all: next })} />
+            <Switch
+              checked={asBool(draft.match_all, false)}
+              label={tr('Совпадение со всем трафиком', 'Match all traffic')}
+              onChange={(next) => patch({ match_all: next })}
+            />
           </div>
 
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '8px' }}>
-            <label class="ty-stack" style={{ gap: '4px' }}><span style={{ fontSize: '12px' }}>routed_dns_type</span><Select value={asString(draft.routed_dns_type, 'udp')} onChange={(val) => patch({ routed_dns_type: val })} options={[{ value: 'udp', label: 'UDP' }, { value: 'dot', label: 'DoT' }, { value: 'doh', label: 'DoH' }, { value: 'doq', label: 'DoQ' }]} /></label>
-            <label class="ty-stack" style={{ gap: '4px' }}><span style={{ fontSize: '12px' }}>geoip_mode</span><Select value={asString(draft.geoip_mode, 'include')} onChange={(val) => patch({ geoip_mode: val })} options={[{ value: 'include', label: 'include' }, { value: 'exclude', label: 'exclude' }]} /></label>
-            {(['geoip_codes', 'global_rules', 'user_domains', 'exclude_domains', 'rule_set_urls', 'domain_ip_lists', 'user_subnets', 'source_ip_cidr', 'fully_routed_ips', 'excluded_ips', 'exclude_subnets', 'dscp', 'protocol', 'excluded_protocol', 'source_inbounds', 'server_domain_rules', 'anycast_ip_overrides', 'source_hostnames', 'source_policies', 'clash_modes', 'default_interface_address', 'interface_address'] as const).map((k) => (
-              <label key={k} class="ty-stack" style={{ gap: '4px' }}>
-                <span class="mono" style={{ fontSize: '11px' }}>{k}</span>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(175px, 1fr))', gap: '10px' }}>
+            <label class="ty-stack" style={{ gap: '4px', minWidth: 0 }}>
+              <span style={{ fontSize: '12px' }}>{tr('Тип маршрутизируемого DNS', 'Routed DNS type')}</span>
+              <Select value={asString(draft.routed_dns_type, 'udp')} onChange={(val) => patch({ routed_dns_type: val })} options={[{ value: 'udp', label: 'UDP' }, { value: 'dot', label: 'DoT' }, { value: 'doh', label: 'DoH' }, { value: 'doq', label: 'DoQ' }]} />
+            </label>
+            <label class="ty-stack" style={{ gap: '4px', minWidth: 0 }}>
+              <span style={{ fontSize: '12px' }}>{tr('Режим GeoIP', 'GeoIP mode')}</span>
+              <Select value={asString(draft.geoip_mode, 'include')} onChange={(val) => patch({ geoip_mode: val })} options={[{ value: 'include', label: tr('Включать', 'Include') }, { value: 'exclude', label: tr('Исключать', 'Exclude') }]} />
+            </label>
+            {([
+              ['geoip_codes', tr('Коды GeoIP', 'GeoIP codes')],
+              ['global_rules', tr('Глобальные правила', 'Global rules')],
+              ['user_domains', tr('Пользовательские домены', 'Custom domains')],
+              ['exclude_domains', tr('Исключённые домены', 'Excluded domains')],
+              ['rule_set_urls', tr('Ссылки на наборы правил', 'Rule-set URLs')],
+              ['domain_ip_lists', tr('Списки доменов и IP', 'Domain/IP lists')],
+              ['user_subnets', tr('Пользовательские подсети', 'Custom subnets')],
+              ['source_ip_cidr', tr('Подсети источников (CIDR)', 'Source IP CIDR')],
+              ['fully_routed_ips', tr('IP с полной маршрутизацией', 'Fully routed client IPs')],
+              ['excluded_ips', tr('Исключённые IP клиентов', 'Excluded client IPs')],
+              ['exclude_subnets', tr('Исключённые подсети', 'Excluded subnets')],
+              ['dscp', tr('Метки DSCP', 'DSCP tags')],
+              ['protocol', tr('Протоколы', 'Protocols')],
+              ['excluded_protocol', tr('Исключённые протоколы', 'Excluded protocols')],
+              ['source_inbounds', tr('Входящие подключения', 'Source inbounds')],
+              ['server_domain_rules', tr('Правила доменов для серверов', 'Domain-to-server rules')],
+              ['anycast_ip_overrides', tr('Переопределения Anycast IP', 'Anycast IP overrides')],
+              ['source_hostnames', tr('Имена хостов источников', 'Source hostnames')],
+              ['source_policies', tr('Политики источников', 'Source policies')],
+              ['clash_modes', tr('Режимы профилей', 'Profile modes')],
+              ['default_interface_address', tr('Адреса интерфейса по умолчанию', 'Default interface addresses')],
+              ['interface_address', tr('Адреса интерфейса', 'Interface addresses')],
+            ] as const).map(([k, label]) => (
+              <label key={k} class="ty-stack" style={{ gap: '4px', minWidth: 0 }}>
+                <span style={{ fontSize: '12px' }}>{label}</span>
                 <input type="text" class="ty-input mono" data-field={k} value={parseStringList(draft[k]).join(', ')} onInput={(e) => patch({ [k]: parseStringList((e.currentTarget as HTMLInputElement).value) })} />
               </label>
             ))}
-            <label class="ty-stack" style={{ gap: '4px' }}><span class="mono" style={{ fontSize: '11px' }}>override_address</span><input type="text" class="ty-input mono" value={asString(draft.override_address)} onInput={(e) => patch({ override_address: (e.currentTarget as HTMLInputElement).value })} /></label>
-            <label class="ty-stack" style={{ gap: '4px' }}><span class="mono" style={{ fontSize: '11px' }}>override_port</span><input type="number" min={0} max={65535} class="ty-input mono ty-tabnum" data-field="override_port" value={asNumber(draft.override_port, 0) || ''} onInput={(e) => patch({ override_port: Math.max(0, Math.min(65535, Math.floor(Number((e.currentTarget as HTMLInputElement).value) || 0))) })} /></label>
-            <label class="ty-stack" style={{ gap: '4px' }}><span class="mono" style={{ fontSize: '11px' }}>udp_timeout</span><input type="text" class="ty-input mono" value={asString(draft.udp_timeout)} onInput={(e) => patch({ udp_timeout: (e.currentTarget as HTMLInputElement).value })} /></label>
+            <label class="ty-stack" style={{ gap: '4px', minWidth: 0 }}>
+              <span style={{ fontSize: '12px' }}>{tr('Подмена адреса', 'Override address')}</span>
+              <input type="text" class="ty-input mono" value={asString(draft.override_address)} onInput={(e) => patch({ override_address: (e.currentTarget as HTMLInputElement).value })} />
+            </label>
+            <label class="ty-stack" style={{ gap: '4px', minWidth: 0 }}>
+              <span style={{ fontSize: '12px' }}>{tr('Подмена порта', 'Override port')}</span>
+              <input type="number" min={0} max={65535} class="ty-input mono ty-tabnum" data-field="override_port" value={asNumber(draft.override_port, 0) || ''} onInput={(e) => patch({ override_port: Math.max(0, Math.min(65535, Math.floor(Number((e.currentTarget as HTMLInputElement).value) || 0))) })} />
+            </label>
+            <label class="ty-stack" style={{ gap: '4px', minWidth: 0 }}>
+              <span style={{ fontSize: '12px' }}>{tr('Таймаут UDP', 'UDP timeout')}</span>
+              <input type="text" class="ty-input mono" value={asString(draft.udp_timeout)} onInput={(e) => patch({ udp_timeout: (e.currentTarget as HTMLInputElement).value })} />
+            </label>
           </div>
           <label class="ty-stack" style={{ gap: '4px' }}>
-            <span class="mono" style={{ fontSize: '11px' }}>mode_overrides (JSON array)</span>
+            <span style={{ fontSize: '12px' }}>{tr('Переопределения режимов (JSON-массив)', 'Mode overrides (JSON array)')}</span>
             <textarea class="ty-input mono" rows={2} data-field="mode_overrides" value={modeOverridesText} placeholder="[]" onInput={(e) => setModeOverridesText((e.currentTarget as HTMLTextAreaElement).value)} />
           </label>
         </div>
@@ -1124,7 +1143,7 @@ export function SectionModal({
         <div class="ty-stack">
           <div class="ty-stack" style={{ gap: '4px' }}>
             <span style={{ fontSize: '12px', fontWeight: 500 }}>
-              {tr('Источники узлов и подписки (outbound_source_refs)', 'Outbound sources (outbound_source_refs)')}
+              {tr('Источники узлов и подписки', 'Outbound sources')}
             </span>
             <SearchableMultiSelect
               values={parseStringList(draft.outbound_source_refs)}
@@ -1137,7 +1156,7 @@ export function SectionModal({
 
           <div class="ty-stack" style={{ gap: '4px' }}>
             <span style={{ fontSize: '12px', fontWeight: 500 }}>
-              {tr('Балансировщики (balancer_refs)', 'Balancers (balancer_refs)')}
+              {tr('Балансировщики', 'Balancers')}
             </span>
             <SearchableMultiSelect
               values={parseStringList(draft.balancer_refs)}
@@ -1150,7 +1169,7 @@ export function SectionModal({
 
           <div class="ty-stack" style={{ gap: '4px' }}>
             <span style={{ fontSize: '12px', fontWeight: 500 }}>
-              {tr('Группы узлов (outbound_group_refs)', 'Outbound groups (outbound_group_refs)')}
+              {tr('Группы узлов', 'Outbound groups')}
             </span>
             <SearchableMultiSelect
               values={parseStringList(draft.outbound_group_refs)}
@@ -1163,7 +1182,7 @@ export function SectionModal({
 
           <div class="ty-stack" style={{ gap: '4px' }}>
             <span style={{ fontSize: '12px', fontWeight: 500 }}>
-              {tr('Уровни приоритета (outbound_group_levels)', 'Priority levels (outbound_group_levels)')}
+              {tr('Уровни приоритета', 'Priority levels')}
             </span>
             <DynamicList
               values={parseStringList(draft.outbound_group_levels)}
@@ -1223,15 +1242,22 @@ export function SectionModal({
               />
             </label>
           )}
-          <Switch checked={asBool(draft.override_priority_levels, false)} label="override_priority_levels" onChange={(next) => patch({ override_priority_levels: next })} />
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '8px' }}>
-            <label class="ty-stack" style={{ gap: '4px' }}>
-              <span class="mono" style={{ fontSize: '11px' }}>section_filter_mode</span>
-              <Select value={asString(draft.section_filter_mode, 'all')} onChange={(val) => patch({ section_filter_mode: val })} options={[{ value: 'all', label: 'all' }, { value: 'include', label: 'include' }, { value: 'exclude', label: 'exclude' }, { value: 'mixed', label: 'mixed' }]} />
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(175px, 1fr))', gap: '10px' }}>
+            <label class="ty-stack" style={{ gap: '4px', minWidth: 0 }}>
+              <span style={{ fontSize: '12px' }}>{tr('Режим фильтрации узлов', 'Node filter mode')}</span>
+              <Select value={asString(draft.section_filter_mode, 'all')} onChange={(val) => patch({ section_filter_mode: val })} options={[{ value: 'all', label: tr('Все узлы', 'All') }, { value: 'include', label: tr('Включать', 'Include') }, { value: 'exclude', label: tr('Исключать', 'Exclude') }, { value: 'mixed', label: tr('Смешанный', 'Mixed') }]} />
             </label>
-            {(['section_include_prefixes', 'section_exclude_prefixes', 'section_include_countries', 'section_exclude_countries', 'section_include_regex', 'section_exclude_regex', 'interfaces'] as const).map((k) => (
-              <label key={k} class="ty-stack" style={{ gap: '4px' }}>
-                <span class="mono" style={{ fontSize: '11px' }}>{k}</span>
+            {([
+              ['section_include_prefixes', tr('Префиксы включения', 'Include prefixes')],
+              ['section_exclude_prefixes', tr('Префиксы исключения', 'Exclude prefixes')],
+              ['section_include_countries', tr('Страны включения', 'Include countries')],
+              ['section_exclude_countries', tr('Страны исключения', 'Exclude countries')],
+              ['section_include_regex', tr('Regex включения', 'Include regex')],
+              ['section_exclude_regex', tr('Regex исключения', 'Exclude regex')],
+              ['interfaces', tr('Интерфейсы', 'Interfaces')],
+            ] as const).map(([k, label]) => (
+              <label key={k} class="ty-stack" style={{ gap: '4px', minWidth: 0 }}>
+                <span style={{ fontSize: '12px' }}>{label}</span>
                 <input type="text" class="ty-input mono" data-field={k} value={parseStringList(draft[k]).join(', ')} onInput={(e) => patch({ [k]: parseStringList((e.currentTarget as HTMLInputElement).value) })} />
               </label>
             ))}
@@ -1241,36 +1267,14 @@ export function SectionModal({
 
       {tab === 'awg_manual' && (
         <div class="ty-stack">
-          <div class="ty-device-card" data-section-awg-manual>
-            <strong>AmneziaWG 2.0 / 3.0 / 3.1</strong>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '8px' }}>
-              <label class="ty-stack" style={{ gap: '4px' }}>
-                <span style={{ fontSize: '12px' }}>awg_version</span>
-                <Select value={asString(draft.awg_version, '2.0')} onChange={(val) => patch({ awg_version: val })} options={[{ value: '2.0', label: '2.0' }, { value: '3.0', label: '3.0' }, { value: '3.1', label: '3.1' }]} />
-              </label>
-              {(['awg_local_address', 'awg_server_address', 'awg_private_key', 'awg_peer_public_key', 'awg_preshared_key'] as const).map((k) => (
-                <label key={k} class="ty-stack" style={{ gap: '4px' }}>
-                  <span class="mono" style={{ fontSize: '11px' }}>{k}</span>
-                  <input type="text" class="ty-input mono" value={asString(draft[k])} onInput={(e) => patch({ [k]: (e.currentTarget as HTMLInputElement).value })} />
-                </label>
-              ))}
-              {(['awg_server_port', 'awg_mtu', 'awg_keepalive', 'awg_jc', 'awg_jmin', 'awg_jmax', 'awg_s1', 'awg_s2', 'awg_s3', 'awg_s4'] as const).map((k) => (
-                <label key={k} class="ty-stack" style={{ gap: '4px' }}>
-                  <span class="mono" style={{ fontSize: '11px' }}>{k}</span>
-                  <input type="number" class="ty-input ty-tabnum" value={asNumber(draft[k], 0) || ''} onInput={(e) => patch({ [k]: Number((e.currentTarget as HTMLInputElement).value) || 0 })} />
-                </label>
-              ))}
-              {(['awg_h1', 'awg_h2', 'awg_h3', 'awg_h4', 'awg_i1', 'awg_i2', 'awg_i3', 'awg_i4', 'awg_i5'] as const).map((k) => (
-                <label key={k} class="ty-stack" style={{ gap: '4px' }}>
-                  <span class="mono" style={{ fontSize: '11px' }}>{k}</span>
-                  <input type="text" class="ty-input mono" value={asString(draft[k])} onInput={(e) => patch({ [k]: (e.currentTarget as HTMLInputElement).value })} />
-                </label>
-              ))}
-            </div>
-            <div style={{ display: 'flex', gap: '14px', flexWrap: 'wrap' }}>
-              <Switch checked={asBool(draft.awg_random_trailers, false)} label="awg_random_trailers" onChange={(next) => patch({ awg_random_trailers: next })} />
-              <Switch checked={asBool(draft.awg_disable_cookies, false)} label="awg_disable_cookies" onChange={(next) => patch({ awg_disable_cookies: next })} />
-            </div>
+          <div class="ty-device-card" data-section-awg-info>
+            <strong style={{ fontSize: '12.5px' }}>AmneziaWG 2.0 / 3.0 / 3.1</strong>
+            <span style={{ fontSize: '12.5px', color: 'var(--text2)' }}>
+              {tr(
+                'Ключи и параметры обфускации AmneziaWG настраиваются в разделе «Узлы и подписки». Здесь доступны только параметры самой секции маршрутизации.',
+                'AmneziaWG keys and obfuscation parameters are configured under "Nodes & Subscriptions". Only routing section fields are edited here.',
+              )}
+            </span>
           </div>
 
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '10px' }}>
@@ -1306,14 +1310,14 @@ export function SectionModal({
             />
             <Switch
               checked={asBool(draft.mixed_proxy_auth_enabled, false)}
-              label="mixed_proxy_auth_enabled"
+              label={tr('Авторизация Mixed-прокси', 'Mixed proxy authentication')}
               onChange={(next) => patch({ mixed_proxy_auth_enabled: next })}
             />
           </div>
           {asBool(draft.mixed_proxy_auth_enabled, false) && (
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '8px' }}>
-              <input type="text" class="ty-input" placeholder="Username" value={asString(draft.mixed_proxy_username)} onInput={(e) => patch({ mixed_proxy_username: (e.currentTarget as HTMLInputElement).value })} />
-              <input type="password" class="ty-input" placeholder="Password" value={asString(draft.mixed_proxy_password)} onInput={(e) => patch({ mixed_proxy_password: (e.currentTarget as HTMLInputElement).value })} />
+              <input type="text" class="ty-input" placeholder={tr('Логин', 'Username')} value={asString(draft.mixed_proxy_username)} onInput={(e) => patch({ mixed_proxy_username: (e.currentTarget as HTMLInputElement).value })} />
+              <input type="password" class="ty-input" placeholder={tr('Пароль', 'Password')} value={asString(draft.mixed_proxy_password)} onInput={(e) => patch({ mixed_proxy_password: (e.currentTarget as HTMLInputElement).value })} />
             </div>
           )}
 

@@ -743,16 +743,16 @@ describe('DashboardView (1-to-1 with v2.0.5-beta.8)', () => {
       closeAllModals();
     });
 
-    // UrlTestDetailsModal + running snake SVG on active node + select node
+    // UrlTestDetailsModal + NO snake SVG inside table td + select node
     act(() => {
       (root.querySelector('.tachyon-strategy-btn') as HTMLButtonElement).click();
     });
     expect(document.querySelector('[data-modal-id="urltest-details"]')).not.toBeNull();
     expect(
       document.querySelector(
-        '[data-modal-id="urltest-details"] .tachyon_dashboard-page__outbound-grid__item__snake rect',
+        '[data-modal-id="urltest-details"] .tachyon_dashboard-page__outbound-grid__item__snake',
       ),
-    ).not.toBeNull();
+    ).toBeNull();
     const selectBtns = Array.from(
       document.querySelectorAll('[data-modal-id="urltest-details"] tbody button'),
     ) as HTMLButtonElement[];
@@ -1798,5 +1798,108 @@ describe('DashboardView (1-to-1 with v2.0.5-beta.8)', () => {
     expect((appStore.getState().uiPrefs.dashboard_layout as Record<string, unknown>)?.preset).toBe('minimal_zen');
     act(() => closeAllModals());
     expect((appStore.getState().uiPrefs.dashboard_layout as Record<string, unknown>)?.preset).toBe('standard');
+  });
+
+  it('resolves Priority level badges from group.levels and falls back to [#N] when levels are empty', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    act(() => {
+      render(<ModalHost />, host);
+    });
+    try {
+      const baseSection = {
+        id: 'sec_lvl',
+        name: 'Levels Sec',
+        label: 'Levels Sec',
+        category: 'proxy' as const,
+        engineLabel: 'VLESS',
+        engineBadges: [],
+        protocolBadge: 'VLESS',
+        extraCount: 0,
+        transportBadges: [],
+        protocolSummary: 'VLESS',
+        subtitle: '',
+        col2Label: 'Server',
+        col2Value: 'Node A',
+        col3Label: 'Selector',
+        strategyType: 'priority' as const,
+        strategyLabel: 'Priority',
+        activeTag: 'n1',
+        activeNodeLabel: 'Node A',
+        download: 0,
+        upload: 0,
+        connections: 0,
+        latencyMs: 30,
+        hidden: false,
+        hideTrafficAndConns: false,
+        members: [
+          { tag: 'n1', label: 'Node A', protocol: 'vless', latencyMs: 30, active: true },
+          { tag: 'n2', label: 'Node B', protocol: 'vless', latencyMs: 50, active: false },
+        ],
+        subscriptionMeta: [],
+        subscriptionSourceCount: 0,
+        autoGroups: [],
+        conditionRefs: [],
+        conditionSummaries: [],
+        directRuleGroups: [],
+        balancerSummaries: [],
+        serverDomainRules: [],
+        sectionOrderIndex: 0,
+      };
+
+      // Case 1: group.levels maps member tags -> displayName
+      act(() => {
+        openPriorityDetailsModal(
+          baseSection,
+          vi.fn(async () => {}),
+          vi.fn(async () => 40),
+          {
+            groupTag: 'grp-lvl',
+            displayName: 'Priority',
+            kind: 'priority',
+            outbounds: ['n1', 'n2'],
+            activeTag: 'n1',
+            selectionMode: 'auto',
+            testingUrls: [],
+            levels: [
+              { id: 'l1', displayName: 'Primary EU', order: 0, direct: false, outbounds: ['n1'] },
+              { id: 'l2', displayName: 'Fallback US', order: 1, direct: false, outbounds: ['n2'] },
+            ],
+          },
+        );
+      });
+      const m1 = document.querySelector('[data-modal-id="priority-details"]') as HTMLElement;
+      expect(m1.textContent).toContain('[Primary EU]');
+      expect(m1.textContent).toContain('[Fallback US]');
+      expect(m1.querySelector('.tachyon_dashboard-page__outbound-grid__item__snake')).toBeNull();
+      act(() => closeAllModals());
+
+      // Case 2: empty group.levels and no member.levelName -> [#1], [#2] (never raw "[1]")
+      act(() => {
+        openPriorityDetailsModal(
+          baseSection,
+          vi.fn(async () => {}),
+          vi.fn(async () => 40),
+          {
+            groupTag: 'grp-empty',
+            displayName: 'Priority',
+            kind: 'priority',
+            outbounds: ['n1', 'n2'],
+            activeTag: 'n1',
+            selectionMode: 'auto',
+            testingUrls: [],
+            levels: [],
+          },
+        );
+      });
+      const m2 = document.querySelector('[data-modal-id="priority-details"]') as HTMLElement;
+      expect(m2.textContent).toContain('[#1]');
+      expect(m2.textContent).toContain('[#2]');
+      expect(m2.textContent).not.toContain('[1]');
+      act(() => closeAllModals());
+    } finally {
+      render(null, host);
+      host.remove();
+    }
   });
 });
