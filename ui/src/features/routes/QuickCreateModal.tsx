@@ -231,15 +231,21 @@ export function openQuickCreateModal(opts: QuickCreateModalOptions): void {
 export const openQuickCreateSectionModal = (onPick: (draft: JsonRecord) => void) =>
   openQuickCreateModal({ id: 'quick-create-section', title: tr('Быстрое создание секции', 'Quick Create Section'), entity: 'section', placeholder: 'YouTube, Games, Work VPN', templates: SECTION_QUICK_TEMPLATES, onConfirm: (d) => onPick(d) });
 
-export const openQuickCreateOutboundModal = (onPick: (sourceType: string) => void) => {
-  const baseChoices = getSourceTypeChoices();
-  const list = [...baseChoices, ...(baseChoices.some((c) => c.value === 'warp_auto') ? [] : [{ value: 'warp_auto', label: 'WARP Auto' }]), { value: 'cs2_udp_desync', label: 'CS2 UDP Desync' }];
+export const openQuickCreateOutboundModal = (onPick: (draft: JsonRecord) => void) => {
+  const list = [...getSourceTypeChoices(), { value: 'cs2_udp_desync', label: 'CS2 UDP Desync' }];
   const templates: QuickCreateTemplate[] = list.map((c) => ({
-    id: c.value, ru: c.label, en: c.label, ruDesc: c.value, enDesc: c.value,
+    id: c.value,
+    ru: c.label,
+    en: c.label,
+    ruDesc: c.value,
+    enDesc: c.value,
     icon: c.value === 'desync' || c.value === 'cs2_udp_desync' ? 'shield' : c.value === 'subscription' ? 'radio' : 'zap',
-    draft: { source_type: c.value },
+    draft:
+      c.value === 'cs2_udp_desync'
+        ? { enabled: true, source_type: 'desync', desync_preset: 'gt1' }
+        : { source_type: c.value },
   }));
-  openQuickCreateModal({ id: 'quick-create-outbound', title: tr('Выбор типа подключения', 'Select Outbound Type'), entity: 'outbound_source', placeholder: 'Main Sub, EU VLESS', templates, onConfirm: (_d, t) => onPick(t.id) });
+  openQuickCreateModal({ id: 'quick-create-outbound', title: tr('Выбор типа подключения', 'Select Outbound Type'), entity: 'outbound_source', placeholder: 'Main Sub, EU VLESS', templates, onConfirm: (d) => onPick(d) });
 };
 
 export const openQuickCreateConditionModal = (onPick: (draft: JsonRecord) => void) =>

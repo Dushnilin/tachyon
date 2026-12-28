@@ -1411,7 +1411,7 @@ describe('Task 7: Маршруты (StudioDeck, SectionModal, AmneziaPremium, Ru
     expect(bView.querySelector('[data-quick-balancers-btn]')).not.toBeNull();
   });
 
-  it('Wave 2 parity: localizes OutboundModal desync & OutboundGroupsPanel labels and exposes urltest_active_check_interval', () => {
+  it('Wave 2 parity: localizes OutboundModal desync & OutboundGroupsPanel labels and exposes urltest_active_check_interval', async () => {
     const desyncOb = mount(
       <OutboundModal
         initial={{ id: 'src_d', name: 'Desync', source_type: 'desync' }}
@@ -1460,5 +1460,31 @@ describe('Task 7: Маршруты (StudioDeck, SectionModal, AmneziaPremium, Ru
     expect(
       (urltestBal.querySelector('[data-field="urltest_active_check_interval"]') as HTMLInputElement)?.value,
     ).toBe('10s');
+
+    // QuickCreate outbound preserves user-entered name and maps cs2_udp_desync -> source_type: 'desync'
+    act(() => closeAllModals());
+    const outRoot = mount(
+      <>
+        <OutboundsView navKey="section:outbounds" />
+        <ModalHost />
+        <ToastHost />
+      </>,
+    );
+    const addOutBtn = Array.from(outRoot.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Добавить источник'),
+    ) as HTMLButtonElement;
+    act(() => addOutBtn.click());
+    const cs2Pick = (await waitForSelector(
+      outRoot,
+      '[data-quick-source-type="cs2_udp_desync"]',
+    )) as HTMLButtonElement;
+    act(() => cs2Pick.click());
+    setInputValue(outRoot.querySelector('[data-quick-create-name]') as HTMLInputElement, 'My CS2 Desync');
+    act(() => (outRoot.querySelector('[data-quick-create-confirm]') as HTMLButtonElement).click());
+    await flushPromises();
+    const outName = (await waitForSelector(outRoot, '[data-field="name"]')) as HTMLInputElement;
+    expect(outName.value).toBe('My CS2 Desync');
+    const outDlg = outName.closest('[role="dialog"]')!;
+    expect((outDlg.querySelector('[data-field="source_type"]') as HTMLSelectElement).value).toBe('desync');
   });
 });

@@ -131,7 +131,7 @@ export default function OutboundsView(_props: ScreenProps) {
 
   const openQuickCreate = () => {
     void import('./QuickCreateModal').then((mod) => {
-      mod.openQuickCreateOutboundModal((sourceType) => openEditor({ source_type: sourceType }));
+      mod.openQuickCreateOutboundModal((draft) => openEditor(draft));
     });
   };
 
