@@ -101,9 +101,9 @@ pub(super) fn verify_tmpfs_dir_with_mounts(
             return Err(std::io::Error::new(
                 std::io::ErrorKind::PermissionDenied,
                 format!(
-                    "refusing non-tmpfs runtime directory {} (kind={:?}, fs={})",
+                    "refusing non-tmpfs runtime directory {} (kind={}, fs={})",
                     canonical.display(),
-                    info.kind,
+                    info.kind.as_str(),
                     info.fs_type
                 ),
             ));

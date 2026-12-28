@@ -6248,18 +6248,20 @@ pub(crate) async fn run_dnsmasq_init(action: &str) {
     let res =
         run_init_script_no_kill("/etc/init.d/dnsmasq", action, dnsmasq_init_timeout(action)).await;
     if action == "restart" {
-        match res {
-            Ok(true) => {}
-            other => {
-                eprintln!("[tachyon] dnsmasq restart did not finish cleanly: {other:?}");
-                if !is_dnsmasq_process_running().await {
-                    let _ = run_init_script_no_kill(
-                        "/etc/init.d/dnsmasq",
-                        "start",
-                        dnsmasq_init_timeout("start"),
-                    )
-                    .await;
-                }
+        let failed = match res {
+            Ok(true) => None,
+            Ok(false) => Some("exit=false".to_string()),
+            Err(err) => Some(err.to_string()),
+        };
+        if let Some(reason) = failed {
+            eprintln!("[tachyon] dnsmasq restart did not finish cleanly: {reason}");
+            if !is_dnsmasq_process_running().await {
+                let _ = run_init_script_no_kill(
+                    "/etc/init.d/dnsmasq",
+                    "start",
+                    dnsmasq_init_timeout("start"),
+                )
+                .await;
             }
         }
         tokio::time::sleep(Duration::from_millis(250)).await;
@@ -10279,10 +10281,11 @@ pub(crate) async fn sync_openwrt_firewall_rules(store: &RouterStoreData) {
     {
         Ok(Ok(out)) if out.status.success() => String::from_utf8_lossy(&out.stdout).into_owned(),
         Ok(Ok(out)) => {
-            eprintln!(
-                "[tachyon] skip firewall sync: uci show firewall exited with {:?}",
-                out.status.code()
-            );
+            let code = out
+                .status
+                .code()
+                .map_or_else(|| "signal".to_string(), |c| c.to_string());
+            eprintln!("[tachyon] skip firewall sync: uci show firewall exited with {code}");
             return;
         }
         Ok(Err(err)) => {

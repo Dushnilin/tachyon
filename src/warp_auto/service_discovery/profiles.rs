@@ -29,6 +29,17 @@ pub enum ProbeKind {
     TcpConnect,
 }
 
+impl ProbeKind {
+    pub(crate) fn as_str(&self) -> &'static str {
+        match self {
+            Self::Https => "Https",
+            Self::WssUpgrade => "WssUpgrade",
+            Self::MtprotoReqPq => "MtprotoReqPq",
+            Self::TcpConnect => "TcpConnect",
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ServiceProbeTarget {
     pub check_id: String,

@@ -146,7 +146,11 @@ pub(super) async fn warp_api_json_request_once(
     if !out.status.success() {
         let err_txt = String::from_utf8_lossy(&out.stderr).trim().to_string();
         return Err(if err_txt.is_empty() {
-            format!("curl exited with status {:?}", out.status.code())
+            let code = out
+                .status
+                .code()
+                .map_or_else(|| "signal".to_string(), |c| c.to_string());
+            format!("curl exited with status {code}")
         } else {
             err_txt
         });

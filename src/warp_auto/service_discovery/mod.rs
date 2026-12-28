@@ -648,8 +648,8 @@ pub(crate) fn probe_dedup_key(tgt: &ServiceProbeTarget) -> String {
     let code_str: Vec<String> = codes.iter().map(u16::to_string).collect();
     let norm_target = normalize_probe_target_key(tgt.kind.clone(), &tgt.url_or_host, tgt.port);
     format!(
-        "{:?}|{}|[{}]|{}|{}|{}|{}",
-        tgt.kind,
+        "{}|{}|[{}]|{}|{}|{}|{}",
+        tgt.kind.as_str(),
         norm_target,
         code_str.join(","),
         tgt.body_substring,

@@ -455,7 +455,11 @@ pub(super) async fn run_exit_country_curl_probe(
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
         return Err(if stderr.is_empty() {
-            format!("curl exited with {:?}", out.status.code())
+            let code = out
+                .status
+                .code()
+                .map_or_else(|| "signal".to_string(), |c| c.to_string());
+            format!("curl exited with {code}")
         } else {
             stderr
         });

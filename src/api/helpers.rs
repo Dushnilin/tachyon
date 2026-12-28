@@ -329,8 +329,9 @@ pub(super) fn verify_recovery_bundle_payload(raw: &Value) -> Value {
         let claimed_size = file.get("size_bytes").and_then(Value::as_u64);
         let actual_size = content.len() as u64;
         if claimed_size != Some(actual_size) {
+            let claimed_str = claimed_size.map_or_else(|| "missing".to_string(), |v| v.to_string());
             errors.push(format!(
-                "File '{path}': size mismatch (claimed {claimed_size:?}, actual {actual_size})"
+                "File '{path}': size mismatch (claimed {claimed_str}, actual {actual_size})"
             ));
         }
         let claimed_sha = file.get("sha256").and_then(Value::as_str).unwrap_or("");

@@ -251,8 +251,17 @@ pub async fn build_bugreport_yaml(state: &Arc<AppState>, core: &Arc<CoreManager>
             "generated_at": unix_now_secs(),
             "tachyon_version": crate::store::TACHYON_VERSION,
             "edition": if cfg!(feature = "full") { "full" } else { "light" },
-            "platform": format!("{:?}", crate::platform::detect_platform()),
-            "firewall_backend": format!("{:?}", crate::platform::firewall_kind()),
+            "platform": match crate::platform::detect_platform() {
+                crate::platform::PlatformKind::OpenWrt => "OpenWrt",
+                crate::platform::PlatformKind::KeeneticEntware => "KeeneticEntware",
+                crate::platform::PlatformKind::MerlinEntware => "MerlinEntware",
+                crate::platform::PlatformKind::PadavanEntware => "PadavanEntware",
+                crate::platform::PlatformKind::GenericEntware => "GenericEntware",
+            },
+            "firewall_backend": match crate::platform::firewall_kind() {
+                crate::platform::FirewallKind::Nftables => "Nftables",
+                crate::platform::FirewallKind::Iptables => "Iptables",
+            },
             "core_version": core_version,
         },
         "system": sys,
@@ -1075,10 +1084,11 @@ pub async fn run_proxy_check_cli(d: &RouterStoreData, core_running: bool) -> (i3
                 let trimmed = combined.trim();
                 if !res.status.success() {
                     last_error = if trimmed.is_empty() {
-                        format!(
-                            "curl exited with status {:?} for {probe_url}",
-                            res.status.code()
-                        )
+                        let code = res
+                            .status
+                            .code()
+                            .map_or_else(|| "signal".to_string(), |c| c.to_string());
+                        format!("curl exited with status {code} for {probe_url}")
                     } else {
                         trimmed.replace(['\r', '\n'], " | ")
                     };

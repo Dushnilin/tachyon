@@ -6393,10 +6393,11 @@ pub async fn start_inspect_audit(
                 } else if !exit_ok {
                     let last_line = progress_lines.last().cloned().unwrap_or_default();
                     if last_line.is_empty() {
-                        format!(
-                            "inspect завершился с ошибкой ({:?})",
-                            exit_status.ok().and_then(|s| s.code())
-                        )
+                        let code = exit_status
+                            .ok()
+                            .and_then(|s| s.code())
+                            .map_or_else(|| "signal".to_string(), |c| c.to_string());
+                        format!("inspect завершился с ошибкой ({code})")
                     } else {
                         last_line
                     }

@@ -1774,11 +1774,11 @@ impl CoreManager {
             return Ok(parsed);
         }
         let stderr_str = String::from_utf8_lossy(&out.stderr);
-        anyhow::bail!(
-            "probe-tls failed (exit={:?}): {}",
-            out.status.code(),
-            stderr_str.trim()
-        )
+        let code = out
+            .status
+            .code()
+            .map_or_else(|| "signal".to_string(), |c| c.to_string());
+        anyhow::bail!("probe-tls failed (exit={code}): {}", stderr_str.trim())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1878,9 +1878,12 @@ impl CoreManager {
             return Ok(parsed);
         }
         let stderr_str = String::from_utf8_lossy(&out.stderr);
+        let code = out
+            .status
+            .code()
+            .map_or_else(|| "signal".to_string(), |c| c.to_string());
         anyhow::bail!(
-            "subscription benchmark failed (exit={:?}): {}",
-            out.status.code(),
+            "subscription benchmark failed (exit={code}): {}",
             stderr_str.trim()
         )
     }

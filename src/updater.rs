@@ -4035,7 +4035,10 @@ async fn stage_release_binary(
             action,
             job_id,
             &current,
-            format!("Не найден архив {disp} для архитектуры {arch_kws:?} в релизе {tag}"),
+            format!(
+                "Не найден архив {disp} для архитектуры [{}] в релизе {tag}",
+                arch_kws.join(", ")
+            ),
         ));
     };
 

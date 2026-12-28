@@ -859,12 +859,12 @@ pub fn append_dns_path_findings(
                 format!("DNS-проба вернула {cls_upper} ({})", obs.target)
             },
             detail: format!(
-                "{} (domain={}, latency={}ms, tc={}, answers={:?})",
+                "{} (domain={}, latency={}ms, tc={}, answers=[{}])",
                 obs.error.as_deref().unwrap_or(&cls_upper),
                 obs.domain,
                 obs.latency_ms,
                 obs.truncated,
-                obs.answers_v4
+                obs.answers_v4.join(", ")
             ),
             quick_fix_id: "flush_core_dns".to_string(),
             quick_fix_label: if en {

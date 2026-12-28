@@ -550,11 +550,17 @@ pub fn check_core_binary_integrity_with_min_size(
     }
     #[cfg(target_os = "linux")]
     if &hdr != b"\x7fELF" {
-        return Err(format!("unexpected ELF magic {:02x?}", hdr));
+        return Err(format!(
+            "unexpected ELF magic [{:02x}, {:02x}, {:02x}, {:02x}]",
+            hdr[0], hdr[1], hdr[2], hdr[3]
+        ));
     }
     #[cfg(windows)]
     if &hdr[..2] != b"MZ" && &hdr != b"\x7fELF" {
-        return Err(format!("unexpected executable header {:02x?}", hdr));
+        return Err(format!(
+            "unexpected executable header [{:02x}, {:02x}, {:02x}, {:02x}]",
+            hdr[0], hdr[1], hdr[2], hdr[3]
+        ));
     }
     Ok(())
 }

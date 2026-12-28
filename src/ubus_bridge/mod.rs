@@ -10870,7 +10870,11 @@ async fn execute_cli_part_components(
                     Ok(Ok(out)) => {
                         let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
                         let msg = if stderr.is_empty() {
-                            format!("init.d {method} exited with {:?}", out.status.code())
+                            let code = out
+                                .status
+                                .code()
+                                .map_or_else(|| "signal".to_string(), |c| c.to_string());
+                            format!("init.d {method} exited with {code}")
                         } else {
                             stderr
                         };

@@ -110,7 +110,10 @@ async fn socks5_tcp_connect(
         .map_err(|_| "socks5 greeting read timeout".to_string())?
         .map_err(|e| format!("socks5 greeting read failed: {e}"))?;
     if greet != [0x05, 0x00] {
-        return Err(format!("socks5 greeting rejected: {greet:?}"));
+        return Err(format!(
+            "socks5 greeting rejected: [{:02x}, {:02x}]",
+            greet[0], greet[1]
+        ));
     }
 
     let mut req = vec![0x05, 0x01, 0x00];

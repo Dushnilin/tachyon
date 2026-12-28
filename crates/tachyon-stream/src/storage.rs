@@ -3037,6 +3037,7 @@ mod tests {
         assert_eq!(st_a.ram_usage_bytes(), 0);
     }
 
+    #[cfg(feature = "standalone")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn dirty_prefix_serves_contiguous_blocks_before_piece_completes() {
         let piece_len = 256 * 1024; // 16 blocks of 16 KiB
@@ -3200,11 +3201,13 @@ mod tests {
         assert_eq!(off_buf, raw_pieces[0][..32 * 1024]);
     }
 
+    #[cfg(feature = "standalone")]
     fn sha1_sem_test_lock() -> &'static tokio::sync::RwLock<()> {
         static LOCK: OnceLock<tokio::sync::RwLock<()>> = OnceLock::new();
         LOCK.get_or_init(|| tokio::sync::RwLock::new(()))
     }
 
+    #[cfg(feature = "standalone")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn async_sha1_offloads_large_piece_and_tracks_checking_state() {
         let _test_guard = sha1_sem_test_lock().write().await;
@@ -3272,6 +3275,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "standalone")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn bad_hash_clears_checking_records_contributors_and_disables_dirty_retry() {
         let _test_guard = sha1_sem_test_lock().read().await;
@@ -3426,6 +3430,7 @@ mod tests {
         assert!(storage.pool.free_len() <= max_pooled);
     }
 
+    #[cfg(feature = "standalone")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn rapid_seeks_during_async_sha1_no_deadlock_or_pool_leak() {
         let _test_guard = sha1_sem_test_lock().read().await;

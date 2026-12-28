@@ -483,9 +483,10 @@ pub(crate) async fn curl_telegram_api_with_timeouts(
 
     if !out.status.success() {
         let code = out.status.code();
+        let exit_str = code.map_or_else(|| "signal".to_string(), |c| c.to_string());
         return Err(anyhow::Error::new(TelegramSendError::new(
             classify_curl_exit_code(code),
-            format!("Telegram API transport error (exit={code:?})"),
+            format!("Telegram API transport error (exit={exit_str})"),
         )));
     }
     if out.stdout.is_empty() {
@@ -1046,9 +1047,10 @@ async fn send_tg_document_once(req: &TgDocumentAttempt<'_>) -> anyhow::Result<Ve
     };
     if !out.status.success() {
         let code = out.status.code();
+        let exit_str = code.map_or_else(|| "signal".to_string(), |c| c.to_string());
         return Err(anyhow::Error::new(TelegramSendError::new(
             classify_curl_exit_code(code),
-            format!("Telegram sendDocument transport error (exit={code:?})"),
+            format!("Telegram sendDocument transport error (exit={exit_str})"),
         )));
     }
     if out.stdout.is_empty() {
