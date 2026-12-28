@@ -799,7 +799,7 @@ export default function MonitoringView(_props: ScreenProps) {
             <div class="ty-stack" style={{ gap: '8px' }}>
               {visibleClosed.length === 0 ? (
                 <div class="tachyon_monitoring-page__state">
-                  {tr('Закрытых соединений пока нет', 'No closed connections yet')}
+                  {tr('Нет закрытых подключений', 'No closed connections')}
                 </div>
               ) : (
                 <div class="tachyon_monitoring-page__table-wrap">
@@ -811,7 +811,7 @@ export default function MonitoringView(_props: ScreenProps) {
                         <th>{tr('Маршрут', 'Route')}</th>
                         <th>{tr('Время', 'Time')}</th>
                         <th>{tr('↓ Загружено', '↓ Downloaded')}</th>
-                        <th>{tr('↑ Отправлено', '↑ Uploaded')}</th>
+                        <th>{tr('↑ Отдано', '↑ Uploaded')}</th>
                         <th>{tr('Источник', 'Source')}</th>
                         <th>{tr('Закрыть', 'Close')}</th>
                       </tr>
