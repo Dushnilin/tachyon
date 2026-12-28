@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock, RwLock};
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::Duration;
 
 use serde_json::{Map, Value, json};
 use tokio::process::Command;
@@ -59,92 +59,8 @@ pub(crate) use telemetry_tags::{
     resolve_telemetry_tag_display_name, resolve_telemetry_tags_batch,
 };
 
-#[cfg_attr(not(feature = "full"), allow(dead_code))]
-static PURE_UCI_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
-static JSON_SECTIONS_STORE: OnceLock<RwLock<Map<String, Value>>> = OnceLock::new();
-static LAST_UCI_MTIME_NS: PortableAtomicU64 = PortableAtomicU64::new(0);
-static LAST_SYNCED_STORE_GEN: PortableAtomicU64 = PortableAtomicU64::new(0);
 static DAEMON_MODE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-static PENDING_CORE_RELOAD: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
-static PENDING_SUB_REFRESH_IDS: OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> =
-    OnceLock::new();
 static JOB_SEQ: PortableAtomicU64 = PortableAtomicU64::new(1);
-
-fn pending_sub_refresh_ids() -> &'static std::sync::Mutex<std::collections::HashSet<String>> {
-    PENDING_SUB_REFRESH_IDS.get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()))
-}
-
-fn queue_pending_sub_refresh_ids(ids: &[String]) {
-    if ids.is_empty() {
-        return;
-    }
-    if let Ok(mut guard) = pending_sub_refresh_ids().lock() {
-        for id in ids {
-            guard.insert(id.clone());
-        }
-    }
-}
-
-fn drain_pending_sub_refresh_ids() -> Vec<String> {
-    if let Ok(mut guard) = pending_sub_refresh_ids().lock() {
-        guard.drain().collect()
-    } else {
-        Vec::new()
-    }
-}
-
-fn collect_changed_subscription_ids(
-    prev_subs: &std::collections::HashMap<String, crate::store::OutboundSource>,
-    candidate: &crate::store::RouterStoreData,
-) -> Vec<String> {
-    candidate
-        .outbound_sources
-        .iter()
-        .filter(|cur| {
-            let is_sub = cur.source_type == "subscription" && !cur.subscription_urls.is_empty();
-            let is_amz =
-                cur.source_type == "amnezia_premium" && !cur.amnezia_premium_key.trim().is_empty();
-            cur.enabled
-                && (is_sub || is_amz)
-                && prev_subs.get(&cur.id).is_some_and(|prev| {
-                    crate::store::subscription_fetch_settings_changed(prev, cur)
-                })
-        })
-        .map(|cur| cur.id.clone())
-        .collect()
-}
-
-fn collect_subscription_refresh_ids(
-    store: &crate::store::RouterStoreData,
-    extra_ids: Vec<String>,
-) -> Vec<String> {
-    let mut ids: Vec<String> = Vec::new();
-    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
-    for src in &store.outbound_sources {
-        let is_empty_due = src.enabled
-            && ((src.source_type == "subscription" && !src.subscription_urls.is_empty())
-                || (src.source_type == "amnezia_premium"
-                    && !src.amnezia_premium_key.trim().is_empty()))
-            && src.cached_nodes.is_empty();
-        if is_empty_due && seen.insert(src.id.clone()) {
-            ids.push(src.id.clone());
-        }
-    }
-    for id in extra_ids {
-        let valid = store.outbound_sources.iter().any(|s| {
-            s.id == id
-                && s.enabled
-                && ((s.source_type == "subscription" && !s.subscription_urls.is_empty())
-                    || (s.source_type == "amnezia_premium"
-                        && !s.amnezia_premium_key.trim().is_empty()))
-        });
-        if valid && seen.insert(id.clone()) {
-            ids.push(id);
-        }
-    }
-    ids
-}
 
 pub fn mark_daemon_mode() {
     DAEMON_MODE.store(true, std::sync::atomic::Ordering::Release);
@@ -175,33 +91,10 @@ fn sanitize_job_slug(raw: &str) -> String {
         cleaned
     }
 }
-fn file_mtime_ns(path: &Path) -> u64 {
-    std::fs::metadata(path)
-        .ok()
-        .and_then(|m| m.modified().ok())
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_nanos() as u64)
-        .unwrap_or(0)
-}
-
-#[cfg_attr(not(feature = "full"), allow(dead_code))]
-fn uci_mutex() -> &'static tokio::sync::Mutex<()> {
-    PURE_UCI_LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
-}
-
 #[cfg(test)]
 pub(crate) fn test_uci_snapshot_lock() -> &'static Arc<tokio::sync::Mutex<()>> {
     static TEST_UCI_SNAPSHOT_LOCK: OnceLock<Arc<tokio::sync::Mutex<()>>> = OnceLock::new();
     TEST_UCI_SNAPSHOT_LOCK.get_or_init(|| Arc::new(tokio::sync::Mutex::new(())))
-}
-
-fn next_section_index(store: &Map<String, Value>) -> usize {
-    store
-        .values()
-        .filter_map(|v| v.get(".index").and_then(Value::as_u64))
-        .map(|i| (i as usize).saturating_add(1))
-        .max()
-        .unwrap_or(0)
 }
 
 pub fn normalize_entware_dns_mode(raw: &str) -> &'static str {
@@ -224,378 +117,8 @@ fn json_sections_path() -> PathBuf {
         .join("config_sections.json")
 }
 
-fn is_yaml_store_active() -> bool {
-    json_sections_path()
-        .with_file_name("tachyon.yaml")
-        .is_file()
-}
-
-fn json_sections_store() -> &'static RwLock<Map<String, Value>> {
-    let is_entware = crate::platform::is_entware();
-    let lock = JSON_SECTIONS_STORE.get_or_init(|| {
-        let path = json_sections_path();
-        let legacy_path = Path::new("/etc/config/tachyon");
-        let backup_path = Path::new(crate::store::LEGACY_UCI_BACKUP_PATH);
-        if !is_entware && legacy_path.exists() {
-            LAST_UCI_MTIME_NS.store(
-                file_mtime_ns(legacy_path),
-                std::sync::atomic::Ordering::Relaxed,
-            );
-        }
-        if let Ok(raw) = std::fs::read_to_string(&path)
-            && let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&raw)
-            && !map.is_empty()
-        {
-            return RwLock::new(map);
-        }
-        let uci_raw = if is_entware {
-            None
-        } else {
-            match std::fs::read_to_string(legacy_path) {
-                Ok(s) if !s.trim().is_empty() => Some(s),
-                _ => match std::fs::read_to_string(backup_path) {
-                    Ok(s) if !s.trim().is_empty() => Some(s),
-                    _ => None,
-                },
-            }
-        };
-        let initial_map = if let Some(raw) = uci_raw {
-            crate::store::parse_uci_text_to_json_sections(&raw)
-        } else {
-            let mut m = Map::new();
-            m.insert(
-                "settings".to_string(),
-                json!({
-                    ".anonymous": false,
-                    ".type": "settings",
-                    ".name": "settings",
-                    ".index": 0,
-                    "proxy_mode": "tproxy",
-                    "dns_type": "doh",
-                    "entware_dns_mode": "redirect",
-                    "entware_dns_port": "1053"
-                }),
-            );
-            m
-        };
-        if !is_yaml_store_active() {
-            if let Some(parent) = path.parent() {
-                let _ = std::fs::create_dir_all(parent);
-            }
-            let _ = crypto_gen::write_json_if_changed(&path, &Value::Object(initial_map.clone()));
-        }
-        RwLock::new(initial_map)
-    });
-    if !is_entware && !is_yaml_store_active() {
-        let legacy_path = Path::new("/etc/config/tachyon");
-        if legacy_path.exists() {
-            let cur_mtime = file_mtime_ns(legacy_path);
-            let prev_mtime = LAST_UCI_MTIME_NS.load(std::sync::atomic::Ordering::Relaxed);
-            if cur_mtime > 0
-                && cur_mtime != prev_mtime
-                && let Ok(raw) = std::fs::read_to_string(legacy_path)
-            {
-                let parsed = crate::store::parse_uci_text_to_json_sections(&raw);
-                if !parsed.is_empty()
-                    && let Ok(mut guard) = lock.write()
-                {
-                    *guard = parsed.clone();
-                    LAST_UCI_MTIME_NS.store(cur_mtime, std::sync::atomic::Ordering::Relaxed);
-                    if !is_yaml_store_active() {
-                        let path = json_sections_path();
-                        let _ = crypto_gen::write_json_if_changed(&path, &Value::Object(parsed));
-                    }
-                }
-            }
-        }
-    }
-    lock
-}
-
-fn persist_json_sections(map: &Map<String, Value>) {
-    sync_legacy_uci_mirror_if_exists(map);
-    if is_yaml_store_active() {
-        return;
-    }
-    let path = json_sections_path();
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    let _ = crypto_gen::write_json_if_changed(&path, &Value::Object(map.clone()));
-}
-
-fn sync_legacy_uci_mirror_if_exists(map: &Map<String, Value>) {
-    if cfg!(target_os = "linux")
-        && !crate::platform::is_entware()
-        && Path::new("/etc/config").exists()
-    {
-        let legacy_path = Path::new("/etc/config/tachyon");
-        if is_yaml_store_active() && !legacy_path.exists() {
-            return;
-        }
-        let uci_text = serialize_json_sections_to_uci(map);
-        let _ = crypto_gen::write_file_if_changed(legacy_path, uci_text.as_bytes());
-        LAST_UCI_MTIME_NS.store(
-            file_mtime_ns(legacy_path),
-            std::sync::atomic::Ordering::Relaxed,
-        );
-    }
-}
-
-pub fn get_json_sections_snapshot() -> Map<String, Value> {
-    json_sections_store()
-        .read()
-        .map(|g| g.clone())
-        .unwrap_or_default()
-}
-
-pub fn set_json_sections_snapshot(map: Map<String, Value>) {
-    if let Ok(mut store) = json_sections_store().write() {
-        *store = map;
-        persist_json_sections(&store);
-    }
-}
-
-#[cfg(feature = "tg-bot")]
-fn apply_telegram_config_to_sections_map(
-    store: &mut Map<String, Value>,
-    tg: &crate::store::TgBotConfig,
-) -> bool {
-    let next_idx = next_section_index(store);
-    let existed = store.contains_key("telegram");
-    let entry = store.entry("telegram".to_string()).or_insert_with(|| {
-        json!({
-            ".anonymous": false,
-            ".type": "telegram",
-            ".name": "telegram",
-            ".index": next_idx
-        })
-    });
-    let Some(sec) = entry.as_object_mut() else {
-        return false;
-    };
-    let mut changed = !existed;
-    if sec.get(".type").and_then(Value::as_str) != Some("telegram") {
-        sec.insert(".type".to_string(), json!("telegram"));
-        changed = true;
-    }
-    if sec.get(".name").and_then(Value::as_str) != Some("telegram") {
-        sec.insert(".name".to_string(), json!("telegram"));
-        changed = true;
-    }
-    if sec.get(".anonymous").and_then(Value::as_bool) != Some(false) {
-        sec.insert(".anonymous".to_string(), json!(false));
-        changed = true;
-    }
-
-    let admins_csv = tg
-        .admin_ids
-        .iter()
-        .map(i64::to_string)
-        .collect::<Vec<_>>()
-        .join(",");
-    let b = |v: bool| if v { "1" } else { "0" };
-    let poll_str = tg.poll_interval.to_string();
-    let report_hour_str = tg.daily_report_hour.min(23).to_string();
-    let cooldown_str = tg.alert_cooldown_secs.to_string();
-    let pairs: [(&str, &str); 33] = [
-        ("enabled", b(tg.enabled)),
-        ("bot_token", tg.bot_token.as_str()),
-        ("admin_ids", admins_csv.as_str()),
-        ("router_name", tg.router_name.as_str()),
-        ("poll_interval", poll_str.as_str()),
-        ("bot_proxy_section", tg.bot_proxy_section.as_str()),
-        ("bot_direct_fallback", b(tg.bot_direct_fallback)),
-        ("fallback_socks", tg.fallback_socks.as_str()),
-        ("daily_report_enabled", b(tg.daily_report_enabled)),
-        ("daily_report_hour", report_hour_str.as_str()),
-        ("alert_cooldown_secs", cooldown_str.as_str()),
-        (
-            "quiet_hours_critical_bypass",
-            b(tg.quiet_hours_critical_bypass),
-        ),
-        ("language", tg.language.as_str()),
-        ("marker_style", tg.marker_style.as_str()),
-        ("notify_crash", b(tg.notify_crash)),
-        ("notify_restart", b(tg.notify_restart)),
-        ("notify_server_switch", b(tg.notify_server_switch)),
-        ("notify_subscription", b(tg.notify_subscription)),
-        ("notify_dns_leak", b(tg.notify_dns_leak)),
-        ("notify_cert", b(tg.notify_cert)),
-        ("notify_auto_update", b(tg.notify_auto_update)),
-        ("notify_honeypot", b(tg.notify_honeypot)),
-        ("notify_parental", b(tg.notify_parental)),
-        ("notify_smart_detect", b(tg.notify_smart_detect)),
-        ("notify_failover", b(tg.notify_failover)),
-        ("notify_wan", b(tg.notify_wan)),
-        ("notify_update_available", b(tg.notify_update_available)),
-        ("notify_route_alert", b(tg.notify_route_alert)),
-        ("notify_fleet", b(tg.notify_fleet)),
-        ("quiet_hours_enabled", b(tg.quiet_hours_enabled)),
-        ("quiet_hours_start", tg.quiet_hours_start.as_str()),
-        ("quiet_hours_end", tg.quiet_hours_end.as_str()),
-        ("webhook_secret", tg.webhook_secret.as_str()),
-    ];
-    for (k, v) in pairs {
-        let new_val = Value::String(v.to_string());
-        if sec.get(k) != Some(&new_val) {
-            sec.insert(k.to_string(), new_val);
-            changed = true;
-        }
-    }
-    for legacy_k in ["allowed_chat_ids", "admin_id", "polling_interval"] {
-        if sec.remove(legacy_k).is_some() {
-            changed = true;
-        }
-    }
-    changed
-}
-
-/// Synchronize `TgBotConfig` back into `json_sections_store()["telegram"]` without unnecessary flash writes.
-#[cfg(feature = "tg-bot")]
-pub fn sync_telegram_section_to_json(tg: &crate::store::TgBotConfig) {
-    if let Ok(mut store) = json_sections_store().write()
-        && apply_telegram_config_to_sections_map(&mut store, tg)
-    {
-        persist_json_sections(&store);
-    }
-}
-
-#[cfg(feature = "smart-detect")]
-fn apply_user_domains_to_json_obj(
-    obj: &mut serde_json::Map<String, Value>,
-    domains: &[String],
-) -> bool {
-    if domains.is_empty() {
-        obj.remove("user_domains").is_some()
-    } else {
-        let dom_val = Value::Array(domains.iter().cloned().map(Value::String).collect());
-        if obj.get("user_domains") != Some(&dom_val) {
-            obj.insert("user_domains".to_string(), dom_val);
-            true
-        } else {
-            false
-        }
-    }
-}
-
-/// Synchronize a section's (and optionally its linked condition's) `user_domains` back into `config_sections.json`.
-#[cfg(feature = "smart-detect")]
-pub fn sync_section_user_domains_to_json(
-    section_id: &str,
-    domains: &[String],
-    linked_condition_id: Option<&str>,
-    cond_domains: Option<&[String]>,
-) {
-    if let Ok(mut store) = json_sections_store().write() {
-        let mut changed = false;
-        if let Some(sec_obj) = store.get_mut(section_id).and_then(Value::as_object_mut) {
-            changed |= apply_user_domains_to_json_obj(sec_obj, domains);
-        }
-        if let (Some(cid), Some(cdoms)) = (linked_condition_id, cond_domains)
-            && let Some(cond_obj) = store.get_mut(cid).and_then(Value::as_object_mut)
-        {
-            changed |= apply_user_domains_to_json_obj(cond_obj, cdoms);
-        }
-        if changed {
-            persist_json_sections(&store);
-        }
-    }
-}
-
-/// Synchronize `settings.smart_detect_exclude` back into `config_sections.json`.
-#[cfg(feature = "smart-detect")]
-pub fn sync_smart_detect_exclude_to_json(excludes: &[String]) {
-    if let Ok(mut store) = json_sections_store().write()
-        && let Some(set_obj) = store.get_mut("settings").and_then(Value::as_object_mut)
-    {
-        let val = Value::Array(excludes.iter().cloned().map(Value::String).collect());
-        if set_obj.get("smart_detect_exclude") != Some(&val) {
-            set_obj.insert("smart_detect_exclude".to_string(), val);
-            persist_json_sections(&store);
-        }
-    }
-}
-
-fn serialize_json_sections_to_uci(map: &Map<String, Value>) -> String {
-    let mut ordered: Vec<(usize, &String, &Value)> = map
-        .iter()
-        .map(|(k, v)| {
-            let idx = v
-                .get(".index")
-                .and_then(Value::as_u64)
-                .map(|n| n as usize)
-                .unwrap_or(usize::MAX);
-            (idx, k, v)
-        })
-        .collect();
-    ordered.sort_by_key(|(idx, _, _)| *idx);
-
-    let esc = |s: &str| s.replace('\'', "'\\''");
-    let mut out = String::with_capacity(4096);
-    for (_, sec_key, sec_val) in ordered {
-        let Some(obj) = sec_val.as_object() else {
-            continue;
-        };
-        let stype = obj
-            .get(".type")
-            .and_then(Value::as_str)
-            .unwrap_or(sec_key.as_str());
-        let anon = obj
-            .get(".anonymous")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        if anon {
-            out.push_str(&format!("config {stype}\n"));
-        } else {
-            out.push_str(&format!("config {stype} '{}'\n", esc(sec_key)));
-        }
-        for (k, v) in obj {
-            if k.starts_with('.') {
-                continue;
-            }
-            match v {
-                Value::String(s) => {
-                    out.push_str(&format!("\toption {k} '{}'\n", esc(s)));
-                }
-                Value::Number(n) => {
-                    out.push_str(&format!("\toption {k} '{n}'\n"));
-                }
-                Value::Bool(b) => {
-                    out.push_str(&format!("\toption {k} '{}'\n", if *b { "1" } else { "0" }));
-                }
-                Value::Array(arr) => {
-                    for item in arr {
-                        let s = item
-                            .as_str()
-                            .map(String::from)
-                            .unwrap_or_else(|| item.to_string());
-                        out.push_str(&format!("\tlist {k} '{}'\n", esc(&s)));
-                    }
-                }
-                _ => {}
-            }
-        }
-        out.push('\n');
-    }
-    out
-}
-
 /// Tachyon SVG favicon matching the topbar mark (blue ring + lightning bolt).
 pub const TACHYON_FAVICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#0a84ff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="m8 12 4-8 1 6h3l-4 8-1-6z"/></svg>"##;
-
-fn virtual_sub_cache_dir() -> std::path::PathBuf {
-    #[cfg(target_os = "linux")]
-    {
-        Path::new("/tmp/tachyon-core/subscriptions").to_path_buf()
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        std::env::temp_dir()
-            .join("tachyon-core")
-            .join("subscriptions")
-    }
-}
 
 pub(crate) fn is_safe_abs_path(p: &str) -> bool {
     p.starts_with('/')
@@ -760,8 +283,7 @@ pub fn cli_help_text() -> &'static str {
     )
 }
 
-/// Execute `/usr/bin/tachyon <method> [args...]` with sub-millisecond Pure-Rust handlers
-/// for all hot paths (`get_ui_state`, `get_system_info`, `get_outbound_metadata`, `clash_api`, etc.).
+/// Execute `/usr/bin/tachyon <method> [args...]` with Pure-Rust handlers.
 pub async fn execute_tachyon_cli(
     params: &[String],
     state: &Arc<AppState>,
@@ -1348,18 +870,9 @@ async fn try_fast_ui_and_settings(
             format!("{}\n", crate::store::TACHYON_VERSION),
             String::new(),
         )),
-        "show_sing_box_version" | "show_tachyon_core_version" => {
+        "show_tachyon_core_version" => {
             let live = state.live.read().await;
             Some((0, format!("{}\n", live.core_version), String::new()))
-        }
-        "get_ui_state" => {
-            state.touch_telemetry_access();
-            if state.live.read().await.core_edition.is_empty() {
-                let _ = core.detect_core_edition().await;
-            }
-            let val = Box::pin(build_pure_rust_ui_state(state)).await;
-            let s = serde_json::to_string(&val).unwrap_or_else(|_| "{}".to_string());
-            Some((0, format!("{s}\n"), String::new()))
         }
         "get_keenetic_policies" => {
             let settings = state.data.read().await.settings.clone();
@@ -1369,15 +882,6 @@ async fn try_fast_ui_and_settings(
             )
             .await;
             Some((0, format!("{result}\n"), String::new()))
-        }
-        "get_system_info" => {
-            state.touch_telemetry_access();
-            if state.live.read().await.core_edition.is_empty() {
-                let _ = core.detect_core_edition().await;
-            }
-            let val = Box::pin(build_pure_rust_system_info(state)).await;
-            let s = serde_json::to_string(&val).unwrap_or_else(|_| "{}".to_string());
-            Some((0, format!("{s}\n"), String::new()))
         }
         "get_status" => {
             state.touch_telemetry_access();
@@ -1394,7 +898,7 @@ async fn try_fast_ui_and_settings(
             let s = serde_json::to_string(&val).unwrap_or_else(|_| "{}".to_string());
             Some((0, format!("{s}\n"), String::new()))
         }
-        "get_sing_box_status" | "get_tachyon_core_status" | "get_engine_status" => {
+        "get_tachyon_core_status" | "get_engine_status" => {
             state.touch_telemetry_access();
             let d = state.data.read().await;
             let live = state.live.read().await;
@@ -1409,7 +913,7 @@ async fn try_fast_ui_and_settings(
             let s = serde_json::to_string(&val).unwrap_or_else(|_| "{}".to_string());
             Some((0, format!("{s}\n"), String::new()))
         }
-        "check_sing_box" | "check_tachyon_core" | "check_core" => {
+        "check_tachyon_core" | "check_core" => {
             let wan6_cache = tokio::task::spawn_blocking(crate::store::probe_wan6_runtime_state)
                 .await
                 .unwrap_or_default();
@@ -1419,13 +923,6 @@ async fn try_fast_ui_and_settings(
                 crate::store::resolve_effective_ipv6_state(&d.settings, wan6_cache.wan6_available)
                     .is_active();
             let val = build_core_health_check_payload(&d, &live, ipv6_active);
-            let s = serde_json::to_string(&val).unwrap_or_else(|_| "{}".to_string());
-            Some((0, format!("{s}\n"), String::new()))
-        }
-        "get_ui_capabilities" | "get_server_capabilities" => {
-            let d = state.data.read().await;
-            let ui_prefs = read_uci_ui_prefs();
-            let val = build_capabilities_json(&d, ui_prefs);
             let s = serde_json::to_string(&val).unwrap_or_else(|_| "{}".to_string());
             Some((0, format!("{s}\n"), String::new()))
         }
@@ -1480,21 +977,6 @@ async fn try_fast_ui_and_settings(
                 d.settings.lite_mode = en;
                 prev
             };
-            if let Ok(mut store) = json_sections_store().write() {
-                let next_idx = next_section_index(&store);
-                let sec = store.entry("settings".to_string()).or_insert_with(|| {
-                    json!({
-                        ".anonymous": false,
-                        ".type": "settings",
-                        ".name": "settings",
-                        ".index": next_idx
-                    })
-                });
-                if let Some(sec_obj) = sec.as_object_mut() {
-                    sec_obj.insert("lite_mode".to_string(), json!(if en { "1" } else { "0" }));
-                }
-                persist_json_sections(&store);
-            }
             if let Err(e) = state.save().await {
                 let s =
                     serde_json::to_string(&json!({ "success": false, "error": format!("{e:#}") }))
@@ -1513,16 +995,6 @@ async fn try_fast_ui_and_settings(
             }))
             .unwrap_or_else(|_| "{}".to_string());
             Some((0, format!("{s}\n"), String::new()))
-        }
-        "get_outbound_metadata" => {
-            let sec = rest.first().map(String::as_str).unwrap_or("all");
-            let json_line = get_outbound_metadata_cached_json(state, sec).await;
-            Some((0, json_line.to_string(), String::new()))
-        }
-        "get_subscription_metadata" => {
-            let sec = rest.first().map(String::as_str).unwrap_or("");
-            let json_line = get_subscription_metadata_cached_json(state, sec).await;
-            Some((0, json_line.to_string(), String::new()))
         }
         "component_update_check_cache" => {
             let core_ver = state.live.read().await.core_version.clone();
@@ -1890,7 +1362,7 @@ async fn try_fast_core_and_crypto(
             };
             Some((0, format!("{s}\n"), String::new()))
         }
-        "show_sing_box_config" | "show_tachyon_core_config" => {
+        "show_tachyon_core_config" => {
             let want_raw = rest.iter().any(|a| a == "raw" || a == "--raw");
             let want_json = rest.iter().any(|a| a == "json" || a == "--json");
             let (cfg_path, yaml_store) = {
@@ -2781,60 +2253,6 @@ fn build_core_service_json(live: &crate::store::LiveTelemetry) -> Value {
     })
 }
 
-fn build_capabilities_json_from_parts(
-    lang: &str,
-    server_inbounds_enabled_count: usize,
-    embedded_tailscale: bool,
-    ui_prefs: Value,
-) -> Value {
-    let installed = i32::from(tachyon_core_binary_installed());
-    let ext_tailscaled_running =
-        embedded_tailscale && sys_info::find_running_process_by_name("tailscaled").is_some();
-    let keenetic_policies = crate::platform::is_keenetic()
-        && crate::platform::firewall_kind() == crate::platform::FirewallKind::Iptables;
-    json!({
-        "keenetic_policies": keenetic_policies,
-        "keenetic_ebpf_supported": keenetic_policies.then(|| crate::net_stack::probe_ebpf_tc_support().supported),
-        "tachyon_core_installed": installed,
-        "tachyon_core_fptn": 0,
-        "tachyon_core_tailscale": 1,
-        "tachyon_core_cert_pin": 1,
-        "tachyon_core_profile": "tachyon-core",
-        "sing_box_tachyon_core": installed,
-        "sing_box_extended": 0,
-        "sing_box_tiny": 0,
-        "sing_box_compressed": 0,
-        "sing_box_lx": 0,
-        "sing_box_fptn": 0,
-        "sing_box_tailscale": 1,
-        "tailscale_conflict": i32::from(ext_tailscaled_running),
-        "sing_box_cert_pin": 1,
-        "sing_box_profile": "tachyon-core",
-        "i18n_ru_installed": 1,
-        "luci_lang": lang,
-        "ui_prefs": ui_prefs,
-        "server_inbounds_enabled_count": server_inbounds_enabled_count,
-        "tachyon_edition": crate::store::TACHYON_EDITION,
-        "edition": crate::store::edition_capabilities_json(),
-        "zapret_installed": 0,
-        "zapret2_installed": 0,
-        "byedpi_installed": 0,
-        "wdtt_installed": 0,
-        "olcrtc_installed": 0,
-    })
-}
-
-fn build_capabilities_json(d: &crate::store::RouterStoreData, ui_prefs: Value) -> Value {
-    let (_, enabled_servers) = d.preserved_servers_counts();
-    let tailscale_enabled = net_stack::embedded_tailscale_enabled(d);
-    build_capabilities_json_from_parts(
-        &d.settings.lang,
-        enabled_servers,
-        tailscale_enabled,
-        ui_prefs,
-    )
-}
-
 fn entware_core_init_candidates(init_dir: &Path) -> Vec<String> {
     let Ok(entries) = std::fs::read_dir(init_dir) else {
         return Vec::new();
@@ -3019,241 +2437,6 @@ fn build_core_health_check_payload(
     })
 }
 
-fn collect_active_subscription_jobs_in_dir(jobs_dir: &Path, now_secs: u64) -> Vec<Value> {
-    let mut jobs = Vec::new();
-    let Ok(rd) = std::fs::read_dir(jobs_dir) else {
-        return jobs;
-    };
-    for entry in rd.flatten() {
-        let path = entry.path();
-        if path.extension().and_then(|e| e.to_str()) != Some("json") {
-            continue;
-        }
-        let file_mtime = entry
-            .metadata()
-            .ok()
-            .and_then(|m| m.modified().ok())
-            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-        let Ok(raw) = std::fs::read_to_string(&path) else {
-            if file_mtime > 0 && now_secs.saturating_sub(file_mtime) > 3600 {
-                let _ = std::fs::remove_file(&path);
-            }
-            continue;
-        };
-        let Ok(mut val) = serde_json::from_str::<Value>(&raw) else {
-            if file_mtime > 0 && now_secs.saturating_sub(file_mtime) > 3600 {
-                let _ = std::fs::remove_file(&path);
-            }
-            continue;
-        };
-        let started_at = val.get("started_at").and_then(Value::as_u64).unwrap_or(0);
-        let ref_ts = if started_at > 0 {
-            started_at
-        } else {
-            file_mtime
-        };
-        let age = if ref_ts > 0 {
-            now_secs.saturating_sub(ref_ts)
-        } else {
-            0
-        };
-        if age > 3600 {
-            let _ = std::fs::remove_file(&path);
-            continue;
-        }
-        if val.get("running").and_then(Value::as_bool) != Some(true) {
-            continue;
-        }
-        if ref_ts > 0 && age > 900 {
-            continue;
-        }
-        if let Some(obj) = val.as_object_mut() {
-            let has_job_id = obj
-                .get("job_id")
-                .and_then(Value::as_str)
-                .is_some_and(|s| !s.trim().is_empty());
-            if !has_job_id && let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
-                obj.insert("job_id".to_string(), Value::String(stem.to_string()));
-            }
-        }
-        jobs.push(val);
-    }
-    jobs.sort_by(|a, b| {
-        let ja = a.get("job_id").and_then(Value::as_str).unwrap_or("");
-        let jb = b.get("job_id").and_then(Value::as_str).unwrap_or("");
-        ja.cmp(jb)
-    });
-    jobs
-}
-
-fn collect_active_subscription_jobs() -> Vec<Value> {
-    let jobs_dir = crate::store::runtime_state_dir().join("subscription-jobs");
-    collect_active_subscription_jobs_in_dir(&jobs_dir, crate::store::unix_now_u64())
-}
-
-fn build_preserved_full_config_json(d: &crate::store::RouterStoreData) -> Value {
-    let (servers, enabled_servers) = d.preserved_servers_counts();
-    let profiles = d.preserved_profiles_count();
-    let schedules = d.preserved_schedules_count();
-    let guest_mode_enabled = d.is_guest_mode_enabled();
-    let telegram_enabled = d.is_telegram_enabled();
-    let hosts_lists = d.settings.hosts_list_urls.len();
-    let (warp_auto_sources, enabled_warp_auto_sources) = d.preserved_warp_auto_sources_counts();
-    let total_items = servers
-        + profiles
-        + schedules
-        + usize::from(guest_mode_enabled)
-        + usize::from(telegram_enabled)
-        + hosts_lists
-        + warp_auto_sources;
-    json!({
-        "has_preserved": total_items > 0,
-        "servers": servers,
-        "enabled_servers": enabled_servers,
-        "profiles": profiles,
-        "schedules": schedules,
-        "guest_mode_enabled": guest_mode_enabled,
-        "telegram_enabled": telegram_enabled,
-        "hosts_lists": hosts_lists,
-        "warp_auto_sources": warp_auto_sources,
-        "enabled_warp_auto_sources": enabled_warp_auto_sources,
-    })
-}
-
-struct UiStateSnapshot {
-    default_ui_mode: String,
-    lite_mode: bool,
-    watchdog_running: bool,
-    lang: String,
-    server_inbounds_enabled_count: usize,
-    embedded_tailscale_enabled: bool,
-    core_running: bool,
-    core_edition: String,
-    core_edition_mismatch: bool,
-    preserved_full_config: Value,
-    dns_healthy: bool,
-    core_service: Value,
-}
-
-fn build_pure_rust_ui_state_blocking(snap: UiStateSnapshot) -> Value {
-    let sys = sys_info::collect_host_info();
-    let mut ui_prefs = read_uci_ui_prefs();
-    let ui_mode = crate::store::normalize_ui_mode(
-        ui_prefs
-            .get("ui_mode")
-            .and_then(Value::as_str)
-            .unwrap_or(&snap.default_ui_mode),
-    );
-    let sidebar_pos = ui_prefs
-        .get("sidebar_pos")
-        .and_then(Value::as_str)
-        .unwrap_or("left")
-        .to_string();
-    if let Some(obj) = ui_prefs.as_object_mut() {
-        obj.insert("ui_mode".to_string(), Value::String(ui_mode));
-        obj.entry("sidebar_pos".to_string())
-            .or_insert_with(|| Value::String(sidebar_pos));
-    }
-    let daemon_uptime = sys_info::daemon_uptime_secs();
-    let cpu_pct = sys_info::sample_cpu_load_percent();
-    let is_entware = crate::platform::is_entware();
-    let dnsmasq_json = if is_entware {
-        Value::Null
-    } else {
-        let dnsmasq = sys_info::collect_dnsmasq_status();
-        json!({
-            "running": i32::from(dnsmasq.running),
-            "pid": dnsmasq.pid,
-            "memory_rss_mb": dnsmasq.memory_rss_mb,
-            "uptime_seconds": dnsmasq.uptime_secs,
-            "uptime_pretty": if dnsmasq.running { format_uptime_pretty(dnsmasq.uptime_secs) } else { String::new() },
-            "local_cache_enabled": i32::from(dnsmasq.local_cache_enabled),
-            "cache_size": dnsmasq.cache_size
-        })
-    };
-    let panel_mb = ((sys.panel_rss_bytes + 512 * 1024) / (1024 * 1024)).max(1);
-    let capabilities = build_capabilities_json_from_parts(
-        &snap.lang,
-        snap.server_inbounds_enabled_count,
-        snap.embedded_tailscale_enabled,
-        ui_prefs.clone(),
-    );
-
-    json!({
-        "active_engine": "tachyon-core",
-        "tachyon_edition": crate::store::TACHYON_EDITION,
-        "core_edition": snap.core_edition,
-        "core_edition_mismatch": snap.core_edition_mismatch,
-        "preserved_full_config": snap.preserved_full_config,
-        "service": {
-            "tachyon": {
-                "running": i32::from(snap.core_running),
-                "enabled": 1,
-                "status": if snap.core_running { "running & enabled" } else { "stopped" },
-                "dns_configured": i32::from(snap.dns_healthy),
-                "lite_mode": i32::from(snap.lite_mode),
-                "pid": std::process::id(),
-                "memory_rss_mb": panel_mb,
-                "uptime_seconds": daemon_uptime,
-                "uptime_pretty": format_uptime_pretty(daemon_uptime),
-                "cpu_load_percent": cpu_pct,
-                "cpu_temp_c": if sys.cpu_temp_c > 0.0 { json!(sys.cpu_temp_c) } else { Value::Null },
-            },
-            "tachyon_core": snap.core_service.clone(),
-            "sing_box": snap.core_service,
-            "dnsmasq": dnsmasq_json,
-            "watchdog": {
-                "running": i32::from(snap.watchdog_running),
-                "pid": snap.watchdog_running.then(std::process::id),
-            }
-        },
-        "capabilities": capabilities,
-        "ui_prefs": ui_prefs,
-        "actions": {
-            "service": [],
-            "latency": [],
-            "component": crate::updater::active_component_jobs(),
-            "subscription": collect_active_subscription_jobs()
-        }
-    })
-}
-
-async fn build_pure_rust_ui_state(state: &Arc<AppState>) -> Value {
-    let manual_stop = crate::core_mgr::CoreManager::is_manual_stop_active(state);
-    let snap = {
-        // Canonical lock order (`data` -> `live`, matching `/api/bootstrap` and `check_core`)
-        // yields a mutually consistent snapshot while holding both read guards only for microseconds.
-        let d = state.data.read().await;
-        let live = state.live.read().await;
-        let (_, enabled_servers) = d.preserved_servers_counts();
-        UiStateSnapshot {
-            default_ui_mode: d.settings.ui_mode.clone(),
-            lite_mode: d.settings.lite_mode,
-            watchdog_running: d.settings.enable_watchdog && !manual_stop,
-            lang: d.settings.lang.clone(),
-            server_inbounds_enabled_count: enabled_servers,
-            embedded_tailscale_enabled: net_stack::embedded_tailscale_enabled(&d),
-            core_running: live.core_running,
-            core_edition: if live.core_edition.is_empty() {
-                "full".to_string()
-            } else {
-                live.core_edition.clone()
-            },
-            core_edition_mismatch: crate::store::HAS_SERVER_INBOUNDS
-                && enabled_servers > 0
-                && live.core_edition == "light",
-            preserved_full_config: build_preserved_full_config_json(&d),
-            dns_healthy: live.dns_healthy,
-            core_service: build_core_service_json(&live),
-        }
-    };
-    tokio::task::spawn_blocking(move || build_pure_rust_ui_state_blocking(snap))
-        .await
-        .unwrap_or_else(|_| json!({}))
-}
-
 fn is_binary_installed(bin: &str) -> bool {
     let trimmed = bin.trim();
     if trimmed.is_empty() {
@@ -3305,430 +2488,6 @@ fn tachyon_core_binary_installed() -> bool {
         || is_binary_installed(&format!("data/bin/{bin_name}"))
         || is_binary_installed(&format!("../tachyon-core/target/release/{bin_name}"))
         || is_binary_installed(bin_name)
-}
-
-fn is_non_tunnel_ifname_proc(ifname: &str) -> bool {
-    let lower = ifname.trim().to_ascii_lowercase();
-    !lower.is_empty()
-        && lower != "lo"
-        && !lower.starts_with("tun")
-        && !lower.starts_with("tap")
-        && !lower.starts_with("tailscale")
-        && !lower.starts_with("fptn")
-        && !lower.starts_with("wg")
-        && !lower.starts_with("awg")
-        && !lower.starts_with("utun")
-}
-
-fn is_lan_ifname_proc(ifname: &str) -> bool {
-    let lower = ifname.trim().to_ascii_lowercase();
-    lower == "br-lan" || lower.starts_with("br-") || lower.starts_with("lan")
-}
-
-fn parse_wan6_iface_from_proc(rt6_raw: &str, if_inet6_raw: &str, wan_ipv6: &str) -> String {
-    for line in rt6_raw.lines() {
-        let cols: Vec<&str> = line.split_whitespace().collect();
-        if cols.len() >= 10
-            && cols[0] == "00000000000000000000000000000000"
-            && cols[1] == "00"
-            && is_non_tunnel_ifname_proc(cols[9])
-        {
-            return cols[9].to_string();
-        }
-    }
-    let target_hex = wan_ipv6
-        .trim()
-        .parse::<std::net::Ipv6Addr>()
-        .ok()
-        .map(|ip| format!("{:032x}", u128::from(ip)));
-    let mut fallback_global = String::new();
-    for line in if_inet6_raw.lines() {
-        let cols: Vec<&str> = line.split_whitespace().collect();
-        if cols.len() < 6 || cols[0].len() != 32 {
-            continue;
-        }
-        let ifname = cols[5];
-        if !is_non_tunnel_ifname_proc(ifname) || is_lan_ifname_proc(ifname) {
-            continue;
-        }
-        if let Some(ref hex) = target_hex
-            && cols[0].eq_ignore_ascii_case(hex)
-        {
-            return ifname.to_string();
-        }
-        if fallback_global.is_empty()
-            && cols[3] == "00"
-            && let Ok(raw) = u128::from_str_radix(cols[0], 16)
-        {
-            let seg0 = (std::net::Ipv6Addr::from(raw)).segments()[0];
-            if (seg0 & 0xe000) == 0x2000 {
-                fallback_global = ifname.to_string();
-            }
-        }
-    }
-    fallback_global
-}
-
-async fn detect_wan6_iface(wan_ipv6: &str) -> String {
-    if cfg!(windows) || cfg!(test) {
-        return String::new();
-    }
-    let (rt6_res, if6_res) = tokio::join!(
-        tokio::fs::read_to_string("/proc/net/ipv6_route"),
-        tokio::fs::read_to_string("/proc/net/if_inet6"),
-    );
-    parse_wan6_iface_from_proc(
-        &rt6_res.unwrap_or_default(),
-        &if6_res.unwrap_or_default(),
-        wan_ipv6,
-    )
-}
-
-fn populate_system_info_network_fields(
-    obj: &mut Map<String, Value>,
-    d: &crate::store::RouterStoreData,
-    wan_ip: &str,
-    lan_ip: &str,
-    wan6_cache: &crate::store::RuntimeIpv6Cache,
-    wan6_iface: &str,
-) {
-    let lan_ipv6 = wan6_cache.lan_ipv6.first().cloned().unwrap_or_default();
-    let wan_ipv6 = wan6_cache.wan_ipv6.first().cloned().unwrap_or_default();
-    let wan6_prefixes = &wan6_cache.wan6_prefixes;
-    let wan6_prefix = wan6_prefixes.first().cloned().unwrap_or_default();
-    let wan6_available =
-        wan6_cache.wan6_available || !wan_ipv6.is_empty() || !wan6_prefixes.is_empty();
-    let ipv6_state = crate::store::resolve_effective_ipv6_state(&d.settings, wan6_available);
-    let runtime_dns_strategy = crate::store::effective_dns_strategy(&d.settings, ipv6_state);
-    let fakeip4 = if d.settings.fakeip_inet4_range.trim().is_empty() {
-        "198.18.0.0/15"
-    } else {
-        d.settings.fakeip_inet4_range.trim()
-    };
-    let fakeip6 = if d.settings.fakeip_inet6_range.trim().is_empty() {
-        crate::store::DEFAULT_FAKEIP_V6
-    } else {
-        d.settings.fakeip_inet6_range.trim()
-    };
-
-    obj.insert("wan_ip".to_string(), json!(wan_ip));
-    obj.insert("lan_ip".to_string(), json!(lan_ip));
-    obj.insert("wan_ipv6".to_string(), json!(wan_ipv6));
-    obj.insert("lan_ipv6".to_string(), json!(lan_ipv6));
-    obj.insert(
-        "wan6_available".to_string(),
-        json!(i32::from(wan6_available)),
-    );
-    obj.insert("wan6_iface".to_string(), json!(wan6_iface));
-    obj.insert("wan6_prefix".to_string(), json!(wan6_prefix));
-    obj.insert("wan6_pd".to_string(), json!(wan6_prefixes));
-    obj.insert(
-        "router_hostname".to_string(),
-        json!(sys_info::read_router_hostname()),
-    );
-    obj.insert(
-        "ipv6_effective_state".to_string(),
-        json!(ipv6_state.as_str()),
-    );
-    obj.insert("ipv6_mode".to_string(), json!(d.settings.ipv6_mode));
-    obj.insert(
-        "ipv6_leak_guard".to_string(),
-        json!(d.settings.ipv6_leak_guard),
-    );
-    obj.insert("dns_strategy".to_string(), json!(d.settings.dns_strategy));
-    obj.insert(
-        "runtime_dns_strategy".to_string(),
-        json!(runtime_dns_strategy),
-    );
-    obj.insert(
-        "fakeip_enabled".to_string(),
-        json!(i32::from(d.settings.fakeip_enabled)),
-    );
-    obj.insert("fakeip_inet4_range".to_string(), json!(fakeip4));
-    obj.insert("fakeip_inet6_range".to_string(), json!(fakeip6));
-    obj.insert(
-        "webrtc_leak_protect".to_string(),
-        json!(i32::from(crate::store::effective_webrtc_leak_protect(d))),
-    );
-    let proxy_mode = d.settings.proxy_mode.trim();
-    let inbound_mode = if proxy_mode.is_empty() {
-        "tproxy"
-    } else {
-        proxy_mode
-    };
-    obj.insert("proxy_mode".to_string(), json!(inbound_mode));
-    obj.insert("inbound_mode".to_string(), json!(inbound_mode));
-    obj.insert("tun_stack".to_string(), json!(d.settings.tun_stack));
-    obj.insert("tun_interface".to_string(), json!(d.settings.tun_interface));
-    obj.insert("dns_type".to_string(), json!(d.settings.dns_type));
-}
-
-async fn build_pure_rust_system_info(state: &Arc<AppState>) -> Value {
-    let sys = sys_info::collect_host_info();
-    let (core_version, core_edition) = {
-        let live = state.live.read().await;
-        (
-            live.core_version.clone(),
-            if live.core_edition.is_empty() {
-                "full".to_string()
-            } else {
-                live.core_edition.clone()
-            },
-        )
-    };
-    let core_installed = i32::from(tachyon_core_binary_installed());
-    let (ip_res, wan6_res) = tokio::join!(
-        tokio::task::spawn_blocking(sys_info::detect_router_ips),
-        tokio::task::spawn_blocking(crate::store::probe_wan6_runtime_state),
-    );
-    let (lan_ip, wan_ip) = ip_res.unwrap_or_default();
-    let wan6_cache = wan6_res.unwrap_or_default();
-    let wan_ipv6 = wan6_cache
-        .wan_ipv6
-        .first()
-        .map(String::as_str)
-        .unwrap_or("");
-    let wan6_iface = detect_wan6_iface(wan_ipv6).await;
-
-    let sys_info_path = crate::store::runtime_state_dir().join("system-info.json");
-    let mut base = if let Ok(raw) = tokio::fs::read_to_string(&sys_info_path)
-        .await
-        .or(tokio::fs::read_to_string("/var/run/tachyon/system-info.json").await)
-        && let Ok(parsed) = serde_json::from_str::<Value>(&raw)
-    {
-        parsed
-    } else {
-        json!({
-            "tachyon_version": crate::store::TACHYON_VERSION,
-            "tachyon_core_version": core_version,
-            "sing_box_version": core_version,
-            "tachyon_core_version": core_version,
-            "active_engine": "tachyon-core",
-            "tachyon_core_installed": core_installed,
-            "sing_box_tachyon_core": core_installed,
-            "tachyon_core_installed": core_installed,
-            "openwrt_version": sys.openwrt_release,
-            "device_model": sys.router_model,
-            "kernel_version": sys.os,
-            "arch": sys.arch,
-        })
-    };
-
-    let data_dir = crate::snapshots::data_dir_for_state(state);
-    let tachyon_bak = crate::snapshots::read_backup_meta(&data_dir, "tachyon");
-    let core_bak = crate::snapshots::read_backup_meta(&data_dir, "tachyon-core");
-    let update_channel = {
-        let ch = &state.data.read().await.settings.component_update_channel;
-        crate::updater::normalize_update_channel(ch)
-    };
-    let check_cache = crate::updater::read_component_check_cache_for(
-        crate::store::TACHYON_VERSION,
-        crate::store::TACHYON_COMMIT_SHA,
-        Some(&core_version),
-        update_channel,
-    );
-    let cached_for = |comp: &str| -> Option<&Value> {
-        check_cache
-            .get("results")
-            .and_then(Value::as_array)
-            .and_then(|arr| {
-                arr.iter()
-                    .find(|r| r.get("component").and_then(Value::as_str) == Some(comp))
-            })
-    };
-    let core_cached = cached_for("tachyon-core")
-        .or_else(|| cached_for("tachyon_core"))
-        .or_else(|| cached_for("sing_box"));
-    let tachyon_cached = cached_for("tachyon");
-
-    if let Some(obj) = base.as_object_mut() {
-        let tachyon_ver = crate::store::TACHYON_VERSION;
-        let tachyon_latest = tachyon_cached
-            .and_then(|r| r.get("latest_version").and_then(Value::as_str))
-            .filter(|s| !s.is_empty())
-            .unwrap_or(tachyon_ver);
-        let tachyon_upd = i32::from(
-            tachyon_cached
-                .and_then(|r| r.get("status").and_then(Value::as_str))
-                .is_some_and(crate::updater::is_update_available_status),
-        );
-        obj.insert("tachyon_version".to_string(), json!(tachyon_ver));
-        obj.insert(
-            "tachyon_commit_sha".to_string(),
-            json!(crate::store::TACHYON_COMMIT_SHA),
-        );
-        if let Some(latest_sha) = tachyon_cached
-            .and_then(|r| r.get("latest_sha").and_then(Value::as_str))
-            .filter(|s| !s.is_empty())
-        {
-            obj.insert("tachyon_latest_sha".to_string(), json!(latest_sha));
-        }
-        obj.insert("tachyon_latest_version".to_string(), json!(tachyon_latest));
-        obj.insert("tachyon_update_available".to_string(), json!(tachyon_upd));
-        obj.insert(
-            "tachyon_release_url".to_string(),
-            json!(
-                tachyon_cached
-                    .and_then(|r| r.get("release_url").and_then(Value::as_str))
-                    .unwrap_or("")
-            ),
-        );
-        obj.insert(
-            "tachyon_backup_version".to_string(),
-            json!(
-                tachyon_bak
-                    .as_ref()
-                    .map(|m| m.version.as_str())
-                    .unwrap_or("")
-            ),
-        );
-        obj.insert(
-            "tachyon_backup_time".to_string(),
-            json!(tachyon_bak.as_ref().map(|m| m.backed_up_at).unwrap_or(0)),
-        );
-        let core_latest = core_cached
-            .and_then(|r| r.get("latest_version").and_then(Value::as_str))
-            .filter(|s| !s.is_empty())
-            .unwrap_or(&core_version);
-        let core_upd = i32::from(
-            core_cached
-                .and_then(|r| r.get("status").and_then(Value::as_str))
-                .is_some_and(crate::updater::is_update_available_status),
-        );
-        let core_release_url = core_cached
-            .and_then(|r| r.get("release_url").and_then(Value::as_str))
-            .unwrap_or("https://github.com/Dushnilin/tachyon-core/releases");
-        let core_backup_ver = core_bak.as_ref().map(|m| m.version.as_str()).unwrap_or("");
-        let core_backup_time = core_bak.as_ref().map(|m| m.backed_up_at).unwrap_or(0);
-        obj.insert("tachyon_core_version".to_string(), json!(core_version));
-        obj.insert(
-            "tachyon_core_latest_version".to_string(),
-            json!(core_latest),
-        );
-        obj.insert("tachyon_core_update_available".to_string(), json!(core_upd));
-        obj.insert(
-            "tachyon_core_release_url".to_string(),
-            json!(core_release_url),
-        );
-        obj.insert(
-            "tachyon_core_repo_url".to_string(),
-            json!("https://github.com/Dushnilin/tachyon-core"),
-        );
-        obj.insert(
-            "tachyon_core_backup_version".to_string(),
-            json!(core_backup_ver),
-        );
-        obj.insert(
-            "tachyon_core_backup_time".to_string(),
-            json!(core_backup_time),
-        );
-        obj.insert("tachyon_core_installed".to_string(), json!(core_installed));
-        obj.insert("tachyon_core_fptn".to_string(), json!(0));
-        obj.insert("tachyon_core_tailscale".to_string(), json!(1));
-        obj.insert("tachyon_core_cert_pin".to_string(), json!(1));
-        obj.insert("sing_box_version".to_string(), json!(core_version));
-        obj.insert("sing_box_latest_version".to_string(), json!(core_latest));
-        obj.insert("sing_box_update_available".to_string(), json!(core_upd));
-        obj.insert("sing_box_release_url".to_string(), json!(core_release_url));
-        obj.insert(
-            "sing_box_repo_url".to_string(),
-            json!("https://github.com/Dushnilin/tachyon-core"),
-        );
-        obj.insert(
-            "sing_box_backup_version".to_string(),
-            json!(core_backup_ver),
-        );
-        obj.insert("sing_box_backup_time".to_string(), json!(core_backup_time));
-        obj.insert("active_engine".to_string(), json!("tachyon-core"));
-        obj.insert("sing_box_tachyon_core".to_string(), json!(core_installed));
-        obj.insert("tachyon_core_installed".to_string(), json!(core_installed));
-        obj.insert("sing_box_extended".to_string(), json!(0));
-        obj.insert("sing_box_tiny".to_string(), json!(0));
-        obj.insert("sing_box_compressed".to_string(), json!(0));
-        obj.insert("sing_box_lx".to_string(), json!(0));
-        obj.insert("zapret_installed".to_string(), json!(0));
-        obj.insert("zapret2_installed".to_string(), json!(0));
-        obj.insert("byedpi_installed".to_string(), json!(0));
-        obj.insert("wdtt_installed".to_string(), json!(0));
-        obj.insert("olcrtc_installed".to_string(), json!(0));
-        #[cfg(feature = "warp-auto")]
-        {
-            obj.insert("warp_scanner_installed".to_string(), json!(1));
-            obj.insert(
-                "warp_scanner_version".to_string(),
-                json!(crate::store::TACHYON_VERSION),
-            );
-        }
-        obj.insert("ram_total_mb".to_string(), json!(sys.memory_total_mb));
-        obj.insert(
-            "ram_free_mb".to_string(),
-            json!(sys.memory_total_mb.saturating_sub(sys.memory_used_mb)),
-        );
-        {
-            // Read-lock only for the sync field fill; the whole store is never cloned.
-            let d = state.data.read().await;
-            let (_, enabled_servers) = d.preserved_servers_counts();
-            obj.insert(
-                "tachyon_edition".to_string(),
-                json!(crate::store::TACHYON_EDITION),
-            );
-            obj.insert(
-                "router_name".to_string(),
-                json!(d.effective_custom_router_name()),
-            );
-            obj.insert(
-                "component_update_channel".to_string(),
-                json!(update_channel),
-            );
-            obj.insert("core_edition".to_string(), json!(core_edition));
-            obj.insert(
-                "core_edition_mismatch".to_string(),
-                json!(
-                    crate::store::HAS_SERVER_INBOUNDS
-                        && enabled_servers > 0
-                        && core_edition == "light"
-                ),
-            );
-            obj.insert(
-                "preserved_full_config".to_string(),
-                build_preserved_full_config_json(&d),
-            );
-            obj.insert(
-                "capabilities".to_string(),
-                crate::store::edition_capabilities_json(),
-            );
-            populate_system_info_network_fields(
-                obj,
-                &d,
-                &wan_ip,
-                &lan_ip,
-                &wan6_cache,
-                &wan6_iface,
-            );
-        }
-        let quarantined_sections = crate::core_mgr::CoreManager::read_section_errors();
-        obj.insert(
-            "quarantined_sections_count".to_string(),
-            json!(quarantined_sections.len()),
-        );
-        obj.insert(
-            "quarantined_sections".to_string(),
-            json!(quarantined_sections),
-        );
-        for removed in [
-            "zapret",
-            "zapret2",
-            "byedpi",
-            "wdtt",
-            "olcrtc",
-            "tailscale",
-            "fptn",
-        ] {
-            obj.insert(format!("show_component_{removed}"), json!(0));
-            obj.insert(format!("{removed}_installed"), json!(0));
-        }
-    }
-    base
 }
 
 fn is_safe_sub_job_id(id: &str) -> bool {
@@ -4490,98 +3249,6 @@ fn build_outbound_metadata_and_links_with_prepared(
     (meta, links, hidden)
 }
 
-#[derive(Clone, Hash, PartialEq, Eq)]
-struct MetadataCacheKey {
-    state_id: usize,
-    store_gen: u64,
-    kind: u8,
-    section: String,
-    cache_mtime_ns: u64,
-}
-
-static METADATA_JSON_CACHE: OnceLock<
-    RwLock<std::collections::HashMap<MetadataCacheKey, Arc<str>>>,
-> = OnceLock::new();
-
-#[cfg(test)]
-static METADATA_CACHE_REBUILDS: PortableAtomicU64 = PortableAtomicU64::new(0);
-
-fn metadata_section_cache_mtime_ns(section: &str) -> u64 {
-    let cache_dir = crate::store::runtime_state_dir().join("section-cache");
-    let target = if section.is_empty() || section == "all" || section == "_sources" {
-        cache_dir
-    } else if !section.contains("..") && !section.contains('/') {
-        cache_dir.join(format!("{section}.json"))
-    } else {
-        return 0;
-    };
-    std::fs::metadata(target)
-        .ok()
-        .and_then(|m| m.modified().ok())
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX))
-        .unwrap_or(0)
-}
-
-async fn get_metadata_cached_json(state: &AppState, kind: u8, section: &str) -> Arc<str> {
-    const MAX_METADATA_CACHE_ENTRIES: usize = 128;
-    let state_id = std::ptr::from_ref(state) as usize;
-    let store_gen = state.store_generation();
-    let cache_mtime_ns = metadata_section_cache_mtime_ns(section);
-    let key = MetadataCacheKey {
-        state_id,
-        store_gen,
-        kind,
-        section: section.to_string(),
-        cache_mtime_ns,
-    };
-    let cache = METADATA_JSON_CACHE.get_or_init(|| RwLock::new(std::collections::HashMap::new()));
-    if let Ok(guard) = cache.read()
-        && let Some(hit) = guard.get(&key)
-    {
-        return Arc::clone(hit);
-    }
-
-    let (actual_gen, serialized): (u64, Arc<str>) = {
-        let d = state.data.read().await;
-        let gen_now = state.store_generation();
-        #[cfg(test)]
-        METADATA_CACHE_REBUILDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let s = if kind == 0 {
-            let val = read_pure_rust_outbound_metadata(&d, section);
-            serde_json::to_string(&val).unwrap_or_else(|_| "{}".to_string())
-        } else {
-            let val = read_pure_rust_subscription_metadata(&d, section);
-            serde_json::to_string(&val).unwrap_or_else(|_| "[]".to_string())
-        };
-        (gen_now, Arc::from(format!("{s}\n")))
-    };
-
-    let insert_key = MetadataCacheKey {
-        state_id,
-        store_gen: actual_gen,
-        kind,
-        section: section.to_string(),
-        cache_mtime_ns: metadata_section_cache_mtime_ns(section),
-    };
-    if let Ok(mut guard) = cache.write() {
-        guard.retain(|k, _| !(k.state_id == state_id && k.store_gen != actual_gen));
-        if guard.len() >= MAX_METADATA_CACHE_ENTRIES {
-            guard.clear();
-        }
-        guard.insert(insert_key, Arc::clone(&serialized));
-    }
-    serialized
-}
-
-async fn get_outbound_metadata_cached_json(state: &AppState, section: &str) -> Arc<str> {
-    get_metadata_cached_json(state, 0, section).await
-}
-
-async fn get_subscription_metadata_cached_json(state: &AppState, section: &str) -> Arc<str> {
-    get_metadata_cached_json(state, 1, section).await
-}
-
 fn read_pure_rust_outbound_metadata(store: &crate::store::RouterStoreData, section: &str) -> Value {
     let (mut meta_val, _, _) = build_outbound_metadata_and_links(store, section, false);
     let has_any = meta_val
@@ -4701,6 +3368,7 @@ fn append_subscription_guard_fields(
     }
 }
 
+#[cfg(test)]
 fn read_pure_rust_subscription_metadata(
     store: &crate::store::RouterStoreData,
     section: &str,
@@ -4842,8 +3510,7 @@ fn read_pure_rust_subscription_metadata_with_prepared(
     json!([])
 }
 
-/// Synchronize per-section runtime cache files in `<runtime_state_dir>/section-cache/*.json`
-/// and virtual tmpfs subscription cache files in `/tmp/tachyon-core/subscriptions/Pool_<sid>-subscription-1.*`.
+/// Synchronize per-section runtime cache files in `<runtime_state_dir>/section-cache/*.json`.
 pub fn sync_section_cache(store: &crate::store::RouterStoreData) {
     let cache_dir = crate::store::runtime_state_dir().join("section-cache");
     let _ = std::fs::create_dir_all(&cache_dir);
@@ -4906,188 +3573,8 @@ pub fn sync_section_cache(store: &crate::store::RouterStoreData) {
         }
     }
 
-    // Materialize tmpfs Pool_<sid>-subscription-1.* files for UI views without touching flash
-    let all_built = &prepared.all_built;
-    let sub_dir = virtual_sub_cache_dir();
-    let _ = std::fs::create_dir_all(&sub_dir);
-    let mut active_pool_files = std::collections::HashSet::new();
-    for src in &store.outbound_sources {
-        if src.source_type != "subscription"
-            || src.id.is_empty()
-            || src.id.contains('/')
-            || src.id.contains("..")
-        {
-            continue;
-        }
-        let base = format!("Pool_{}-subscription-1", src.id);
-        let mut outbounds_arr: Vec<Value> = Vec::new();
-        let mut raw_links: Vec<String> = Vec::new();
-        let mut link_by_tag: std::collections::HashMap<String, String> =
-            std::collections::HashMap::new();
-        for node in &src.cached_nodes {
-            if let Some(link) = crate::config_gen::effective_node_copy_uri(node) {
-                raw_links.push(link.clone());
-                link_by_tag.insert(node.tag.clone(), link.clone());
-                if !src.node_prefix.trim().is_empty() {
-                    link_by_tag.insert(format!("{}{}", src.node_prefix, node.tag), link);
-                }
-            }
-        }
-        for (idx, raw) in src.proxy_links.iter().enumerate() {
-            let trimmed = raw.trim();
-            if trimmed.is_empty() || trimmed.starts_with('#') {
-                continue;
-            }
-            if !raw_links.iter().any(|l| l == trimmed) {
-                raw_links.push(trimmed.to_string());
-            }
-            if let Some(parsed) = crate::config_gen::parse_proxy_uri(trimmed, idx) {
-                link_by_tag
-                    .entry(parsed.tag)
-                    .or_insert_with(|| trimmed.to_string());
-            }
-        }
-        let built_slice = all_built.get(&src.id).map(Vec::as_slice).unwrap_or(&[]);
-        for (tag, ob_val, visible) in built_slice {
-            if !*visible {
-                continue;
-            }
-            let mut ob_val = ob_val.clone();
-            let resolved_link = lookup_uri_by_tag(&link_by_tag, tag)
-                .filter(|u| crate::config_gen::is_copyable_share_uri(u))
-                .map(str::to_string)
-                .or_else(|| {
-                    crate::config_gen::synthesize_share_uri_from_outbound_json(tag, &ob_val)
-                });
-            if let Some(obj) = ob_val.as_object_mut() {
-                obj.entry("tag").or_insert_with(|| json!(tag));
-                if let Some(lnk) = resolved_link {
-                    obj.insert("share_link".into(), json!(lnk));
-                }
-            }
-            outbounds_arr.push(ob_val);
-        }
-        // Preserve disabled-source preview from cached_nodes if enabled=false produced 0 outbounds
-        if !src.enabled && outbounds_arr.is_empty() {
-            for node in &src.cached_nodes {
-                let mut ob = node.outbound_json.clone();
-                let copy_uri = crate::config_gen::effective_node_copy_uri(node);
-                if let Some(obj) = ob.as_object_mut() {
-                    obj.entry("tag").or_insert_with(|| json!(node.tag));
-                    if let Some(lnk) = copy_uri {
-                        obj.insert("share_link".into(), json!(lnk));
-                    } else {
-                        obj.remove("share_link");
-                        obj.remove("link");
-                    }
-                }
-                outbounds_arr.push(ob);
-            }
-        }
-        let json_name = format!("{base}.json");
-        let links_name = format!("{base}.links");
-        let meta_name = format!("{base}.metadata.json");
-        let url_name = format!("{base}.url");
-
-        let _ = crypto_gen::write_json_if_changed(
-            sub_dir.join(&json_name),
-            &json!({ "outbounds": outbounds_arr }),
-        );
-        active_pool_files.insert(json_name);
-
-        let links_text = if raw_links.is_empty() {
-            String::new()
-        } else {
-            format!("{}\n", raw_links.join("\n"))
-        };
-        let _ = crypto_gen::write_file_if_changed(sub_dir.join(&links_name), links_text.as_bytes());
-        active_pool_files.insert(links_name);
-
-        if let Some(first_url) = src.subscription_urls.first()
-            && !first_url.trim().is_empty()
-        {
-            let _ = crypto_gen::write_file_if_changed(
-                sub_dir.join(&url_name),
-                first_url.trim().as_bytes(),
-            );
-            active_pool_files.insert(url_name);
-        }
-
-        let used = src.sub_upload_bytes.saturating_add(src.sub_download_bytes);
-        let total = src.sub_total_bytes;
-        let title = if !src.sub_title.trim().is_empty() {
-            crate::store::decode_sub_header_value(&src.sub_title)
-        } else if !src.name.trim().is_empty() {
-            crate::store::decode_sub_header_value(&src.name)
-        } else {
-            src.id.clone()
-        };
-        let mut meta_obj = Map::new();
-        meta_obj.insert("sourceId".into(), json!(src.id));
-        meta_obj.insert("sourceSection".into(), json!(base));
-        meta_obj.insert("title".into(), json!(title));
-        if let Some(u) = src.subscription_urls.first() {
-            meta_obj.insert("url".into(), json!(u));
-        }
-        meta_obj.insert("urls".into(), json!(src.subscription_urls));
-        let visible_count = outbounds_arr.len();
-        let (total_count, hidden_count) =
-            if !src.enabled && built_slice.is_empty() && !src.cached_nodes.is_empty() {
-                (visible_count, 0)
-            } else {
-                let total = built_slice.len().max(visible_count);
-                (total, total.saturating_sub(visible_count))
-            };
-        meta_obj.insert("nodeCount".into(), json!(visible_count));
-        meta_obj.insert("hiddenCount".into(), json!(hidden_count));
-        meta_obj.insert("totalCount".into(), json!(total_count));
-        if src.last_updated_unix > 0 {
-            meta_obj.insert("updatedAt".into(), json!(src.last_updated_unix));
-        }
-        if src.sub_expire_unix > 0 {
-            meta_obj.insert("expire".into(), json!(src.sub_expire_unix));
-        }
-        meta_obj.insert(
-            "traffic".into(),
-            json!({
-                "upload": src.sub_upload_bytes,
-                "download": src.sub_download_bytes,
-                "used": used,
-                "total": total,
-                "remaining": total.saturating_sub(used),
-                "isUnlimited": total == 0,
-            }),
-        );
-        if !src.sub_web_page_url.is_empty() {
-            meta_obj.insert("webPageUrl".into(), json!(src.sub_web_page_url));
-        }
-        if !src.sub_support_url.is_empty() {
-            meta_obj.insert("supportUrl".into(), json!(src.sub_support_url));
-        }
-        if !src.sub_announce.is_empty() {
-            meta_obj.insert(
-                "announce".into(),
-                json!(crate::store::decode_sub_header_value(&src.sub_announce)),
-            );
-        }
-        append_subscription_guard_fields(&mut meta_obj, src);
-        let _ =
-            crypto_gen::write_json_if_changed(sub_dir.join(&meta_name), &Value::Object(meta_obj));
-        active_pool_files.insert(meta_name);
-    }
-
-    if let Ok(rd) = std::fs::read_dir(&sub_dir) {
-        for entry in rd.flatten() {
-            let path = entry.path();
-            if let Some(name) = path.file_name().and_then(|n| n.to_str())
-                && name.starts_with("Pool_")
-                && name.contains("-subscription-")
-                && !active_pool_files.contains(name)
-            {
-                let _ = std::fs::remove_file(&path);
-            }
-        }
-    }
+    #[cfg(feature = "fuzzer")]
+    crate::fuzzer::sync_fuzzer_anycast_overrides(store);
 }
 
 fn read_pure_rust_component_update_cache(core_ver: Option<&str>, update_channel: &str) -> Value {
@@ -6210,80 +4697,6 @@ fn collect_clash_leaf_members(proxies_map: &Map<String, Value>, root_group: &str
     out
 }
 
-fn collect_section_clash_leaf_members(
-    store: &crate::store::RouterStoreData,
-    proxies_map: &Map<String, Value>,
-    section: &str,
-) -> Vec<String> {
-    let req = section.trim();
-    if req.is_empty() {
-        return Vec::new();
-    }
-    let sec_base = req
-        .strip_prefix("sel-")
-        .or_else(|| req.strip_suffix("-out"))
-        .unwrap_or(req);
-
-    let mut candidates = Vec::new();
-    let mut push_cand = |c: String| {
-        if !c.is_empty() && !candidates.contains(&c) {
-            candidates.push(c);
-        }
-    };
-
-    if let Some(sec) = store
-        .sections
-        .iter()
-        .find(|s| s.id == sec_base || s.id == req)
-    {
-        push_cand(format!("sel-{}", sec.id));
-        for bref in &sec.balancer_refs {
-            if !bref.trim().is_empty() {
-                push_cand(format!("bal-{}-{bref}", sec.id));
-            }
-        }
-        for bal in &store.balancers {
-            if bal.enabled {
-                push_cand(format!("bal-{}-{}", sec.id, bal.id));
-            }
-        }
-        push_cand(format!("{}-out", sec.id));
-        push_cand(sec.id.clone());
-    } else {
-        push_cand(req.to_string());
-        push_cand(format!("sel-{sec_base}"));
-        push_cand(format!("{sec_base}-out"));
-        push_cand(sec_base.to_string());
-    }
-    push_cand(resolve_clash_group_for_target(
-        store,
-        Some(proxies_map),
-        req,
-    ));
-
-    let mut out = Vec::new();
-    let mut seen = std::collections::HashSet::new();
-    for cand in candidates {
-        let Some(entry) = proxies_map.get(&cand) else {
-            continue;
-        };
-        if entry.get("all").and_then(Value::as_array).is_some() {
-            for leaf in collect_clash_leaf_members(proxies_map, &cand) {
-                if seen.insert(leaf.clone()) {
-                    out.push(leaf);
-                }
-            }
-        } else if !matches!(
-            cand.as_str(),
-            "direct" | "block" | "GLOBAL" | "reject" | "dns-out"
-        ) && seen.insert(cand.clone())
-        {
-            out.push(cand);
-        }
-    }
-    out
-}
-
 fn collect_store_section_leaf_tags(
     store: &crate::store::RouterStoreData,
     section: &str,
@@ -6451,100 +4864,6 @@ fn resolve_clash_proxy_for_target(
     collect_store_section_leaf_tags(store, sec_base)
         .into_iter()
         .find(|leaf| leaf != req && !is_system_tag(leaf) && proxies_map.contains_key(leaf))
-}
-
-fn resolve_latency_targets(
-    store: &crate::store::RouterStoreData,
-    proxies_map: Option<&Map<String, Value>>,
-    ltype: &str,
-    section: &str,
-    raw_tag: &str,
-) -> (Vec<String>, String) {
-    let trimmed_tag = raw_tag.trim();
-    if ltype == "proxy_list" {
-        if trimmed_tag.is_empty() || trimmed_tag.starts_with("@section:") {
-            let sec_id = trimmed_tag
-                .strip_prefix("@section:")
-                .unwrap_or(section)
-                .trim();
-            let mut tags = proxies_map
-                .map(|pm| collect_section_clash_leaf_members(store, pm, sec_id))
-                .unwrap_or_default();
-            if tags.is_empty() {
-                tags = collect_store_section_leaf_tags(store, sec_id);
-            }
-            return (tags, format!("@section:{sec_id}"));
-        }
-        if trimmed_tag.starts_with('[')
-            && let Ok(parsed) = serde_json::from_str::<Vec<String>>(trimmed_tag)
-        {
-            let mut seen = std::collections::HashSet::new();
-            let tags: Vec<String> = parsed
-                .into_iter()
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty() && seen.insert(s.clone()))
-                .collect();
-            return (tags, trimmed_tag.to_string());
-        }
-        let mut seen = std::collections::HashSet::new();
-        let tags: Vec<String> = trimmed_tag
-            .split(',')
-            .map(str::trim)
-            .filter(|s| !s.is_empty() && seen.insert((*s).to_string()))
-            .map(str::to_string)
-            .collect();
-        return (tags, trimmed_tag.to_string());
-    }
-
-    if ltype == "group" {
-        let req = if trimmed_tag.is_empty() {
-            section
-        } else {
-            trimmed_tag
-        };
-        let eff_group = resolve_clash_group_for_target(store, proxies_map, req);
-        let mut tags = proxies_map
-            .map(|pm| collect_clash_leaf_members(pm, &eff_group))
-            .unwrap_or_default();
-        if tags.is_empty() {
-            if let Some(pm) = proxies_map
-                && pm.contains_key(&eff_group)
-                && !matches!(
-                    eff_group.as_str(),
-                    "direct" | "block" | "GLOBAL" | "reject" | "dns-out"
-                )
-            {
-                tags.push(eff_group.clone());
-            } else {
-                let sec_base = req
-                    .strip_prefix("sel-")
-                    .or_else(|| req.strip_suffix("-out"))
-                    .unwrap_or(req);
-                let store_tags = collect_store_section_leaf_tags(store, sec_base);
-                if let Some(pm) = proxies_map {
-                    tags = store_tags
-                        .into_iter()
-                        .filter(|t| pm.contains_key(t))
-                        .collect();
-                } else {
-                    tags = store_tags;
-                }
-            }
-        }
-        return (tags, eff_group);
-    }
-
-    let eff_tag = if trimmed_tag.is_empty() {
-        resolve_clash_group_for_target(store, proxies_map, section)
-    } else {
-        trimmed_tag.to_string()
-    };
-    let tags = if eff_tag.is_empty() {
-        Vec::new()
-    } else {
-        vec![eff_tag.clone()]
-    };
-    (tags, eff_tag)
 }
 
 fn resolve_subscription_cli_target(
@@ -8617,20 +6936,7 @@ pub(crate) fn apply_ui_prefs_to_settings(
 }
 
 fn read_uci_ui_prefs() -> Value {
-    if let Some(val) = read_ui_prefs_from_path(&ui_prefs_file_path()) {
-        return val;
-    }
-    if let Ok(store) = json_sections_store().read()
-        && let Some(raw) = store
-            .get("settings")
-            .and_then(|s| s.get("ui_prefs_json"))
-            .and_then(Value::as_str)
-        && let Ok(val) = serde_json::from_str::<Value>(raw)
-        && val.is_object()
-    {
-        return val;
-    }
-    json!({})
+    read_ui_prefs_from_path(&ui_prefs_file_path()).unwrap_or_else(|| json!({}))
 }
 
 fn write_uci_ui_prefs(patch: &Value) -> Value {
@@ -8641,22 +6947,6 @@ fn write_uci_ui_prefs(patch: &Value) -> Value {
         }
     }
     write_ui_prefs_to_path(&ui_prefs_file_path(), &current);
-    let serialized = serde_json::to_string(&current).unwrap_or_else(|_| "{}".to_string());
-    if let Ok(mut store) = json_sections_store().write() {
-        let next_idx = next_section_index(&store);
-        let sec = store.entry("settings".to_string()).or_insert_with(|| {
-            json!({
-                ".anonymous": false,
-                ".type": "settings",
-                ".name": "settings",
-                ".index": next_idx
-            })
-        });
-        if let Some(sec_obj) = sec.as_object_mut() {
-            sec_obj.insert("ui_prefs_json".to_string(), Value::String(serialized));
-        }
-        persist_json_sections(&store);
-    }
     current
 }
 
@@ -9036,7 +7326,7 @@ async fn execute_cli_lightweight_methods(
             let out = crate::updater::read_job_log(job_id, offset);
             Some((0, format!("{out}\n"), String::new()))
         }
-        "check_logs" | "check_sing_box_logs" | "check_tachyon_core_logs" => {
+        "check_logs" | "check_tachyon_core_logs" => {
             let core_only = method != "check_logs";
             let (core_running, core_pid, core_version, recent_logs) = {
                 let live = state.live.read().await;
@@ -9207,7 +7497,7 @@ async fn execute_cli_part_early(
     }
 
     let out_val = match method {
-        "check_sing_box" | "check_tachyon_core" | "check_core" => {
+        "check_tachyon_core" | "check_core" => {
             let wan6_cache = tokio::task::spawn_blocking(crate::store::probe_wan6_runtime_state)
                 .await
                 .unwrap_or_default();
@@ -9496,16 +7786,6 @@ async fn execute_cli_part_early(
                     .unwrap_or_else(|e| json!({ "success": false, "error": e.to_string() }))
             }
         }
-        "check_zapret_runtime"
-        | "check_zapret2_runtime"
-        | "check_byedpi_runtime"
-        | "get_zapret_status"
-        | "get_zapret2_status"
-        | "get_byedpi_status" => json!({
-            "installed": 0,
-            "running": 0,
-            "not_applicable": 1,
-        }),
         "get_wdtt_status" => {
             let active = d
                 .outbound_sources
@@ -9602,305 +7882,6 @@ async fn execute_cli_part_early(
                     "switched": true
                 })
             }
-        }
-        "service_action_async" | "service_action_start" => {
-            let act = rest.first().map(String::as_str).unwrap_or("reload");
-            Box::pin(handle_service_action_async(act, state, core)).await
-        }
-        "service_action_status" => {
-            let job_id = rest.first().map(String::as_str).unwrap_or("");
-            let mut found: Option<Value> = None;
-            if is_safe_sub_job_id(job_id) {
-                let job_path = crate::store::runtime_state_dir()
-                    .join("service-jobs")
-                    .join(format!("{job_id}.json"));
-                if let Ok(raw) = std::fs::read_to_string(&job_path)
-                    && let Ok(v) = serde_json::from_str::<Value>(&raw)
-                {
-                    found = Some(v);
-                }
-            }
-            found.unwrap_or_else(|| {
-                json!({
-                    "success": false,
-                    "job_id": job_id,
-                    "kind": "service",
-                    "status": "not_found",
-                    "running": false,
-                    "completed": false,
-                    "exit_code": 1,
-                    "error": "Service job not found"
-                })
-            })
-        }
-        "latency_test_async" | "latency_test_start" => {
-            let ltype = rest.first().map(String::as_str).unwrap_or("group");
-            let section = rest.get(1).map(String::as_str).unwrap_or("Main");
-            let raw_tag = rest.get(2).map(String::as_str).unwrap_or("");
-            let timeout_ms: u64 = rest
-                .get(3)
-                .and_then(|s| s.trim().parse::<u64>().ok())
-                .unwrap_or(3000)
-                .clamp(1000, 15000);
-            let test_url = if d.settings.latency_test_url.trim().is_empty() {
-                "https://www.gstatic.com/generate_204".to_string()
-            } else {
-                d.settings.latency_test_url.trim().to_string()
-            };
-            let enc_test_url = url_encode_component(&test_url);
-
-            let proxies_val = Box::pin(core.clash_request("GET", "/proxies", None))
-                .await
-                .ok();
-            let proxies_map = proxies_val
-                .as_ref()
-                .and_then(|v| v.get("proxies"))
-                .and_then(Value::as_object);
-
-            let (target_tags, eff_tag) =
-                resolve_latency_targets(d, proxies_map, ltype, section, raw_tag);
-
-            let seq = next_job_seq();
-            let safe_sec = sanitize_job_slug(section);
-            let job_id = format!("rust-lat-{safe_sec}-{}-{seq}", crate::store::unix_now_u64());
-            let jobs_dir = crate::store::runtime_state_dir().join("latency-jobs");
-            let _ = std::fs::create_dir_all(&jobs_dir);
-            let job_path = jobs_dir.join(format!("{job_id}.json"));
-
-            let total = target_tags.len();
-            let start_payload = json!({
-                "success": true,
-                "job_id": job_id,
-                "kind": "latency",
-                "section": section,
-                "latency_type": ltype,
-                "tag": eff_tag,
-                "status": "running",
-                "running": true,
-                "completed": false,
-                "exit_code": 0,
-                "progress": {
-                    "completed": 0,
-                    "total": total,
-                    "succeeded": 0,
-                    "failed": 0
-                },
-                "results": {}
-            });
-            let _ = crypto_gen::write_json_if_changed(&job_path, &start_payload);
-
-            let core_c = Arc::clone(core);
-            let state_c = Arc::clone(state);
-            let job_id_bg = job_id.clone();
-            let ltype_owned = ltype.to_string();
-            let section_owned = section.to_string();
-            let eff_tag_owned = eff_tag.clone();
-            let job_path_bg = job_path.clone();
-
-            let worker_fut = Box::pin(async move {
-                let mut results_map = Map::new();
-                let mut completed_cnt = 0usize;
-                let mut succeeded_cnt = 0usize;
-                let mut failed_cnt = 0usize;
-                let mut probe_err: Option<String> = None;
-
-                if !target_tags.is_empty() {
-                    let eff_total = target_tags.len();
-                    let sem = Arc::new(tokio::sync::Semaphore::new(12));
-                    let mut join_set = tokio::task::JoinSet::new();
-                    for tag in target_tags {
-                        let core_inner = Arc::clone(&core_c);
-                        let permit_sem = Arc::clone(&sem);
-                        let enc_url = enc_test_url.clone();
-                        join_set.spawn(async move {
-                            let _permit = permit_sem.acquire().await.ok();
-                            let encoded = url_encode_component(&tag);
-                            let path = format!(
-                                "/proxies/{encoded}/delay?url={enc_url}&timeout={timeout_ms}"
-                            );
-                            let res = core_inner.clash_request("GET", &path, None).await;
-                            (tag, res)
-                        });
-                    }
-                    let mut live_updates: Vec<(String, u32)> = Vec::new();
-                    while let Some(joined) = join_set.join_next().await {
-                        let Ok((tag, res)) = joined else {
-                            continue;
-                        };
-                        completed_cnt += 1;
-                        match res {
-                            Ok(v) => {
-                                if let Some(ms) = v.get("delay").and_then(Value::as_u64)
-                                    && ms > 0
-                                {
-                                    succeeded_cnt += 1;
-                                    results_map.insert(tag.clone(), json!(ms));
-                                    live_updates.push((tag, ms as u32));
-                                } else {
-                                    failed_cnt += 1;
-                                    results_map.insert(tag, json!(0));
-                                }
-                            }
-                            Err(_) => {
-                                failed_cnt += 1;
-                                results_map.insert(tag, json!(0));
-                            }
-                        }
-                        if completed_cnt.is_multiple_of(8) && completed_cnt < eff_total {
-                            let progress_payload = json!({
-                                "success": true,
-                                "job_id": job_id_bg,
-                                "kind": "latency",
-                                "section": section_owned,
-                                "latency_type": ltype_owned,
-                                "tag": eff_tag_owned,
-                                "status": "running",
-                                "running": true,
-                                "completed": false,
-                                "exit_code": 0,
-                                "progress": {
-                                    "completed": completed_cnt,
-                                    "total": eff_total,
-                                    "succeeded": succeeded_cnt,
-                                    "failed": failed_cnt
-                                },
-                                "results": results_map
-                            });
-                            let _ =
-                                crypto_gen::write_json_if_changed(&job_path_bg, &progress_payload);
-                        }
-                    }
-                    if !live_updates.is_empty() {
-                        let mut l = state_c.live.write().await;
-                        for (t, ms) in live_updates {
-                            if l.node_latencies_ms.len() < crate::store::MAX_NODE_LATENCIES {
-                                l.node_latencies_ms.insert(t, ms);
-                            }
-                        }
-                    }
-                } else if ltype_owned == "group" && !eff_tag_owned.is_empty() {
-                    let encoded = url_encode_component(&eff_tag_owned);
-                    let path =
-                        format!("/group/{encoded}/delay?url={enc_test_url}&timeout={timeout_ms}");
-                    match core_c.clash_request("GET", &path, None).await {
-                        Ok(v) => {
-                            if let Some(obj) = v.as_object() {
-                                let mut l = state_c.live.write().await;
-                                for (k, dval) in obj {
-                                    completed_cnt += 1;
-                                    if let Some(ms) = dval.as_u64()
-                                        && ms > 0
-                                    {
-                                        succeeded_cnt += 1;
-                                        results_map.insert(k.clone(), json!(ms));
-                                        if l.node_latencies_ms.len()
-                                            < crate::store::MAX_NODE_LATENCIES
-                                        {
-                                            l.node_latencies_ms.insert(k.clone(), ms as u32);
-                                        }
-                                    } else {
-                                        failed_cnt += 1;
-                                        results_map.insert(k.clone(), json!(0));
-                                    }
-                                }
-                            }
-                        }
-                        Err(e) => {
-                            probe_err = Some(format!("{e:#}"));
-                            failed_cnt = 1;
-                        }
-                    }
-                } else {
-                    probe_err = Some(format!(
-                        "No testable proxy nodes resolved for section '{section_owned}'"
-                    ));
-                    failed_cnt = 1;
-                }
-
-                let final_total = completed_cnt.max(1);
-                let ok = probe_err.is_none();
-                let mut done_payload = json!({
-                    "success": ok,
-                    "job_id": job_id_bg,
-                    "kind": "latency",
-                    "section": section_owned,
-                    "latency_type": ltype_owned,
-                    "tag": eff_tag_owned,
-                    "status": if ok { "completed" } else { "failed" },
-                    "running": false,
-                    "completed": true,
-                    "exit_code": i32::from(!ok),
-                    "progress": {
-                        "completed": completed_cnt,
-                        "total": final_total,
-                        "succeeded": succeeded_cnt,
-                        "failed": failed_cnt
-                    },
-                    "results": results_map
-                });
-                if let Some(err) = probe_err
-                    && let Some(obj) = done_payload.as_object_mut()
-                {
-                    obj.insert("error".to_string(), json!(err));
-                    obj.insert("message".to_string(), json!(err));
-                }
-                let _ = crypto_gen::write_json_if_changed(&job_path_bg, &done_payload);
-                done_payload
-            });
-
-            if DAEMON_MODE.load(std::sync::atomic::Ordering::Acquire) {
-                tokio::spawn(async move {
-                    let _ = worker_fut.await;
-                });
-                start_payload
-            } else {
-                worker_fut.await
-            }
-        }
-        "latency_test_status" => {
-            let job_id = rest.first().map(String::as_str).unwrap_or("rust-lat-Main");
-            let mut found: Option<Value> = None;
-            if is_safe_sub_job_id(job_id) {
-                let job_path = crate::store::runtime_state_dir()
-                    .join("latency-jobs")
-                    .join(format!("{job_id}.json"));
-                if let Ok(raw) = std::fs::read_to_string(&job_path)
-                    && let Ok(v) = serde_json::from_str::<Value>(&raw)
-                {
-                    found = Some(v);
-                }
-            }
-            found.unwrap_or_else(|| {
-                json!({
-                    "success": false,
-                    "job_id": job_id,
-                    "kind": "latency",
-                    "status": "not_found",
-                    "running": false,
-                    "completed": false,
-                    "exit_code": 1,
-                    "error": "Latency job not found"
-                })
-            })
-        }
-        "ui_action_ack" | "component_action_ack" => {
-            if rest.first().map(String::as_str) == Some("subscription")
-                && let Some(job_id) = rest.get(1).map(String::as_str)
-                && is_safe_sub_job_id(job_id)
-            {
-                let job_path = crate::store::runtime_state_dir()
-                    .join("subscription-jobs")
-                    .join(format!("{job_id}.json"));
-                if let Ok(raw) = std::fs::read_to_string(&job_path)
-                    && let Ok(val) = serde_json::from_str::<Value>(&raw)
-                    && val.get("running").and_then(Value::as_bool) != Some(true)
-                {
-                    let _ = std::fs::remove_file(&job_path);
-                }
-            }
-            json!({
-                "success": true
-            })
         }
         _ => return None,
     };
@@ -10450,15 +8431,6 @@ async fn execute_cli_part_components(
                     d.settings.lang = lang.to_string();
                 }
                 let _ = state.save().await;
-                if let Ok(mut store) = json_sections_store().write() {
-                    if let Some(sec) = store.get_mut("settings").and_then(Value::as_object_mut) {
-                        sec.insert("lang".to_string(), json!(lang));
-                        if sec.contains_key("language") {
-                            sec.insert("language".to_string(), json!(lang));
-                        }
-                    }
-                    persist_json_sections(&store);
-                }
                 let job_id = format!("rust-lang-{lang}");
                 let job_payload = json!({
                     "success": true,
@@ -10503,12 +8475,6 @@ async fn execute_cli_part_components(
                     d.settings.component_update_channel = channel.to_string();
                 }
                 let _ = state.save().await;
-                if let Ok(mut store) = json_sections_store().write() {
-                    if let Some(sec) = store.get_mut("settings").and_then(Value::as_object_mut) {
-                        sec.insert("component_update_channel".to_string(), json!(channel));
-                    }
-                    persist_json_sections(&store);
-                }
                 crate::updater::invalidate_all_update_caches();
                 let job_id = format!("rust-channel-{channel}");
                 let job_payload = json!({
@@ -10565,8 +8531,7 @@ async fn execute_cli_part_components(
                     .and_then(Value::as_str)
                     .unwrap_or("OK");
                 let public_comp = match comp.trim().to_ascii_lowercase().as_str() {
-                    "tachyon-core" | "tachyon_core" | "tachyoncore" | "sing-box" | "sing_box"
-                    | "singbox" => "tachyon-core",
+                    "tachyon-core" | "tachyon_core" | "tachyoncore" => "tachyon-core",
                     _ => comp,
                 };
                 json!({
@@ -11233,10 +9198,7 @@ async fn execute_cli_part_components(
 
 #[cfg(feature = "fuzzer")]
 fn is_fuzzer_engine_arg(s: &str) -> bool {
-    matches!(
-        s.trim().to_ascii_lowercase().as_str(),
-        "desync" | "zapret" | "zapret2" | "byedpi" | "all"
-    )
+    matches!(s.trim().to_ascii_lowercase().as_str(), "desync" | "all")
 }
 
 #[cfg(feature = "fuzzer")]
@@ -11416,27 +9378,6 @@ fn resolve_dns_benchmark_apply_recommendation(
         "dns_fallback_server": fallback_servers,
         "reason": reason
     })
-}
-
-fn apply_dns_benchmark_recommendation_to_section(sec: &mut Map<String, Value>, rec: &Value) {
-    if let Some(dtype) = rec.get("dns_type").and_then(Value::as_str) {
-        sec.insert("dns_type".to_string(), json!(dtype));
-    }
-    if let Some(mode) = rec.get("dns_upstream_mode").and_then(Value::as_str) {
-        sec.insert("dns_upstream_mode".to_string(), json!(mode));
-    }
-    if let Some(servers) = rec.get("dns_server").filter(|v| v.is_array()) {
-        sec.insert("dns_server".to_string(), servers.clone());
-    }
-    if let Some(boot) = rec.get("bootstrap_dns_server").filter(|v| v.is_array()) {
-        sec.insert("bootstrap_dns_server".to_string(), boot.clone());
-    }
-    if let Some(fb) = rec.get("dns_fallback_server").filter(|v| v.is_array()) {
-        sec.insert("dns_fallback_server".to_string(), fb.clone());
-    }
-    // Clear legacy single-value fallback so GlobalSettings::default() ("1.0.0.1")
-    // does not leak into compiled dns-fallback servers.
-    sec.insert("fallback_dns_server".to_string(), json!(""));
 }
 
 fn apply_dns_benchmark_recommendation_to_settings(
@@ -11996,12 +9937,6 @@ async fn execute_cli_part_dns_fuzzer(
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_string();
-            if let Ok(mut store) = json_sections_store().write() {
-                if let Some(sec) = store.get_mut("settings").and_then(Value::as_object_mut) {
-                    apply_dns_benchmark_recommendation_to_section(sec, &rec);
-                }
-                persist_json_sections(&store);
-            }
             let mut candidate = state.data.read().await.clone();
             apply_dns_benchmark_recommendation_to_settings(&mut candidate.settings, &rec);
             if let Err(err) = transaction::commit_transaction(state, candidate).await {
@@ -12012,13 +9947,8 @@ async fn execute_cli_part_dns_fuzzer(
             } else {
                 {
                     let committed = state.data.read().await;
-                    sync_from_store_to_json_and_cache(&committed);
+                    sync_section_cache(&committed);
                 }
-                LAST_SYNCED_STORE_GEN.store(
-                    state.store_generation(),
-                    std::sync::atomic::Ordering::Release,
-                );
-                sync_legacy_uci_mirror_if_exists(&get_json_sections_snapshot());
                 if !core.is_manually_stopped() {
                     if is_daemon_mode() {
                         let core_bg = Arc::clone(core);
@@ -12131,7 +10061,7 @@ async fn execute_cli_part_dns_fuzzer(
         }
         "ticket_export" => Box::pin(crate::snapshots::build_client_transfer_ticket(state)).await,
         "ticket_import" => {
-            let cur_secs = get_json_sections_snapshot();
+            let cur_secs = crate::snapshots::transient_json_sections(state).await;
             let raw_ticket = rest.first().map(String::as_str).unwrap_or("");
             match Box::pin(crate::snapshots::import_client_transfer_ticket(
                 state, &cur_secs, raw_ticket,
@@ -12139,11 +10069,7 @@ async fn execute_cli_part_dns_fuzzer(
             .await
             {
                 crate::snapshots::ImportOutcome::ResponseOnly(v) => v,
-                crate::snapshots::ImportOutcome::AppliedState {
-                    response,
-                    new_sections,
-                } => {
-                    set_json_sections_snapshot(new_sections);
+                crate::snapshots::ImportOutcome::AppliedState { response } => {
                     {
                         let cur = state.data.read().await;
                         sync_section_cache(&cur);
@@ -12186,28 +10112,23 @@ async fn execute_cli_part_dns_fuzzer(
                         String::new(),
                     ));
                 };
-                let _uci_guard = uci_mutex().lock().await;
-                let apply_res = {
-                    if let Ok(mut store) = json_sections_store().write() {
-                        let res = apply_device_desync_strategy_to_store(&mut store, &payload);
-                        if res.is_ok() {
-                            persist_json_sections(&store);
-                        }
-                        res
-                    } else {
-                        Err("Внутренняя блокировка хранилища секций".to_string())
-                    }
-                };
-                drop(_uci_guard);
+                let mut candidate = state.data.read().await.clone();
+                let apply_res = apply_device_desync_strategy_to_store(&mut candidate, &payload);
 
                 match apply_res {
                     Ok((sec_id, sec_label)) => {
-                        if let Err(err) = Box::pin(sync_uci_to_rust_store(state, core)).await {
+                        if let Err(err) =
+                            Box::pin(transaction::commit_transaction(state, candidate)).await
+                        {
                             json!({
                                 "success": false,
-                                "error": err
+                                "error": format!("{err:#}")
                             })
                         } else {
+                            {
+                                let committed = state.data.read().await;
+                                sync_section_cache(&committed);
+                            }
                             let _ = Box::pin(core.apply_or_reload()).await;
                             json!({
                                 "success": true,
@@ -12298,29 +10219,24 @@ async fn execute_cli_part_dns_fuzzer(
                     (a.clone(), t, a)
                 };
 
-                let _uci_guard = uci_mutex().lock().await;
-                let apply_res = {
-                    if let Ok(mut store) = json_sections_store().write() {
-                        let res =
-                            apply_desync_strategy_to_store(&mut store, &target_rule, &args_str);
-                        if res.is_ok() {
-                            persist_json_sections(&store);
-                        }
-                        res
-                    } else {
-                        Err("Внутренняя блокировка хранилища секций".to_string())
-                    }
-                };
-                drop(_uci_guard);
+                let mut candidate = state.data.read().await.clone();
+                let apply_res =
+                    apply_desync_strategy_to_store(&mut candidate, &target_rule, &args_str);
 
                 match apply_res {
                     Ok(applied_section) => {
-                        if let Err(err) = Box::pin(sync_uci_to_rust_store(state, core)).await {
+                        if let Err(err) =
+                            Box::pin(transaction::commit_transaction(state, candidate)).await
+                        {
                             json!({
                                 "success": false,
-                                "error": err
+                                "error": format!("{err:#}")
                             })
                         } else {
+                            {
+                                let committed = state.data.read().await;
+                                sync_section_cache(&committed);
+                            }
                             let _ = Box::pin(core.apply_or_reload()).await;
 
                             json!({
@@ -12814,12 +10730,10 @@ async fn execute_cli_part_routes_state(
                         if d.telegram.language != lang {
                             let mut candidate = Box::new(d.clone());
                             candidate.telegram.language = lang.to_string();
-                            let tg_copy = candidate.telegram.clone();
                             let _ = Box::pin(transaction::commit_transaction_boxed(
                                 state, candidate, "save",
                             ))
                             .await;
-                            sync_telegram_section_to_json(&tg_copy);
                             crate::tg_bot::notify_bot_wakeup();
                         }
                         json!({
@@ -12835,7 +10749,6 @@ async fn execute_cli_part_routes_state(
                         let (running, configured) = if d.telegram.enabled != target {
                             let mut effective = Box::new(d.clone());
                             effective.telegram.enabled = target;
-                            let tg_copy = effective.telegram.clone();
                             let run = crate::tg_bot::is_bot_effectively_running(&effective);
                             let cfgd = !effective.telegram.bot_token.trim().is_empty()
                                 && !effective.telegram.admin_ids.is_empty();
@@ -12858,7 +10771,6 @@ async fn execute_cli_part_routes_state(
                                     String::new(),
                                 );
                             }
-                            sync_telegram_section_to_json(&tg_copy);
                             (run, cfgd)
                         } else {
                             (
@@ -12887,14 +10799,13 @@ async fn execute_cli_part_routes_state(
                 .map(String::as_str)
                 .filter(|s| !s.is_empty())
                 .unwrap_or("manual");
-            let cur_secs = get_json_sections_snapshot();
+            let cur_secs = crate::snapshots::transient_json_sections(state).await;
             Box::pin(crate::snapshots::snapshot_save(state, &cur_secs, name)).await
         }
         "snapshot_restore" => {
             let file_arg = rest.first().map(String::as_str).unwrap_or("");
             match Box::pin(crate::snapshots::snapshot_restore(state, file_arg)).await {
-                Ok((prof, restored_secs)) => {
-                    set_json_sections_snapshot(restored_secs);
+                Ok((prof, _restored_secs)) => {
                     {
                         let cur = state.data.read().await;
                         sync_section_cache(&cur);
@@ -12924,11 +10835,11 @@ async fn execute_cli_part_routes_state(
         }
         "snapshot_diff" => {
             let file_arg = rest.first().map(String::as_str).unwrap_or("");
-            let cur_secs = get_json_sections_snapshot();
+            let cur_secs = crate::snapshots::transient_json_sections(state).await;
             Box::pin(crate::snapshots::snapshot_diff(state, &cur_secs, file_arg)).await
         }
         "snapshot_export" => {
-            let cur_secs = get_json_sections_snapshot();
+            let cur_secs = crate::snapshots::transient_json_sections(state).await;
             Box::pin(crate::snapshots::snapshot_export(
                 state,
                 &cur_secs,
@@ -12937,7 +10848,7 @@ async fn execute_cli_part_routes_state(
             .await
         }
         "snapshot_import" => {
-            let cur_secs = get_json_sections_snapshot();
+            let cur_secs = crate::snapshots::transient_json_sections(state).await;
             let preserve_subscriptions = rest.get(1).and_then(|s| match s.trim() {
                 "preserve" | "preserve=true" | "preserve_subscriptions=true" | "true" | "1" => {
                     Some(true)
@@ -12958,11 +10869,7 @@ async fn execute_cli_part_routes_state(
             .await
             {
                 crate::snapshots::ImportOutcome::ResponseOnly(v) => v,
-                crate::snapshots::ImportOutcome::AppliedState {
-                    response,
-                    new_sections,
-                } => {
-                    set_json_sections_snapshot(new_sections);
+                crate::snapshots::ImportOutcome::AppliedState { response } => {
                     {
                         let cur = state.data.read().await;
                         sync_section_cache(&cur);
@@ -12978,14 +10885,13 @@ async fn execute_cli_part_routes_state(
             }
         }
         "reset_settings" => {
-            let cur_secs = get_json_sections_snapshot();
+            let cur_secs = crate::snapshots::transient_json_sections(state).await;
             match Box::pin(crate::snapshots::reset_settings_to_defaults(
                 state, &cur_secs,
             ))
             .await
             {
-                Ok((resp, default_secs)) => {
-                    set_json_sections_snapshot(default_secs);
+                Ok((resp, _default_secs)) => {
                     {
                         let cur = state.data.read().await;
                         sync_section_cache(&cur);
@@ -13003,293 +10909,6 @@ async fn execute_cli_part_routes_state(
                     "message": format!("{e}")
                 }),
             }
-        }
-        "event_query" | "event_tail" => {
-            let limit = rest
-                .first()
-                .and_then(|s| s.parse::<usize>().ok())
-                .unwrap_or(50)
-                .clamp(1, 200);
-            let mut items: Vec<Value> = live
-                .events
-                .iter()
-                .enumerate()
-                .rev()
-                .take(limit)
-                .map(|(idx, ev)| {
-                    json!({
-                        "id": format!("evt-{}-{idx}", ev.timestamp),
-                        "ts": ev.timestamp,
-                        "event": format!("{}.{}", ev.subsystem, ev.level),
-                        "severity": ev.level,
-                        "source": ev.subsystem,
-                        "message": ev.message
-                    })
-                })
-                .collect();
-            if items.is_empty() {
-                let now = crate::store::unix_now_secs();
-                items.push(json!({
-                    "id": "evt-0",
-                    "ts": now,
-                    "event": "service.running",
-                    "severity": "info",
-                    "source": "tachyon-core",
-                    "message": format!("tachyon-core {} active", live.core_version)
-                }));
-            }
-            Value::Array(items)
-        }
-        "event_stats" => {
-            let now = crate::store::unix_now_secs();
-            let count = live.events.len();
-            let bytes: usize = live
-                .events
-                .iter()
-                .map(|e| e.message.len() + e.subsystem.len() + 32)
-                .sum();
-            let oldest = live.events.first().map(|e| e.timestamp).unwrap_or(now);
-            let newest = live.events.last().map(|e| e.timestamp).unwrap_or(now);
-            json!({
-                "count": count,
-                "bytes": bytes,
-                "oldest_ts": oldest,
-                "newest_ts": newest
-            })
-        }
-        "event_record" => {
-            let now = crate::store::unix_now_secs();
-            let ev_name = rest.first().map(String::as_str).unwrap_or("custom.event");
-            let sev = rest.get(2).map(String::as_str).unwrap_or("info");
-            let src = rest.get(3).map(String::as_str).unwrap_or("tachyon");
-            let msg = rest.get(4).map(String::as_str).unwrap_or(ev_name);
-            state.live.write().await.push_event(sev, src, msg);
-            json!({
-                "id": format!("evt-{now}"),
-                "ts": now,
-                "event": ev_name,
-                "severity": sev,
-                "source": src,
-                "message": msg
-            })
-        }
-        "event_clear" => {
-            state.live.write().await.events.clear();
-            json!({ "success": true })
-        }
-        "job_list" => {
-            let items: Vec<Value> = live
-                .jobs
-                .iter()
-                .rev()
-                .map(|j| {
-                    json!({
-                        "id": j.id,
-                        "kind": j.kind,
-                        "action": j.kind,
-                        "phase": j.status,
-                        "status": j.status,
-                        "progress": j.progress_pct,
-                        "message": j.logs.last().map(String::as_str).unwrap_or(""),
-                        "created_at": j.created_at,
-                        "started_at": j.created_at,
-                        "finished_at": j.updated_at
-                    })
-                })
-                .collect();
-            Value::Array(items)
-        }
-        "job_query" => {
-            let jid = rest.first().map(String::as_str).unwrap_or("");
-            if let Some(j) = live.jobs.iter().find(|x| x.id == jid) {
-                json!({
-                    "id": j.id,
-                    "found": true,
-                    "kind": j.kind,
-                    "action": j.kind,
-                    "phase": j.status,
-                    "status": j.status,
-                    "progress": j.progress_pct,
-                    "message": j.logs.last().map(String::as_str).unwrap_or("OK"),
-                    "logs": j.logs,
-                    "result": j.result,
-                    "created_at": j.created_at,
-                    "started_at": j.created_at,
-                    "finished_at": j.updated_at
-                })
-            } else {
-                json!({
-                    "id": jid,
-                    "found": false,
-                    "status": "not_found",
-                    "phase": "not_found",
-                    "progress": 0,
-                    "message": "Job not found",
-                    "error": "Job not found"
-                })
-            }
-        }
-        "job_cancel" | "job_request_cancel" | "job_gc" => {
-            let mut removed = 0usize;
-            {
-                let mut l = state.live.write().await;
-                if method == "job_gc" {
-                    let before = l.jobs.len();
-                    l.jobs.retain(|j| j.status == "running");
-                    removed = before.saturating_sub(l.jobs.len());
-                } else if let Some(jid) = rest.first().map(String::as_str)
-                    && let Some(j) = l.jobs.iter_mut().find(|x| x.id == jid)
-                {
-                    j.status = "cancelled".to_string();
-                    j.updated_at = crate::store::unix_now_secs();
-                }
-            }
-            json!({
-                "ok": true,
-                "requested": true,
-                "removed": removed
-            })
-        }
-        "known_good" | "known_good_list" => {
-            let now = crate::store::unix_now_secs();
-            let has_lkg = state.lkg_path.is_file();
-            let lkg_bytes = std::fs::read(&state.lkg_path).unwrap_or_default();
-            let cur_bytes = std::fs::read(&state.path).unwrap_or_default();
-            let lkg_sha = if has_lkg {
-                crypto_gen::sha256_bytes_hex(&lkg_bytes)
-            } else {
-                String::new()
-            };
-            let is_same = has_lkg && lkg_bytes == cur_bytes;
-            let mtime = std::fs::metadata(&state.lkg_path)
-                .ok()
-                .and_then(|m| m.modified().ok())
-                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                .map(|d| d.as_secs() as i64)
-                .unwrap_or(now);
-            let checks_passed = u32::from(has_lkg)
-                + u32::from(live.core_running)
-                + u32::from(live.nft_table_active)
-                + u32::from(!live.lkg_observing)
-                + u32::from(is_same);
-            json!({
-                "has_known_good": has_lkg,
-                "is_active_config_known_good": is_same,
-                "history_count": usize::from(has_lkg),
-                "manifest": {
-                    "promoted_at": mtime,
-                    "promoted_at_iso": crate::snapshots::unix_secs_to_stamp(mtime),
-                    "promotion_reason": "verified_runtime",
-                    "engine": "tachyon-core",
-                    "sha256": lkg_sha
-                },
-                "observation": {
-                    "status": if live.lkg_observing { "observing" } else if live.core_running { "healthy" } else { "degraded" },
-                    "reason": if live.lkg_observing { "observation_window" } else if live.core_running { "all_probes_passed" } else { "core_stopped" },
-                    "started_at": now.saturating_sub(60),
-                    "window_seconds": live.lkg_remaining_secs.max(120),
-                    "remaining_seconds": live.lkg_remaining_secs,
-                    "checks_passed": checks_passed,
-                    "all_passed": !live.lkg_observing && live.core_running && live.nft_table_active
-                }
-            })
-        }
-        "known_good_promote" | "known_good_save" => {
-            let ok = transaction::promote_to_known_good(&state.lkg_path, d).is_ok();
-            if ok {
-                let active_id = {
-                    let mut live = state.live.write().await;
-                    live.lkg_observing = false;
-                    live.lkg_remaining_secs = 0;
-                    live.last_auto_rollback_reason.clear();
-                    live.last_auto_rollback_ts = 0;
-                    live.push_event(
-                        "info",
-                        "known_good",
-                        "Manual promotion to Last Known Good snapshot",
-                    );
-                    live.active_revision_id.clone()
-                };
-                let _target_opt = if active_id.trim().is_empty() {
-                    None
-                } else {
-                    Some(active_id.as_str())
-                };
-                #[cfg(feature = "config-history")]
-                let _ = crate::config_history::mark_revision_status(
-                    _target_opt,
-                    "working",
-                    "Подтверждён вручную (LKG)",
-                );
-            }
-            json!({ "success": ok, "ok": ok })
-        }
-        "known_good_restore" => {
-            if let Ok(restored) = transaction::load_known_good(&state.lkg_path) {
-                if let Err(e) = Box::pin(transaction::commit_transaction_boxed(
-                    state,
-                    Box::new(restored),
-                    "save",
-                ))
-                .await
-                {
-                    json!({ "success": false, "ok": false, "error": format!("{e:#}") })
-                } else {
-                    {
-                        let cur = state.data.read().await;
-                        sync_from_store_to_json_and_cache(&cur);
-                    }
-                    let _ = Box::pin(core.apply_or_reload()).await;
-                    json!({ "success": true, "ok": true })
-                }
-            } else {
-                json!({ "success": false, "ok": false, "error": "Снимок Last Known Good не найден" })
-            }
-        }
-        "known_good_clear" => {
-            let _ = std::fs::remove_file(&state.lkg_path);
-            json!({ "success": true, "ok": true })
-        }
-        "escalation_status" => {
-            let mut reasons = Vec::new();
-            let mut level = 0u32;
-            if live.emergency_bypass_active {
-                level = 2;
-                reasons.push("emergency_direct_bypass");
-            } else if !live.core_running {
-                level = 1;
-                reasons.push("core_not_running");
-            } else if !live.nft_table_active {
-                level = 1;
-                reasons.push("nft_table_inactive");
-            }
-            let level_name = match level {
-                0 => "nominal",
-                1 => "elevated",
-                _ => "critical",
-            };
-            json!({
-                "level": level,
-                "level_name": level_name,
-                "active": level > 0,
-                "reasons": reasons,
-                "cooldown_remaining": live.lkg_remaining_secs
-            })
-        }
-        "emergency_status" => {
-            let recovery_attempts = live
-                .events
-                .iter()
-                .filter(|e| e.subsystem == "recovery" || e.subsystem == "watchdog")
-                .count();
-            json!({
-                "active": live.emergency_bypass_active,
-                "enabled": d.settings.emergency_direct_bypass,
-                "since": live.emergency_bypass_since,
-                "reason": live.emergency_bypass_reason,
-                "failsafe_active": live.emergency_bypass_active || !live.core_running,
-                "recovery_attempts": recovery_attempts
-            })
         }
         "server_stats" | "server_query" | "server_best" => {
             let now = crate::store::unix_now_secs();
@@ -13832,67 +11451,6 @@ async fn execute_cli_part_routes_state(
     (0, format!("{s}\n"), String::new())
 }
 
-async fn handle_service_action_async(
-    act: &str,
-    state: &Arc<AppState>,
-    core: &Arc<CoreManager>,
-) -> Value {
-    let act = act.to_string();
-    let job_id = format!("rust-svc-{}", crate::store::unix_now_u64());
-    let jobs_dir = crate::store::runtime_state_dir().join("service-jobs");
-    let _ = std::fs::create_dir_all(&jobs_dir);
-    let job_path = jobs_dir.join(format!("{job_id}.json"));
-    let sync_err = if act == "stop" {
-        core.set_manual_stop(true);
-        sync_uci_to_rust_store_with_reload(state, core, false)
-            .await
-            .err()
-    } else {
-        sync_uci_to_rust_store(state, core).await.err()
-    };
-    let action_res: Result<(), String> = if let Some(err) = sync_err {
-        Err(err)
-    } else {
-        match act.as_str() {
-            "stop" => core.stop().await.map_err(|e| format!("{e:#}")),
-            "start" => core.start().await.map_err(|e| format!("{e:#}")),
-            "restart" => core.restart().await.map_err(|e| format!("{e:#}")),
-            _ => core.apply_or_reload().await.map_err(|e| format!("{e:#}")),
-        }
-    };
-    let payload = match action_res {
-        Ok(()) => {
-            let d_now = state.data.read().await.clone();
-            sync_section_cache(&d_now);
-            json!({
-                "success": true,
-                "job_id": job_id,
-                "kind": "service",
-                "action": act,
-                "status": "completed",
-                "running": false,
-                "completed": true,
-                "exit_code": 0,
-                "message": "OK"
-            })
-        }
-        Err(err) => json!({
-            "success": false,
-            "job_id": job_id,
-            "kind": "service",
-            "action": act,
-            "status": "failed",
-            "running": false,
-            "completed": true,
-            "exit_code": 1,
-            "error": err,
-            "message": err
-        }),
-    };
-    let _ = crypto_gen::write_json_if_changed(&job_path, &payload);
-    payload
-}
-
 pub(crate) async fn handle_watchdog_command(
     method: &str,
     rest: &[String],
@@ -13916,15 +11474,6 @@ pub(crate) async fn handle_watchdog_command(
         let _ = transaction::commit_transaction(state, candidate).await;
         if target {
             core.set_manual_stop(false);
-        }
-        if let Ok(mut store) = json_sections_store().write() {
-            if let Some(sec) = store.get_mut("settings").and_then(Value::as_object_mut) {
-                sec.insert(
-                    "watchdog_enable".to_string(),
-                    json!(if target { "1" } else { "0" }),
-                );
-            }
-            persist_json_sections(&store);
         }
         target
     } else if effective_action == "reset_backoff" {
@@ -14181,267 +11730,188 @@ async fn build_show_config_yaml_payload(state: &Arc<AppState>, want_raw: bool) -
         .to_string()
 }
 
-/// Synchronize pure-Rust JSON sections (`config_sections.json`) into `TachyonStore` (`tachyon.json`) and reload core.
-pub async fn sync_uci_to_rust_store(
-    state: &Arc<AppState>,
-    core: &Arc<CoreManager>,
-) -> Result<(), String> {
-    Box::pin(sync_uci_to_rust_store_inner(state, core, true, true)).await
+#[cfg(feature = "fuzzer")]
+fn parse_desync_bool(m: &Map<String, Value>, key: &str, default: bool) -> bool {
+    match m.get(key) {
+        Some(Value::Bool(b)) => *b,
+        Some(Value::String(s)) => matches!(s.trim(), "1" | "true" | "yes" | "on"),
+        Some(Value::Number(n)) => n.as_u64().is_some_and(|v| v != 0),
+        _ => default,
+    }
 }
 
-pub async fn sync_uci_to_rust_store_with_reload(
-    state: &Arc<AppState>,
-    core: &Arc<CoreManager>,
-    trigger_reload: bool,
-) -> Result<(), String> {
-    Box::pin(sync_uci_to_rust_store_inner(
-        state,
-        core,
-        trigger_reload,
-        true,
-    ))
-    .await
+#[cfg(feature = "fuzzer")]
+fn parse_desync_sni_pool(m: &Map<String, Value>) -> Vec<String> {
+    m.get("desync_sni_pool")
+        .and_then(Value::as_str)
+        .map(|s| {
+            s.split(',')
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .map(String::from)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
-fn apply_entware_dns_from_json_sections(
-    snapshot: &Map<String, Value>,
-    candidate: &mut crate::store::RouterStoreData,
-) {
-    let Some(settings_obj) = snapshot.get("settings").and_then(Value::as_object) else {
-        return;
+#[cfg(feature = "fuzzer")]
+fn apply_desync_args_to_routing_section(sec: &mut crate::store::RoutingSection, args_str: &str) {
+    let mut m = Map::new();
+    if sec.desync_udp_fake {
+        m.insert("desync_udp_fake".into(), json!("1"));
+    }
+    crate::fuzzer::apply_desync_args_to_section_map(&mut m, args_str);
+    let s = |k: &str| {
+        m.get(k)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string()
     };
-    if let Some(raw_mode) = settings_obj.get("entware_dns_mode").and_then(Value::as_str) {
-        candidate.settings.entware_dns_mode = normalize_entware_dns_mode(raw_mode).to_string();
-    }
-    if let Some(port_val) = settings_obj.get("entware_dns_port") {
-        let parsed = match port_val {
-            Value::Number(n) => n.as_u64().and_then(|v| u16::try_from(v).ok()),
-            Value::String(s) => s.trim().parse::<u16>().ok(),
-            _ => None,
-        };
-        if let Some(p) = parsed.filter(|&p| p >= 1) {
-            candidate.settings.entware_dns_port = p;
-        }
-    }
-    if let Some(enabled_val) = settings_obj.get("stream_enabled") {
-        let parsed = match enabled_val {
-            Value::Bool(b) => Some(*b),
-            Value::Number(n) => n.as_u64().map(|v| v != 0),
-            Value::String(s) => Some(matches!(
-                s.trim().to_ascii_lowercase().as_str(),
-                "1" | "true" | "yes" | "on"
-            )),
-            _ => None,
-        };
-        if let Some(en) = parsed {
-            candidate.settings.stream_enabled = en;
-        }
-    }
-    if let Some(port_val) = settings_obj.get("stream_port") {
-        let parsed = match port_val {
-            Value::Number(n) => n.as_u64().and_then(|v| u16::try_from(v).ok()),
-            Value::String(s) => s.trim().parse::<u16>().ok(),
-            _ => None,
-        };
-        if let Some(p) = parsed.filter(|&p| p >= 1) {
-            candidate.settings.stream_port = p;
-        }
-    }
+    sec.desync_opts = s("desync_opts");
+    sec.desync_preset = s("desync_preset");
+    sec.desync_mode = s("desync_mode");
+    sec.desync_split_pos = s("desync_split_pos");
+    sec.desync_fooling = s("desync_fooling");
+    sec.desync_fake_ttl = m
+        .get("desync_fake_ttl")
+        .and_then(Value::as_str)
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    sec.desync_fake_sni = s("desync_fake_sni");
+    sec.desync_repeats = m
+        .get("desync_repeats")
+        .and_then(Value::as_str)
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    sec.desync_split_delay_ms = m
+        .get("desync_split_delay_ms")
+        .and_then(Value::as_str)
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    sec.desync_tlsrec_first = parse_desync_bool(&m, "desync_tlsrec_first", false);
+    sec.desync_seqovl = m
+        .get("desync_seqovl")
+        .and_then(Value::as_str)
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    sec.desync_syndata = parse_desync_bool(&m, "desync_syndata", false);
+    sec.desync_wsize = m
+        .get("desync_wsize")
+        .and_then(Value::as_str)
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    sec.desync_wscale = m
+        .get("desync_wscale")
+        .and_then(Value::as_str)
+        .and_then(|v| v.parse().ok());
+    sec.desync_ipfrag = parse_desync_bool(&m, "desync_ipfrag", false);
+    sec.desync_udp_fake = parse_desync_bool(&m, "desync_udp_fake", false);
+    sec.desync_udp_repeats = m
+        .get("desync_udp_repeats")
+        .and_then(Value::as_str)
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    sec.desync_udp_fake_ttl = m
+        .get("desync_udp_fake_ttl")
+        .and_then(Value::as_str)
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    sec.desync_udp_fake_payload = s("desync_udp_fake_payload");
+    sec.desync_udp_out_range = s("desync_udp_out_range");
+    sec.desync_udp_keep_socket = s("desync_udp_keep_socket");
+    sec.desync_udplen = m
+        .get("desync_udplen")
+        .and_then(Value::as_str)
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    sec.desync_auto_tune = parse_desync_bool(&m, "desync_auto_tune", false);
+    sec.desync_host_fake = parse_desync_bool(&m, "desync_host_fake", false);
+    sec.desync_sni_pool = parse_desync_sni_pool(&m);
+    sec.desync_fake_payload = s("desync_fake_payload");
+    sec.desync_fake_tls = s("desync_fake_tls");
 }
 
-async fn sync_uci_to_rust_store_inner(
-    state: &Arc<AppState>,
-    core: &Arc<CoreManager>,
-    trigger_reload: bool,
-    log_on_err: bool,
-) -> Result<(), String> {
-    Box::pin(async move {
-        let snapshot = get_json_sections_snapshot();
-        let (current_val, mut candidate) = {
-            let d = state.data.read().await;
-            (serde_json::to_value(&*d).ok(), d.clone())
-        };
-        let prev_active_tags: std::collections::HashMap<String, String> = candidate
-            .sections
-            .iter()
-            .map(|s| (s.id.clone(), s.active_selected_tag.trim().to_string()))
-            .collect();
-        #[cfg(feature = "tg-bot")]
-        let old_telegram = candidate.telegram.clone();
-        let prev_launcher = (
-            candidate.settings.listen_port,
-            candidate.settings.web_base_path.clone(),
-            candidate.settings.luci_launcher_url.clone(),
-            candidate.settings.luci_launcher_auto_open,
-        );
-        let prev_update_channel =
-            crate::updater::normalize_update_channel(&candidate.settings.component_update_channel);
-        let prev_subs: std::collections::HashMap<String, crate::store::OutboundSource> = candidate
-            .outbound_sources
-            .iter()
-            .filter(|s| s.source_type == "subscription")
-            .map(|s| (s.id.clone(), s.clone()))
-            .collect();
-        let imported = candidate.import_from_json_sections(&snapshot);
-        apply_entware_dns_from_json_sections(&snapshot, &mut candidate);
-        drop(snapshot);
-        crate::keenetic_policy::apply_cached(&mut candidate, &state.path);
-        if imported > 0 {
-            let changed_sub_ids = collect_changed_subscription_ids(&prev_subs, &candidate);
-            let unchanged = current_val
-                .as_ref()
-                .zip(serde_json::to_value(&candidate).ok())
-                .is_some_and(|(cur, next)| cur == &next);
-            drop(current_val);
-            if unchanged {
-                if trigger_reload
-                    && PENDING_CORE_RELOAD.swap(false, std::sync::atomic::Ordering::AcqRel)
-                    && !core.is_manually_stopped()
-                {
-                    let mut extra = drain_pending_sub_refresh_ids();
-                    extra.extend(changed_sub_ids);
-                    let refresh_sub_ids = collect_subscription_refresh_ids(&candidate, extra);
-                    let core_clone = Arc::clone(core);
-                    tokio::spawn(async move {
-                        if !core_clone.is_manually_stopped()
-                            && let Err(e) = core_clone.apply_or_reload().await
-                        {
-                            eprintln!("[tachyon] apply_or_reload after uci sync failed: {e:#}");
-                        }
-                        if !refresh_sub_ids.is_empty() && !core_clone.is_manually_stopped() {
-                            for sid in refresh_sub_ids {
-                                let _ = core_clone.refresh_subscription_source(&sid).await;
-                            }
-                        }
-                    });
-                }
-                return Ok(());
-            }
-            #[cfg(feature = "tg-bot")]
-            let tg_changed = {
-                let changed = candidate.telegram != old_telegram;
-                drop(old_telegram);
-                changed
-            };
-            #[cfg(not(feature = "tg-bot"))]
-            let tg_changed = false;
-            if let Err(e) = transaction::commit_transaction(state, candidate.clone()).await {
-                let msg = format!("{e:#}");
-                if log_on_err {
-                    eprintln!("[tachyon] sync_uci_to_rust_store failed: {msg}");
-                    let mut live = state.live.write().await;
-                    live.push_event(
-                        "error",
-                        "uci",
-                        &format!("Ошибка синхронизации конфигурации: {msg}"),
-                    );
-                }
-                return Err(msg);
-            }
-            let mut updated_active_tags: Vec<(&str, &str)> = Vec::new();
-            for sec in &candidate.sections {
-                let next_sel = sec.active_selected_tag.trim();
-                let prev_sel = prev_active_tags
-                    .get(&sec.id)
-                    .map(String::as_str)
-                    .unwrap_or("");
-                if next_sel != prev_sel {
-                    #[cfg(feature = "monitoring-full")]
-                    {
-                        let _ = crate::temp_overrides::cancel_override_for_state(state, &sec.id);
-                    }
-                    if !next_sel.is_empty() {
-                        CoreManager::save_selector_choice(&format!("sel-{}", sec.id), next_sel);
-                        updated_active_tags.push((sec.id.as_str(), next_sel));
-                    }
-                }
-            }
-            if !updated_active_tags.is_empty()
-                && let Ok(mut store) = json_sections_store().write()
-            {
-                let mut dirty = false;
-                for (sec_id, next_sel) in updated_active_tags {
-                    if let Some(sec_obj) = store.get_mut(sec_id).and_then(Value::as_object_mut) {
-                        let already_matches = sec_obj
-                            .get("active_selected_tag")
-                            .and_then(Value::as_str)
-                            .is_some_and(|cur| cur.trim() == next_sel);
-                        let has_alias = sec_obj.contains_key("selected_node_tag");
-                        if !already_matches || has_alias {
-                            sec_obj.insert("active_selected_tag".to_string(), json!(next_sel));
-                            sec_obj.remove("selected_node_tag");
-                            dirty = true;
-                        }
-                    }
-                }
-                if dirty {
-                    persist_json_sections(&store);
-                }
-            }
-            #[cfg(feature = "warp-auto")]
-            crate::warp_auto::prune_orphan_state_files(state, &candidate);
-            sync_section_cache(&candidate);
-            let next_update_channel = crate::updater::normalize_update_channel(
-                &candidate.settings.component_update_channel,
-            );
-            if next_update_channel != prev_update_channel {
-                crate::updater::invalidate_all_update_caches();
-            }
-            let next_launcher = (
-                candidate.settings.listen_port,
-                candidate.settings.web_base_path.clone(),
-                candidate.settings.luci_launcher_url.clone(),
-                candidate.settings.luci_launcher_auto_open,
-            );
-            if next_launcher != prev_launcher && !crate::platform::is_entware() {
-                sync_router_luci_launcher(
-                    next_launcher.0,
-                    &next_launcher.1,
-                    &next_launcher.2,
-                    next_launcher.3,
-                )
-                .await;
-            }
-            #[cfg(feature = "tg-bot")]
-            if tg_changed {
-                crate::tg_bot::set_runtime_override(None);
-                crate::tg_bot::notify_bot_wakeup();
-            }
-            #[cfg(not(feature = "tg-bot"))]
-            let _ = tg_changed;
-            if trigger_reload {
-                PENDING_CORE_RELOAD.store(false, std::sync::atomic::Ordering::Release);
-                let mut extra = drain_pending_sub_refresh_ids();
-                extra.extend(changed_sub_ids);
-                let refresh_sub_ids = collect_subscription_refresh_ids(&candidate, extra);
-                if !core.is_manually_stopped() {
-                    let core_clone = Arc::clone(core);
-                    tokio::spawn(async move {
-                        if !core_clone.is_manually_stopped()
-                            && let Err(e) = core_clone.apply_or_reload().await
-                        {
-                            eprintln!("[tachyon] apply_or_reload after uci sync failed: {e:#}");
-                        }
-                        if !refresh_sub_ids.is_empty() && !core_clone.is_manually_stopped() {
-                            for sid in refresh_sub_ids {
-                                let _ = core_clone.refresh_subscription_source(&sid).await;
-                            }
-                        }
-                    });
-                }
-            } else {
-                queue_pending_sub_refresh_ids(&changed_sub_ids);
-                PENDING_CORE_RELOAD.store(true, std::sync::atomic::Ordering::Release);
-            }
-        }
-        Ok(())
-    })
-    .await
+#[cfg(feature = "fuzzer")]
+fn apply_desync_args_to_outbound_source(src: &mut crate::store::OutboundSource, args_str: &str) {
+    let mut m = Map::new();
+    if src.desync_quic_fake {
+        m.insert("desync_quic_fake".into(), json!("1"));
+    }
+    crate::fuzzer::apply_desync_args_to_section_map(&mut m, args_str);
+    let s = |k: &str| {
+        m.get(k)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string()
+    };
+    src.desync_opts = s("desync_opts");
+    src.desync_preset = s("desync_preset");
+    src.desync_mode = s("desync_mode");
+    src.desync_split_pos = s("desync_split_pos");
+    src.desync_fooling = s("desync_fooling");
+    src.desync_ttl = m
+        .get("desync_ttl")
+        .or_else(|| m.get("desync_fake_ttl"))
+        .and_then(Value::as_str)
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    src.desync_fake_sni = s("desync_fake_sni");
+    src.desync_repeats = m
+        .get("desync_repeats")
+        .and_then(Value::as_str)
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    src.desync_split_delay_ms = m
+        .get("desync_split_delay_ms")
+        .and_then(Value::as_str)
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    src.desync_tlsrec_first = parse_desync_bool(&m, "desync_tlsrec_first", false);
+    src.desync_seqovl = m
+        .get("desync_seqovl")
+        .and_then(Value::as_str)
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    src.desync_syndata = parse_desync_bool(&m, "desync_syndata", false);
+    src.desync_wsize = m
+        .get("desync_wsize")
+        .and_then(Value::as_str)
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    src.desync_wscale = m
+        .get("desync_wscale")
+        .and_then(Value::as_str)
+        .and_then(|v| v.parse().ok());
+    src.desync_ipfrag = parse_desync_bool(&m, "desync_ipfrag", false);
+    src.desync_quic_fake = parse_desync_bool(&m, "desync_quic_fake", false);
+    src.desync_udp_repeats = m
+        .get("desync_udp_repeats")
+        .and_then(Value::as_str)
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    src.desync_udp_fake_ttl = m
+        .get("desync_udp_fake_ttl")
+        .and_then(Value::as_str)
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    src.desync_udp_fake_payload = s("desync_udp_fake_payload");
+    src.desync_udp_out_range = s("desync_udp_out_range");
+    src.desync_udp_keep_socket = s("desync_udp_keep_socket");
+    src.desync_udplen = m
+        .get("desync_udplen")
+        .and_then(Value::as_str)
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    src.desync_auto_tune = parse_desync_bool(&m, "desync_auto_tune", false);
+    src.desync_host_fake = parse_desync_bool(&m, "desync_host_fake", false);
+    src.desync_sni_pool = parse_desync_sni_pool(&m);
+    src.desync_fake_payload = s("desync_fake_payload");
+    src.desync_fake_tls = s("desync_fake_tls");
 }
 
 #[cfg(feature = "fuzzer")]
 fn apply_desync_strategy_to_store(
-    store: &mut Map<String, Value>,
+    store: &mut crate::store::RouterStoreData,
     target_rule: &str,
     args_str: &str,
 ) -> Result<String, String> {
@@ -14454,95 +11924,63 @@ fn apply_desync_strategy_to_store(
         );
     }
 
-    let Some(sec_snapshot) = store.get(trimmed).and_then(Value::as_object).cloned() else {
-        return Err(format!(
-            "Целевая секция или источник '{trimmed}' не найдена"
-        ));
-    };
-
-    let is_global = sec_snapshot
-        .get("match_all")
-        .and_then(Value::as_str)
-        .is_some_and(|v| v == "1")
-        || sec_snapshot
-            .get("is_global")
-            .and_then(Value::as_str)
-            .is_some_and(|v| v == "1");
-    if is_global {
-        return Err("Нельзя применять стратегию к глобальной секции match-all".to_string());
-    }
-
-    let sec_type = sec_snapshot
-        .get(".type")
-        .and_then(Value::as_str)
-        .unwrap_or("");
-
-    if sec_type == "outbound_source" {
-        let cur_source_type = sec_snapshot
-            .get("source_type")
-            .and_then(Value::as_str)
-            .unwrap_or("");
+    if let Some(src_idx) = store.outbound_sources.iter().position(|s| s.id == trimmed) {
+        let cur_source_type = store.outbound_sources[src_idx].source_type.as_str();
         if !cur_source_type.is_empty() && cur_source_type != "desync" {
             return Err(format!(
                 "Источник '{trimmed}' имеет тип '{cur_source_type}', несовместимый с desync"
             ));
         }
-        if let Some(sec_obj) = store.get_mut(trimmed).and_then(Value::as_object_mut) {
-            sec_obj.insert("source_type".into(), json!("desync"));
-            sec_obj.insert("enabled".into(), json!("1"));
-            crate::fuzzer::apply_desync_args_to_section_map(sec_obj, args_str);
-        }
-        let sec_keys: Vec<String> = store.keys().cloned().collect();
-        for k in sec_keys {
-            let Some(obj) = store.get_mut(&k).and_then(Value::as_object_mut) else {
-                continue;
-            };
-            if obj.get(".type").and_then(Value::as_str) != Some("section") {
-                continue;
-            }
-            let refs = extract_string_list(obj.get("outbound_source_refs"));
-            if refs.iter().any(|r| r == trimmed) {
-                crate::fuzzer::apply_desync_args_to_section_map(obj, args_str);
+        let src = &mut store.outbound_sources[src_idx];
+        src.source_type = "desync".to_string();
+        src.enabled = true;
+        apply_desync_args_to_outbound_source(src, args_str);
+        for sec in &mut store.sections {
+            if sec.outbound_source_refs.iter().any(|r| r == trimmed) {
+                apply_desync_args_to_routing_section(sec, args_str);
             }
         }
         return Ok(trimmed.to_string());
     }
 
-    let cur_action = sec_snapshot
-        .get("action")
-        .and_then(Value::as_str)
-        .unwrap_or("");
+    let Some(sec_idx) = store.sections.iter().position(|s| s.id == trimmed) else {
+        return Err(format!(
+            "Целевая секция или источник '{trimmed}' не найдена"
+        ));
+    };
+
+    if store.sections[sec_idx].match_all {
+        return Err("Нельзя применять стратегию к глобальной секции match-all".to_string());
+    }
+
+    let cur_action = store.sections[sec_idx].action.clone();
     if cur_action == "connection" {
-        let refs = extract_string_list(sec_snapshot.get("outbound_source_refs"));
-        let mut matched_sources = Vec::new();
-        for r in &refs {
-            if let Some(src_obj) = store.get(r).and_then(Value::as_object)
-                && src_obj.get("source_type").and_then(Value::as_str) == Some("desync")
-            {
-                matched_sources.push(r.clone());
-            }
-        }
+        let refs = store.sections[sec_idx].outbound_source_refs.clone();
+        let matched_sources: Vec<usize> = refs
+            .iter()
+            .filter_map(|r| {
+                store
+                    .outbound_sources
+                    .iter()
+                    .position(|s| s.id == *r && s.source_type == "desync")
+            })
+            .collect();
         if matched_sources.is_empty() {
             return Err(format!(
                 "Секция '{trimmed}' не содержит подключённого источника десинхронизации (desync)"
             ));
         }
-        for src_id in matched_sources {
-            if let Some(src_obj) = store.get_mut(&src_id).and_then(Value::as_object_mut) {
-                crate::fuzzer::apply_desync_args_to_section_map(src_obj, args_str);
-            }
+        for idx in matched_sources {
+            apply_desync_args_to_outbound_source(&mut store.outbound_sources[idx], args_str);
         }
-        if let Some(sec_obj) = store.get_mut(trimmed).and_then(Value::as_object_mut) {
-            crate::fuzzer::apply_desync_args_to_section_map(sec_obj, args_str);
-        }
+        apply_desync_args_to_routing_section(&mut store.sections[sec_idx], args_str);
         return Ok(trimmed.to_string());
     }
 
     if cur_action == "desync" || cur_action.is_empty() {
-        if let Some(sec_obj) = store.get_mut(trimmed).and_then(Value::as_object_mut) {
-            sec_obj.insert("action".into(), json!("desync"));
-            crate::fuzzer::apply_desync_args_to_section_map(sec_obj, args_str);
-        }
+        let sec = &mut store.sections[sec_idx];
+        sec.action = "desync".to_string();
+        apply_desync_args_to_routing_section(sec, args_str);
         return Ok(trimmed.to_string());
     }
 
@@ -14572,7 +12010,7 @@ fn sanitize_device_section_slug(raw: &str) -> String {
 
 #[cfg(feature = "fuzzer")]
 fn apply_device_desync_strategy_to_store(
-    store: &mut Map<String, Value>,
+    store: &mut crate::store::RouterStoreData,
     payload: &Value,
 ) -> Result<(String, String), String> {
     let args_str = payload
@@ -14644,61 +12082,65 @@ fn apply_device_desync_strategy_to_store(
     };
     let label = format!("{target_human} ({dev_human})");
 
-    let mut sec_obj = store
-        .get(&sec_id)
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default();
-    sec_obj.insert(".type".into(), json!("section"));
-    sec_obj.insert(".name".into(), json!(sec_id));
-    sec_obj.insert("enabled".into(), json!("1"));
-    sec_obj.insert("action".into(), json!("desync"));
-    sec_obj.insert("connection_type".into(), json!("desync"));
-    sec_obj.insert("label".into(), json!(label));
-    sec_obj.insert("match_all".into(), json!("0"));
-    if !source_ips.is_empty() {
-        sec_obj.insert("source_ip_cidr".into(), json!(source_ips));
+    let base_copy = if !base_section_id.is_empty() {
+        store
+            .sections
+            .iter()
+            .find(|s| s.id == base_section_id)
+            .cloned()
     } else {
-        sec_obj.remove("source_ip_cidr");
-    }
-    if !source_macs.is_empty() {
-        sec_obj.insert("source_macs".into(), json!(source_macs));
-    } else {
-        sec_obj.remove("source_macs");
-    }
+        None
+    };
 
-    let target_keys = [
-        "community_lists",
-        "domains",
-        "user_domains",
-        "rule_set",
-        "geosite_codes",
-        "ports",
-    ];
-    if !base_section_id.is_empty()
-        && let Some(base_obj) = store.get(base_section_id).and_then(Value::as_object)
-    {
-        for key in target_keys {
-            if !sec_obj.contains_key(key)
-                && let Some(v) = base_obj.get(key)
-            {
-                sec_obj.insert(key.into(), v.clone());
-            }
+    let sec = if let Some(idx) = store.sections.iter().position(|s| s.id == sec_id) {
+        &mut store.sections[idx]
+    } else {
+        store.sections.push(crate::store::RoutingSection {
+            id: sec_id.clone(),
+            ..Default::default()
+        });
+        let last = store.sections.len() - 1;
+        &mut store.sections[last]
+    };
+    sec.enabled = true;
+    sec.action = "desync".to_string();
+    sec.connection_type = "desync".to_string();
+    sec.label = label.clone();
+    sec.match_all = false;
+    sec.source_ip_cidr = source_ips;
+    sec.source_macs = source_macs;
+
+    if let Some(base) = base_copy {
+        if sec.community_lists.is_empty() && !base.community_lists.is_empty() {
+            sec.community_lists = base.community_lists;
+        }
+        if sec.domains.is_empty() && !base.domains.is_empty() {
+            sec.domains = base.domains;
+        }
+        if sec.user_domains.is_empty() && !base.user_domains.is_empty() {
+            sec.user_domains = base.user_domains;
+        }
+        if sec.rule_set_urls.is_empty() && !base.rule_set_urls.is_empty() {
+            sec.rule_set_urls = base.rule_set_urls;
+        }
+        if sec.geosite_codes.is_empty() && !base.geosite_codes.is_empty() {
+            sec.geosite_codes = base.geosite_codes;
+        }
+        if sec.ports.is_empty() && !base.ports.is_empty() {
+            sec.ports = base.ports;
         }
     }
-    let has_any_domain_target = target_keys
-        .iter()
-        .any(|k| !extract_string_list(sec_obj.get(*k)).is_empty());
+    let has_any_domain_target = !sec.community_lists.is_empty()
+        || !sec.domains.is_empty()
+        || !sec.user_domains.is_empty()
+        || !sec.rule_set_urls.is_empty()
+        || !sec.geosite_codes.is_empty()
+        || !sec.ports.is_empty();
     if !has_any_domain_target && target.to_ascii_lowercase().contains("youtube") {
-        sec_obj.insert("community_lists".into(), json!(["youtube"]));
+        sec.community_lists = vec!["youtube".to_string()];
     }
 
-    crate::fuzzer::apply_desync_args_to_section_map(&mut sec_obj, args_str);
-    if matches!(profile, "smart_tv" | "console") {
-        sec_obj.insert("desync_block_quic".into(), json!("1"));
-    }
-
-    store.insert(sec_id.clone(), Value::Object(sec_obj));
+    apply_desync_args_to_routing_section(sec, args_str);
     Ok((sec_id, label))
 }
 
@@ -15197,12 +12639,6 @@ pub(crate) async fn handle_probe_outbound_url_batch(
 }
 
 pub fn sync_from_store_to_json_and_cache(store: &crate::store::RouterStoreData) {
-    let existing = Value::Object(get_json_sections_snapshot());
-    if let Value::Object(new_map) =
-        crate::store::sync_store_to_json_sections(store, Some(&existing))
-    {
-        set_json_sections_snapshot(new_map);
-    }
     sync_section_cache(store);
 }
 

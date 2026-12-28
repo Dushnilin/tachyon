@@ -2228,58 +2228,34 @@ async fn lookup_usable_host_ip(host: &str, port: u16) -> Option<IpAddr> {
     picked_v6
 }
 
-fn collect_fuzzer_anycast_overrides_from_sections(
-    sections: &Map<String, Value>,
-) -> BTreeMap<String, Vec<String>> {
+static FUZZER_ANYCAST_OVERRIDES: std::sync::OnceLock<
+    std::sync::RwLock<BTreeMap<String, Vec<String>>>,
+> = std::sync::OnceLock::new();
+
+pub fn sync_fuzzer_anycast_overrides(store: &crate::store::RouterStoreData) {
     let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for val in sections.values() {
-        let Some(obj) = val.as_object() else {
-            continue;
-        };
-        if obj.get(".type").and_then(Value::as_str) != Some("section") {
+    for sec in &store.sections {
+        if !sec.enabled || sec.anycast_ip_overrides.is_empty() {
             continue;
         }
-        let enabled = match obj.get("enabled") {
-            Some(Value::Bool(b)) => *b,
-            Some(Value::String(s)) => !matches!(s.trim(), "0" | "false" | "no" | "off"),
-            _ => true,
-        };
-        if !enabled {
-            continue;
-        }
-        let Some(raw_val) = obj.get("anycast_ip_overrides") else {
-            continue;
-        };
-        let mut push_entry = |raw: &str| {
+        for raw in &sec.anycast_ip_overrides {
             if let Some((dom, ip)) = crate::config_gen::parse_anycast_ip_override(raw) {
                 let bucket = out.entry(dom.to_ascii_lowercase()).or_default();
                 if !bucket.contains(&ip) {
                     bucket.push(ip);
                 }
             }
-        };
-        match raw_val {
-            Value::String(s) => {
-                for line in s.lines() {
-                    push_entry(line);
-                }
-            }
-            Value::Array(arr) => {
-                for item in arr {
-                    if let Some(s) = item.as_str() {
-                        push_entry(s);
-                    }
-                }
-            }
-            _ => {}
         }
     }
-    out
+    let lock = FUZZER_ANYCAST_OVERRIDES.get_or_init(|| std::sync::RwLock::new(BTreeMap::new()));
+    if let Ok(mut guard) = lock.write() {
+        *guard = out;
+    }
 }
 
 fn load_fuzzer_anycast_overrides() -> BTreeMap<String, Vec<String>> {
-    let sections = crate::ubus_bridge::get_json_sections_snapshot();
-    collect_fuzzer_anycast_overrides_from_sections(&sections)
+    let lock = FUZZER_ANYCAST_OVERRIDES.get_or_init(|| std::sync::RwLock::new(BTreeMap::new()));
+    lock.read().map(|g| g.clone()).unwrap_or_default()
 }
 
 async fn resolve_host_for_fuzzer(
@@ -8047,27 +8023,23 @@ nameserver 213.180.193.3
 
     #[test]
     fn anycast_ip_overrides_plug_into_fuzzer_sandbox_dns_and_route_rules() {
-        let mut sections = Map::new();
-        sections.insert(
-            "yt_desync".to_string(),
-            json!({
-                ".type": "section",
-                ".name": "yt_desync",
-                "enabled": "1",
-                "anycast_ip_overrides": ["i.ytimg.com=142.250.178.78"]
-            }),
-        );
-        sections.insert(
-            "disabled_sec".to_string(),
-            json!({
-                ".type": "section",
-                ".name": "disabled_sec",
-                "enabled": "0",
-                "anycast_ip_overrides": ["ignored.example=1.2.3.4"]
-            }),
-        );
-
-        let overrides = collect_fuzzer_anycast_overrides_from_sections(&sections);
+        let mut store = crate::store::RouterStoreData::default();
+        store.sections = vec![
+            crate::store::RoutingSection {
+                id: "yt_desync".to_string(),
+                enabled: true,
+                anycast_ip_overrides: vec!["i.ytimg.com=142.250.178.78".to_string()],
+                ..Default::default()
+            },
+            crate::store::RoutingSection {
+                id: "disabled_sec".to_string(),
+                enabled: false,
+                anycast_ip_overrides: vec!["ignored.example=1.2.3.4".to_string()],
+                ..Default::default()
+            },
+        ];
+        sync_fuzzer_anycast_overrides(&store);
+        let overrides = load_fuzzer_anycast_overrides();
         assert_eq!(
             overrides.get("i.ytimg.com"),
             Some(&vec!["142.250.178.78".to_string()])

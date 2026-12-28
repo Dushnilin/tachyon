@@ -1555,7 +1555,7 @@ impl CoreManager {
                 let _ = self.apply_or_reload().await;
                 json!({ "ok": true, "component": component, "variant": variant.unwrap_or("tachyon-core"), "message": "Ядро tachyon-core активировано" })
             }
-            (comp @ ("tachyon" | "tachyon-core" | "sing_box" | "sing-box"), "backup") => {
+            (comp @ ("tachyon" | "tachyon-core"), "backup") => {
                 let (src_bin, ver) = if comp == "tachyon" {
                     (
                         crate::snapshots::resolve_tachyon_daemon_bin_path(),

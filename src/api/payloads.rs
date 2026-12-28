@@ -855,12 +855,6 @@ pub(super) fn preserve_redacted_store_secrets(
 
 #[inline(never)]
 pub(super) fn sync_uci_snapshot_after_rollback(committed: &RouterStoreData) {
-    let prev_sections = Value::Object(ubus_bridge::get_json_sections_snapshot());
-    if let Value::Object(map) =
-        crate::store::sync_store_to_json_sections(committed, Some(&prev_sections))
-    {
-        ubus_bridge::set_json_sections_snapshot(map);
-    }
     ubus_bridge::sync_section_cache(committed);
 }
 
@@ -1926,7 +1920,7 @@ pub(super) fn apply_config_batch_boxed<'a>(
         }
         #[cfg(feature = "tg-bot")]
         if has_telegram {
-            ubus_bridge::sync_telegram_section_to_json(&saved_tg);
+            let _ = &saved_tg;
             tg_bot::set_runtime_override(None);
             tg_bot::notify_bot_wakeup();
         }

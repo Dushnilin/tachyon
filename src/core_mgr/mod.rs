@@ -620,10 +620,6 @@ impl CoreManager {
         }
     }
 
-    pub fn is_manual_stop_active(state: &AppState) -> bool {
-        Self::manual_stop_marker_path_for(state).exists()
-    }
-
     pub fn set_manual_stop(&self, stopped: bool) {
         self.intentional_stop.store(stopped, Ordering::SeqCst);
         let marker = self.manual_stop_marker_path();

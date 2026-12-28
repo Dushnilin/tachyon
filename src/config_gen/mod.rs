@@ -3,7 +3,7 @@
 //! `hysteria2://`, `tuic://`, `wg://`, `awg://`, `fptn://`), and router inbound share-link generator.
 //!
 //! Strictly pure `tachyon-core` target — no legacy compatibility hacks and no
-//! external `zapret`/`zapret2`/`byedpi`/`wdtt`/`olcrtc`/`tailscale` processes.
+//! external desync or tunnel helper processes.
 
 use std::collections::{HashMap, HashSet};
 
@@ -6675,21 +6675,24 @@ fn compile_core_config_with_rt_dir(
     // Router-hosted Inbound Servers & Endpoints
     let mut ts_dns_metas: Vec<TailscaleEndpointDnsMeta> = Vec::new();
     let mut endpoints: Vec<Value> = Vec::new();
+    #[cfg_attr(not(feature = "server-inbounds"), allow(unused_mut))]
+    let mut server_endpoint_tags: HashSet<String> = HashSet::new();
     #[cfg(feature = "server-inbounds")]
     for srv in store.servers.iter().filter(|s| s.enabled) {
         if matches!(srv.protocol.as_str(), "awg" | "wireguard" | "tailscale") {
             if let Some(ep) = build_endpoint_server(srv) {
-                if srv.protocol == "tailscale"
-                    && let Some(ep_tag) = ep.get("tag").and_then(Value::as_str)
-                {
-                    seen_outbound_tags.insert(ep_tag.to_string(), true);
-                    ts_dns_metas.push(TailscaleEndpointDnsMeta {
-                        ep_tag: ep_tag.to_string(),
-                        is_server: true,
-                        accept_dns: srv.tailscale_accept_dns,
-                        accept_default_resolvers: srv.tailscale_accept_default_resolvers,
-                        advertise_exit_node: srv.tailscale_advertise_exit_node,
-                    });
+                if let Some(ep_tag) = ep.get("tag").and_then(Value::as_str) {
+                    server_endpoint_tags.insert(ep_tag.to_string());
+                    if srv.protocol == "tailscale" {
+                        seen_outbound_tags.insert(ep_tag.to_string(), true);
+                        ts_dns_metas.push(TailscaleEndpointDnsMeta {
+                            ep_tag: ep_tag.to_string(),
+                            is_server: true,
+                            accept_dns: srv.tailscale_accept_dns,
+                            accept_default_resolvers: srv.tailscale_accept_default_resolvers,
+                            advertise_exit_node: srv.tailscale_advertise_exit_node,
+                        });
+                    }
                 }
                 endpoints.push(ep);
             }
@@ -10471,8 +10474,250 @@ fn compile_core_config_with_rt_dir(
             "detour": http_detour
         }]);
     }
+    prune_unreachable_outbounds_and_endpoints(&mut root_cfg, &server_endpoint_tags);
     crate::keenetic_policy::validate_listeners(&store.settings, &root_cfg, ipv6_active)?;
     Ok(root_cfg)
+}
+
+fn enqueue_outbound_ref(
+    raw: &str,
+    queue: &mut std::collections::VecDeque<String>,
+    visited: &mut HashSet<String>,
+) {
+    let tag = raw.trim();
+    if !tag.is_empty() && visited.insert(tag.to_string()) {
+        queue.push_back(tag.to_string());
+    }
+}
+
+fn collect_outbound_refs_from_value(
+    val: &Value,
+    keys: &[&str],
+    recurse_keys: &[&str],
+    queue: &mut std::collections::VecDeque<String>,
+    visited: &mut HashSet<String>,
+) {
+    match val {
+        Value::Object(map) => {
+            for k in keys {
+                match map.get(*k) {
+                    Some(Value::String(s)) => enqueue_outbound_ref(s, queue, visited),
+                    Some(Value::Array(arr)) => {
+                        for item in arr {
+                            match item {
+                                Value::String(s) => enqueue_outbound_ref(s, queue, visited),
+                                Value::Array(inner) => {
+                                    for sub in inner {
+                                        if let Some(s) = sub.as_str() {
+                                            enqueue_outbound_ref(s, queue, visited);
+                                        }
+                                    }
+                                }
+                                Value::Object(_) => {
+                                    collect_outbound_refs_from_value(
+                                        item,
+                                        keys,
+                                        recurse_keys,
+                                        queue,
+                                        visited,
+                                    );
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            for rk in recurse_keys {
+                if let Some(child) = map.get(*rk) {
+                    collect_outbound_refs_from_value(child, keys, recurse_keys, queue, visited);
+                }
+            }
+        }
+        Value::Array(arr) => {
+            for item in arr {
+                collect_outbound_refs_from_value(item, keys, recurse_keys, queue, visited);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn prune_unreachable_outbounds_and_endpoints(
+    root_cfg: &mut Value,
+    server_endpoint_tags: &HashSet<String>,
+) {
+    let mut visited: HashSet<String> = HashSet::new();
+    let mut queue: std::collections::VecDeque<String> = std::collections::VecDeque::new();
+
+    for builtin in [
+        "direct",
+        "direct-out",
+        "block",
+        "block-out",
+        "dns",
+        "dns-out",
+    ] {
+        enqueue_outbound_ref(builtin, &mut queue, &mut visited);
+    }
+    for ep_tag in server_endpoint_tags {
+        enqueue_outbound_ref(ep_tag, &mut queue, &mut visited);
+    }
+
+    const RULE_REF_KEYS: &[&str] = &[
+        "outbound",
+        "detour",
+        "default",
+        "download_detour",
+        "http_client",
+        "preferred_by",
+    ];
+    const NODE_REF_KEYS: &[&str] = &[
+        "outbounds",
+        "default",
+        "fallback",
+        "primary",
+        "backups",
+        "tiers",
+        "detour",
+        "dialer_detour",
+        "proxy",
+        "outbound",
+        "endpoint",
+    ];
+
+    if let Some(route) = root_cfg.get("route") {
+        if let Some(fin) = route.get("final").and_then(Value::as_str) {
+            enqueue_outbound_ref(fin, &mut queue, &mut visited);
+        }
+        if let Some(hc) = route.get("default_http_client").and_then(Value::as_str) {
+            enqueue_outbound_ref(hc, &mut queue, &mut visited);
+        }
+        if let Some(rules) = route.get("rules") {
+            collect_outbound_refs_from_value(
+                rules,
+                RULE_REF_KEYS,
+                &["rules"],
+                &mut queue,
+                &mut visited,
+            );
+        }
+        if let Some(rsets) = route.get("rule_set") {
+            collect_outbound_refs_from_value(
+                rsets,
+                &["download_detour", "http_client"],
+                &[],
+                &mut queue,
+                &mut visited,
+            );
+        }
+    }
+    if let Some(dns) = root_cfg.get("dns") {
+        if let Some(fin) = dns.get("final").and_then(Value::as_str) {
+            enqueue_outbound_ref(fin, &mut queue, &mut visited);
+        }
+        if let Some(servers) = dns.get("servers") {
+            collect_outbound_refs_from_value(
+                servers,
+                &["detour", "endpoint", "outbound"],
+                &[],
+                &mut queue,
+                &mut visited,
+            );
+        }
+        if let Some(rules) = dns.get("rules") {
+            collect_outbound_refs_from_value(
+                rules,
+                RULE_REF_KEYS,
+                &["rules"],
+                &mut queue,
+                &mut visited,
+            );
+        }
+    }
+    if let Some(inbounds) = root_cfg.get("inbounds") {
+        collect_outbound_refs_from_value(
+            inbounds,
+            &["detour", "outbound"],
+            &[],
+            &mut queue,
+            &mut visited,
+        );
+    }
+    if let Some(http_clients) = root_cfg.get("http_clients") {
+        collect_outbound_refs_from_value(http_clients, &["detour"], &[], &mut queue, &mut visited);
+    }
+    if let Some(ntp_detour) = root_cfg
+        .get("ntp")
+        .and_then(|n| n.get("detour"))
+        .and_then(Value::as_str)
+    {
+        enqueue_outbound_ref(ntp_detour, &mut queue, &mut visited);
+    }
+
+    let mut ob_index: HashMap<String, Vec<usize>> = HashMap::new();
+    let mut ep_index: HashMap<String, Vec<usize>> = HashMap::new();
+    if let Some(obs) = root_cfg.get("outbounds").and_then(Value::as_array) {
+        for (i, ob) in obs.iter().enumerate() {
+            if let Some(tag) = ob.get("tag").and_then(Value::as_str) {
+                ob_index.entry(tag.trim().to_string()).or_default().push(i);
+            }
+        }
+    }
+    if let Some(eps) = root_cfg.get("endpoints").and_then(Value::as_array) {
+        for (i, ep) in eps.iter().enumerate() {
+            if let Some(tag) = ep.get("tag").and_then(Value::as_str) {
+                ep_index.entry(tag.trim().to_string()).or_default().push(i);
+            }
+        }
+    }
+
+    while let Some(tag) = queue.pop_front() {
+        if let Some(idxs) = ob_index.get(&tag)
+            && let Some(obs) = root_cfg.get("outbounds").and_then(Value::as_array)
+        {
+            for &idx in idxs {
+                collect_outbound_refs_from_value(
+                    &obs[idx],
+                    NODE_REF_KEYS,
+                    &["balancer"],
+                    &mut queue,
+                    &mut visited,
+                );
+            }
+        }
+        if let Some(idxs) = ep_index.get(&tag)
+            && let Some(eps) = root_cfg.get("endpoints").and_then(Value::as_array)
+        {
+            for &idx in idxs {
+                collect_outbound_refs_from_value(
+                    &eps[idx],
+                    NODE_REF_KEYS,
+                    &["balancer"],
+                    &mut queue,
+                    &mut visited,
+                );
+            }
+        }
+    }
+
+    if let Some(obs) = root_cfg.get_mut("outbounds").and_then(Value::as_array_mut) {
+        obs.retain(|ob| {
+            ob.get("tag")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .is_some_and(|tag| visited.contains(tag))
+        });
+    }
+    if let Some(eps) = root_cfg.get_mut("endpoints").and_then(Value::as_array_mut) {
+        eps.retain(|ep| {
+            ep.get("tag")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .is_some_and(|tag| visited.contains(tag))
+        });
+    }
 }
 
 struct CustomDnsEmitCtx<'a> {
@@ -11568,12 +11813,7 @@ pub fn section_ipv6_supported(sec: &RoutingSection) -> bool {
     if matches!(raw_v6.as_str(), "0" | "false" | "off" | "no" | "disabled") {
         return false;
     }
-    if matches!(sec.action.as_str(), "zapret" | "zapret2" | "desync")
-        || matches!(
-            sec.connection_type.as_str(),
-            "zapret" | "zapret2" | "desync"
-        )
-    {
+    if sec.action == "desync" || sec.connection_type == "desync" {
         let opts = [&sec.nfqws2_opt, &sec.nfqws_opt, &sec.desync_opts]
             .into_iter()
             .find(|s| !s.trim().is_empty())

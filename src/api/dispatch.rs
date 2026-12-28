@@ -3652,10 +3652,9 @@ pub(super) async fn dispatch_api(
                 let proxy_changed =
                     candidate.telegram.bot_proxy_section.trim() != tg.bot_proxy_section.trim();
                 candidate.telegram = tg;
-                let saved_tg = candidate.telegram.clone();
+                let _saved_tg = &candidate.telegram;
                 match commit_and_sync(state, candidate).await {
                     Ok(plan) => {
-                        ubus_bridge::sync_telegram_section_to_json(&saved_tg);
                         if proxy_changed {
                             let _ = core.apply_or_reload().await;
                         }
@@ -4588,7 +4587,7 @@ pub(super) async fn dispatch_api(
             }
         }
         ("GET", "/api/backup") => {
-            let cur_secs = ubus_bridge::get_json_sections_snapshot();
+            let cur_secs = snapshots::transient_json_sections(state).await;
             let scope = if query.contains("scope=routes") {
                 "routes"
             } else {
@@ -4598,7 +4597,7 @@ pub(super) async fn dispatch_api(
             send_json(stream, 200, &json!(prof)).await
         }
         ("POST", "/api/restore") => {
-            let cur_secs = ubus_bridge::get_json_sections_snapshot();
+            let cur_secs = snapshots::transient_json_sections(state).await;
             let _ = snapshots::snapshot_save(state, &cur_secs, "pre-restore").await;
 
             if let Ok(prof) = serde_json::from_slice::<snapshots::TachyonProfileV1>(body)
@@ -4607,7 +4606,6 @@ pub(super) async fn dispatch_api(
                 let mut candidate = *prof.store_data;
                 if !prof.config_sections.is_empty() {
                     candidate.import_from_json_sections(&prof.config_sections);
-                    ubus_bridge::set_json_sections_snapshot(prof.config_sections);
                 }
                 let _ = snapshots::restore_certs(state, &prof.certs);
                 return match commit_and_sync(state, candidate).await {
@@ -4650,14 +4648,14 @@ pub(super) async fn dispatch_api(
                 .and_then(Value::as_str)
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or("manual");
-            let cur_secs = ubus_bridge::get_json_sections_snapshot();
+            let cur_secs = snapshots::transient_json_sections(state).await;
             let res = snapshots::snapshot_save(state, &cur_secs, name).await;
             send_json(stream, 200, &res).await
         }
         ("POST", "/api/snapshots/diff") => {
             let val = serde_json::from_slice::<Value>(body).unwrap_or_else(|_| json!({}));
             let file_arg = val.get("file").and_then(Value::as_str).unwrap_or("");
-            let cur_secs = ubus_bridge::get_json_sections_snapshot();
+            let cur_secs = snapshots::transient_json_sections(state).await;
             let res = snapshots::snapshot_diff(state, &cur_secs, file_arg).await;
             send_json(stream, 200, &res).await
         }
@@ -4665,8 +4663,7 @@ pub(super) async fn dispatch_api(
             let val = serde_json::from_slice::<Value>(body).unwrap_or_else(|_| json!({}));
             let file_arg = val.get("file").and_then(Value::as_str).unwrap_or("");
             match snapshots::snapshot_restore(state, file_arg).await {
-                Ok((prof, restored_secs)) => {
-                    ubus_bridge::set_json_sections_snapshot(restored_secs);
+                Ok((prof, _restored_secs)) => {
                     let cur = state.data.read().await.clone();
                     ubus_bridge::sync_section_cache(&cur);
                     let _ = core.apply_or_reload().await;
@@ -4728,7 +4725,7 @@ pub(super) async fn dispatch_api(
             } else {
                 raw_target
             };
-            let cur_secs = ubus_bridge::get_json_sections_snapshot();
+            let cur_secs = snapshots::transient_json_sections(state).await;
             let res = snapshots::snapshot_export(state, &cur_secs, effective_target).await;
             send_json(stream, 200, &res).await
         }
@@ -4739,7 +4736,7 @@ pub(super) async fn dispatch_api(
                 .or_else(|| val.get("code"))
                 .and_then(Value::as_str);
             let preserve_subscriptions = val.get("preserve_subscriptions").and_then(Value::as_bool);
-            let cur_secs = ubus_bridge::get_json_sections_snapshot();
+            let cur_secs = snapshots::transient_json_sections(state).await;
             match snapshots::snapshot_import_with_options(
                 state,
                 &cur_secs,
@@ -4749,11 +4746,7 @@ pub(super) async fn dispatch_api(
             .await
             {
                 snapshots::ImportOutcome::ResponseOnly(v) => send_json(stream, 200, &v).await,
-                snapshots::ImportOutcome::AppliedState {
-                    response,
-                    new_sections,
-                } => {
-                    ubus_bridge::set_json_sections_snapshot(new_sections);
+                snapshots::ImportOutcome::AppliedState { response } => {
                     let cur = state.data.read().await.clone();
                     ubus_bridge::sync_section_cache(&cur);
                     let _ = core.apply_or_reload().await;
@@ -4772,14 +4765,10 @@ pub(super) async fn dispatch_api(
                 .or_else(|| val.get("code"))
                 .and_then(Value::as_str)
                 .unwrap_or("");
-            let cur_secs = ubus_bridge::get_json_sections_snapshot();
+            let cur_secs = snapshots::transient_json_sections(state).await;
             match snapshots::import_client_transfer_ticket(state, &cur_secs, raw_ticket).await {
                 snapshots::ImportOutcome::ResponseOnly(v) => send_json(stream, 200, &v).await,
-                snapshots::ImportOutcome::AppliedState {
-                    response,
-                    new_sections,
-                } => {
-                    ubus_bridge::set_json_sections_snapshot(new_sections);
+                snapshots::ImportOutcome::AppliedState { response } => {
                     let cur = state.data.read().await.clone();
                     ubus_bridge::sync_section_cache(&cur);
                     let _ = core.apply_or_reload().await;
@@ -4874,10 +4863,9 @@ pub(super) async fn dispatch_api(
             send_json(stream, status, &resp).await
         }
         ("POST", "/api/settings/reset") => {
-            let cur_secs = ubus_bridge::get_json_sections_snapshot();
+            let cur_secs = snapshots::transient_json_sections(state).await;
             match snapshots::reset_settings_to_defaults(state, &cur_secs).await {
-                Ok((resp, default_secs)) => {
-                    ubus_bridge::set_json_sections_snapshot(default_secs);
+                Ok((resp, _default_secs)) => {
                     let cur = state.data.read().await.clone();
                     ubus_bridge::sync_section_cache(&cur);
                     let _ = core.apply_or_reload().await;
@@ -5981,9 +5969,7 @@ async fn build_managed_updates_payload(state: &Arc<AppState>, _core: &Arc<CoreMa
             })
     };
     let tachyon_cached = find_cached("tachyon");
-    let core_cached = find_cached("tachyon-core")
-        .or_else(|| find_cached("tachyon_core"))
-        .or_else(|| find_cached("sing_box"));
+    let core_cached = find_cached("tachyon-core").or_else(|| find_cached("tachyon_core"));
 
     let tachyon_bak_ver = tachyon_bak
         .as_ref()
@@ -6140,9 +6126,7 @@ async fn handle_component_action(
         .filter(|s| !s.trim().is_empty())
         .unwrap_or("OK");
     let public_comp = match component.to_ascii_lowercase().as_str() {
-        "tachyon-core" | "tachyon_core" | "tachyoncore" | "sing-box" | "sing_box" | "singbox" => {
-            "tachyon-core"
-        }
+        "tachyon-core" | "tachyon_core" | "tachyoncore" => "tachyon-core",
         _ => component,
     };
     json!({

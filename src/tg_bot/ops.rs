@@ -20,7 +20,6 @@ use crate::snapshots;
 use crate::store::RoutingSection;
 use crate::store::{AppState, RouterStoreData, TgBotConfig};
 use crate::transaction;
-use crate::ubus_bridge;
 use crate::updater;
 
 use super::{
@@ -279,9 +278,7 @@ where
 {
     let mut candidate = Box::new(state.data.read().await.clone());
     mutator(&mut candidate.telegram)?;
-    let tg_copy = candidate.telegram.clone();
     commit_tx_boxed_store(state, candidate).await?;
-    ubus_bridge::sync_telegram_section_to_json(&tg_copy);
     notify_bot_wakeup();
     Ok(Box::new(state.data.read().await.clone()))
 }
@@ -601,7 +598,6 @@ async fn run_quick_fix_reply(
     if res.as_ref().is_ok_and(|r| r.ok) {
         let d = state.data.read().await.clone();
         sync_tg_store_json_and_cache(&d);
-        ubus_bridge::sync_telegram_section_to_json(&d.telegram);
         notify_bot_wakeup();
     }
     let text = match res {
@@ -2459,7 +2455,7 @@ async fn save_snapshot_reply(state: &Arc<AppState>, raw_name: &str, send_doc: bo
     } else {
         raw_name.trim()
     };
-    let secs = ubus_bridge::get_json_sections_snapshot();
+    let secs = snapshots::transient_json_sections(state).await;
     let saved = Box::pin(snapshots::snapshot_save(state, &secs, name)).await;
     if saved.get("success").and_then(Value::as_bool) != Some(true) {
         let err = saved
@@ -2527,7 +2523,7 @@ async fn render_snapshot_view(state: &Arc<AppState>, file_arg: &str) -> BotReply
     if clean.is_empty() {
         return render_snapshots_list(state, "0").await;
     }
-    let secs = ubus_bridge::get_json_sections_snapshot();
+    let secs = snapshots::transient_json_sections(state).await;
     let diff = Box::pin(snapshots::snapshot_diff(state, &secs, clean)).await;
     if diff.get("success").and_then(Value::as_bool) != Some(true) {
         let msg = diff
@@ -2591,12 +2587,7 @@ async fn restore_snapshot_reply(
         is_ru(&d)
     };
     match Box::pin(snapshots::snapshot_restore(state, file_arg.trim())).await {
-        Ok((prof, restored_secs)) => {
-            if !restored_secs.is_empty() {
-                ubus_bridge::set_json_sections_snapshot(restored_secs);
-            }
-            let tg = state.data.read().await.telegram.clone();
-            ubus_bridge::sync_telegram_section_to_json(&tg);
+        Ok((prof, _restored_secs)) => {
             notify_bot_wakeup();
             reload_core_boxed(core).await;
             BotReply::with_kb(
@@ -2697,7 +2688,7 @@ async fn export_transfer_code_reply(state: &Arc<AppState>) -> BotReply {
         let d = state.data.read().await;
         is_ru(&d)
     };
-    let secs = ubus_bridge::get_json_sections_snapshot();
+    let secs = snapshots::transient_json_sections(state).await;
     let prof = Box::pin(snapshots::build_active_profile(
         state, &secs, "transfer", "routes",
     ))
@@ -2773,7 +2764,7 @@ async fn import_snapshot_payload_reply(
         );
     }
 
-    let secs = ubus_bridge::get_json_sections_snapshot();
+    let secs = snapshots::transient_json_sections(state).await;
     let is_code = trimmed
         .get(..10)
         .is_some_and(|p| p.eq_ignore_ascii_case("tachyon://"))
@@ -2787,15 +2778,7 @@ async fn import_snapshot_payload_reply(
     };
 
     match Box::pin(snapshots::snapshot_import(state, &secs, Some(&arg_str))).await {
-        snapshots::ImportOutcome::AppliedState {
-            response,
-            new_sections,
-        } => {
-            if !new_sections.is_empty() {
-                ubus_bridge::set_json_sections_snapshot(new_sections);
-            }
-            let tg = state.data.read().await.telegram.clone();
-            ubus_bridge::sync_telegram_section_to_json(&tg);
+        snapshots::ImportOutcome::AppliedState { response } => {
             notify_bot_wakeup();
             reload_core_boxed(core).await;
             let scope = response

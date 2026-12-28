@@ -23,7 +23,6 @@ use crate::core_mgr::CoreManager;
 use crate::crypto_gen;
 use crate::store::{AppState, OutboundSource, RouterStoreData, RoutingSection, unix_now_secs};
 use crate::transaction;
-use crate::ubus_bridge;
 
 const MAX_STREAKS: usize = 256;
 const MAX_COOLDOWNS: usize = 512;
@@ -1316,14 +1315,6 @@ async fn apply_detected_domains_batch_with_count(
         .then(|| format_smart_detect_added_event_message(&candidate.sections, &added_entries));
 
     Box::pin(commit_boxed_candidate(state, candidate)).await?;
-    for (sec_id, (updated_sec_domains, sync_cond_id, updated_cond_domains)) in &sync_list {
-        ubus_bridge::sync_section_user_domains_to_json(
-            sec_id,
-            updated_sec_domains,
-            sync_cond_id.as_deref(),
-            updated_cond_domains.as_deref(),
-        );
-    }
     if let Some(ref msg) = event_msg {
         state
             .live
@@ -2179,23 +2170,7 @@ pub async fn remove_detected_domain(
 
     if removed || excluded_added {
         Box::pin(commit_boxed_candidate(state, candidate)).await?;
-        if let Some(ref sdoms) = updated_sec_domains {
-            if updated_cond_domains.is_empty() {
-                ubus_bridge::sync_section_user_domains_to_json(section_id, sdoms, None, None);
-            } else {
-                for (cid, cdoms) in &updated_cond_domains {
-                    ubus_bridge::sync_section_user_domains_to_json(
-                        section_id,
-                        sdoms,
-                        Some(cid.as_str()),
-                        Some(cdoms.as_slice()),
-                    );
-                }
-            }
-        }
-        if let Some(ref excl) = updated_excludes {
-            ubus_bridge::sync_smart_detect_exclude_to_json(excl);
-        }
+        let _ = (updated_sec_domains, updated_cond_domains, updated_excludes);
         if let Err(err) = Box::pin(core.apply_or_reload()).await {
             eprintln!("[tachyon] smart_detect apply_or_reload failed: {err:#}");
             state.live.write().await.push_event(

@@ -891,6 +891,16 @@ config timeserver 'ntp'
             ..Default::default()
         });
         store.sections.push(RoutingSection {
+            id: "sec_src_desync".to_string(),
+            enabled: true,
+            label: "Source Desync".to_string(),
+            action: "connection".to_string(),
+            connection_type: "desync".to_string(),
+            outbound_source_refs: vec!["src_desync".to_string()],
+            user_domains: vec!["src.example".to_string()],
+            ..Default::default()
+        });
+        store.sections.push(RoutingSection {
             id: "sec_inline_desync".to_string(),
             enabled: true,
             label: "Inline Desync".to_string(),
@@ -1970,6 +1980,15 @@ config timeserver 'ntp'
             mieru_multiplexing: "MULTIPLEXING_HIGH".to_string(),
             ..Default::default()
         });
+        store.sections.push(crate::store::RoutingSection {
+            id: "sec_m1".to_string(),
+            enabled: true,
+            action: "connection".to_string(),
+            connection_type: "proxy".to_string(),
+            outbound_source_refs: vec!["m1".to_string()],
+            user_domains: vec!["mieru.example".to_string()],
+            ..Default::default()
+        });
         let cfg = compile_core_config(&store).expect("compile mieru source outbound");
         let ob = cfg["outbounds"]
             .as_array()
@@ -2591,12 +2610,12 @@ config timeserver 'ntp'
             ..Default::default()
         }));
         assert!(!section_ipv6_supported(&crate::store::RoutingSection {
-            connection_type: "zapret".to_string(),
+            connection_type: "desync".to_string(),
             desync_opts: "--filter-l3=ipv4 --dpi-desync=fake".to_string(),
             ..Default::default()
         }));
         assert!(section_ipv6_supported(&crate::store::RoutingSection {
-            connection_type: "zapret2".to_string(),
+            connection_type: "desync".to_string(),
             nfqws2_opt: "--filter-l3=ipv4,ipv6".to_string(),
             ..Default::default()
         }));
@@ -3823,17 +3842,39 @@ config timeserver 'ntp'
             community_lists: vec!["youtube".to_string(), "youtube_images".to_string()],
             ..Default::default()
         });
-        store.sections = vec![RoutingSection {
-            id: "Zapret2".to_string(),
-            enabled: true,
-            label: "Youtube".to_string(),
-            action: "connection".to_string(),
-            connection_type: "desync".to_string(),
-            condition_refs: vec!["cond_Zapret2".to_string()],
-            community_lists: vec!["youtube".to_string(), "youtube_images".to_string()],
-            outbound_source_refs: vec!["Desync".to_string()],
-            ..Default::default()
-        }];
+        store.sections = vec![
+            RoutingSection {
+                id: "Zapret2".to_string(),
+                enabled: true,
+                label: "Youtube".to_string(),
+                action: "connection".to_string(),
+                connection_type: "desync".to_string(),
+                condition_refs: vec!["cond_Zapret2".to_string()],
+                community_lists: vec!["youtube".to_string(), "youtube_images".to_string()],
+                outbound_source_refs: vec!["Desync".to_string()],
+                ..Default::default()
+            },
+            RoutingSection {
+                id: "Protos".to_string(),
+                enabled: true,
+                label: "Protocols".to_string(),
+                action: "connection".to_string(),
+                connection_type: "proxy".to_string(),
+                user_domains: vec!["protos.example".to_string()],
+                outbound_source_refs: vec![
+                    "tw1".to_string(),
+                    "tt1".to_string(),
+                    "nv1".to_string(),
+                    "any1".to_string(),
+                    "sn1".to_string(),
+                    "mq1".to_string(),
+                    "oc1".to_string(),
+                    "st1".to_string(),
+                    "amz1".to_string(),
+                ],
+                ..Default::default()
+            },
+        ];
         store.outbound_sources = vec![
             OutboundSource {
                 id: "Desync".to_string(),
@@ -11338,6 +11379,15 @@ proxies:
             sni: "fallback.example".to_string(),
             ..Default::default()
         });
+        store.sections.push(RoutingSection {
+            id: "sec_mq".to_string(),
+            enabled: true,
+            action: "connection".to_string(),
+            connection_type: "proxy".to_string(),
+            outbound_source_refs: vec!["src_mq_1".to_string(), "src_mq_2".to_string()],
+            user_domains: vec!["mq.example".to_string()],
+            ..Default::default()
+        });
         let cfg = compile_core_config(&store).expect("compile masque config");
         let obs = cfg["outbounds"].as_array().expect("outbounds");
         let mq1 = obs
@@ -11570,6 +11620,15 @@ proxies:
             source_type: "mtproto".to_string(),
             enabled: true,
             mtproto_telegram_ws: false,
+            ..Default::default()
+        });
+        store.sections.push(RoutingSection {
+            id: "sec_mtp1".to_string(),
+            enabled: true,
+            action: "connection".to_string(),
+            connection_type: "proxy".to_string(),
+            outbound_source_refs: vec!["mtp1".to_string()],
+            user_domains: vec!["mt.example".to_string()],
             ..Default::default()
         });
         let cfg = compile_core_config(&store).expect("compile manual mtproto source");
@@ -12481,6 +12540,7 @@ proxies:
             enabled: true,
             connection_type: "desync".into(),
             action: "connection".into(),
+            match_all: true,
             outbound_source_refs: vec!["ds".into()],
             ..Default::default()
         }];
@@ -15096,6 +15156,15 @@ Endpoint = 198.51.100.10:51820
             ..Default::default()
         });
 
+        store.sections.push(RoutingSection {
+            id: "sec_ovpn_test".to_string(),
+            enabled: true,
+            action: "connection".to_string(),
+            connection_type: "proxy".to_string(),
+            outbound_source_refs: vec!["OVPN".to_string()],
+            user_domains: vec!["ovpn.example".to_string()],
+            ..Default::default()
+        });
         let cfg = compile_core_config_with_wan6(&store, false).expect("compile ovpn");
         let outbounds = cfg["outbounds"].as_array().unwrap();
         assert!(
@@ -15184,6 +15253,15 @@ Endpoint = 198.51.100.10:51820
             ..Default::default()
         });
 
+        store.sections.push(RoutingSection {
+            id: "sec_split_ovpn_test".to_string(),
+            enabled: true,
+            action: "connection".to_string(),
+            connection_type: "proxy".to_string(),
+            outbound_source_refs: vec!["secovpn".to_string(), "legacyovpn".to_string()],
+            user_domains: vec!["ovpn.example".to_string()],
+            ..Default::default()
+        });
         let cfg = compile_core_config_with_wan6(&store, false).expect("compile split+legacy ovpn");
         let outbounds = cfg["outbounds"].as_array().unwrap();
         assert!(
@@ -18406,6 +18484,19 @@ proxies:
             ..Default::default()
         });
 
+        store.sections.push(RoutingSection {
+            id: "sec_ovpn_legacy_test".to_string(),
+            enabled: true,
+            action: "connection".to_string(),
+            connection_type: "proxy".to_string(),
+            outbound_source_refs: vec![
+                "ovpn_legacy".to_string(),
+                "tgws1".to_string(),
+                "mtp_ext".to_string(),
+            ],
+            user_domains: vec!["ovpn.example".to_string()],
+            ..Default::default()
+        });
         let cfg = compile_core_config(&store).expect("compile_core_config");
         let eps = cfg["endpoints"].as_array().expect("endpoints");
         let ovpn = eps
@@ -18982,5 +19073,72 @@ proxies:
             wrap_rule_with_inverted_subrules(plain_rule, &[excl.clone(), excl.clone()], &[]);
         let plain_arr = wrapped_plain["rules"].as_array().expect("rules array");
         assert_eq!(plain_arr.iter().filter(|r| **r == excl).count(), 1);
+    }
+
+    #[test]
+    fn reachability_pruning_drops_unreferenced_sources_and_filtered_out_nodes() {
+        let mut store = RouterStoreData::default();
+        store.outbound_sources = vec![
+            crate::store::OutboundSource {
+                id: "active_sub".to_string(),
+                enabled: true,
+                source_type: "proxy_links".to_string(),
+                proxy_links: vec![
+                    "vless://11111111-1111-4111-8111-111111111111@198.51.100.1:443#DE-Keep"
+                        .to_string(),
+                    "vless://22222222-2222-4222-8222-222222222222@198.51.100.2:443#US-Drop"
+                        .to_string(),
+                ],
+                ..Default::default()
+            },
+            crate::store::OutboundSource {
+                id: "orphan_sub".to_string(),
+                enabled: true,
+                source_type: "proxy_links".to_string(),
+                proxy_links: vec![
+                    "vless://33333333-3333-4333-8333-333333333333@198.51.100.3:443#Orphan-Node"
+                        .to_string(),
+                ],
+                ..Default::default()
+            },
+        ];
+        store.sections = vec![crate::store::RoutingSection {
+            id: "Main".to_string(),
+            enabled: true,
+            action: "connection".to_string(),
+            connection_type: "proxy".to_string(),
+            outbound_source_refs: vec!["active_sub".to_string()],
+            section_filter_mode: "include".to_string(),
+            section_include_regex: vec!["^DE-".to_string()],
+            user_domains: vec!["example.com".to_string()],
+            ..Default::default()
+        }];
+
+        let cfg = compile_core_config(&store).expect("compile core config with pruning");
+        let tags: Vec<&str> = cfg["outbounds"]
+            .as_array()
+            .expect("outbounds array")
+            .iter()
+            .filter_map(|o| o.get("tag").and_then(Value::as_str))
+            .collect();
+        let ep_tags: Vec<&str> = cfg["endpoints"]
+            .as_array()
+            .expect("endpoints array")
+            .iter()
+            .filter_map(|e| e.get("tag").and_then(Value::as_str))
+            .collect();
+
+        assert!(
+            tags.contains(&"DE-Keep"),
+            "active referenced node must remain: {tags:?}"
+        );
+        assert!(
+            !tags.contains(&"US-Drop"),
+            "filtered-out node must be pruned: {tags:?}"
+        );
+        assert!(
+            !tags.contains(&"Orphan-Node") && !ep_tags.contains(&"Orphan-Node"),
+            "unreferenced source outbound must be pruned: {tags:?} / {ep_tags:?}"
+        );
     }
 }

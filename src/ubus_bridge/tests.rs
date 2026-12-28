@@ -169,39 +169,52 @@ async fn luci_launcher_writes_only_when_luci_exists_and_skips_unchanged() {
 #[cfg(feature = "fuzzer")]
 #[test]
 fn apply_desync_strategy_rejects_global_missing_and_incompatible_sections() {
-    let mut store = Map::new();
-    store.insert(
-        "global_sec".into(),
-        json!({ ".type": "section", "action": "desync", "match_all": "1" }),
-    );
-    store.insert(
-        "proxy_sec".into(),
-        json!({ ".type": "section", "action": "connection", "outbound_source_refs": ["sub_main"] }),
-    );
-    store.insert(
-        "sub_main".into(),
-        json!({ ".type": "outbound_source", "source_type": "subscription" }),
-    );
-    store.insert(
-        "dpi_src".into(),
-        json!({ ".type": "outbound_source", "source_type": "desync" }),
-    );
-    store.insert(
-        "mod_dpi_sec".into(),
-        json!({ ".type": "section", "action": "connection", "outbound_source_refs": ["dpi_src"] }),
-    );
-    store.insert(
-        "direct_ds_sec".into(),
-        json!({ ".type": "section", "action": "desync" }),
-    );
+    let mut store = crate::store::RouterStoreData::default();
+    store.outbound_sources = vec![
+        crate::store::OutboundSource {
+            id: "sub_main".into(),
+            source_type: "subscription".into(),
+            ..Default::default()
+        },
+        crate::store::OutboundSource {
+            id: "dpi_src".into(),
+            source_type: "desync".into(),
+            ..Default::default()
+        },
+    ];
+    store.sections = vec![
+        crate::store::RoutingSection {
+            id: "global_sec".into(),
+            action: "desync".into(),
+            match_all: true,
+            ..Default::default()
+        },
+        crate::store::RoutingSection {
+            id: "proxy_sec".into(),
+            action: "connection".into(),
+            outbound_source_refs: vec!["sub_main".into()],
+            ..Default::default()
+        },
+        crate::store::RoutingSection {
+            id: "mod_dpi_sec".into(),
+            action: "connection".into(),
+            outbound_source_refs: vec!["dpi_src".into()],
+            ..Default::default()
+        },
+        crate::store::RoutingSection {
+            id: "direct_ds_sec".into(),
+            action: "desync".into(),
+            ..Default::default()
+        },
+    ];
 
     assert!(apply_desync_strategy_to_store(&mut store, "", "preset=auto").is_err());
     assert!(apply_desync_strategy_to_store(&mut store, "global", "preset=auto").is_err());
     assert!(apply_desync_strategy_to_store(&mut store, "default", "preset=auto").is_err());
     assert!(apply_desync_strategy_to_store(&mut store, "custom", "preset=auto").is_err());
     assert!(apply_desync_strategy_to_store(&mut store, "nonexistent", "preset=auto").is_err());
-    assert!(!store.contains_key("desync"));
-    assert!(!store.contains_key("nonexistent"));
+    assert!(!store.sections.iter().any(|s| s.id == "desync"));
+    assert!(!store.sections.iter().any(|s| s.id == "nonexistent"));
 
     assert!(apply_desync_strategy_to_store(&mut store, "global_sec", "preset=auto").is_err());
     assert!(apply_desync_strategy_to_store(&mut store, "proxy_sec", "preset=auto").is_err());
@@ -215,10 +228,20 @@ fn apply_desync_strategy_rejects_global_missing_and_incompatible_sections() {
         ),
         Ok("mod_dpi_sec".to_string())
     );
-    assert_eq!(store["dpi_src"]["desync_mode"], "hostfakesplit");
-    assert_eq!(store["dpi_src"]["desync_host_fake"], "1");
-    assert_eq!(store["dpi_src"]["desync_wscale"], "4");
-    assert_eq!(store["mod_dpi_sec"]["desync_mode"], "hostfakesplit");
+    let dpi_src = store
+        .outbound_sources
+        .iter()
+        .find(|s| s.id == "dpi_src")
+        .unwrap();
+    assert_eq!(dpi_src.desync_mode, "hostfakesplit");
+    assert!(dpi_src.desync_host_fake);
+    assert_eq!(dpi_src.desync_wscale, Some(4));
+    let mod_dpi = store
+        .sections
+        .iter()
+        .find(|s| s.id == "mod_dpi_sec")
+        .unwrap();
+    assert_eq!(mod_dpi.desync_mode, "hostfakesplit");
 
     assert_eq!(
         apply_desync_strategy_to_store(
@@ -228,29 +251,37 @@ fn apply_desync_strategy_rejects_global_missing_and_incompatible_sections() {
         ),
         Ok("direct_ds_sec".to_string())
     );
-    assert_eq!(store["direct_ds_sec"]["desync_mode"], "fake_split");
+    let direct_ds = store
+        .sections
+        .iter()
+        .find(|s| s.id == "direct_ds_sec")
+        .unwrap();
+    assert_eq!(direct_ds.desync_mode, "fake_split");
 
     // Applying directly to outbound_source propagates to referencing section
     assert_eq!(
         apply_desync_strategy_to_store(&mut store, "dpi_src", "mode=tlsrec split_pos=sni"),
         Ok("dpi_src".to_string())
     );
-    assert_eq!(store["mod_dpi_sec"]["desync_mode"], "tlsrec");
+    let mod_dpi = store
+        .sections
+        .iter()
+        .find(|s| s.id == "mod_dpi_sec")
+        .unwrap();
+    assert_eq!(mod_dpi.desync_mode, "tlsrec");
 }
 
 #[cfg(feature = "fuzzer")]
 #[test]
 fn apply_device_desync_strategy_creates_reuses_and_inherits_targets() {
-    let mut store = Map::new();
-    store.insert(
-        "yt_main".into(),
-        json!({
-            ".type": "section",
-            "action": "desync",
-            "community_lists": ["youtube"],
-            "user_domains": ["youtube.com"]
-        }),
-    );
+    let mut store = crate::store::RouterStoreData::default();
+    store.sections = vec![crate::store::RoutingSection {
+        id: "yt_main".into(),
+        action: "desync".into(),
+        community_lists: vec!["youtube".into()],
+        user_domains: vec!["youtube.com".into()],
+        ..Default::default()
+    }];
 
     let err_res = apply_device_desync_strategy_to_store(
         &mut store,
@@ -274,10 +305,10 @@ fn apply_device_desync_strategy_creates_reuses_and_inherits_targets() {
 
     assert!(sec_id.starts_with("desync_dev_smart_tv"));
     assert!(label.contains("YouTube"));
-    assert_eq!(store[&sec_id]["desync_mode"], "tlsrec");
-    assert_eq!(store[&sec_id]["desync_block_quic"], "1");
-    assert_eq!(store[&sec_id]["community_lists"], json!(["youtube"]));
-    assert_eq!(store[&sec_id]["source_ip_cidr"], json!(["192.168.1.55"]));
+    let sec = store.sections.iter().find(|s| s.id == sec_id).unwrap();
+    assert_eq!(sec.desync_mode, "tlsrec");
+    assert_eq!(sec.community_lists, vec!["youtube".to_string()]);
+    assert_eq!(sec.source_ip_cidr, vec!["192.168.1.55".to_string()]);
 
     // Idempotent reuse when updated with new strategy
     let (sec_id_2, _) = apply_device_desync_strategy_to_store(
@@ -291,62 +322,8 @@ fn apply_device_desync_strategy_creates_reuses_and_inherits_targets() {
     )
     .expect("reapply should reuse existing section");
     assert_eq!(sec_id_2, sec_id);
-    assert_eq!(store[&sec_id]["desync_mode"], "fake_split");
-}
-
-#[cfg(feature = "tg-bot")]
-#[test]
-fn sync_telegram_section_skips_unchanged_and_roundtrips() {
-    let mut sections = Map::new();
-    let tg = crate::store::TgBotConfig {
-        enabled: true,
-        bot_token: "12345:secret".to_string(),
-        admin_ids: vec![111, -222],
-        router_name: "Home".to_string(),
-        poll_interval: 10,
-        bot_proxy_section: "Main".to_string(),
-        bot_direct_fallback: false,
-        fallback_socks: "127.0.0.1:1080".to_string(),
-        daily_report_enabled: true,
-        daily_report_hour: 21,
-        notify_fleet: false,
-        alert_cooldown_secs: 600,
-        quiet_hours_critical_bypass: false,
-        language: "en".to_string(),
-        quiet_hours_enabled: true,
-        quiet_hours_start: "22:30".to_string(),
-        quiet_hours_end: "06:30".to_string(),
-        webhook_secret: "wh-sec".to_string(),
-        marker_style: "emoji".to_string(),
-        ..Default::default()
-    };
-
-    assert!(apply_telegram_config_to_sections_map(&mut sections, &tg));
-    assert_eq!(sections["telegram"]["marker_style"], "emoji");
-    assert_eq!(sections["telegram"]["enabled"], "1");
-    assert_eq!(sections["telegram"]["admin_ids"], "111,-222");
-    assert_eq!(sections["telegram"]["poll_interval"], "10");
-    assert_eq!(sections["telegram"]["bot_direct_fallback"], "0");
-    assert_eq!(sections["telegram"]["fallback_socks"], "127.0.0.1:1080");
-    assert_eq!(sections["telegram"]["daily_report_enabled"], "1");
-    assert_eq!(sections["telegram"]["daily_report_hour"], "21");
-    assert_eq!(sections["telegram"]["notify_fleet"], "0");
-    assert_eq!(sections["telegram"]["alert_cooldown_secs"], "600");
-    assert_eq!(sections["telegram"]["quiet_hours_critical_bypass"], "0");
-    assert_eq!(sections["telegram"]["quiet_hours_enabled"], "1");
-    assert_eq!(sections["telegram"]["quiet_hours_start"], "22:30");
-    assert_eq!(sections["telegram"]["quiet_hours_end"], "06:30");
-    assert_eq!(sections["telegram"]["webhook_secret"], "wh-sec");
-
-    // Second sync with identical TgBotConfig must report false (no flash write)
-    assert!(!apply_telegram_config_to_sections_map(&mut sections, &tg));
-
-    // Round-trip back into RouterStoreData
-    let mut store = crate::store::RouterStoreData::default();
-    let imported = store.import_from_json_sections(&sections);
-    assert_eq!(imported, 1);
-    assert!(!store.telegram.bot_direct_fallback);
-    assert_eq!(store.telegram, tg);
+    let sec2 = store.sections.iter().find(|s| s.id == sec_id).unwrap();
+    assert_eq!(sec2.desync_mode, "fake_split");
 }
 
 #[test]
@@ -392,52 +369,10 @@ fn resolve_dns_bench_target_handles_ipv6_and_custom_ports() {
 }
 
 #[test]
-fn system_info_network_fields_and_wan6_iface_parsing() {
-    let rt6 = "\
-20010db8000100000000000000000000 40 00000000000000000000000000000000 00 00000000000000000000000000000000 00000100 00000000 00000000 00000001   br-lan
-00000000000000000000000000000000 00 00000000000000000000000000000000 00 fe800000000000000000000000000001 00000400 00000000 00000000 00010003     wan6
-";
-    assert_eq!(parse_wan6_iface_from_proc(rt6, "", ""), "wan6");
-
-    let mut store = crate::store::RouterStoreData::default();
-    store.settings.ipv6_mode = "auto".to_string();
-    store.settings.dns_strategy = "prefer_ipv6".to_string();
-    store.settings.fakeip_enabled = true;
-    store.settings.fakeip_inet4_range = "198.18.0.0/16".to_string();
-    store.settings.fakeip_inet6_range = "fd00:f::/48".to_string();
-    store.settings.webrtc_leak_protect = true;
-
-    let cache = crate::store::RuntimeIpv6Cache {
-        wan6_available: true,
-        wan_ipv6: vec!["2001:4860:4860::8888".to_string()],
-        lan_ipv6: vec!["fd00::1".to_string()],
-        wan6_prefixes: vec!["2001:4860:4860::/64".to_string()],
-        updated_at: 1_700_000_000,
-    };
-    let mut obj = Map::new();
-    populate_system_info_network_fields(
-        &mut obj,
-        &store,
-        "203.0.113.10",
-        "192.168.1.1",
-        &cache,
-        "wan6",
-    );
-
-    assert_eq!(obj["wan_ip"], "203.0.113.10");
-    assert_eq!(obj["lan_ip"], "192.168.1.1");
-    assert_eq!(obj["wan6_available"], 1);
-    assert_eq!(obj["wan6_iface"], "wan6");
-    assert_eq!(obj["wan6_pd"], json!(["2001:4860:4860::/64"]));
-    assert_eq!(obj["dns_strategy"], "prefer_ipv6");
-    assert_eq!(obj["runtime_dns_strategy"], "prefer_ipv6");
-    assert_eq!(obj["fakeip_enabled"], 1);
-    assert_eq!(obj["fakeip_inet4_range"], "198.18.0.0/16");
-    assert_eq!(obj["fakeip_inet6_range"], "fd00:f::/48");
-    assert_eq!(obj["webrtc_leak_protect"], 1);
-
+fn dns_probe_and_nft_table_summary_parsing() {
     #[cfg(feature = "server-inbounds")]
     {
+        let store = crate::store::RouterStoreData::default();
         let inbounds = build_check_inbounds_result(&store);
         assert!(inbounds.get("wan_ipv6_public").is_some());
         assert_eq!(inbounds["wan_ipv6_public"], 0);
@@ -1002,168 +937,6 @@ fn outbound_and_subscription_metadata_populate_from_store() {
     assert_eq!(arr[0]["traffic"]["used"], 300);
     assert_eq!(arr[0]["traffic"]["total"], 1000);
     assert_eq!(arr[0]["hidden"], true);
-
-    #[cfg(feature = "tg-bot")]
-    {
-        let mut sec_map = Map::new();
-        let tg = crate::store::TgBotConfig {
-            notify_route_alert: false,
-            notify_smart_detect: false,
-            ..Default::default()
-        };
-        assert!(apply_telegram_config_to_sections_map(&mut sec_map, &tg));
-        let tg_sec = sec_map["telegram"]
-            .as_object()
-            .expect("telegram section map");
-        assert_eq!(tg_sec["notify_route_alert"], "0");
-        assert_eq!(tg_sec["notify_smart_detect"], "0");
-        assert_eq!(tg_sec["notify_failover"], "1");
-        assert_eq!(tg_sec["notify_wan"], "1");
-        assert_eq!(tg_sec["notify_update_available"], "1");
-    }
-}
-
-#[test]
-fn resolve_latency_targets_handles_proxy_list_section_and_json() {
-    let mut store = crate::store::RouterStoreData::default();
-    store.outbound_sources.push(crate::store::OutboundSource {
-        id: "sub_a".to_string(),
-        source_type: "subscription".to_string(),
-        cached_nodes: vec![
-            crate::store::ParsedProxyNode {
-                tag: "Node A1".to_string(),
-                ..Default::default()
-            },
-            crate::store::ParsedProxyNode {
-                tag: "Node A2".to_string(),
-                ..Default::default()
-            },
-        ],
-        ..Default::default()
-    });
-    store.sections.clear();
-    store.sections.push(crate::store::RoutingSection {
-        id: "Main".to_string(),
-        outbound_source_refs: vec!["sub_a".to_string()],
-        ..Default::default()
-    });
-
-    let mut proxies = Map::new();
-    proxies.insert(
-        "sel-Main".to_string(),
-        json!({
-            "type": "Selector",
-            "all": ["bal-Main-b1", "Node A1", "direct"]
-        }),
-    );
-    proxies.insert(
-        "bal-Main-b1".to_string(),
-        json!({
-            "type": "URLTest",
-            "all": ["Node A2", "Node A1"]
-        }),
-    );
-
-    let (tags, eff) = resolve_latency_targets(
-        &store,
-        Some(&proxies),
-        "proxy_list",
-        "Main",
-        "@section:Main",
-    );
-    assert_eq!(eff, "@section:Main");
-    assert!(tags.contains(&"Node A1".to_string()));
-    assert!(tags.contains(&"Node A2".to_string()));
-    assert!(!tags.contains(&"direct".to_string()));
-
-    let (json_tags, _) = resolve_latency_targets(
-        &store,
-        None,
-        "proxy_list",
-        "Main",
-        "[\"Alpha\",\"Beta\",\"Alpha\"]",
-    );
-    assert_eq!(json_tags, vec!["Alpha".to_string(), "Beta".to_string()]);
-}
-
-#[test]
-fn resolve_latency_targets_section_expands_all_selector_and_balancer_members() {
-    let mut store = crate::store::RouterStoreData::default();
-    store.sections.push(crate::store::RoutingSection {
-        id: "AI".to_string(),
-        enabled: true,
-        action: "proxy".to_string(),
-        connection_type: "proxy".to_string(),
-        balancer_refs: vec!["bal_ai".to_string()],
-        ..Default::default()
-    });
-    let mut proxies = Map::new();
-    proxies.insert(
-        "bal-AI-bal_ai".to_string(),
-        json!({
-            "type": "URLTest",
-            "all": ["Node B1", "Node B2"]
-        }),
-    );
-    proxies.insert(
-        "sel-AI".to_string(),
-        json!({
-            "type": "Selector",
-            "all": ["bal-AI-bal_ai", "Node S1", "Node S2", "Node S3"]
-        }),
-    );
-
-    let (tags, eff) =
-        resolve_latency_targets(&store, Some(&proxies), "proxy_list", "AI", "@section:AI");
-    assert_eq!(eff, "@section:AI");
-    assert_eq!(
-        tags.len(),
-        5,
-        "all selector + balancer nodes must be included: {tags:?}"
-    );
-    for expected in ["Node B1", "Node B2", "Node S1", "Node S2", "Node S3"] {
-        assert!(
-            tags.contains(&expected.to_string()),
-            "missing {expected} in {tags:?}"
-        );
-    }
-}
-
-#[test]
-fn resolve_latency_targets_handles_single_node_section_without_selector_or_own_balancer() {
-    let mut store = crate::store::RouterStoreData::default();
-    store.outbound_sources.push(crate::store::OutboundSource {
-        id: "src_1cent".to_string(),
-        source_type: "proxy_links".to_string(),
-        proxy_links: vec![
-            "vless://11111111-1111-1111-1111-111111111111@1.2.3.4:443#1cent".to_string(),
-        ],
-        ..Default::default()
-    });
-    store.balancers.push(crate::store::BalancerConfig {
-        id: "akonit_url_test".to_string(),
-        enabled: true,
-        ..Default::default()
-    });
-    store.sections.clear();
-    store.sections.push(crate::store::RoutingSection {
-        id: "Main".to_string(),
-        outbound_source_refs: vec!["src_1cent".to_string()],
-        ..Default::default()
-    });
-
-    let mut proxies = Map::new();
-    proxies.insert(
-        "1cent".to_string(),
-        json!({
-            "type": "Mieru",
-            "name": "1cent"
-        }),
-    );
-
-    let (tags, eff) = resolve_latency_targets(&store, Some(&proxies), "group", "Main", "Main");
-    assert_eq!(eff, "1cent");
-    assert_eq!(tags, vec!["1cent".to_string()]);
 }
 
 #[test]
@@ -1203,78 +976,6 @@ fn resolve_subscription_cli_target_selects_individual_source() {
     assert_eq!(resolve_subscription_cli_target(&store, "Main", ""), "Main");
 }
 
-#[tokio::test]
-async fn service_action_async_stop_pauses_watchdog_and_blocks_background_reload() {
-    let _test_uci_guard = test_uci_snapshot_lock().lock().await;
-    PENDING_CORE_RELOAD.store(false, std::sync::atomic::Ordering::Release);
-    let dir = std::env::temp_dir().join(format!("tachyon_svc_stop_test_{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("create dir");
-    let state = AppState::load_or_create(dir.join("store.json")).expect("load state");
-    {
-        let mut d = state.data.write().await;
-        d.settings.enable_watchdog = true;
-        d.settings.proxy_mode = "socks".to_string();
-    }
-    let core = CoreManager::new(Arc::clone(&state));
-    let parsed = Box::pin(handle_service_action_async("stop", &state, &core)).await;
-    assert_eq!(parsed["success"], true);
-    assert_eq!(parsed["action"], "stop");
-    assert!(core.is_manually_stopped());
-    assert!(!core.is_watchdog_effectively_running().await);
-
-    let d_snap = state.data.read().await.clone();
-    let wjson = Box::pin(handle_watchdog_command(
-        "watchdog",
-        &[],
-        &d_snap,
-        &state,
-        &core,
-    ))
-    .await;
-    assert_eq!(wjson["running"], false);
-    assert_eq!(wjson["status"], "stopped");
-
-    // Regression: default emergency_direct_bypass=true must NOT report active bypass
-    // when live.emergency_bypass_active is false and core/firewall are running.
-    let mut live_snap = state.live.read().await.clone();
-    live_snap.core_running = true;
-    live_snap.nft_table_active = true;
-    live_snap.emergency_bypass_active = false;
-    let esc = Box::pin(execute_cli_part_routes_state(
-        "escalation_status",
-        &[],
-        &state,
-        &core,
-        &d_snap,
-        &live_snap,
-    ))
-    .await;
-    let emg = Box::pin(execute_cli_part_routes_state(
-        "emergency_status",
-        &[],
-        &state,
-        &core,
-        &d_snap,
-        &live_snap,
-    ))
-    .await;
-    let esc_v: Value = serde_json::from_str(&esc.1).unwrap_or_default();
-    let emg_v: Value = serde_json::from_str(&emg.1).unwrap_or_default();
-    assert_eq!(esc_v["active"], false);
-    assert_eq!(esc_v["level"], 0);
-    assert_eq!(emg_v["active"], false);
-
-    // Ensure background sync helper with trigger_reload=false does not clear manual stop.
-    Box::pin(sync_uci_to_rust_store_with_reload(&state, &core, false))
-        .await
-        .expect("sync without reload");
-    assert!(core.is_manually_stopped());
-    PENDING_CORE_RELOAD.store(false, std::sync::atomic::Ordering::Release);
-
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
 #[test]
 fn entware_conflicting_core_init_ignores_s99tachyon_and_detects_conflicts() {
     let dir =
@@ -1308,28 +1009,6 @@ async fn core_aliases_expose_tachyon_core_and_legacy_sing_box_fields() {
         live.core_pid = Some(4242);
         live.core_version = "0.5.9".to_string();
     }
-
-    let ui_state = build_pure_rust_ui_state(&state).await;
-    assert_eq!(ui_state["service"]["tachyon_core"]["running"], 1);
-    assert_eq!(ui_state["service"]["tachyon_core"]["pid"], 4242);
-    assert_eq!(ui_state["service"]["sing_box"]["running"], 1);
-    assert!(
-        ui_state["capabilities"]
-            .get("tachyon_core_installed")
-            .is_some()
-    );
-    assert_eq!(ui_state["capabilities"]["tachyon_core_tailscale"], 1);
-    assert_eq!(ui_state["capabilities"]["tachyon_core_cert_pin"], 1);
-
-    let sys_info = build_pure_rust_system_info(&state).await;
-    assert_eq!(sys_info["tachyon_core_version"], "0.5.9");
-    assert_eq!(sys_info["sing_box_version"], "0.5.9");
-    assert_eq!(
-        sys_info["tachyon_core_repo_url"],
-        "https://github.com/Dushnilin/tachyon-core"
-    );
-    assert_eq!(sys_info["tachyon_core_tailscale"], 1);
-    assert_eq!(sys_info["tachyon_core_cert_pin"], 1);
 
     let d_snap = state.data.read().await.clone();
     let live_snap = state.live.read().await.clone();
@@ -1655,13 +1334,6 @@ async fn tachyon_core_rpc_aliases_return_running_and_fields() {
     let v_chk: Value = serde_json::from_str(&out_chk).unwrap();
     assert!(v_chk.get("tachyon_core_installed").is_some());
     assert_eq!(v_chk["tachyon_core_process_running"], 1);
-
-    let (code_ui, out_ui, _) =
-        execute_tachyon_cli(&["get_ui_state".to_string()], &state, &core).await;
-    assert_eq!(code_ui, 0);
-    let v_ui: Value = serde_json::from_str(&out_ui).unwrap();
-    assert_eq!(v_ui["service"]["tachyon_core"]["running"], 1);
-    assert!(v_ui["capabilities"].get("tachyon_core_installed").is_some());
 
     let (code_ver, out_ver, _) =
         execute_tachyon_cli(&["show_tachyon_core_version".to_string()], &state, &core).await;
@@ -2223,60 +1895,6 @@ fn resolve_subscription_cli_target_resolves_single_source_and_case_insensitive_s
         resolve_subscription_cli_target(&store, "Main", "99"),
         "__missing_subscription_index__:99"
     );
-}
-
-#[test]
-fn collect_active_subscription_jobs_in_dir_filters_running_and_preserves_selector() {
-    let dir = std::env::temp_dir().join(format!("tachyon_sub_jobs_test_{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-
-    let now = 1_750_000_000u64;
-    std::fs::write(
-        dir.join("rust-sub-Main-1.json"),
-        serde_json::to_string(&json!({
-            "job_id": "rust-sub-Main-1",
-            "section": "Main",
-            "source_selector": "src_b",
-            "source_index": "src_b",
-            "resolved_target": "src_b",
-            "started_at": now - 10,
-            "running": true
-        }))
-        .unwrap(),
-    )
-    .unwrap();
-    std::fs::write(
-        dir.join("rust-sub-Main-2.json"),
-        serde_json::to_string(&json!({
-            "job_id": "rust-sub-Main-2",
-            "section": "Main",
-            "source_selector": "src_a",
-            "started_at": now - 5,
-            "running": false
-        }))
-        .unwrap(),
-    )
-    .unwrap();
-    std::fs::write(
-        dir.join("rust-sub-Main-expired.json"),
-        serde_json::to_string(&json!({
-            "job_id": "rust-sub-Main-expired",
-            "section": "Main",
-            "started_at": now - 1200,
-            "running": true
-        }))
-        .unwrap(),
-    )
-    .unwrap();
-
-    let active = collect_active_subscription_jobs_in_dir(&dir, now);
-    assert_eq!(active.len(), 1);
-    assert_eq!(active[0]["job_id"], json!("rust-sub-Main-1"));
-    assert_eq!(active[0]["source_selector"], json!("src_b"));
-    assert_eq!(active[0]["resolved_target"], json!("src_b"));
-
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[tokio::test]
@@ -3142,76 +2760,6 @@ fn platform_info_supports_entware_layout() {
     assert_eq!(info["entware_dns_port"], 5353);
 }
 
-#[test]
-fn entware_dns_settings_and_bypass_before_match_all_order_persist_across_uci_sync() {
-    let mut sections = Map::new();
-    sections.insert(
-        "settings".to_string(),
-        json!({
-            ".anonymous": false,
-            ".type": "settings",
-            ".name": "settings",
-            ".index": 0,
-            "entware_dns_mode": "override",
-            "entware_dns_port": "1153"
-        }),
-    );
-    sections.insert(
-        "match_all_proxy".to_string(),
-        json!({
-            ".anonymous": false,
-            ".type": "section",
-            ".name": "match_all_proxy",
-            ".index": 2,
-            "enabled": "1",
-            "action": "connection",
-            "match_all": "1"
-        }),
-    );
-    sections.insert(
-        "bypass_ru".to_string(),
-        json!({
-            ".anonymous": false,
-            ".type": "section",
-            ".name": "bypass_ru",
-            ".index": 1,
-            "enabled": "1",
-            "action": "bypass",
-            "domain": ["example.ru"]
-        }),
-    );
-
-    // Import into RouterStoreData + apply Entware DNS settings.
-    let mut store = crate::store::RouterStoreData::default();
-    let imported = store.import_from_json_sections(&sections);
-    apply_entware_dns_from_json_sections(&sections, &mut store);
-    assert!(imported >= 3);
-    assert_eq!(store.settings.entware_dns_mode, "override");
-    assert_eq!(store.settings.entware_dns_port, 1153);
-    let ids: Vec<&str> = store.sections.iter().map(|s| s.id.as_str()).collect();
-    assert_eq!(ids, vec!["bypass_ru", "match_all_proxy"]);
-
-    // Round-trip back to JSON sections and UCI text: order must stay `bypass_ru` before `match_all_proxy`.
-    let synced = crate::store::sync_store_to_json_sections(&store, Some(&Value::Object(sections)));
-    let synced_map = synced.as_object().expect("synced object");
-    assert!(
-        synced_map["bypass_ru"][".index"].as_u64().unwrap()
-            < synced_map["match_all_proxy"][".index"].as_u64().unwrap()
-    );
-    assert_eq!(synced_map["settings"]["entware_dns_mode"], "override");
-    assert_eq!(synced_map["settings"]["entware_dns_port"], "1153");
-
-    let uci_text = serialize_json_sections_to_uci(synced_map);
-    let reparsed = crate::store::parse_uci_text_to_json_sections(&uci_text);
-    let mut store2 = crate::store::RouterStoreData::default();
-    store2.import_from_json_sections(&reparsed);
-    apply_entware_dns_from_json_sections(&reparsed, &mut store2);
-    let ids2: Vec<&str> = store2.sections.iter().map(|s| s.id.as_str()).collect();
-    assert_eq!(ids2, vec!["bypass_ru", "match_all_proxy"]);
-    assert_eq!(store2.settings.entware_dns_mode, "override");
-    assert_eq!(store2.settings.entware_dns_port, 1153);
-}
-
 #[tokio::test]
 async fn trace_rules_json_dispatch_uses_two_mode_analyzer() {
     let dir = std::env::temp_dir().join(format!(
@@ -3477,130 +3025,6 @@ fn section_metadata_respects_outbound_group_include_servers() {
 }
 
 #[test]
-fn masque_node_rename_persists_active_selected_tag_across_save_and_apply_sync() {
-    const PRIV1: &str = "MHcCAQEEIOd1qcwKASKZvJb1uDMVnmaIysWqdGoALfrCSnbKcuDIoAoGCCqGSM49AwEHoUQDQgAE2GhRYmZqGqYy6FMv1Lm8GFLFFP3wiGLd81r8+JguIDITzOL293GUkdrLQdBAdu43GY89iH40I/Me72aCh8GKQw==";
-    const PUB1: &str = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE2GhRYmZqGqYy6FMv1Lm8GFLFFP3wiGLd81r8+JguIDITzOL293GUkdrLQdBAdu43GY89iH40I/Me72aCh8GKQw==";
-    const PRIV2: &str = "MHcCAQEEIMNOrLCYlFD7TROC2drDrarmI6DnrLDCzqJJ7zYlIBGcoAoGCCqGSM49AwEHoUQDQgAEY2H4RoLQA0qtqxrrSYcx8OqFI6wpLm2ecrC/zRzftjh/tzMatJ3j8IcQ73OgGlz0/sxZIfAonBZ2FvKGDZwpxA==";
-    const PUB2: &str = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEY2H4RoLQA0qtqxrrSYcx8OqFI6wpLm2ecrC/zRzftjh/tzMatJ3j8IcQ73OgGlz0/sxZIfAonBZ2FvKGDZwpxA==";
-
-    std::thread::Builder::new()
-        .name("ubus-mq-rename-sync-test".to_string())
-        .stack_size(8 * 1024 * 1024)
-        .spawn(|| {
-            let rt = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .unwrap();
-            rt.block_on(Box::pin(async move {
-                let _test_uci_guard = test_uci_snapshot_lock().lock().await;
-                let dir = std::env::temp_dir().join(format!(
-                    "tachyon_mq_rename_sync_test_{}",
-                    std::process::id()
-                ));
-                let _ = std::fs::remove_dir_all(&dir);
-                std::fs::create_dir_all(&dir).expect("create temp dir");
-                let state = AppState::load_or_create(dir.join("tachyon.json")).expect("load state");
-                let core = CoreManager::new(Arc::clone(&state));
-
-                let mk_entry = |name: &str, ip: &str, port: u16, priv_k: &str, pub_k: &str| {
-                    json!({
-                        "name": name,
-                        "server": ip,
-                        "server_port": port,
-                        "profile": "cloudflare",
-                        "private_key": priv_k,
-                        "public_key": pub_k,
-                        "ip": "172.16.0.2/32",
-                        "mtu": 1280,
-                        "vhttp": "auto"
-                    })
-                    .to_string()
-                };
-
-                {
-                    let mut d = state.data.write().await;
-                    d.outbound_sources.retain(|s| s.id != "src_mq");
-                    d.outbound_sources.push(crate::store::OutboundSource {
-                        id: "src_mq".to_string(),
-                        enabled: true,
-                        name: "MASQUE".to_string(),
-                        source_type: "masque".to_string(),
-                        masque_configs: vec![
-                            mk_entry("SingleScalar", "162.159.198.10", 443, PRIV1, PUB1),
-                            mk_entry("warp-FRA", "162.159.198.2", 2408, PRIV2, PUB2),
-                        ],
-                        ..Default::default()
-                    });
-                    if let Some(sec) = d.sections.iter_mut().find(|s| s.id == "Main") {
-                        sec.enabled = true;
-                        sec.action = "proxy".to_string();
-                        sec.outbound_source_refs = vec!["src_mq".to_string()];
-                        sec.active_selected_tag = "SingleScalar".to_string();
-                    } else {
-                        d.sections.push(crate::store::RoutingSection {
-                            id: "Main".to_string(),
-                            enabled: true,
-                            action: "proxy".to_string(),
-                            outbound_source_refs: vec!["src_mq".to_string()],
-                            active_selected_tag: "SingleScalar".to_string(),
-                            ..Default::default()
-                        });
-                    }
-                }
-                state.save().await.expect("save initial store");
-
-                {
-                    let d = state.data.read().await.clone();
-                    set_json_sections_snapshot(Map::new());
-                    sync_from_store_to_json_and_cache(&d);
-                }
-                assert_eq!(
-                    get_json_sections_snapshot()["Main"]["active_selected_tag"],
-                    "SingleScalar"
-                );
-
-                // Simulate Outbounds UCI save renaming SingleScalar -> Edge-AMS-Renamed (and changing port)
-                // while Main.active_selected_tag in json_sections_store still holds "SingleScalar".
-                if let Ok(mut store) = json_sections_store().write()
-                    && let Some(src_obj) = store.get_mut("src_mq").and_then(Value::as_object_mut)
-                {
-                    src_obj.insert(
-                        "masque_configs".to_string(),
-                        json!([
-                            mk_entry("Edge-AMS-Renamed", "162.159.198.10", 4444, PRIV1, PUB1),
-                            mk_entry("warp-FRA", "162.159.198.2", 2408, PRIV2, PUB2),
-                        ]),
-                    );
-                    persist_json_sections(&store);
-                }
-
-                // 1. First sync (uci.save batch): reconciles rename and writes back to json_sections_store.
-                sync_uci_to_rust_store_inner(&state, &core, false, false)
-                    .await
-                    .expect("save sync");
-                // 2. Second sync (apply_unchecked): must NOT revert to stale "SingleScalar".
-                sync_uci_to_rust_store_inner(&state, &core, false, false)
-                    .await
-                    .expect("apply sync");
-
-                {
-                    let d = state.data.read().await;
-                    let sec = d.sections.iter().find(|s| s.id == "Main").expect("Main");
-                    assert_eq!(sec.active_selected_tag, "Edge-AMS-Renamed");
-                }
-                assert_eq!(
-                    get_json_sections_snapshot()["Main"]["active_selected_tag"],
-                    "Edge-AMS-Renamed"
-                );
-                let _ = std::fs::remove_dir_all(&dir);
-            }));
-        })
-        .unwrap()
-        .join()
-        .unwrap();
-}
-
-#[test]
 fn exit_country_parses_clash_exit_json_and_prefers_section_mixed() {
     let clash_payload = json!({
         "outbound": "UK-Node-1",
@@ -3757,61 +3181,6 @@ fn exit_country_parses_clash_exit_json_and_prefers_section_mixed() {
         resolve_section_mixed_proxy_url_from_raw(&store, Some(&cfg_with_section_mixed), "fallback"),
         Some("http://127.0.0.1:1088".to_string())
     );
-}
-
-#[tokio::test]
-async fn test_metadata_cache_hits_and_invalidates_on_store_generation_bump() {
-    let dir = std::env::temp_dir().join(format!(
-        "tachyon_meta_cache_test_{}_{:08x}",
-        std::process::id(),
-        rand::random::<u32>()
-    ));
-    std::fs::create_dir_all(&dir).expect("create temp dir");
-    let state = AppState::load_or_create(dir.join("store.json")).expect("load state");
-    {
-        let mut d = state.data.write().await;
-        d.outbound_sources.push(crate::store::OutboundSource {
-            id: "sub_cached".to_string(),
-            name: "CachedSub".to_string(),
-            source_type: "subscription".to_string(),
-            enabled: true,
-            subscription_urls: vec!["https://example.com/sub".to_string()],
-            proxy_links: vec![
-                "vless://11111111-1111-4111-8111-111111111111@198.51.100.10:443#DE-1".to_string(),
-            ],
-            ..Default::default()
-        });
-        if let Some(sec) = d.sections.first_mut() {
-            sec.outbound_source_refs.push("sub_cached".to_string());
-        }
-    }
-    state.bump_generation();
-
-    let before = METADATA_CACHE_REBUILDS.load(std::sync::atomic::Ordering::Relaxed);
-    let out1 = get_outbound_metadata_cached_json(&state, "all").await;
-    let out2 = get_outbound_metadata_cached_json(&state, "all").await;
-    assert_eq!(out1, out2);
-    assert!(out1.contains("DE-1"));
-    let sub1 = get_subscription_metadata_cached_json(&state, "all").await;
-    let sub2 = get_subscription_metadata_cached_json(&state, "all").await;
-    assert_eq!(sub1, sub2);
-    assert!(sub1.contains("CachedSub"));
-    let after_hits = METADATA_CACHE_REBUILDS.load(std::sync::atomic::Ordering::Relaxed);
-    assert_eq!(after_hits - before, 2, "repeated calls must hit cache");
-
-    {
-        let mut d = state.data.write().await;
-        if let Some(src) = d.outbound_sources.iter_mut().find(|s| s.id == "sub_cached") {
-            src.name = "UpdatedSub".to_string();
-        }
-    }
-    state.bump_generation();
-    let sub3 = get_subscription_metadata_cached_json(&state, "all").await;
-    assert!(sub3.contains("UpdatedSub"));
-    let after_bump = METADATA_CACHE_REBUILDS.load(std::sync::atomic::Ordering::Relaxed);
-    assert_eq!(after_bump - after_hits, 1);
-
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[tokio::test]
@@ -4404,46 +3773,6 @@ fn test_resolve_telemetry_tags_batch_and_aggregation_helpers() {
     );
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn test_build_pure_rust_ui_state_schema_and_blocking_offload() {
-    let tmp = std::env::temp_dir().join(format!("tachyon_ui_state_{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp);
-    std::fs::create_dir_all(&tmp).unwrap();
-    let state = crate::store::AppState::load_or_create(tmp.join("tachyon.json")).unwrap();
-    {
-        let mut d = state.data.write().await;
-        d.settings.lite_mode = true;
-        d.settings.lang = "ru".into();
-    }
-    {
-        let mut live = state.live.write().await;
-        live.core_running = true;
-        live.core_pid = Some(12345);
-        live.core_version = "0.6.9".into();
-        live.dns_healthy = true;
-    }
-
-    let ui = build_pure_rust_ui_state(&state).await;
-    assert_eq!(ui["active_engine"], "tachyon-core");
-    assert_eq!(ui["service"]["tachyon"]["running"], 1);
-    assert_eq!(ui["service"]["tachyon"]["lite_mode"], 1);
-    assert_eq!(ui["service"]["tachyon"]["dns_configured"], 1);
-    assert_eq!(ui["service"]["tachyon_core"]["pid"], 12345);
-    assert_eq!(ui["service"]["tachyon_core"], ui["service"]["sing_box"]);
-    assert_eq!(ui["capabilities"]["luci_lang"], "ru");
-    assert!(ui["ui_prefs"].is_object());
-    assert!(ui["actions"]["component"].is_array());
-    assert!(ui["actions"]["subscription"].is_array());
-
-    let direct_caps = {
-        let d = state.data.read().await;
-        build_capabilities_json(&d, ui["ui_prefs"].clone())
-    };
-    assert_eq!(ui["capabilities"], direct_caps);
-
-    let _ = std::fs::remove_dir_all(&tmp);
-}
-
 #[test]
 fn ui_prefs_file_persistence_preserves_dashboard_layout_and_section_types() {
     let tmp = std::env::temp_dir().join(format!(
@@ -4475,56 +3804,6 @@ fn ui_prefs_file_persistence_preserves_dashboard_layout_and_section_types() {
         json!(false)
     );
 
-    let _ = std::fs::remove_dir_all(&tmp);
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn test_build_pure_rust_ui_state_concurrent_snapshot_consistency() {
-    let tmp = std::env::temp_dir().join(format!("tachyon_ui_conc_{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp);
-    std::fs::create_dir_all(&tmp).unwrap();
-    let state = crate::store::AppState::load_or_create(tmp.join("tachyon.json")).unwrap();
-
-    let st_writer = Arc::clone(&state);
-    let writer = tokio::spawn(async move {
-        for round in 0..40u32 {
-            let active = round % 2 == 0;
-            {
-                let mut d = st_writer.data.write().await;
-                let mut live = st_writer.live.write().await;
-                d.settings.lite_mode = active;
-                d.settings.enable_watchdog = active;
-                live.core_running = active;
-                live.dns_healthy = active;
-                live.core_pid = active.then_some(10_000 + round);
-            }
-            tokio::task::yield_now().await;
-        }
-    });
-
-    let mut reader_futs = Vec::new();
-    for _ in 0..8 {
-        let st_reader = Arc::clone(&state);
-        reader_futs.push(tokio::spawn(async move {
-            for _ in 0..10 {
-                let ui = build_pure_rust_ui_state(&st_reader).await;
-                let running = ui["service"]["tachyon"]["running"].as_i64().unwrap_or(-1);
-                let wd = ui["service"]["watchdog"]["running"].as_i64().unwrap_or(-1);
-                let lite = ui["service"]["tachyon"]["lite_mode"].as_i64().unwrap_or(-1);
-                let core_running = ui["service"]["tachyon_core"]["running"]
-                    .as_i64()
-                    .unwrap_or(-1);
-                assert_eq!(running, wd);
-                assert_eq!(running, lite);
-                assert_eq!(running, core_running);
-            }
-        }));
-    }
-
-    writer.await.unwrap();
-    for rf in reader_futs {
-        rf.await.unwrap();
-    }
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
@@ -4741,29 +4020,6 @@ async fn test_multi_subscription_grouping_with_shared_source_and_name_collisions
     assert_eq!(sub_arr[2]["nodeCount"], json!(4));
 
     sync_section_cache(&store);
-    let sub_dir = virtual_sub_cache_dir();
-    let pool_ps1: Value = serde_json::from_str(
-        &std::fs::read_to_string(sub_dir.join("Pool_ps1-subscription-1.json")).unwrap(),
-    )
-    .unwrap();
-    let pool_sn: Value = serde_json::from_str(
-        &std::fs::read_to_string(sub_dir.join("Pool_sn-subscription-1.json")).unwrap(),
-    )
-    .unwrap();
-    let pool_agg: Value = serde_json::from_str(
-        &std::fs::read_to_string(sub_dir.join("Pool_agg-subscription-1.json")).unwrap(),
-    )
-    .unwrap();
-    assert_eq!(pool_ps1["outbounds"].as_array().unwrap().len(), 6);
-    assert_eq!(pool_sn["outbounds"].as_array().unwrap().len(), 2);
-    assert_eq!(pool_agg["outbounds"].as_array().unwrap().len(), 4);
-    assert!(
-        pool_agg["outbounds"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|o| o["tag"] == "DE Alpha-1")
-    );
     assert_eq!(store.outbound_sources[2].cached_nodes[0].tag, "DE Alpha");
 
     // Toggling show_dashboard_metadata must not alter config generation or balancer members.
@@ -4771,91 +4027,6 @@ async fn test_multi_subscription_grouping_with_shared_source_and_name_collisions
     store.outbound_sources[0].show_dashboard_metadata = false;
     let cfg_off = crate::config_gen::compile_core_config(&store).unwrap();
     assert_eq!(cfg_on["outbounds"], cfg_off["outbounds"]);
-}
-
-#[tokio::test]
-async fn test_subscription_metadata_cache_invalidation_on_reorder_rename_disable_and_update() {
-    let _test_uci_guard = test_uci_snapshot_lock().lock().await;
-    let dir = std::env::temp_dir().join(format!(
-        "tachyon_sub_meta_inval_{}_{:08x}",
-        std::process::id(),
-        rand::random::<u32>()
-    ));
-    std::fs::create_dir_all(&dir).expect("create temp dir");
-    let state = AppState::load_or_create(dir.join("store.json")).expect("load state");
-    {
-        let mut d = state.data.write().await;
-        *d = make_synthetic_multi_sub_store();
-        sync_section_cache(&d);
-    }
-    state.bump_generation();
-
-    let all_before = get_outbound_metadata_cached_json(&state, "all").await;
-    let all_before_val: Value = serde_json::from_str(all_before.trim()).unwrap();
-    assert_eq!(all_before_val["sources"]["SN Edge 1"], json!("sn"));
-
-    let main_before = get_outbound_metadata_cached_json(&state, "Main").await;
-    let main_before_val: Value = serde_json::from_str(main_before.trim()).unwrap();
-    assert_eq!(main_before_val["sources"]["DE Alpha"], json!("sub:1"));
-    assert_eq!(main_before_val["sources"]["SN Edge 1"], json!("sub:2"));
-
-    // Reorder sources in Main and rename ps1
-    {
-        let mut d = state.data.write().await;
-        d.sections[0].outbound_source_refs =
-            vec!["sn".to_string(), "ps1".to_string(), "agg".to_string()];
-        d.outbound_sources[0].name = "PS1 Renamed".to_string();
-        d.outbound_sources[0].sub_title = "StealthSurf Pro".to_string();
-        sync_section_cache(&d);
-    }
-    state.bump_generation();
-
-    let main_reordered = get_outbound_metadata_cached_json(&state, "Main").await;
-    let main_reordered_val: Value = serde_json::from_str(main_reordered.trim()).unwrap();
-    assert_eq!(main_reordered_val["sources"]["SN Edge 1"], json!("sub:1"));
-    assert_eq!(main_reordered_val["sources"]["DE Alpha"], json!("sub:2"));
-    assert_eq!(
-        main_reordered_val["source_names"]["DE Alpha"],
-        json!("PS1 Renamed")
-    );
-
-    let sub_reordered = get_subscription_metadata_cached_json(&state, "Main").await;
-    let sub_arr: Vec<Value> = serde_json::from_str(sub_reordered.trim()).unwrap();
-    assert_eq!(sub_arr[0]["sourceId"], json!("sn"));
-    assert_eq!(sub_arr[0]["sourceIndex"], json!(1));
-    assert_eq!(sub_arr[1]["sourceId"], json!("ps1"));
-    assert_eq!(sub_arr[1]["title"], json!("StealthSurf Pro"));
-
-    // Disable sn and add a 7th node to ps1
-    {
-        let mut d = state.data.write().await;
-        d.outbound_sources[1].enabled = false;
-        d.outbound_sources[0]
-            .cached_nodes
-            .push(make_synthetic_vless_node("UK Theta", 17));
-        sync_section_cache(&d);
-    }
-    state.bump_generation();
-
-    let main_updated = get_outbound_metadata_cached_json(&state, "Main").await;
-    let main_updated_val: Value = serde_json::from_str(main_updated.trim()).unwrap();
-    assert!(main_updated_val["names"].get("UK Theta").is_some());
-    assert!(main_updated_val["names"].get("SN Edge 1").is_none());
-
-    let sub_updated = get_subscription_metadata_cached_json(&state, "Main").await;
-    let sub_updated_arr: Vec<Value> = serde_json::from_str(sub_updated.trim()).unwrap();
-    let ps1_meta = sub_updated_arr
-        .iter()
-        .find(|m| m["sourceId"] == "ps1")
-        .expect("ps1 meta");
-    let sn_meta = sub_updated_arr
-        .iter()
-        .find(|m| m["sourceId"] == "sn")
-        .expect("sn meta");
-    assert_eq!(ps1_meta["nodeCount"], json!(7));
-    assert_eq!(sn_meta["nodeCount"], json!(2));
-
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -4928,25 +4099,20 @@ fn test_dns_benchmark_apply_uses_cached_recommendation_without_blocked_defaults(
     std::fs::write(&cache_path, serde_json::to_string(&cached).unwrap()).unwrap();
 
     let rec = resolve_dns_benchmark_apply_recommendation(&cache_path, None, None);
-    let mut sec = Map::new();
-    sec.insert("fallback_dns_server".to_string(), json!("1.0.0.1"));
-    apply_dns_benchmark_recommendation_to_section(&mut sec, &rec);
-
-    assert_eq!(sec["dns_type"], json!("doh"));
-    assert_eq!(sec["dns_upstream_mode"], json!("parallel"));
+    assert_eq!(rec["dns_type"], json!("doh"));
+    assert_eq!(rec["dns_upstream_mode"], json!("parallel"));
     assert_eq!(
-        sec["dns_server"],
+        rec["dns_server"],
         json!([
             "common.dot.dns.yandex.net/dns-query",
             "dns.adguard-dns.com/dns-query"
         ])
     );
     assert_eq!(
-        sec["bootstrap_dns_server"],
+        rec["bootstrap_dns_server"],
         json!(["77.88.8.8", "94.140.14.14"])
     );
-    assert_eq!(sec["dns_fallback_server"], json!(["77.88.8.8", "9.9.9.9"]));
-    assert_eq!(sec["fallback_dns_server"], json!(""));
+    assert_eq!(rec["dns_fallback_server"], json!(["77.88.8.8", "9.9.9.9"]));
 
     // Explicit target address must not append hardcoded dns.google or 1.1.1.1/8.8.8.8.
     let rec_explicit = resolve_dns_benchmark_apply_recommendation(
@@ -5051,32 +4217,6 @@ fn test_dns_benchmark_apply_accepts_inline_json_recommendation_payload() {
     assert_eq!(settings.dns_fallback_servers, vec!["77.88.8.8", "9.9.9.9"]);
 
     let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn test_populate_system_info_exposes_tun_mode_and_stack() {
-    let mut store = crate::store::RouterStoreData::default();
-    store.settings.proxy_mode = "tun".to_string();
-    store.settings.tun_stack = "mixed".to_string();
-    store.settings.tun_interface = "tun0".to_string();
-    store.settings.dns_type = "doh".to_string();
-
-    let cache = crate::store::RuntimeIpv6Cache::default();
-    let mut obj = Map::new();
-    populate_system_info_network_fields(
-        &mut obj,
-        &store,
-        "203.0.113.10",
-        "192.168.1.1",
-        &cache,
-        "",
-    );
-
-    assert_eq!(obj["proxy_mode"], json!("tun"));
-    assert_eq!(obj["inbound_mode"], json!("tun"));
-    assert_eq!(obj["tun_stack"], json!("mixed"));
-    assert_eq!(obj["tun_interface"], json!("tun0"));
-    assert_eq!(obj["dns_type"], json!("doh"));
 }
 
 fn build_issue689_protocol_label_store() -> Box<crate::store::RouterStoreData> {
@@ -5883,39 +5023,4 @@ fn test_subscription_metadata_reports_hidden_and_total_counts_for_urltest_groups
     assert_eq!(arr_shown[0]["nodeCount"], json!(3));
     assert_eq!(arr_shown[0]["hiddenCount"], json!(0));
     assert_eq!(arr_shown[0]["totalCount"], json!(3));
-}
-
-#[test]
-fn test_collect_changed_subscription_ids_queues_non_empty_cached_sub_on_ua_change() {
-    let prev_src = crate::store::OutboundSource {
-        id: "sub_cached".to_string(),
-        enabled: true,
-        source_type: "subscription".to_string(),
-        subscription_urls: vec!["https://example.com/sub".to_string()],
-        auto_user_agent: true,
-        sub_preferred_user_agent: "Happ/4.6.2".to_string(),
-        cached_nodes: vec![crate::store::ParsedProxyNode {
-            tag: "node-1".to_string(),
-            protocol: "vless".to_string(),
-            server: "1.example.com".to_string(),
-            server_port: 443,
-            ..Default::default()
-        }],
-        ..Default::default()
-    };
-    let mut prev_subs = std::collections::HashMap::new();
-    prev_subs.insert(prev_src.id.clone(), prev_src.clone());
-
-    let mut next_src = prev_src;
-    next_src.auto_user_agent = false;
-    next_src.user_agent = "tachyon-core/2.0".to_string();
-    next_src.sub_preferred_user_agent.clear();
-
-    let mut candidate = crate::store::RouterStoreData::default();
-    candidate.outbound_sources.push(next_src);
-
-    let changed = collect_changed_subscription_ids(&prev_subs, &candidate);
-    assert_eq!(changed, vec!["sub_cached".to_string()]);
-    let refresh_ids = collect_subscription_refresh_ids(&candidate, changed);
-    assert_eq!(refresh_ids, vec!["sub_cached".to_string()]);
 }

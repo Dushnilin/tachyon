@@ -36,6 +36,16 @@ fn import_buffer() -> &'static Mutex<Vec<u8>> {
     IMPORT_STAGING_BYTES.get_or_init(|| Mutex::new(Vec::new()))
 }
 
+/// Build a transient UCI-shaped JSON section map from `state.data` on demand
+/// (never retained in a global shadow cache).
+pub async fn transient_json_sections(state: &AppState) -> Map<String, Value> {
+    let d = state.data.read().await;
+    match crate::store::sync_store_to_json_sections(&d, None) {
+        Value::Object(m) => m,
+        _ => Map::new(),
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SnapshotCounts {
     pub sections: usize,
@@ -1527,6 +1537,8 @@ fn cache_export_json(ascii_json: &str) {
             ascii_json.as_bytes(),
         );
     } else if let Ok(mut guard) = export_buffer().lock() {
+        guard.clear();
+        guard.shrink_to(0);
         *guard = ascii_json.to_string();
         guard.shrink_to_fit();
     }
@@ -1681,7 +1693,7 @@ async fn snapshot_export_inner(
         {
             if offset >= guard.len() {
                 guard.clear();
-                guard.shrink_to_fit();
+                guard.shrink_to(0);
                 return json!({
                     "success": true,
                     "chunk": "",
@@ -1696,7 +1708,7 @@ async fn snapshot_export_inner(
             let eof = end >= guard.len();
             if eof {
                 guard.clear();
-                guard.shrink_to_fit();
+                guard.shrink_to(0);
             }
             return json!({
                 "success": true,
@@ -1959,10 +1971,12 @@ fn read_import_target_text(target: &str) -> anyhow::Result<String> {
                 "/tmp/tachyon-snapshot-import.json",
             )?);
         }
-        if let Ok(guard) = import_buffer().lock()
+        if let Ok(mut guard) = import_buffer().lock()
             && !guard.is_empty()
         {
-            return Ok(String::from_utf8(guard.clone())?);
+            let bytes = std::mem::take(&mut *guard);
+            guard.shrink_to(0);
+            return Ok(String::from_utf8(bytes)?);
         }
         let content = std::fs::read_to_string("/tmp/tachyon-snapshot-import.json")?;
         if content.len() > MAX_IMPORT_BYTES {
@@ -2338,10 +2352,7 @@ fn apply_profile_to_state_data_with_options(
 
 pub enum ImportOutcome {
     ResponseOnly(Value),
-    AppliedState {
-        response: Value,
-        new_sections: Map<String, Value>,
-    },
+    AppliedState { response: Value },
 }
 
 async fn offload_import_blocking<T, F>(f: F) -> anyhow::Result<T>
@@ -2558,7 +2569,7 @@ async fn snapshot_import_with_options_inner(
             .unwrap_or(prof.template || prof.scope == "template");
 
         let current_store = state.data.read().await.clone();
-        let (next_store, next_sections, sections_needing_proxy) =
+        let (next_store, _next_sections, sections_needing_proxy) =
             apply_profile_to_state_data_with_options(
                 &current_store,
                 current_sections,
@@ -2594,7 +2605,6 @@ async fn snapshot_import_with_options_inner(
                 "sections_needing_proxy": sections_needing_proxy,
                 "counts": prof.counts
             }),
-            new_sections: next_sections,
         };
     }
 
@@ -2617,7 +2627,7 @@ async fn snapshot_import_with_options_inner(
         };
     if let Ok(mut guard) = import_buffer().lock() {
         guard.clear();
-        guard.shrink_to_fit();
+        guard.shrink_to(0);
     }
 
     let parsed_val: Value = match serde_json::from_str(&raw_text) {
@@ -3215,7 +3225,7 @@ pub async fn build_client_transfer_ticket(state: &AppState) -> Value {
 
 pub async fn import_client_transfer_ticket(
     state: &std::sync::Arc<AppState>,
-    current_sections: &Map<String, Value>,
+    _current_sections: &Map<String, Value>,
     raw_ticket: &str,
 ) -> ImportOutcome {
     let (ticket, has_explicit_fakeip) = match decode_client_transfer_ticket_with_meta(raw_ticket) {
@@ -3447,14 +3457,7 @@ pub async fn import_client_transfer_ticket(
         }));
     }
 
-    let committed = state.data.read().await.clone();
-    let existing_val = Value::Object(current_sections.clone());
-    let new_sections =
-        match crate::store::sync_store_to_json_sections(&committed, Some(&existing_val)) {
-            Value::Object(m) => m,
-            _ => current_sections.clone(),
-        };
-
+    let committed = state.data.read().await;
     ImportOutcome::AppliedState {
         response: json!({
             "success": true,
@@ -3465,7 +3468,6 @@ pub async fn import_client_transfer_ticket(
             "added_bypass_domains": added_bypass_domains,
             "fakeip_enabled": committed.settings.fakeip_enabled,
         }),
-        new_sections,
     }
 }
 
@@ -3582,6 +3584,16 @@ mod tests {
             "Gaming".to_string(),
             json!({ ".type": "section", ".name": "Gaming", "name": "Игровой профиль" }),
         );
+        {
+            let mut d = state.data.write().await;
+            d.sections.push(crate::store::RoutingSection {
+                id: "Gaming".to_string(),
+                enabled: true,
+                label: "Игровой профиль".to_string(),
+                action: "proxy".to_string(),
+                ..Default::default()
+            });
+        }
 
         let exp = snapshot_export(&state, &sections, Some("code:routes")).await;
         assert_eq!(exp.get("success").and_then(Value::as_bool), Some(true));
@@ -3602,6 +3614,16 @@ mod tests {
         assert_eq!(inspect.get("scope").and_then(Value::as_str), Some("routes"));
 
         // Merge into existing sections
+        {
+            let mut d = state.data.write().await;
+            d.sections = vec![crate::store::RoutingSection {
+                id: "Existing".to_string(),
+                enabled: true,
+                label: "Текущий".to_string(),
+                action: "proxy".to_string(),
+                ..Default::default()
+            }];
+        }
         let mut target_sections = Map::new();
         target_sections.insert(
             "Existing".to_string(),
@@ -3614,13 +3636,11 @@ mod tests {
         )
         .await
         {
-            ImportOutcome::AppliedState {
-                response,
-                new_sections,
-            } => {
+            ImportOutcome::AppliedState { response } => {
                 assert_eq!(response.get("success").and_then(Value::as_bool), Some(true));
-                assert!(new_sections.contains_key("Existing"));
-                assert!(new_sections.contains_key("Gaming"));
+                let cur = state.data.read().await;
+                assert!(cur.sections.iter().any(|s| s.id == "Existing"));
+                assert!(cur.sections.iter().any(|s| s.id == "Gaming"));
             }
             ImportOutcome::ResponseOnly(v) => panic!("expected AppliedState, got {v}"),
         }

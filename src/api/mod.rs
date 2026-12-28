@@ -252,7 +252,7 @@ pub async fn run_server_on_listener(
             .await;
     }
     eprintln!("[tachyon] Router Panel listening on http://{bound_addr}{base_path}");
-    let conn_sem = Arc::new(tokio::sync::Semaphore::new(256));
+    let conn_sem = Arc::new(tokio::sync::Semaphore::new(64));
     let mut last_accept_err_log: Option<std::time::Instant> = None;
 
     loop {
@@ -322,7 +322,7 @@ pub(super) async fn handle_conn(
     peer_ip: &str,
     local_ip: Option<std::net::IpAddr>,
 ) -> anyhow::Result<()> {
-    let mut buf = vec![0u8; 16384];
+    let mut buf = vec![0u8; 4096];
     let mut total = 0usize;
     let header_end = loop {
         if total >= MAX_REQ_BYTES {
