@@ -24,6 +24,12 @@ export function WatchdogWidget() {
 
   useEffect(() => {
     void load();
+    const timer = window.setInterval(() => {
+      if (typeof document === 'undefined' || !document.hidden) {
+        void load();
+      }
+    }, 10_000);
+    return () => window.clearInterval(timer);
   }, [load]);
 
   const act = async (action: 'start' | 'stop' | 'reset_backoff') => {
@@ -106,6 +112,12 @@ export function WatchdogWidget() {
   );
 }
 
+interface SnapshotComponentBadge {
+  id?: string;
+  name?: string;
+  version?: string;
+}
+
 interface SnapshotEntry {
   file?: string;
   id?: string;
@@ -113,6 +125,71 @@ interface SnapshotEntry {
   name?: string;
   stamp?: string;
   created_at?: number | string;
+  size?: number;
+  components?: SnapshotComponentBadge[];
+}
+
+function formatByteSize(bytes?: number): string {
+  if (typeof bytes !== 'number' || bytes <= 0) return '';
+  return bytes < 1024 ? `${bytes} B` : bytes < 1048576 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / 1048576).toFixed(2)} MB`;
+}
+
+function ImportProfileModalContent({ onImported }: { onImported: () => Promise<void> }) {
+  const [spec, setSpec] = useState('');
+  const [preserveCurrent, setPreserveCurrent] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  const submit = async () => {
+    const trimmed = spec.trim();
+    if (!trimmed) {
+      setError('JSON');
+      return;
+    }
+    setBusy(true);
+    setError('');
+    try {
+      await endpoints.snapshots.importSnapshot({ spec: trimmed, preserve_subscriptions: preserveCurrent });
+      await onImported();
+      showToast(tr('Профиль импортирован', 'Profile imported'), 'success');
+      closeModal();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : tr('Ошибка импорта профиля', 'Profile import failed'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div class="ty-stack" data-snapshot-import-modal>
+      <div class="ty-row" style={{ gap: '8px', justifyContent: 'flex-end' }}>
+        <button type="button" class="btn btn-sm" disabled={busy} onClick={() => fileRef.current?.click()}>
+          {tr('Импорт файла', 'Import file')}
+        </button>
+        <input
+          ref={fileRef}
+          type="file"
+          accept=".json,.yaml,.yml"
+          style={{ display: 'none' }}
+          onChange={(ev) => {
+            const file = (ev.currentTarget as HTMLInputElement).files?.[0];
+            if (file) void file.text().then(setSpec);
+          }}
+        />
+      </div>
+      <textarea class="ty-textarea mono" rows={8} value={spec} placeholder="{ ... }" onInput={(e) => setSpec((e.currentTarget as HTMLTextAreaElement).value)} />
+      <label class="ty-row" style={{ gap: '8px', fontSize: '12.5px' }}>
+        <input type="checkbox" checked={preserveCurrent} data-import-preserve-settings onChange={(e) => setPreserveCurrent((e.currentTarget as HTMLInputElement).checked)} />
+        <span>{tr('Сохранить текущие настройки', 'Preserve current settings')}</span>
+      </label>
+      {error && <div role="alert" class="badge badge-danger">{error}</div>}
+      <ModalActions>
+        <button type="button" class="btn" onClick={() => closeModal()}>{tr('Отмена', 'Cancel')}</button>
+        <button type="button" class="btn btn-primary" disabled={busy || !spec.trim()} onClick={() => void submit()}>{tr('Импорт', 'Import')}</button>
+      </ModalActions>
+    </div>
+  );
 }
 
 function formatSnapshotTime(raw?: number | string): string {
@@ -135,7 +212,6 @@ export function SnapshotsWidget() {
   const [showPasteBox, setShowPasteBox] = useState(false);
   const [transferCode, setTransferCode] = useState('');
   const [busy, setBusy] = useState(false);
-  const importFileRef = useRef<HTMLInputElement>(null);
 
   const load = useCallback(async () => {
     try {
@@ -148,6 +224,12 @@ export function SnapshotsWidget() {
 
   useEffect(() => {
     void load();
+    const timer = window.setInterval(() => {
+      if (typeof document === 'undefined' || !document.hidden) {
+        void load();
+      }
+    }, 10_000);
+    return () => window.clearInterval(timer);
   }, [load]);
 
   const save = async () => {
@@ -249,19 +331,56 @@ export function SnapshotsWidget() {
     }
   };
 
-  const importProfileFile = async (file: File) => {
+  const showDiff = async (fileKey: string, titleLabel: string) => {
     setBusy(true);
     try {
-      const text = await file.text();
-      await endpoints.snapshots.importSnapshot({ spec: text });
-      await load();
-      await refreshBootstrap();
-      showToast(tr('Профиль импортирован', 'Profile imported'), 'success');
+      const resp = await endpoints.snapshots.diff({ file: fileKey });
+      if (resp.success === false) {
+        showToast(String(resp.message ?? 'Diff'), 'error');
+        return;
+      }
+      const added = Number(resp.added_count ?? 0);
+      const removed = Number(resp.removed_count ?? 0);
+      const diffText = String(resp.diff ?? '');
+      openModal({
+        title: `Diff: ${String(resp.name || titleLabel)}`,
+        size: 'lg',
+        content: (
+          <div class="ty-stack" data-snapshot-diff-modal>
+            <span class={`badge ${added || removed ? 'badge-warn' : 'badge-ok'}`}>
+              {`+${added} / -${removed}`}
+            </span>
+            {diffText && (
+              <pre class="mono ty-textarea" style={{ maxHeight: '420px', overflow: 'auto', margin: 0, whiteSpace: 'pre-wrap' }}>
+                {diffText}
+              </pre>
+            )}
+            <ModalActions>
+              <button type="button" class="btn" onClick={() => closeModal()}>{tr('Закрыть', 'Close')}</button>
+            </ModalActions>
+          </div>
+        ),
+      });
     } catch (err) {
-      showToast(err instanceof Error ? err.message : tr('Ошибка импорта профиля', 'Profile import failed'), 'error');
+      showToast(err instanceof Error ? err.message : 'Diff', 'error');
     } finally {
       setBusy(false);
     }
+  };
+
+  const openImportModal = () => {
+    openModal({
+      title: tr('Импорт профиля', 'Import Profile'),
+      size: 'md',
+      content: (
+        <ImportProfileModalContent
+          onImported={async () => {
+            await load();
+            await refreshBootstrap();
+          }}
+        />
+      ),
+    });
   };
 
   return (
@@ -278,7 +397,7 @@ export function SnapshotsWidget() {
         <button type="button" class="btn btn-sm btn-primary" disabled={busy} onClick={() => void save()}>
           {tr('Создать снимок', 'Create snapshot')}
         </button>
-        <button type="button" class="btn btn-sm" disabled={busy} onClick={() => importFileRef.current?.click()}>
+        <button type="button" class="btn btn-sm" disabled={busy} onClick={openImportModal}>
           {tr('Импорт профиля', 'Import Profile')}
         </button>
         <button type="button" class="btn btn-sm" disabled={busy} onClick={() => void copyTransferCode()}>
@@ -287,16 +406,6 @@ export function SnapshotsWidget() {
         <button type="button" class="btn btn-sm" disabled={busy} onClick={() => setShowPasteBox((v) => !v)}>
           {tr('Вставить код переноса', 'Paste Transfer Code')}
         </button>
-        <input
-          ref={importFileRef}
-          type="file"
-          accept=".json,.yaml,.yml"
-          style={{ display: 'none' }}
-          onChange={(ev) => {
-            const file = (ev.currentTarget as HTMLInputElement).files?.[0];
-            if (file) void importProfileFile(file);
-          }}
-        />
       </div>
 
       {showPasteBox && (
@@ -338,14 +447,33 @@ export function SnapshotsWidget() {
       ) : (
         items.map((item) => {
           const fileKey = String(item.file || item.id || '');
+          const titleLabel = item.name || item.label || fileKey;
           const tsText = formatSnapshotTime(item.created_at) || item.stamp || '';
+          const sizeText = formatByteSize(item.size);
+          const comps = Array.isArray(item.components) ? item.components : [];
           return (
             <div key={fileKey} class="ty-snapshot-row">
-              <div>
-                <div style={{ fontSize: '13px', fontWeight: 500 }}>{item.name || item.label || fileKey}</div>
-                {tsText && <div class="ty-muted mono" style={{ fontSize: '11px' }}>{tsText}</div>}
+              <div class="ty-stack" style={{ gap: '2px' }}>
+                <div style={{ fontSize: '13px', fontWeight: 500 }}>{titleLabel}</div>
+                {(tsText || sizeText) && (
+                  <div class="ty-muted mono ty-tabnum" style={{ fontSize: '11px' }}>
+                    {[tsText, sizeText].filter(Boolean).join(' · ')}
+                  </div>
+                )}
+                {comps.length > 0 && (
+                  <div class="ty-row" style={{ gap: '4px', flexWrap: 'wrap' }}>
+                    {comps.map((c, idx) => (
+                      <span key={`${c.id ?? c.name ?? idx}`} class="tachyon-stream-tag mono">
+                        {c.name || c.id}{c.version ? ` ${c.version}` : ''}
+                      </span>
+                    ))}
+                  </div>
+                )}
               </div>
               <div class="ty-row" style={{ gap: '6px', flexWrap: 'wrap' }}>
+                <button type="button" class="btn btn-sm" disabled={busy} onClick={() => void showDiff(fileKey, titleLabel)}>
+                  {tr('Diff', 'Diff')}
+                </button>
                 <button type="button" class="btn btn-sm" disabled={busy} onClick={() => void downloadSnapshot(fileKey)}>
                   {tr('Скачать', 'Download')}
                 </button>
@@ -524,6 +652,12 @@ export function AdaptiveCheckpointWidget() {
 
   useEffect(() => {
     void load();
+    const timer = window.setInterval(() => {
+      if (typeof document === 'undefined' || !document.hidden) {
+        void load();
+      }
+    }, 10_000);
+    return () => window.clearInterval(timer);
   }, [load]);
 
   const save = async () => {
@@ -610,6 +744,14 @@ export function WebRtcStunWidget() {
   const [targetMode, setTargetMode] = useState<'cidr' | 'tailscale_derp'>('tailscale_derp');
   const [targetCidrs, setTargetCidrs] = useState('');
   const [udpPorts, setUdpPorts] = useState('3478');
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editDraft, setEditDraft] = useState<{
+    label: string;
+    source: string;
+    target_mode: 'cidr' | 'tailscale_derp';
+    target_cidrs: string;
+    udp_ports: string;
+  } | null>(null);
   const [busy, setBusy] = useState(false);
 
   const load = useCallback(async () => {
@@ -629,6 +771,12 @@ export function WebRtcStunWidget() {
 
   useEffect(() => {
     void load();
+    const timer = window.setInterval(() => {
+      if (typeof document === 'undefined' || !document.hidden) {
+        void load();
+      }
+    }, 10_000);
+    return () => window.clearInterval(timer);
   }, [load]);
 
   const persistList = async (next: WebrtcStunEntry[], okMsgRu: string, okMsgEn: string) => {
@@ -644,39 +792,32 @@ export function WebRtcStunWidget() {
     }
   };
 
-  const add = async () => {
-    const src = source.trim();
-    if (!src) return;
-    const ports = udpPorts
-      .split(/[\s,;]+/)
-      .map((p) => Number(p.trim()))
-      .filter((n) => Number.isInteger(n) && n >= 1 && n <= 65535);
-    const cidrs = targetCidrs
-      .split(/[\s,;]+/)
-      .map((c) => c.trim())
-      .filter(Boolean);
-    if (ports.length === 0) {
-      showToast(tr('Укажите корректные UDP-порты (1..65535)', 'Enter valid UDP ports (1..65535)'), 'error');
-      return;
-    }
-    if (targetMode === 'cidr' && cidrs.length === 0) {
-      showToast(tr('Укажите целевые IP/CIDR для режима cidr', 'Enter target IP/CIDR for cidr mode'), 'error');
-      return;
-    }
-    const nextItem: WebrtcStunEntry = {
-      id: `stun_${Date.now()}`,
-      enabled: true,
-      label: label.trim() || src,
+  const parseStunDraft = (d: { label: string; source: string; target_mode: 'cidr' | 'tailscale_derp'; target_cidrs: string; udp_ports: string }) => {
+    const src = d.source.trim();
+    const ports = d.udp_ports.split(/[\s,;]+/).map((p) => Number(p.trim())).filter((n) => Number.isInteger(n) && n >= 1 && n <= 65535);
+    const cidrs = d.target_cidrs.split(/[\s,;]+/).map((c) => c.trim()).filter(Boolean);
+    if (!src || ports.length === 0 || (d.target_mode === 'cidr' && cidrs.length === 0)) return null;
+    return {
+      label: d.label.trim() || src,
       source: src,
-      target_mode: targetMode,
-      target_cidrs: targetMode === 'cidr' ? cidrs : [],
+      target_mode: d.target_mode,
+      target_cidrs: d.target_mode === 'cidr' ? cidrs : [],
       udp_ports: ports,
     };
+  };
+
+  const add = async () => {
+    if (!source.trim()) return;
+    const parsed = parseStunDraft({ label, source, target_mode: targetMode, target_cidrs: targetCidrs, udp_ports: udpPorts });
+    if (!parsed) {
+      showToast(tr('Ошибка STUN', 'STUN error'), 'error');
+      return;
+    }
     setLabel('');
     setSource('');
     setTargetCidrs('');
     setUdpPorts('3478');
-    await persistList([...entries, nextItem], 'Исключение STUN добавлено', 'STUN exception added');
+    await persistList([...entries, { id: `stun_${Date.now()}`, enabled: true, ...parsed }], 'Исключение STUN добавлено', 'STUN exception added');
   };
 
   const toggleEntry = async (id: string) => {
@@ -685,7 +826,86 @@ export function WebRtcStunWidget() {
   };
 
   const remove = async (id: string) => {
+    if (editingId === id) {
+      setEditingId(null);
+      setEditDraft(null);
+    }
     await persistList(entries.filter((e) => e.id !== id), 'Правило STUN удалено', 'STUN rule removed');
+  };
+
+  const startEdit = (e: WebrtcStunEntry) => {
+    setEditingId(e.id);
+    setEditDraft({
+      label: e.label || '',
+      source: e.source || '',
+      target_mode: e.target_mode === 'cidr' ? 'cidr' : 'tailscale_derp',
+      target_cidrs: (e.target_cidrs || []).join(', '),
+      udp_ports: (e.udp_ports || []).join(', '),
+    });
+  };
+
+  const renderStunFields = (
+    val: { label: string; source: string; target_mode: 'cidr' | 'tailscale_derp'; target_cidrs: string; udp_ports: string },
+    update: (next: Partial<typeof val>) => void,
+    withAria = false,
+  ) => (
+    <div class="tachyon-stream-settings-grid">
+      <input
+        type="text"
+        class="ty-input"
+        value={val.source}
+        aria-label={withAria ? tr('Источник (IP / CIDR / MAC)', 'Source (IP / CIDR / MAC)') : undefined}
+        placeholder={tr('Источник: 192.168.1.50', 'Source: 192.168.1.50')}
+        onInput={(ev) => update({ source: (ev.currentTarget as HTMLInputElement).value })}
+      />
+      <input
+        type="text"
+        class="ty-input"
+        value={val.label}
+        aria-label={withAria ? tr('Название исключения', 'Exception label') : undefined}
+        placeholder={tr('Метка (опционально)', 'Label (optional)')}
+        onInput={(ev) => update({ label: (ev.currentTarget as HTMLInputElement).value })}
+      />
+      <select
+        class="ty-select"
+        value={val.target_mode}
+        aria-label={withAria ? tr('Режим цели STUN', 'STUN target mode') : undefined}
+        onChange={(ev) => update({ target_mode: (ev.currentTarget as HTMLSelectElement).value === 'cidr' ? 'cidr' : 'tailscale_derp' })}
+      >
+        <option value="tailscale_derp">Tailscale DERP</option>
+        <option value="cidr">CIDR</option>
+      </select>
+      {val.target_mode === 'cidr' && (
+        <input
+          type="text"
+          class="ty-input mono"
+          value={val.target_cidrs}
+          aria-label={withAria ? tr('Целевые CIDR', 'Target CIDRs') : undefined}
+          placeholder="203.0.113.0/24"
+          onInput={(ev) => update({ target_cidrs: (ev.currentTarget as HTMLInputElement).value })}
+        />
+      )}
+      <input
+        type="text"
+        class="ty-input mono"
+        value={val.udp_ports}
+        aria-label={withAria ? tr('UDP-порты', 'UDP ports') : undefined}
+        placeholder="3478, 41641"
+        onInput={(ev) => update({ udp_ports: (ev.currentTarget as HTMLInputElement).value })}
+      />
+    </div>
+  );
+
+  const saveEdit = async (id: string) => {
+    const parsed = editDraft && parseStunDraft(editDraft);
+    if (!parsed) {
+      showToast(tr('Ошибка STUN', 'STUN error'), 'error');
+      return;
+    }
+    const next = entries.map((e) => (e.id === id ? { ...e, ...parsed } : e));
+    setEditingId(null);
+    setEditDraft(null);
+    await persistList(next, 'Правило STUN обновлено', 'STUN rule updated');
   };
 
   const refreshDerp = async () => {
@@ -723,57 +943,17 @@ export function WebRtcStunWidget() {
         </div>
       )}
 
-      <div class="tachyon-stream-settings-grid">
-        <input
-          type="text"
-          class="ty-input"
-          value={source}
-          aria-label={tr('Источник (IP / CIDR / MAC)', 'Source (IP / CIDR / MAC)')}
-          placeholder={tr('Источник: 192.168.1.50', 'Source: 192.168.1.50')}
-          onInput={(e) => setSource((e.currentTarget as HTMLInputElement).value)}
-        />
-        <input
-          type="text"
-          class="ty-input"
-          value={label}
-          aria-label={tr('Название исключения', 'Exception label')}
-          placeholder={tr('Метка (опционально)', 'Label (optional)')}
-          onInput={(e) => setLabel((e.currentTarget as HTMLInputElement).value)}
-        />
-        <select
-          class="ty-select"
-          value={targetMode}
-          aria-label={tr('Режим цели STUN', 'STUN target mode')}
-          onChange={(e) =>
-            setTargetMode(
-              (e.currentTarget as HTMLSelectElement).value === 'cidr'
-                ? 'cidr'
-                : 'tailscale_derp',
-            )
-          }
-        >
-          <option value="tailscale_derp">Tailscale DERP</option>
-          <option value="cidr">CIDR</option>
-        </select>
-        {targetMode === 'cidr' && (
-          <input
-            type="text"
-            class="ty-input mono"
-            value={targetCidrs}
-            aria-label={tr('Целевые CIDR', 'Target CIDRs')}
-            placeholder="203.0.113.0/24"
-            onInput={(e) => setTargetCidrs((e.currentTarget as HTMLInputElement).value)}
-          />
-        )}
-        <input
-          type="text"
-          class="ty-input mono"
-          value={udpPorts}
-          aria-label={tr('UDP-порты', 'UDP ports')}
-          placeholder="3478, 41641"
-          onInput={(e) => setUdpPorts((e.currentTarget as HTMLInputElement).value)}
-        />
-      </div>
+      {renderStunFields(
+        { label, source, target_mode: targetMode, target_cidrs: targetCidrs, udp_ports: udpPorts },
+        (p) => {
+          if (p.label !== undefined) setLabel(p.label);
+          if (p.source !== undefined) setSource(p.source);
+          if (p.target_mode !== undefined) setTargetMode(p.target_mode);
+          if (p.target_cidrs !== undefined) setTargetCidrs(p.target_cidrs);
+          if (p.udp_ports !== undefined) setUdpPorts(p.udp_ports);
+        },
+        true,
+      )}
       <div class="ty-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
         <button type="button" class="btn btn-sm btn-primary" disabled={busy || !source.trim()} onClick={() => void add()}>
           {tr('Добавить', 'Add')}
@@ -786,28 +966,56 @@ export function WebRtcStunWidget() {
         <div class="ty-stack">
           {entries.map((e) => {
             const cnt = counters[e.id];
+            const isEditing = editingId === e.id && editDraft !== null;
             return (
-              <div key={e.id} class="ty-snapshot-row">
-                <label class="ty-row" style={{ gap: '8px', flex: '1 1 200px' }}>
-                  <Switch
-                    checked={e.enabled !== false}
-                    disabled={busy}
-                    onChange={() => void toggleEntry(e.id)}
-                  />
-                  <span class="mono" style={{ fontSize: '12px' }}>
-                    {e.label || e.source} · {e.source} → {e.target_mode} ({(e.udp_ports || []).join(',')})
-                  </span>
-                </label>
-                <div class="ty-row" style={{ gap: '8px' }}>
-                  {cnt && (
-                    <span class="tachyon-stream-tag ty-tabnum">
-                      {cnt.packets ?? 0} pkts / {cnt.bytes ?? 0} B
+              <div key={e.id} class="ty-snapshot-row" style={{ flexDirection: 'column', alignItems: 'stretch', gap: '8px' }}>
+                <div class="ty-row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
+                  <label class="ty-row" style={{ gap: '8px', flex: '1 1 200px' }}>
+                    <Switch
+                      checked={e.enabled !== false}
+                      disabled={busy}
+                      onChange={() => void toggleEntry(e.id)}
+                    />
+                    <span class="mono" style={{ fontSize: '12px' }}>
+                      {e.label || e.source} · {e.source} → {e.target_mode} ({(e.udp_ports || []).join(',')})
                     </span>
-                  )}
-                  <button type="button" class="btn btn-sm btn-danger" disabled={busy} onClick={() => void remove(e.id)}>
-                    {tr('Удалить', 'Delete')}
-                  </button>
+                  </label>
+                  <div class="ty-row" style={{ gap: '8px' }}>
+                    {cnt && (
+                      <span class="tachyon-stream-tag ty-tabnum">
+                        {cnt.packets ?? 0} pkts / {cnt.bytes ?? 0} B
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      class="btn btn-sm"
+                      disabled={busy}
+                      onClick={() => {
+                        if (isEditing) {
+                          setEditingId(null);
+                          setEditDraft(null);
+                        } else {
+                          startEdit(e);
+                        }
+                      }}
+                    >
+                      {isEditing ? tr('Отмена', 'Cancel') : tr('Изменить', 'Edit')}
+                    </button>
+                    <button type="button" class="btn btn-sm btn-danger" disabled={busy} onClick={() => void remove(e.id)}>
+                      {tr('Удалить', 'Delete')}
+                    </button>
+                  </div>
                 </div>
+                {isEditing && editDraft && (
+                  <div class="ty-stack" style={{ gap: '6px' }} data-stun-inline-edit={e.id}>
+                    {renderStunFields(editDraft, (p) => setEditDraft({ ...editDraft, ...p }))}
+                    <div class="ty-row" style={{ gap: '6px' }}>
+                      <button type="button" class="btn btn-sm btn-primary" disabled={busy} onClick={() => void saveEdit(e.id)}>
+                        {tr('Сохранить', 'Save')}
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
             );
           })}

@@ -15,7 +15,7 @@ import {
   type SettingsSchemaContext,
   type SettingsSubTab,
 } from './schemas';
-import { DNS_SERVER_CHOICES_BY_PROTOCOL } from './schemas/dns';
+import { nextDnsServersForProtocol } from './schemas/dns';
 import {
   DnsBenchmarkButton,
   DnsSpeedTestToolbar,
@@ -238,12 +238,14 @@ function DnsSpeedBindings({
       isKeenetic,
       isEntware,
       uiMode,
+      keeneticPolicyMode: String(values.keenetic_policy_mode ?? 'all'),
+      smartDetectMode: String(values.smart_detect_mode ?? 'default'),
       dnsCacheSize: Number.isFinite(dnsCacheSize) ? dnsCacheSize : 10000,
       capabilities,
       failClosedSections,
       dnsType: protocol,
-      dnsSpeedEnabled: uiMode === 'advanced' && isDnsSpeedProtocolSupported(protocol),
-      dnsSpeedPill: uiMode === 'advanced' ? dnsSpeed.renderPingPill : undefined,
+      dnsSpeedEnabled: isDnsSpeedProtocolSupported(protocol),
+      dnsSpeedPill: dnsSpeed.renderPingPill,
     }),
     [
       sections,
@@ -256,6 +258,8 @@ function DnsSpeedBindings({
       failClosedSections,
       protocol,
       uiMode,
+      values.keenetic_policy_mode,
+      values.smart_detect_mode,
       dnsCacheSize,
       dnsSpeed.renderPingPill,
     ],
@@ -300,7 +304,7 @@ export default function SettingsTabView({ navKey }: ScreenProps) {
   const [lanClients, setLanClients] = useState<Record<string, string>>({});
 
   useEffect(() => {
-    if (subTab !== 'network') return;
+    if (subTab !== 'network' && subTab !== 'advanced') return;
     let active = true;
     endpoints.devices
       .networkInterfaces()
@@ -365,20 +369,11 @@ export default function SettingsTabView({ navKey }: ScreenProps) {
     if (key === 'dns_type') {
       const nextProto = String(val ?? '').trim().toLowerCase();
       draftStore.setField('settings', key, val);
-      const nextChoices = DNS_SERVER_CHOICES_BY_PROTOCOL[nextProto];
-      if (nextChoices) {
-        const curServers = asStringArray(draftStore.getField('settings', 'dns_servers'));
-        const allKnownPresets = new Set(
-          Object.values(DNS_SERVER_CHOICES_BY_PROTOCOL).flatMap((m) => Object.keys(m)),
-        );
-        const matchesNew = curServers.some((s) => Object.prototype.hasOwnProperty.call(nextChoices, s));
-        const onlyOtherPresets =
-          curServers.length === 0 || curServers.every((s) => allKnownPresets.has(s));
-        if (!matchesNew && onlyOtherPresets) {
-          const firstDefault = Object.keys(nextChoices)[0];
-          if (firstDefault) draftStore.setField('settings', 'dns_servers', [firstDefault]);
-        }
-      }
+      const nextServers = nextDnsServersForProtocol(
+        asStringArray(draftStore.getField('settings', 'dns_servers')),
+        nextProto,
+      );
+      if (nextServers) draftStore.setField('settings', 'dns_servers', nextServers);
       return;
     }
     if (key === 'disable_quic') {
@@ -531,12 +526,14 @@ export default function SettingsTabView({ navKey }: ScreenProps) {
       isKeenetic,
       isEntware,
       uiMode,
+      keeneticPolicyMode: String(values.keenetic_policy_mode ?? 'all'),
+      smartDetectMode: String(values.smart_detect_mode ?? 'default'),
       lanClients,
       capabilities,
       failClosedSections,
     };
     return buildSettingsFields(ALL_SETTINGS_SCHEMAS[subTab], ctx);
-  }, [subTab, sections, interfaces, clashUiUrl, isFullAvailable, isKeenetic, isEntware, uiMode, lanClients, capabilities, failClosedSections]);
+  }, [subTab, sections, interfaces, clashUiUrl, isFullAvailable, isKeenetic, isEntware, uiMode, values.keenetic_policy_mode, values.smart_detect_mode, lanClients, capabilities, failClosedSections]);
 
   const showFailClosedBanner =
     failClosedSections.length > 0 &&
@@ -546,7 +543,9 @@ export default function SettingsTabView({ navKey }: ScreenProps) {
     <section class="card ty-stack" data-settings-tab={subTab}>
       <div>
         <div class="card-title" style={{ marginBottom: '4px' }}>
-          {tr(meta.titleRu, meta.titleEn)}
+          {subTab === 'advanced' && uiMode === 'simple'
+            ? tr('Система и бэкап', 'System & Backup')
+            : tr(meta.titleRu, meta.titleEn)}
         </div>
         <p class="ty-muted" style={{ margin: 0, fontSize: '12.5px' }}>
           {tr(meta.subtitleRu, meta.subtitleEn)}
@@ -565,8 +564,8 @@ export default function SettingsTabView({ navKey }: ScreenProps) {
       {subTab === 'dns' && values.dns_strategy === 'ipv6_only' && (
         <div class="tachyon-ipv6-warning-banner" role="status" data-dns-ipv6-only-warning>
           {tr(
-            'Режим «Только DNS IPv6 (AAAA)»: домены без записи AAAA перестанут открываться.',
-            'IPv6 Only (AAAA) DNS mode: domains without AAAA records will fail to resolve.',
+            'Внимание: стратегия «Только DNS IPv6 (AAAA)» отключает DNS-запросы IPv4 (A). Ресурсы без AAAA-записей перестанут открываться при отсутствии полной IPv6-связности.',
+            'Warning: the "IPv6 only (AAAA)" strategy disables IPv4 (A) DNS queries. Resources without AAAA records will stop resolving without full IPv6 connectivity.',
           )}
         </div>
       )}

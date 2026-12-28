@@ -38,13 +38,10 @@ export const SERVICES_SCHEMA: readonly SettingsFieldSpec[] = [
     type: 'select',
     labelRu: 'Доступ к веб-интерфейсу через Tailscale (:1680)',
     labelEn: 'Tailscale Web UI Access (:1680)',
-    descRu:
-      'Доверять узлам Tailscale (100.64.0.0/10 и fd7a:115c:a1e0::/48) для входа на порт 1680 без пароля. В режиме Авто активно только при настроенном Tailscale.',
-    descEn:
-      'Trust Tailscale peers (100.64.0.0/10 and fd7a:115c:a1e0::/48) on port 1680 without password or token. Active only when Tailscale is configured in Auto mode.',
+    dynamicDesc: () => tr('Доверять 100.64.0.0/10 и fd7a:115c:a1e0::/48 на :1680.', 'Trust Tailscale peers on port 1680.'),
     defaultValue: 'auto',
     options: [
-      { value: 'auto', labelRu: 'Авто (когда Tailscale активен)', labelEn: 'Auto (when Tailscale is active)' },
+      { value: 'auto', labelRu: 'Авто (пока активен Tailscale)', labelEn: 'Auto (when Tailscale is active)' },
       { value: '1', labelRu: 'Вкл (всегда доверять 100.64.0.0/10)', labelEn: 'On (always trust 100.64.0.0/10)' },
       { value: '0', labelRu: 'Выкл (требовать пароль или токен)', labelEn: 'Off (require password or token)' },
     ],
@@ -54,10 +51,7 @@ export const SERVICES_SCHEMA: readonly SettingsFieldSpec[] = [
     type: 'text',
     labelRu: 'URL запуска из LuCI',
     labelEn: 'LuCI Launcher URL',
-    descRu:
-      'Пользовательский HTTP/HTTPS URL для открытия Tachyon из LuCI. Оставьте пустым для автоматического http://<host>:1680.',
-    descEn:
-      'Custom HTTP or HTTPS URL used when opening Tachyon from LuCI. Leave empty for http://<host>:1680.',
+    dynamicDesc: () => tr('HTTP/HTTPS URL из LuCI (пусто — http://<host>:1680).', 'Custom URL from LuCI (empty = http://<host>:1680).'),
     placeholder: 'https://tachyon.example.com',
     validate: validateHttpUrl(true),
   },
@@ -66,10 +60,7 @@ export const SERVICES_SCHEMA: readonly SettingsFieldSpec[] = [
     type: 'switch',
     labelRu: 'Автооткрытие панели из LuCI',
     labelEn: 'Auto-open panel from LuCI',
-    descRu:
-      'Автоматически открывать панель Tachyon в новой вкладке при переходе в Services → Tachyon в LuCI.',
-    descEn:
-      'Automatically open the Tachyon web panel in a new tab when visiting Services → Tachyon in LuCI.',
+    dynamicDesc: () => tr('Открывать панель в новой вкладке из LuCI.', 'Open panel in new tab from LuCI.'),
     defaultValue: false,
   },
   {
@@ -77,7 +68,7 @@ export const SERVICES_SCHEMA: readonly SettingsFieldSpec[] = [
     type: 'switch',
     labelRu: 'Включить YACD',
     labelEn: 'Enable YACD',
-    defaultValue: true,
+    defaultValue: false,
     dynamicDesc: (ctx) => {
       const safe = escapeHtmlAttr(ctx.clashUiUrl);
       return `<a href="${safe}" target="_blank">${safe}</a>`;
@@ -88,10 +79,7 @@ export const SERVICES_SCHEMA: readonly SettingsFieldSpec[] = [
     type: 'switch',
     labelRu: 'Включить WAN-доступ к YACD',
     labelEn: 'Enable YACD WAN Access',
-    descRu:
-      'Разрешает доступ к YACD с внешнего интерфейса. Убедитесь, что указан секретный ключ.',
-    descEn:
-      'Allows access to YACD from the WAN. Set a secret key before exposing externally.',
+    dynamicDesc: () => tr('Доступ к YACD с WAN (нужен секретный ключ).', 'Allow WAN access to YACD (set secret key).'),
     defaultValue: false,
     depends: (values) => isTruthy(values.enable_yacd),
   },
@@ -101,10 +89,7 @@ export const SERVICES_SCHEMA: readonly SettingsFieldSpec[] = [
     secret: true,
     labelRu: 'Секретный ключ YACD',
     labelEn: 'YACD Secret Key',
-    descRu:
-      'Ключ аутентификации для YACD и Clash API (обязателен при доступе из WAN).',
-    descEn:
-      'Secret key for authenticating YACD and Clash API (required when WAN access is enabled).',
+    dynamicDesc: () => tr('Ключ YACD/Clash API (обязателен для WAN).', 'YACD/Clash API key (required for WAN).'),
     depends: (values) => isTruthy(values.enable_yacd),
     validate: (value, values, ctx) => {
       if (ctx?.uiMode === 'simple') return true;
@@ -126,15 +111,12 @@ export const SERVICES_SCHEMA: readonly SettingsFieldSpec[] = [
     type: 'select',
     labelRu: 'Отключить QUIC',
     labelEn: 'Disable QUIC',
-    descRu:
-      'Отключение QUIC повышает совместимость видеосервисов. «Только для прокси» ограничивает UDP/443 только на туннелируемом трафике; «Весь трафик» влияет на любой UDP/443 (кроме корпоративных шлюзов ниже).',
-    descEn:
-      'Disable QUIC to improve video streaming compatibility. "Only for proxy" rejects QUIC only on proxied traffic; "Yes (all traffic)" drops all UDP/443 unless bypassed via Corporate VPN Gateways.',
+    dynamicDesc: () => tr('Ограничить UDP/443 (кроме корпоративных шлюзов).', 'Reject UDP/443 (excludes corporate VPN gateways).'),
     defaultValue: 'off',
     options: [
       { value: 'off', labelRu: 'Нет', labelEn: 'No' },
       { value: 'tunneled', labelRu: 'Только для прокси', labelEn: 'Only for proxy' },
-      { value: 'all', labelRu: 'Да (весь трафик)', labelEn: 'Yes (all traffic)' },
+      { value: 'all', labelRu: 'Да (для всего трафика)', labelEn: 'Yes (all traffic)' },
     ],
   },
   {
@@ -142,10 +124,7 @@ export const SERVICES_SCHEMA: readonly SettingsFieldSpec[] = [
     type: 'switch',
     labelRu: 'Блокировать DoH',
     labelEn: 'Block DoH',
-    descRu:
-      'Отклоняет обращения к известным DoH-серверам, чтобы клиенты LAN использовали DNS роутера.',
-    descEn:
-      'Blocks well-known DNS-over-HTTPS resolver IPs so LAN clients use the router DNS.',
+    dynamicDesc: () => tr('Отклонять известные DoH-IP для использования DNS роутера.', 'Block well-known DoH IPs.'),
     defaultValue: false,
   },
   {
@@ -154,19 +133,28 @@ export const SERVICES_SCHEMA: readonly SettingsFieldSpec[] = [
     type: 'select',
     labelRu: 'Перехватывать весь DNS из LAN',
     labelEn: 'Intercept All LAN DNS',
-    descRu:
-      'Перенаправляет все запросы DNS (порт 53) на резолвер роутера, отклоняет DoT (853) и известные DoH-адреса. Исключённые клиенты не затрагиваются.',
-    descEn:
-      'Redirects every LAN DNS query (port 53) to the router resolver, refuses DoT (853) and well-known DoH resolvers. Excluded clients are unaffected.',
+    dynamicDesc: (ctx) => {
+      const base = tr(
+        'Перенаправляет все запросы DNS (порт 53) на резолвер роутера, отклоняет DoT (853) и известные DoH-адреса. Исключённые клиенты не затрагиваются.',
+        'Redirects every LAN DNS query (port 53) to the router resolver, refuses DoT (853) and well-known DoH resolvers. Excluded clients are unaffected.',
+      );
+      if (ctx.failClosedSections && ctx.failClosedSections.length > 0) {
+        return `${base} ${tr(
+          `В режиме «Авто» перехват сейчас включён (Fail-Closed: ${ctx.failClosedSections.join(', ')}). Выберите «Выкл.», если клиентам нужен собственный DNS.`,
+          `In Auto mode interception is ON now (Fail-Closed: ${ctx.failClosedSections.join(', ')}). Select Off if clients need their own DNS.`,
+        )}`;
+      }
+      return base;
+    },
     defaultValue: 'auto',
     options: [
       {
         value: 'auto',
-        labelRu: 'Авто (при наличии секции Fail-Closed)',
-        labelEn: 'Auto (while a section is Fail-Closed)',
+        labelRu: 'Авто (включено, пока есть секция с Fail-Closed)',
+        labelEn: 'Auto (on while a section is Fail-Closed)',
       },
-      { value: '1', labelRu: 'Вкл', labelEn: 'On' },
-      { value: '0', labelRu: 'Выкл', labelEn: 'Off' },
+      { value: '1', labelRu: 'Вкл.', labelEn: 'On' },
+      { value: '0', labelRu: 'Выкл.', labelEn: 'Off' },
     ],
   },
   {
@@ -174,9 +162,7 @@ export const SERVICES_SCHEMA: readonly SettingsFieldSpec[] = [
     type: 'switch',
     labelRu: 'Wi-Fi Calling напрямую (VoWiFi)',
     labelEn: 'Wi-Fi Calling Direct (VoWiFi)',
-    descRu:
-      'Направляет IPsec IKEv2 / ESP-in-UDP (UDP 500, 4500) напрямую через WAN.',
-    descEn: 'Routes IPsec IKEv2 / ESP-in-UDP (UDP 500, 4500) directly via WAN.',
+    dynamicDesc: () => tr('UDP 500, 4500 напрямую через WAN.', 'IPsec UDP 500/4500 via WAN.'),
     defaultValue: false,
   },
   {
@@ -184,10 +170,7 @@ export const SERVICES_SCHEMA: readonly SettingsFieldSpec[] = [
     type: 'switch',
     labelRu: 'Корпоративный VPN напрямую (SSL-VPN / AnyConnect)',
     labelEn: 'Corporate VPN Direct (SSL-VPN / DTLS)',
-    descRu:
-      'Направляет трафик корпоративных VPN-шлюзов (UDP/TCP 443 DTLS/TLS, UDP 500/4500) напрямую через WAN.',
-    descEn:
-      'Routes corporate VPN gateways (DTLS UDP/443, TLS, IKEv2 UDP 500/4500) directly via WAN.',
+    dynamicDesc: () => tr('SSL-VPN/DTLS шлюзы напрямую через WAN.', 'SSL-VPN/DTLS gateways via WAN.'),
     defaultValue: false,
   },
   {
@@ -195,10 +178,7 @@ export const SERVICES_SCHEMA: readonly SettingsFieldSpec[] = [
     type: 'dynlist',
     labelRu: 'Шлюзы корпоративного VPN (IP / CIDR / домены)',
     labelEn: 'Corporate VPN Gateways (IP / CIDR / Domains)',
-    descRu:
-      'Адреса или домены шлюзов AnyConnect/GlobalProtect/Fortinet, направляемые напрямую через WAN.',
-    descEn:
-      'Gateway IP addresses, CIDRs, or hostnames for corporate SSL-VPN clients routed directly via WAN.',
+    dynamicDesc: () => tr('IP, CIDR или домены корпоративных шлюзов.', 'Gateway IPs, CIDRs, or hostnames.'),
     placeholder: 'vpn.company.com, 198.51.100.10',
     depends: (values) => isTruthy(values.corporate_vpn_direct),
   },
@@ -207,15 +187,12 @@ export const SERVICES_SCHEMA: readonly SettingsFieldSpec[] = [
     type: 'select',
     labelRu: 'Политика BitTorrent / P2P',
     labelEn: 'BitTorrent / P2P Policy',
-    descRu:
-      'Управление трафиком BitTorrent и P2P: обычная маршрутизация, напрямую через WAN или запрет.',
-    descEn:
-      'Control how BitTorrent and P2P traffic is handled: allow normal routing, direct via WAN, or block.',
+    dynamicDesc: () => tr('Маршрутизация P2P: обычно, WAN или запрет.', 'P2P handling: normal, WAN direct, or block.'),
     defaultValue: 'off',
     options: [
-      { value: 'off', labelRu: 'Выкл (разрешить)', labelEn: 'Off (Allow)' },
-      { value: 'direct', labelRu: 'Напрямую (через WAN)', labelEn: 'Direct (WAN)' },
-      { value: 'block', labelRu: 'Ограничить P2P-трафик', labelEn: 'Block BitTorrent Traffic' },
+      { value: 'off', labelRu: 'Выкл (Разрешить)', labelEn: 'Off (Allow)' },
+      { value: 'direct', labelRu: 'Напрямую (без прокси / защита от банов)', labelEn: 'Direct (No Proxy / Leak Protection)' },
+      { value: 'block', labelRu: 'Блокировать трафик BitTorrent', labelEn: 'Block BitTorrent Traffic' },
     ],
   },
   {
@@ -223,10 +200,7 @@ export const SERVICES_SCHEMA: readonly SettingsFieldSpec[] = [
     type: 'text',
     labelRu: 'Порты P2P-клиента',
     labelEn: 'P2P Client Ports',
-    descRu:
-      'Порты торрент-клиента через запятую: "proto", "proto:port" или "proto:port-port" (tcp/udp).',
-    descEn:
-      'Pin P2P policy to torrent client ports, comma separated ("proto", "proto:port", or "proto:port-port").',
+    dynamicDesc: () => tr('Через запятую: proto, proto:port или диапазон.', 'Comma-separated: proto, proto:port, or range.'),
     placeholder: 'tcp:6881,udp:6881-6889',
     depends: (values) => {
       const p = asText(values.bittorrent_policy, 'off');
@@ -236,12 +210,9 @@ export const SERVICES_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: 'desync_addr_health',
     type: 'switch',
-    labelRu: 'Автопереключение с деградировавших IP (Desync)',
+    labelRu: 'Автоматически переключаться с проблемных адресов (Desync)',
     labelEn: 'Automatically Switch Away From Degraded IPs (Desync)',
-    descRu:
-      'Отслеживает отказы по конкретным IP (например, узлам CDN) и временно снижает их приоритет в памяти.',
-    descEn:
-      'Tracks per-IP failures (e.g. CDN edge nodes) and temporarily deprioritizes failing addresses in memory.',
+    dynamicDesc: () => tr('Временное снижение приоритета проблемных IP.', 'Deprioritize failing CDN/edge IPs in memory.'),
     defaultValue: false,
   },
   {
@@ -271,10 +242,7 @@ export const SERVICES_SCHEMA: readonly SettingsFieldSpec[] = [
     type: 'switch',
     labelRu: 'Проверять причину контрольной проверкой',
     labelEn: 'Verify Failure Cause via Control Probe',
-    descRu:
-      'Перед переводом IP в карантин проверяет, проблема на стороне адреса или параметров фрагментации.',
-    descEn:
-      'Runs a direct control ClientHello probe before deprioritizing an IP to separate address issues from profile mismatches.',
+    dynamicDesc: () => tr('Контрольная проверка перед карантином IP.', 'Control probe before deprioritizing IP.'),
     defaultValue: true,
     depends: (values) => isTruthy(values.desync_addr_health),
   },
@@ -283,10 +251,7 @@ export const SERVICES_SCHEMA: readonly SettingsFieldSpec[] = [
     type: 'switch',
     labelRu: 'Резервный перенос при деградации потока Desync',
     labelEn: 'Priority Failover on Desync Stream Degradation',
-    descRu:
-      'При замирании потоков (~16 КиБ), дросселировании или обрывах временно переводит группу приоритета на резервный прокси.',
-    descEn:
-      'Confirms post-handshake Desync stream stalls or resets via probe and temporarily fails over to backup proxies.',
+    dynamicDesc: () => tr('Временный перевод на резерв при замирании Desync.', 'Fail over temporarily on Desync stalls.'),
     defaultValue: false,
   },
   {
@@ -295,10 +260,7 @@ export const SERVICES_SCHEMA: readonly SettingsFieldSpec[] = [
     rows: 2,
     labelRu: 'Дополнительные параметры Desync (JSON)',
     labelEn: 'Extra Desync Parameters (JSON)',
-    descRu:
-      'Необязательный JSON-объект дополнительных полей outbound типа desync (например: {"repeats": 2}).',
-    descEn:
-      'Optional JSON object merged into desync outbounds (e.g. {"repeats": 2}).',
+    dynamicDesc: () => tr('JSON-поля для outbound desync.', 'Extra JSON fields for desync outbounds.'),
     placeholder: '{"repeats": 2}',
     validate: (value) => {
       const text = String(value ?? '').trim();
@@ -337,10 +299,7 @@ export const SERVICES_SCHEMA: readonly SettingsFieldSpec[] = [
     fullOnly: true,
     labelRu: 'Включить Smart Detect',
     labelEn: 'Enable Smart Detect',
-    descRu:
-      'Автоматически определяет домены с деградацией прямого доступа и добавляет их в выбранную секцию маршрутизации.',
-    descEn:
-      'Auto-detects domains experiencing degraded direct connectivity and adds them to the selected proxy section.',
+    dynamicDesc: () => tr('Автодобавление доменов с деградацией доступа.', 'Auto-detect degraded domains into a section.'),
     defaultValue: false,
   },
   {
@@ -349,12 +308,20 @@ export const SERVICES_SCHEMA: readonly SettingsFieldSpec[] = [
     fullOnly: true,
     labelRu: 'Режим Smart Detect',
     labelEn: 'Smart Detect mode',
-    descRu: 'Выберите профиль проверки доступности доменов.',
-    descEn: 'Select the probing profile for domain detection.',
+    dynamicDesc: (ctx) =>
+      ctx.smartDetectMode === 'plus'
+        ? tr(
+            'Plus: расширенный режим с перехватом сбоев TLS/QUIC/HTTP и проверкой исключений клиентов и IP назначения.',
+            'Plus: extended mode tracking TLS/QUIC/HTTP failures with client and destination IP exclusion support.',
+          )
+        : tr(
+            'Default: использует счётчики аномалий ядра (2+ сбоев) и журнал /tachyon/flight, затем проверяет прямой и прокси-доступ пакетом HTTPS HEAD с короткой перепроверкой.',
+            'Default: uses core anomaly counters (2+ failures) and failed /tachyon/flight records, then verifies direct vs proxy reachability via HTTPS HEAD batch probes with a short recheck.',
+          ),
     defaultValue: 'default',
     options: [
-      { value: 'default', labelRu: 'Стандартный (upstream)', labelEn: 'Default (upstream)' },
-      { value: 'plus', labelRu: 'Расширенный (Plus)', labelEn: 'Plus' },
+      { value: 'default', labelRu: 'Default (штатный)', labelEn: 'Default (upstream)' },
+      { value: 'plus', labelRu: 'Plus', labelEn: 'Plus' },
     ],
     depends: (values) => isTruthy(values.smart_detect),
   },
@@ -364,10 +331,7 @@ export const SERVICES_SCHEMA: readonly SettingsFieldSpec[] = [
     fullOnly: true,
     labelRu: 'Целевая секция для найденных доменов',
     labelEn: 'Target section for detected domains',
-    descRu:
-      'Выберите конкретную прокси-секцию или оставьте Авто для проверки списка секций сверху вниз.',
-    descEn:
-      'Choose a specific proxy section or leave Auto to test sections from the list below top-to-bottom.',
+    dynamicDesc: () => tr('Секция для доменов или Авто по списку ниже.', 'Target section or Auto from test list.'),
     defaultValue: '',
     dynamicOptions: (ctx) =>
       tunnelSectionSelectOptions(ctx, {
@@ -383,10 +347,7 @@ export const SERVICES_SCHEMA: readonly SettingsFieldSpec[] = [
     fullOnly: true,
     labelRu: 'Секции тестирования доменов',
     labelEn: 'Domain test sections',
-    descRu:
-      'Порядок прокси-секций, проверяемых сверху вниз при целевой секции «Авто».',
-    descEn:
-      'Select and order proxy sections tested top-to-bottom when Target section is set to Auto.',
+    dynamicDesc: () => tr('Порядок секций для режима «Авто».', 'Section order tested in Auto mode.'),
     depends: (values) =>
       isTruthy(values.smart_detect) && !asText(values.smart_detect_section).trim(),
   },
@@ -396,10 +357,7 @@ export const SERVICES_SCHEMA: readonly SettingsFieldSpec[] = [
     fullOnly: true,
     labelRu: 'Расширять обнаруженные поддомены до корневого домена',
     labelEn: 'Expand detected subdomains to root domain',
-    descRu:
-      'При обнаружении поддомена добавляется весь базовый домен (если он не пересекается с исключениями).',
-    descEn:
-      'When enabled, adds the base domain instead of only the subdomain unless excluded.',
+    dynamicDesc: () => tr('Добавлять базовый домен вместо поддомена.', 'Add root domain instead of subdomain.'),
     defaultValue: true,
     depends: (values) => isTruthy(values.smart_detect),
   },
@@ -409,10 +367,7 @@ export const SERVICES_SCHEMA: readonly SettingsFieldSpec[] = [
     fullOnly: true,
     labelRu: 'Исключенные из Smart Detect домены',
     labelEn: 'Excluded domains from Smart Detect',
-    descRu:
-      'Домены и поддомены, которые никогда не добавляются автоматически (например: yandex.net, mail.ru).',
-    descEn:
-      'Domains and subdomains never added automatically by Smart Detect.',
+    dynamicDesc: () => tr('Домены и поддомены, которые никогда не добавляются автоматически (например: yandex.net, mail.ru).', 'Domains and subdomains never added automatically by Smart Detect.'),
     placeholder: 'example.com',
     depends: (values) => isTruthy(values.smart_detect),
   },
@@ -424,20 +379,44 @@ export const SERVICES_SCHEMA: readonly SettingsFieldSpec[] = [
     fullOnly: true,
     labelRu: 'Готовые списки исключений Smart Detect',
     labelEn: 'Preset exclusions for Smart Detect',
-    descRu:
-      'Выбранные пресеты исключают свои домены из автодобавления Smart Detect (например ru_whitelist, ru_only_inside).',
-    descEn:
-      'Selected presets exclude their domains from automatic Smart Detect additions.',
+    dynamicDesc: () => tr('Выбранные пресеты исключают свои домены из автодобавления Smart Detect. Рекомендуется ru_whitelist или ru_only_inside (для внутренних доменов RU); осторожно с russia_inside — он содержит и зарубежные ресурсы.', 'Selected presets exclude their domains from automatic Smart Detect additions. Recommended: ru_whitelist or ru_only_inside (domestic RU domains); use russia_inside carefully.'),
     placeholderRu: 'Выберите списки исключений…',
     placeholderEn: 'Select exclusion lists…',
     choices: LIST_CATALOG.filter((item) => !SMART_DETECT_IP_ONLY_LISTS.has(item.key)).map(
-      (item) => ({
-        value: item.key,
-        labelRu: `${item.label} (${item.key})`,
-        labelEn: `${item.label} (${item.key})`,
-      }),
+      (item) => {
+        const recommended = item.key === 'ru_whitelist' || item.key === 'ru_only_inside';
+        return {
+          value: item.key,
+          labelRu: `${item.label} (${item.key})${recommended ? ' (Рекомендуется)' : ''}`,
+          labelEn: `${item.label} (${item.key})${recommended ? ' (Recommended)' : ''}`,
+        };
+      },
     ),
     depends: (values) => isTruthy(values.smart_detect),
+  },
+  {
+    uciKey: 'smart_detect_exclude_clients',
+    type: 'dynlist',
+    fullOnly: true,
+    labelRu: 'Исключённые клиенты (IP / MAC)',
+    labelEn: 'Excluded clients (IP / MAC)',
+    dynamicDesc: () => tr('IP-адреса, подсети (CIDR) или MAC-адреса клиентов, трафик которых не участвует в захвате Smart Detect Plus.', 'Client IPs, CIDRs, or MAC addresses skipped from Smart Detect Plus capture.'),
+    placeholder: '192.168.1.50',
+    depends: (values) =>
+      isTruthy(values.smart_detect) &&
+      asText(values.smart_detect_mode, 'default') === 'plus',
+  },
+  {
+    uciKey: 'smart_detect_exclude_ips',
+    type: 'dynlist',
+    fullOnly: true,
+    labelRu: 'Исключённые IP / подсети назначения',
+    labelEn: 'Excluded destination IPs / CIDRs',
+    dynamicDesc: () => tr('Целевые IP-адреса или подсети (CIDR), исключаемые из анализа Smart Detect Plus.', 'Destination IP addresses or CIDRs excluded from Smart Detect Plus analysis.'),
+    placeholder: '198.51.100.0/24',
+    depends: (values) =>
+      isTruthy(values.smart_detect) &&
+      asText(values.smart_detect_mode, 'default') === 'plus',
   },
   {
     uciKey: '_smart_detect_domains',
@@ -445,10 +424,7 @@ export const SERVICES_SCHEMA: readonly SettingsFieldSpec[] = [
     fullOnly: true,
     labelRu: 'Автоопределённые домены',
     labelEn: 'Auto-detected domains',
-    descRu:
-      'Список обнаруженных доменов и секция назначения.',
-    descEn:
-      'List of automatically detected domains and the section they were assigned to.',
+    dynamicDesc: () => tr('Список обнаруженных доменов и секция назначения.', 'List of automatically detected domains and the section they were assigned to.'),
     depends: (values) => isTruthy(values.smart_detect),
   },
   /* @tachyon-full-only:end */

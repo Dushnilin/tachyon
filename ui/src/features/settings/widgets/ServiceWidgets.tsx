@@ -792,6 +792,7 @@ export function SmartDetectDomainsWidget() {
   const [sectionFilter, setSectionFilter] = useState('all');
   const [search, setSearch] = useState('');
   const [expanded, setExpanded] = useState(true);
+  const [expandedInit, setExpandedInit] = useState(false);
   const [showAll, setShowAll] = useState(false);
   const [busy, setBusy] = useState(false);
 
@@ -802,10 +803,14 @@ export function SmartDetectDomainsWidget() {
         ? (resp.detected_domains as DetectedDomain[])
         : [];
       setDomains(list);
+      if (!expandedInit) {
+        setExpanded(list.length <= 12);
+        setExpandedInit(true);
+      }
     } catch {
       setDomains([]);
     }
-  }, []);
+  }, [expandedInit]);
 
   useEffect(() => {
     void load();

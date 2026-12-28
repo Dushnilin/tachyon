@@ -111,6 +111,7 @@ export function ServerModal({ initial, sections, onClose, onSaved }: ServerModal
           id={`ty-srv-${key}`}
           type={show ? 'text' : 'password'}
           class="ty-input mono"
+          autoComplete="new-password"
           value={redacted ? '' : asString(raw, '')}
           placeholder={redacted ? tr('Сохранён (введите новое значение для замены)', 'Saved (enter new value to replace)') : placeholder}
           onInput={(ev) => {

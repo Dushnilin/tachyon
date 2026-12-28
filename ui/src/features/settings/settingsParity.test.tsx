@@ -179,6 +179,8 @@ const FROZEN_SETTINGS_KEYS_BY_TAB: Record<SettingsSubTab, readonly string[]> = {
     'smart_detect_expand_to_root',
     'smart_detect_exclude',
     'smart_detect_exclude_lists',
+    'smart_detect_exclude_clients',
+    'smart_detect_exclude_ips',
     '_smart_detect_domains',
   ],
   updates: [
@@ -413,7 +415,7 @@ describe('Settings 9 tabs (100% parity + widgets + Updates + Telegram)', () => {
       }
     }
 
-    expect(totalExpected).toBe(208);
+    expect(totalExpected).toBe(210);
     expect(missing).toEqual([]);
   });
 
@@ -1362,7 +1364,8 @@ describe('Settings 9 tabs (100% parity + widgets + Updates + Telegram)', () => {
     draftStore.setField('telegram', 'enabled', false);
     const tgOff = mount(<TelegramView navKey="telegram" />);
     await flushPromises();
-    expect(tgOff.querySelector('#ty-field-bot_token')).toBeNull();
+    expect(tgOff.querySelector('#ty-field-bot_token')).not.toBeNull();
+    expect(tgOff.querySelector('#ty-field-poll_interval')).toBeNull();
 
     draftStore.setField('telegram', 'enabled', true);
     const tgOn = mount(<TelegramView navKey="telegram" />);
@@ -1372,6 +1375,7 @@ describe('Settings 9 tabs (100% parity + widgets + Updates + Telegram)', () => {
     const optVals = Array.from(proxySel.options).map((o) => o.value);
     expect(optVals).toContain('');
     expect(optVals).toContain('direct');
+    expect(optVals).toContain('fallback_socks');
     expect(tgOn.textContent).not.toContain('PID:');
   });
 
@@ -1824,7 +1828,7 @@ describe('Settings 9 tabs (100% parity + widgets + Updates + Telegram)', () => {
         .find((f) => f.uciKey === 'dns_type')
         ?.options?.find((o) => o.value === 'doh')?.labelRu,
     ).toBe('DNS через HTTPS (DoH)');
-    expect(labelOf('network', 'ipv6_mode')).toBe('Режим работы IPv6');
+    expect(labelOf('network', 'ipv6_mode')).toBe('Режим IPv6');
     expect(labelOf('services', 'disable_quic')).toBe('Отключить QUIC');
     expect(labelOf('updates', 'list_update_enabled')).toBe('Включить обновление списков');
     expect(labelOf('ai', '_watchdog_status')).toBe('Статус Watchdog');
@@ -2090,5 +2094,67 @@ describe('Settings 9 tabs (100% parity + widgets + Updates + Telegram)', () => {
     expect(themeRoot.querySelectorAll('[data-font-size-btn]').length).toBe(3);
     expect(themeRoot.querySelector('[data-theme-anim-btn]')).not.toBeNull();
     expect(themeRoot.querySelectorAll('[data-theme-card-id]').length).toBe(18);
+  });
+
+  it('Wave T14: Обновления и списки rename, Simple-mode Система и бэкап, 6 flipped defaults, PR #903 & #108', async () => {
+    const { SETTINGS_TAB_META } = await import('./schemas');
+    const { NAV_ITEMS } = await import('../../shell/navConfig');
+    expect(SETTINGS_TAB_META.updates.titleRu).toBe('Обновления и списки');
+    expect(NAV_ITEMS.find((i) => i.key === 'settings:updates')?.labelRu).toBe('Обновления и списки');
+
+    const defaultOf = (tab: SettingsSubTab, key: string) =>
+      ALL_SETTINGS_SCHEMAS[tab].find((f) => f.uciKey === key)?.defaultValue;
+    expect(defaultOf('network', 'tun_endpoint_independent_nat')).toBe(false);
+    expect(defaultOf('network', 'selector_auto_failover')).toBe(false);
+    expect(defaultOf('services', 'enable_yacd')).toBe(false);
+    expect(defaultOf('updates', 'component_update_check_enabled')).toBe(false);
+    expect(defaultOf('ai', 'enable_rag')).toBe(false);
+    expect(defaultOf('advanced', 'section_failover_enabled')).toBe(false);
+
+    // Simple-mode heading for Tab 9 is 'Система и бэкап'
+    appStore.setState({ uiMode: 'simple' });
+    const advRoot = mount(<SettingsTabView navKey="settings:advanced" />);
+    await flushPromises();
+    expect(advRoot.querySelector('.card-title')?.textContent?.trim()).toBe('Система и бэкап');
+    appStore.setState({ uiMode: 'advanced' });
+
+    // #108: Full-Cone NAT visible on tproxy, ebpf, and tun (hidden on socks)
+    draftStore.setField('settings', 'proxy_mode', 'tproxy');
+    const netRoot = mount(<SettingsTabView navKey="settings:network" />);
+    await flushPromises();
+    expect(netRoot.querySelector('[data-field-key="tun_endpoint_independent_nat"]')).not.toBeNull();
+    act(() => draftStore.setField('settings', 'proxy_mode', 'ebpf'));
+    await flushPromises();
+    expect(netRoot.querySelector('[data-field-key="tun_endpoint_independent_nat"]')).not.toBeNull();
+    act(() => draftStore.setField('settings', 'proxy_mode', 'tun'));
+    await flushPromises();
+    expect(netRoot.querySelector('[data-field-key="tun_endpoint_independent_nat"]')).not.toBeNull();
+    act(() => draftStore.setField('settings', 'proxy_mode', 'socks'));
+    await flushPromises();
+    expect(netRoot.querySelector('[data-field-key="tun_endpoint_independent_nat"]')).toBeNull();
+
+    // PR #903: smart_detect_exclude_clients & smart_detect_exclude_ips visible only when smart_detect=true & mode=plus
+    draftStore.setField('settings', 'smart_detect', true);
+    draftStore.setField('settings', 'smart_detect_mode', 'default');
+    const svcRoot = mount(<SettingsTabView navKey="settings:services" />);
+    await flushPromises();
+    expect(svcRoot.querySelector('[data-field-key="smart_detect_exclude_clients"]')).toBeNull();
+    expect(svcRoot.querySelector('[data-field-key="smart_detect_exclude_ips"]')).toBeNull();
+    act(() => draftStore.setField('settings', 'smart_detect_mode', 'plus'));
+    await flushPromises();
+    expect(svcRoot.querySelector('[data-field-key="smart_detect_exclude_clients"]')).not.toBeNull();
+    expect(svcRoot.querySelector('[data-field-key="smart_detect_exclude_ips"]')).not.toBeNull();
+
+    // Telegram: fallback_socks option present, bot_token/admin_ids/router_name visible even when bot disabled
+    draftStore.setField('telegram', 'enabled', false);
+    const tgRoot = mount(<TelegramView navKey="telegram" />);
+    await flushPromises();
+    expect(tgRoot.querySelector('[data-field-key="bot_token"]')).not.toBeNull();
+    expect(tgRoot.querySelector('[data-field-key="admin_ids"]')).not.toBeNull();
+    expect(tgRoot.querySelector('[data-field-key="router_name"]')).not.toBeNull();
+    act(() => draftStore.setField('telegram', 'enabled', true));
+    await flushPromises();
+    const proxySelect = tgRoot.querySelector('#ty-field-bot_proxy_section') as HTMLSelectElement;
+    expect(Array.from(proxySelect.options).some((o) => o.value === 'fallback_socks')).toBe(true);
   });
 });

@@ -81,12 +81,12 @@ export const NAVIGATION_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: '_tabs_order_widget',
     type: 'custom',
-    labelRu: 'Порядок и видимость вкладок',
+    labelRu: 'Порядок и видимость вкладок меню',
     labelEn: 'Tab Order & Visibility',
     descRu:
       'Настройте порядок и видимость вкладок главного меню. Используйте стрелки для перемещения и переключатели для показа/скрытия.',
     descEn:
-      'Customize the order and visibility of tabs in the main navigation menu. Use the arrows to reorder and toggles to show or hide tabs.',
+      'Customize the order and visibility of tabs in the main navigation menu. Use the arrows to reorder and checkboxes to show or hide tabs.',
   },
   {
     uciKey: '_components_visibility_widget',
@@ -96,6 +96,6 @@ export const NAVIGATION_SCHEMA: readonly SettingsFieldSpec[] = [
     descRu:
       'Настройте, какие карточки компонентов отображаются во вкладке «Компоненты».',
     descEn:
-      'Customize which component cards are displayed in the Components tab.',
+      'Customize which component cards are displayed in the Components tab. Checkboxes show or hide components.',
   },
 ];

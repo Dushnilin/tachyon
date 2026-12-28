@@ -291,17 +291,17 @@ export function RoutingProfilesWidget() {
             trigger_ifaces: ['wanb'],
             routing_strategy_override: 'split',
             kick_connections: 'affected',
-            priority: 20,
+            priority: 150,
           }
         : kind === 'whitelist'
           ? {
               id,
               name: tr('Режим белых списков', 'Whitelist Mode'),
               enabled: true,
-              trigger_mode: 'whitelist_probe',
+              trigger_mode: 'manual',
               routing_strategy_override: 'full_tunnel',
               kick_connections: 'all',
-              priority: 30,
+              priority: 200,
               probe_baseline_targets: ['77.88.8.8:443', 'vk.com:443', 'yandex.ru:443'],
               probe_restricted_targets: ['1.1.1.1:443', '8.8.8.8:443', '9.9.9.9:443'],
               probe_interval_secs: 30,
@@ -316,7 +316,7 @@ export function RoutingProfilesWidget() {
               enabled: true,
               trigger_mode: 'manual',
               kick_connections: 'none',
-              priority: 10,
+              priority: 100,
             };
     setExpandedId(id);
     await persistProfiles([...profiles, draft], 'Сценарий добавлен', 'Scenario added');
@@ -388,10 +388,10 @@ export function RoutingProfilesWidget() {
           {tr('+ Резервный WAN', '+ Backup WAN')}
         </button>
         <button type="button" class="btn btn-sm" disabled={busy} onClick={() => void addPreset('whitelist')}>
-          {tr('+ Белые списки', '+ Whitelist')}
+          {tr('+ Белые списки', '+ Whitelist Mode')}
         </button>
         <button type="button" class="btn btn-sm" disabled={busy} onClick={() => void addPreset('custom')}>
-          {tr('+ Свой сценарий', '+ Custom')}
+          {tr('+ Свой сценарий', '+ Custom Scenario')}
         </button>
       </div>
 
@@ -865,14 +865,14 @@ export function KeeneticPolicySelectWidget() {
             class={`btn btn-sm ${mode === 'all' ? 'btn-primary' : ''}`}
             onClick={() => draftStore.setField('settings', 'keenetic_policy_mode', 'all')}
           >
-            {tr('Все устройства', 'All devices')}
+            {tr('Все политики', 'All policies')}
           </button>
           <button
             type="button"
             class={`btn btn-sm ${mode === 'selected' ? 'btn-primary' : ''}`}
             onClick={() => draftStore.setField('settings', 'keenetic_policy_mode', 'selected')}
           >
-            {tr('Только выбранные политики Keenetic', 'Selected Keenetic policies only')}
+            {tr('Только выбранные', 'Selected policies only')}
           </button>
         </div>
         <button

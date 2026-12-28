@@ -69,7 +69,7 @@ export const SETTINGS_TAB_META: Record<SettingsSubTab, SettingsTabMeta> = {
   updates: {
     id: 'updates',
     navKey: 'settings:updates',
-    titleRu: 'Обновления списков',
+    titleRu: 'Обновления и списки',
     titleEn: 'Lists & Presets',
     subtitleRu: 'Канал обновлений, расписание списков, автообновление и прокси-загрузка',
     subtitleEn: 'Update channel, ruleset schedule, auto-updates and proxy downloads',

@@ -821,8 +821,26 @@ describe('Task 7: Маршруты (StudioDeck, SectionModal, AmneziaPremium, Ru
       actionSelect.value = 'dns';
       actionSelect.dispatchEvent(new Event('change', { bubbles: true }));
     });
-    expect(modal.textContent).toContain('DNS-серверы секции');
+    expect(modal.textContent).toContain('DNS-сервер');
+    const tabLabels = Array.from(modal.querySelectorAll('[role="tab"]')).map((b) => b.textContent?.trim());
+    expect(tabLabels).toEqual(['Настройки', 'Условия']);
 
+    const condTab = Array.from(modal.querySelectorAll('[role="tab"]')).find((b) =>
+      b.textContent?.includes('Условия'),
+    ) as HTMLButtonElement;
+    expect(condTab).toBeTruthy();
+    act(() => condTab.click());
+    expect(condTab.getAttribute('aria-selected')).toBe('true');
+
+    // Switch back to proxy to verify all 4 tabs appear
+    const setTab = Array.from(modal.querySelectorAll('[role="tab"]')).find((b) =>
+      b.textContent?.includes('Настройки'),
+    ) as HTMLButtonElement;
+    act(() => setTab.click());
+    act(() => {
+      actionSelect.value = 'proxy';
+      actionSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    });
     for (const label of ['Условия', 'Серверы', 'Ручная настройка']) {
       const tabBtn = Array.from(modal.querySelectorAll('[role="tab"]')).find((b) =>
         b.textContent?.includes(label),
@@ -1632,5 +1650,144 @@ describe('Task 7: Маршруты (StudioDeck, SectionModal, AmneziaPremium, Ru
     const condRoot = mount(<ConditionsView navKey="section:conditions" />);
     act(() => (condRoot.querySelector('.tachyon-studio-filter-trigger') as HTMLButtonElement).click());
     expect(condRoot.querySelector('.tachyon-studio-filter-menu')?.textContent).toContain('Привязанные к секциям');
+  });
+
+  it('Wave T14: SectionModal DNS DoH save, empty validation error, and #904 mode_overrides dropdown roundtrip', async () => {
+    vi.spyOn(endpoints.routingProfiles, 'list').mockResolvedValue({
+      ok: true,
+      profiles: [
+        { id: 'backup', name: 'Резерв' },
+        { id: 'whitelist', name: 'Белые списки' },
+      ],
+    });
+    const saveSpy = vi.spyOn(endpoints.sections, 'save').mockResolvedValue({ ok: true });
+
+    // 1. Empty dns_servers with dns_use_wan=false shows validation error
+    const emptyDnsRoot = mount(
+      <SectionModal
+        initial={{
+          id: 'sec_dns_empty',
+          label: 'Empty DNS',
+          action: 'dns',
+          dns_type: 'doh',
+          dns_use_wan: false,
+          dns_servers: [],
+        }}
+        allSections={[]}
+        conditions={[]}
+        sources={[]}
+        balancers={[]}
+        groups={[]}
+        onClose={() => undefined}
+        onSaved={() => undefined}
+      />,
+    );
+    await flushPromises();
+    const saveEmptyBtn = Array.from(emptyDnsRoot.querySelectorAll('button.btn-primary')).pop() as HTMLButtonElement;
+    await act(async () => saveEmptyBtn.click());
+    await flushPromises();
+    expect(emptyDnsRoot.querySelector('[role="alert"]')?.textContent).toContain(
+      'Добавьте хотя бы один DNS-сервер',
+    );
+    expect(saveSpy).not.toHaveBeenCalled();
+
+    // 2. DNS section with DoH + https://1.1.1.1/dns-query + disable_fakeip: true saves cleanly
+    const dohRoot = mount(
+      <SectionModal
+        initial={{
+          id: 'sec_dns_doh',
+          label: 'DoH Section',
+          action: 'dns',
+          dns_type: 'doh',
+          dns_use_wan: false,
+          dns_servers: ['https://1.1.1.1/dns-query'],
+          disable_fakeip: true,
+        }}
+        allSections={[]}
+        conditions={[]}
+        sources={[]}
+        balancers={[]}
+        groups={[]}
+        onClose={() => undefined}
+        onSaved={() => undefined}
+      />,
+    );
+    await flushPromises();
+    const saveDohBtn = Array.from(dohRoot.querySelectorAll('button.btn-primary')).pop() as HTMLButtonElement;
+    await act(async () => saveDohBtn.click());
+    await flushPromises();
+    expect(saveSpy).toHaveBeenCalledTimes(1);
+    const dohPayload = saveSpy.mock.calls[0][0] as Record<string, unknown>;
+    expect(dohPayload.dns_servers).toEqual(['https://1.1.1.1/dns-query']);
+    expect(dohPayload.disable_fakeip).toBe(true);
+    expect('dns_server' in dohPayload).toBe(false);
+
+    // 3. #904: changing Белые списки dropdown serializes exact Rust SectionModeOverride and restores on reopen
+    saveSpy.mockClear();
+    const ovRoot = mount(
+      <SectionModal
+        initial={{ id: 'sec_ov', label: 'Main Proxy', action: 'proxy' }}
+        allSections={[{ id: 'sec_fb', label: 'Fallback', action: 'proxy' }]}
+        conditions={[]}
+        sources={[]}
+        balancers={[]}
+        groups={[]}
+        onClose={() => undefined}
+        onSaved={() => undefined}
+      />,
+    );
+    await flushPromises();
+    const condTab = Array.from(ovRoot.querySelectorAll('[role="tab"]')).find((b) =>
+      b.textContent?.includes('Условия'),
+    ) as HTMLButtonElement;
+    act(() => condTab.click());
+    const wlSelect = ovRoot.querySelector('[data-mode-override-row="whitelist"] select') as HTMLSelectElement;
+    expect(wlSelect).not.toBeNull();
+    act(() => {
+      wlSelect.value = 'disable';
+      wlSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    const saveOvBtn = Array.from(ovRoot.querySelectorAll('button.btn-primary')).pop() as HTMLButtonElement;
+    await act(async () => saveOvBtn.click());
+    await flushPromises();
+    expect(saveSpy).toHaveBeenCalledTimes(1);
+    const ovPayload = saveSpy.mock.calls[0][0] as Record<string, unknown>;
+    expect(ovPayload.mode_overrides).toEqual([
+      {
+        mode: 'whitelist',
+        behavior: 'disable',
+        target_section_id: '',
+        target_outbound: '',
+        replace_conditions: false,
+        domains: [],
+        condition_refs: [],
+      },
+    ]);
+
+    // Re-open with saved override and verify selection restores
+    const reopenRoot = mount(
+      <SectionModal
+        initial={{
+          id: 'sec_ov',
+          label: 'Main Proxy',
+          action: 'proxy',
+          mode_overrides: ovPayload.mode_overrides,
+        }}
+        allSections={[{ id: 'sec_fb', label: 'Fallback', action: 'proxy' }]}
+        conditions={[]}
+        sources={[]}
+        balancers={[]}
+        groups={[]}
+        onClose={() => undefined}
+        onSaved={() => undefined}
+      />,
+    );
+    await flushPromises();
+    const condTab2 = Array.from(reopenRoot.querySelectorAll('[role="tab"]')).find((b) =>
+      b.textContent?.includes('Условия'),
+    ) as HTMLButtonElement;
+    act(() => condTab2.click());
+    const wlSelect2 = reopenRoot.querySelector('[data-mode-override-row="whitelist"] select') as HTMLSelectElement;
+    expect(wlSelect2.value).toBe('disable');
   });
 });

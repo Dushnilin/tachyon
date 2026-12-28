@@ -3,14 +3,29 @@ import { tr } from '../../../i18n';
 import {
   asText,
   isTruthy,
-  sectionSelectOptions,
+  tunnelSectionSelectOptions,
   validateCidrNoOverlap,
+  validateDnsServerList,
   validateDuration,
   validateMin,
   validatePort,
   validateRange,
   type SettingsFieldSpec,
 } from './types';
+
+function hasMultipleDnsServers(values: Record<string, unknown>): boolean {
+  const count = (v: unknown) =>
+    Array.isArray(v)
+      ? v.map((x) => String(x ?? '').trim()).filter(Boolean).length
+      : String(v ?? '').trim()
+        ? 1
+        : 0;
+  return (
+    count(values.dns_servers) > 1 ||
+    count(values.bootstrap_dns_servers) > 1 ||
+    count(values.dns_fallback_servers) > 0
+  );
+}
 
 function choicesFromRecord(map: Record<string, string>): MultiSelectChoice[] {
   return Object.entries(map).map(([value, label]) => ({ value, label }));
@@ -51,7 +66,7 @@ export const DNS_SERVER_CHOICES_BY_PROTOCOL: Record<string, Record<string, strin
     '94.140.15.15': '94.140.15.15 (AdGuard Default Secondary)',
     '94.140.14.140': '94.140.14.140 (AdGuard Non-filtering)',
     '94.140.14.15': '94.140.14.15 (AdGuard Family)',
-    '76.76.2.0': '76.76.2.0 (Control D Standard)',
+    '76.76.2.0': '76.76.2.0 (Control D Uncensored)',
     '76.76.2.1': '76.76.2.1 (Control D Malware)',
     '76.76.2.2': '76.76.2.2 (Control D Adblock)',
     '194.242.2.2': '194.242.2.2 (Mullvad No-Logs)',
@@ -84,7 +99,7 @@ export const DNS_SERVER_CHOICES_BY_PROTOCOL: Record<string, Record<string, strin
     'https://adblock.dns.mullvad.net/dns-query': '194.242.2.3 — adblock.dns.mullvad.net (Mullvad Adblock)',
     'https://extended.dns.mullvad.net/dns-query': '194.242.2.4 — extended.dns.mullvad.net (Mullvad Extended)',
     'https://dns.nextdns.io/dns-query': '45.90.28.0 — dns.nextdns.io (NextDNS)',
-    'https://freedns.controld.com/p0': '76.76.2.0 — freedns.controld.com/p0 (Control D Standard)',
+    'https://freedns.controld.com/p0': '76.76.2.0 — freedns.controld.com/p0 (Control D Uncensored)',
     'https://freedns.controld.com/p1': '76.76.2.1 — freedns.controld.com/p1 (Control D Malware)',
     'https://freedns.controld.com/p2': '76.76.2.2 — freedns.controld.com/p2 (Control D Adblock)',
     'https://doh.dns.sb/dns-query': '185.222.222.222 — doh.dns.sb (DNS.SB)',
@@ -115,7 +130,7 @@ export const DNS_SERVER_CHOICES_BY_PROTOCOL: Record<string, Record<string, strin
     'adblock.dns.mullvad.net': '194.242.2.3 — adblock.dns.mullvad.net (Mullvad Adblock)',
     'extended.dns.mullvad.net': '194.242.2.4 — extended.dns.mullvad.net (Mullvad Extended)',
     'dns.nextdns.io': '45.90.28.0 — dns.nextdns.io (NextDNS)',
-    'p0.freedns.controld.com': '76.76.2.0 — p0.freedns.controld.com (Control D Standard)',
+    'p0.freedns.controld.com': '76.76.2.0 — p0.freedns.controld.com (Control D Uncensored)',
     'p1.freedns.controld.com': '76.76.2.1 — p1.freedns.controld.com (Control D Malware)',
     'p2.freedns.controld.com': '76.76.2.2 — p2.freedns.controld.com (Control D Adblock)',
     'dot.sb': '185.222.222.222 — dot.sb (DNS.SB)',
@@ -140,7 +155,7 @@ export const DNS_SERVER_CHOICES_BY_PROTOCOL: Record<string, Record<string, strin
     'dns.mullvad.net:784': '194.242.2.2 — dns.mullvad.net:784 (Mullvad Base)',
     'adblock.dns.mullvad.net:784': '194.242.2.3 — adblock.dns.mullvad.net:784 (Mullvad Adblock)',
     'dns.nextdns.io:784': '45.90.28.0 — dns.nextdns.io:784 (NextDNS)',
-    'p0.freedns.controld.com:853': '76.76.2.0 — p0.freedns.controld.com:853 (Control D Standard)',
+    'p0.freedns.controld.com:853': '76.76.2.0 — p0.freedns.controld.com:853 (Control D Uncensored)',
     'p2.freedns.controld.com:853': '76.76.2.2 — p2.freedns.controld.com:853 (Control D Adblock)',
     'dns.dns-ai.ru:853': '45.15.184.29 — dns.dns-ai.ru:853 (DNS-AI)',
     'doq.ffmuc.net:853': 'doq.ffmuc.net:853 (FFMUC Germany)',
@@ -182,40 +197,51 @@ function validateFallbackDnsValue(value: unknown): true | string {
   return validateFallbackDnsEntry(String(value ?? ''));
 }
 
+export function nextDnsServersForProtocol(
+  curServers: string[],
+  nextProto: string,
+): string[] | null {
+  const nextChoices = DNS_SERVER_CHOICES_BY_PROTOCOL[nextProto.toLowerCase()];
+  if (!nextChoices) return null;
+  const allKnown = new Set(
+    Object.values(DNS_SERVER_CHOICES_BY_PROTOCOL).flatMap((m) => Object.keys(m)),
+  );
+  const matchesNew = curServers.some((s) => Object.prototype.hasOwnProperty.call(nextChoices, s));
+  const onlyPresets = curServers.length === 0 || curServers.every((s) => allKnown.has(s));
+  if (!matchesNew && onlyPresets) {
+    const first = Object.keys(nextChoices)[0];
+    if (first) return [first];
+  }
+  return null;
+}
+
 export const DNS_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: '_dns_benchmark_btn',
     type: 'custom',
     labelRu: 'Автоподбор и бенчмарк DNS',
     labelEn: 'DNS Auto-Tuner & Benchmark',
-    descRu:
-      'Проверка задержки, потерь и доступности популярных DNS-серверов (UDP/DoH) с этого роутера с возможностью применить оптимальный набор.',
-    descEn:
-      'Benchmark latency, packet loss, and reachability of popular DNS servers (UDP/DoH) from this router and apply the optimal configuration.',
+    dynamicDesc: () => tr('Бенчмарк задержки и потерь DNS (UDP/DoH) с роутера.', 'Benchmark DNS latency and loss (UDP/DoH) from router.'),
   },
   {
     uciKey: '_dns_speed_test',
     type: 'custom',
     labelRu: 'Проверка скорости DNS',
     labelEn: 'DNS speed test',
-    descRu:
-      'Проверка выбранных Main, Bootstrap и Fallback DNS-серверов с этого роутера без изменения настроек. Нажмите на значение пинга для деталей.',
-    descEn:
-      'Test the selected Main, Bootstrap, and Fallback DNS servers from this router without changing settings. Click a ping value for details.',
+    dynamicDesc: () => tr('Тест выбранных Main, Bootstrap и Fallback DNS без сохранения.', 'Test selected Main, Bootstrap, and Fallback DNS without saving.'),
   },
   {
     uciKey: 'dns_type',
     type: 'select',
     labelRu: 'Тип протокола DNS',
     labelEn: 'DNS Protocol Type',
-    descRu: 'Выберите протокол DNS для основных серверов.',
-    descEn: 'Select DNS protocol to use for main servers.',
+    dynamicDesc: () => tr('Выберите протокол DNS', 'Select DNS protocol to use'),
     defaultValue: 'udp',
     options: [
       { value: 'doh', labelRu: 'DNS через HTTPS (DoH)', labelEn: 'DNS over HTTPS (DoH)' },
       { value: 'dot', labelRu: 'DNS over TLS (DoT)', labelEn: 'DNS over TLS (DoT)' },
       { value: 'doq', labelRu: 'DNS over QUIC (DoQ)', labelEn: 'DNS over QUIC (DoQ)' },
-      { value: 'udp', labelRu: 'UDP (незашифрованный DNS)', labelEn: 'UDP (Unencrypted DNS)' },
+      { value: 'udp', labelRu: 'UDP (незащищённый DNS)', labelEn: 'UDP (Unprotected DNS)' },
     ],
   },
   {
@@ -223,10 +249,7 @@ export const DNS_SCHEMA: readonly SettingsFieldSpec[] = [
     type: 'select',
     labelRu: 'Режим DNS Upstream',
     labelEn: 'Upstream Mode',
-    descRu:
-      'Последовательный: переключение на следующий сервер после N ошибок. Параллельный: быстрое переключение за секунды (1 ошибка = переход), удобно при нестабильных DoH/DoT каналах.',
-    descEn:
-      'Sequential: failover to the next server after N failures. Parallel: fast failover in seconds (1 failure = switch), useful on unstable DoH/DoT paths.',
+    dynamicDesc: () => tr('Последовательный: переключение на следующий сервер после N сбоев. Параллельный: быстрый failover за секунды (1 сбой = переход), лучше подходит при ограничениях DoH/DoT у провайдера.', 'Sequential: failover to the next server after N failures. Parallel: fast failover in seconds (1 failure = switch), best if your ISP filters DoH/DoT.'),
     defaultValue: 'sequential',
     options: [
       {
@@ -236,7 +259,7 @@ export const DNS_SCHEMA: readonly SettingsFieldSpec[] = [
       },
       {
         value: 'parallel',
-        labelRu: 'Параллельный (быстрый переход, ≤3 с)',
+        labelRu: 'Параллельный (быстрый failover, ≤3 с)',
         labelEn: 'Parallel (fast failover, ≤3 s)',
       },
     ],
@@ -249,10 +272,7 @@ export const DNS_SCHEMA: readonly SettingsFieldSpec[] = [
     inlineDynamicMs: true,
     labelRu: 'DNS-серверы',
     labelEn: 'DNS Servers',
-    descRu:
-      'Основные серверы разрешения имён. При указании нескольких адресов таймаут переключает запросы на резервный.',
-    descEn:
-      'Main DNS servers. If multiple servers are selected, a timeout switches to a backup.',
+    dynamicDesc: () => tr('Основные резолверы. Несколько серверов дают failover по таймауту.', 'Main resolvers. Multiple entries enable timeout failover.'),
     placeholder: 'https://dns.google/dns-query',
     dynamicChoices: (ctx) => {
       const proto = (ctx.dnsType || 'doh').toLowerCase();
@@ -263,6 +283,7 @@ export const DNS_SCHEMA: readonly SettingsFieldSpec[] = [
     dynlistClassName: (ctx) =>
       ctx.dnsSpeedEnabled ? 'tachyon-dns-speed-enabled' : undefined,
     dynamicOutsideRight: (ctx) => ctx.dnsSpeedPill,
+    validate: (value) => validateDnsServerList(value, true),
   },
   {
     uciKey: 'bootstrap_dns_server',
@@ -272,10 +293,7 @@ export const DNS_SCHEMA: readonly SettingsFieldSpec[] = [
     inlineDynamicMs: true,
     labelRu: 'Bootstrap DNS-серверы',
     labelEn: 'Bootstrap DNS Servers',
-    descRu:
-      'Серверы для получения IP-адресов самих апстрим DNS и прокси. При указании нескольких адресов переключение выполняется автоматически.',
-    descEn:
-      'DNS servers used to obtain IP addresses for upstream DNS and proxies. If multiple servers are selected, a timeout switches to a backup.',
+    dynamicDesc: () => tr('DNS для разрешения адресов самих апстрим DNS и прокси.', 'Resolves hostnames of upstream DNS and proxy servers.'),
     placeholder: '77.88.8.8',
     choices: Object.entries(BOOTSTRAP_DNS_CHOICES).map(([value, label]) => ({
       value,
@@ -285,6 +303,7 @@ export const DNS_SCHEMA: readonly SettingsFieldSpec[] = [
     dynlistClassName: (ctx) =>
       ctx.dnsSpeedEnabled ? 'tachyon-dns-speed-enabled' : undefined,
     dynamicOutsideRight: (ctx) => ctx.dnsSpeedPill,
+    validate: (value) => validateDnsServerList(value, true),
   },
   {
     uciKey: 'dns_fallback_server',
@@ -294,10 +313,7 @@ export const DNS_SCHEMA: readonly SettingsFieldSpec[] = [
     inlineDynamicMs: true,
     labelRu: 'Резервные DNS серверы',
     labelEn: 'Fallback DNS Servers',
-    descRu:
-      'Обычные UDP DNS-серверы, используемые как последний резерв, если все основные недоступны (например: 1.1.1.1, 8.8.8.8).',
-    descEn:
-      'Plain-UDP DNS servers used as a last resort when all primary DNS fail (e.g. 1.1.1.1, 8.8.8.8).',
+    dynamicDesc: () => tr('Резервные UDP DNS при отказе всех основных.', 'Plain-UDP fallback when all primary DNS fail.'),
     placeholder: '1.1.1.1',
     choices: Object.entries(BOOTSTRAP_DNS_CHOICES).map(([value, label]) => ({
       value,
@@ -313,10 +329,7 @@ export const DNS_SCHEMA: readonly SettingsFieldSpec[] = [
     type: 'switch',
     labelRu: 'Резервный WAN DNS для основного DNS',
     labelEn: 'Enable WAN DNS Fallback for Main DNS',
-    descRu:
-      'Если все основные DNS не отвечают 3 раза подряд, запросы уйдут на DNS провайдера без шифрования. Используйте только как крайний резерв.',
-    descEn:
-      "If all Main DNS fail 3 times, queries will be sent to your ISP's DNS in plaintext. Only use as a last resort.",
+    dynamicDesc: () => tr('После 3 сбоев Main DNS — переход на открытый WAN DNS.', 'After 3 Main DNS failures, fall back to plaintext ISP DNS.'),
     defaultValue: false,
   },
   {
@@ -324,10 +337,7 @@ export const DNS_SCHEMA: readonly SettingsFieldSpec[] = [
     type: 'switch',
     labelRu: 'Резервный WAN DNS для Bootstrap DNS',
     labelEn: 'Enable WAN DNS Fallback for Bootstrap DNS',
-    descRu:
-      'Если все Bootstrap DNS не отвечают 3 раза подряд, запросы уйдут на DNS провайдера без шифрования.',
-    descEn:
-      "If all Bootstrap DNS fail 3 times, queries will be sent to your ISP's DNS in plaintext.",
+    dynamicDesc: () => tr('После 3 сбоев Bootstrap — переход на открытый WAN DNS.', 'After 3 Bootstrap failures, fall back to plaintext ISP DNS.'),
     defaultValue: false,
   },
   {
@@ -335,9 +345,9 @@ export const DNS_SCHEMA: readonly SettingsFieldSpec[] = [
     type: 'text',
     labelRu: 'Интервал проверки DNS',
     labelEn: 'DNS Check Interval',
-    descRu: 'Как часто проверять активные DNS-серверы (например: 30s, 1m).',
-    descEn: 'How often to check the active DNS servers (e.g. 30s, 1m).',
+    dynamicDesc: () => tr('Период проверки активных DNS (напр. 30s, 1m).', 'Active DNS check interval (e.g. 30s, 1m).'),
     placeholder: '30s',
+    depends: hasMultipleDnsServers,
     validate: validateDuration(true),
   },
   {
@@ -345,11 +355,9 @@ export const DNS_SCHEMA: readonly SettingsFieldSpec[] = [
     type: 'text',
     labelRu: 'Проверка DNS с более высоким приоритетом',
     labelEn: 'Higher-priority DNS Check',
-    descRu:
-      'Как часто проверять, восстановился ли более приоритетный DNS-сервер.',
-    descEn:
-      'How often to check whether a higher-priority DNS server has recovered.',
+    dynamicDesc: () => tr('Период проверки восстановления приоритетного DNS.', 'Higher-priority DNS recovery check interval.'),
     placeholder: '60s',
+    depends: hasMultipleDnsServers,
     validate: validateDuration(true),
   },
   {
@@ -357,11 +365,9 @@ export const DNS_SCHEMA: readonly SettingsFieldSpec[] = [
     type: 'text',
     labelRu: 'Таймаут недоступности DNS',
     labelEn: 'DNS Unavailability Timeout',
-    descRu:
-      'Максимальное время ожидания ответа example.com при проверке состояния DNS.',
-    descEn:
-      'Maximum time to wait for example.com to resolve during a DNS health check.',
-    placeholder: '5s',
+    dynamicDesc: () => tr('Таймаут ответа example.com при проверке DNS.', 'Timeout waiting for example.com DNS probe.'),
+    placeholder: '2s',
+    depends: hasMultipleDnsServers,
     validate: validateDuration(true),
   },
   {
@@ -369,11 +375,11 @@ export const DNS_SCHEMA: readonly SettingsFieldSpec[] = [
     type: 'number',
     labelRu: 'Ошибок DNS до переключения',
     labelEn: 'DNS Failures Before Switching',
-    descRu: 'Число подряд идущих неудачных проверок до смены DNS-сервера.',
-    descEn: 'Number of consecutive failed checks required before switching DNS servers.',
+    dynamicDesc: () => tr('Неудачных проверок подряд до переключения.', 'Consecutive failures before switching.'),
     defaultValue: 3,
     min: 1,
     max: 10,
+    depends: hasMultipleDnsServers,
     validate: validateRange(1, 10, true),
   },
   {
@@ -381,13 +387,11 @@ export const DNS_SCHEMA: readonly SettingsFieldSpec[] = [
     type: 'number',
     labelRu: 'Успешных проверок DNS до восстановления',
     labelEn: 'DNS Successful Checks Before Recovery',
-    descRu:
-      'Число подряд идущих успешных проверок до возврата на более приоритетный DNS-сервер.',
-    descEn:
-      'Number of consecutive successful checks required before returning to a higher-priority DNS server.',
+    dynamicDesc: () => tr('Успешных проверок подряд до возврата.', 'Consecutive successes before recovery.'),
     defaultValue: 3,
     min: 1,
     max: 10,
+    depends: hasMultipleDnsServers,
     validate: validateRange(1, 10, true),
   },
   {
@@ -395,32 +399,34 @@ export const DNS_SCHEMA: readonly SettingsFieldSpec[] = [
     type: 'number',
     labelRu: 'TTL DNS-записей',
     labelEn: 'DNS Rewrite TTL',
-    descRu: 'Время кэширования DNS-записей в секундах (по умолчанию: 60).',
-    descEn: 'Time in seconds for DNS record caching (default: 60).',
+    dynamicDesc: () => tr('TTL кэша записей в секундах (по умолчанию 60).', 'Cache TTL in seconds (default 60).'),
     defaultValue: 60,
-    min: 0,
-    validate: validateMin(0, true),
+    min: 1,
+    validate: (value) => {
+      const text = String(value ?? '').trim();
+      if (!text) return tr('Значение TTL не может быть пустым', 'TTL value cannot be empty');
+      const num = Number(text);
+      if (!Number.isFinite(num) || num <= 0) {
+        return tr('TTL должен быть положительным числом', 'TTL must be a positive number');
+      }
+      return true;
+    },
   },
   {
     uciKey: 'dns_turbo_cache',
     type: 'switch',
     labelRu: 'Быстрый DNS-кэш',
     labelEn: 'DNS Turbo Cache',
-    descRu:
-      'Сохраняет кэш FakeIP между перезагрузками и заранее разрешает популярные домены при старте для мгновенного отклика.',
-    descEn:
-      'Keeps FakeIP cache persistent across reboots and pre-resolves popular domains on startup for low first-visit latency.',
+    dynamicDesc: () => tr('Кэш FakeIP между перезагрузками и прогрев популярных доменов.', 'Persist FakeIP cache and pre-resolve popular domains.'),
     defaultValue: false,
   },
   {
     uciKey: 'dns_local_cache',
     type: 'switch',
+    hideOnEntware: true,
     labelRu: 'Локальный кэш DNS',
     labelEn: 'Local DNS Cache',
-    descRu:
-      'Включает вместительный локальный кэш в dnsmasq для ускорения ответов и сглаживания кратких перезапусков.',
-    descEn:
-      'Enables high-capacity local DNS caching in dnsmasq to accelerate DNS queries and smooth transient restarts.',
+    dynamicDesc: () => tr('Вместительный локальный кэш dnsmasq.', 'High-capacity local dnsmasq DNS cache.'),
     defaultValue: false,
   },
   {
@@ -450,23 +456,29 @@ export const DNS_SCHEMA: readonly SettingsFieldSpec[] = [
     entwareOnly: true,
     labelRu: 'Режим перехвата DNS (Entware)',
     labelEn: 'Entware DNS Interception Mode',
-    descRu:
-      'redirect — перехват DNS-запросов LAN через iptables без отключения штатного DNS роутера; override — прямой перехват на порту 53.',
-    descEn:
-      'redirect — intercepts LAN DNS queries via iptables without disabling the router built-in DNS; override — binds directly on port 53.',
+    dynamicDesc: () => tr('redirect — iptables без отключения штатного DNS; override — порт 53.', 'redirect — iptables keeping router DNS; override — port 53.'),
     defaultValue: 'redirect',
-    options: [
-      {
-        value: 'redirect',
-        labelRu: 'redirect — перехват через iptables (без отключения штатного DNS)',
-        labelEn: 'redirect — iptables redirect (keeps router DNS)',
-      },
-      {
-        value: 'override',
-        labelRu: 'override — прямой перехват на порту 53',
-        labelEn: 'override — bind directly on port 53',
-      },
-    ],
+    dynamicOptions: (ctx) => {
+      const selectedPolicies =
+        Boolean(ctx.isKeenetic) && ctx.keeneticPolicyMode === 'selected';
+      return [
+        {
+          value: 'redirect',
+          label: tr(
+            'redirect — перехват через iptables (без отключения штатного DNS)',
+            'redirect — iptables redirect (keeps router DNS)',
+          ),
+        },
+        {
+          value: 'override',
+          label: tr(
+            'override — прямой перехват на порту 53',
+            'override — bind directly on port 53',
+          ),
+          disabled: selectedPolicies,
+        },
+      ];
+    },
   },
   {
     uciKey: 'entware_dns_port',
@@ -474,10 +486,7 @@ export const DNS_SCHEMA: readonly SettingsFieldSpec[] = [
     entwareOnly: true,
     labelRu: 'Локальный порт DNS (Entware)',
     labelEn: 'Entware Local DNS Port',
-    descRu:
-      'Порт, на котором ядро принимает перенаправленные DNS-запросы в режиме redirect (по умолчанию: 1053, диапазон 1..65535).',
-    descEn:
-      'Port where Tachyon Core receives redirected DNS queries in redirect mode (default: 1053, range 1..65535).',
+    dynamicDesc: () => tr('Порт DNS в режиме redirect (по умолчанию 1053).', 'Local DNS port in redirect mode (default 1053).'),
     defaultValue: 1053,
     placeholder: '1053',
     min: 1,
@@ -490,26 +499,20 @@ export const DNS_SCHEMA: readonly SettingsFieldSpec[] = [
     keeneticOnly: true,
     labelRu: 'Токен доступа Keenetic (RCI)',
     labelEn: 'Keenetic Access Token (RCI)',
-    descRu:
-      'Токен для доступа к API Keenetic. Требуется для получения списка source_policies. Хранится в файле на устройстве (600) и никогда не отображается обратно.',
-    descEn:
-      'Token for the Keenetic API. Required to fetch source_policies. Stored on device (0600) and never echoed back.',
+    dynamicDesc: () => tr('Токен API Keenetic для source_policies (0600, без вывода).', 'Keenetic API token for source_policies (0600, write-only).'),
   },
   {
     uciKey: 'dns_strategy',
     type: 'select',
     labelRu: 'Приоритет DNS (IPv4 / IPv6)',
     labelEn: 'DNS IPv4 / IPv6 Priority',
-    descRu:
-      'Определяет приоритет DNS-запросов A (IPv4) и AAAA (IPv6). В режиме «Только IPv4» всегда используется только IPv4 (A).',
-    descEn:
-      'Controls DNS resolution priority between A (IPv4) and AAAA (IPv6) records. In IPv4 Only mode, IPv4-only DNS (A) is always enforced.',
+    dynamicDesc: () => tr('Приоритет запросов A (IPv4) и AAAA (IPv6).', 'Priority between A (IPv4) and AAAA (IPv6) queries.'),
     defaultValue: 'prefer_ipv4',
     options: [
       { value: 'prefer_ipv4', labelRu: 'Приоритет IPv4', labelEn: 'Prefer IPv4' },
       { value: 'prefer_ipv6', labelRu: 'Приоритет IPv6', labelEn: 'Prefer IPv6' },
-      { value: 'ipv4_only', labelRu: 'Только DNS IPv4 (A)', labelEn: 'IPv4 Only (A)' },
-      { value: 'ipv6_only', labelRu: 'Только DNS IPv6 (AAAA)', labelEn: 'IPv6 Only (AAAA)' },
+      { value: 'ipv4_only', labelRu: 'Только DNS IPv4 (A)', labelEn: 'IPv4 only (A)' },
+      { value: 'ipv6_only', labelRu: 'Только DNS IPv6 (AAAA)', labelEn: 'IPv6 only (AAAA)' },
     ],
     depends: (values) => asText(values.ipv6_mode, 'auto') !== 'off',
   },
@@ -518,10 +521,7 @@ export const DNS_SCHEMA: readonly SettingsFieldSpec[] = [
     type: 'custom',
     labelRu: 'Приоритет DNS (IPv4 / IPv6)',
     labelEn: 'DNS IPv4 / IPv6 Priority',
-    descRu:
-      'Пока выбран режим IPv6 «Только IPv4 (без IPv6 на устройствах)», ядро всегда использует только IPv4-резолв (A).',
-    descEn:
-      'While IPv6 mode is set to IPv4 Only (no IPv6 on LAN devices), the core always enforces IPv4-only DNS (A).',
+    dynamicDesc: () => tr('Фиксировано на IPv4 (A) в режиме «Только IPv4».', 'Locked to IPv4 (A) while IPv6 mode is off.'),
     depends: (values) => asText(values.ipv6_mode, 'auto') === 'off',
   },
   {
@@ -529,10 +529,7 @@ export const DNS_SCHEMA: readonly SettingsFieldSpec[] = [
     type: 'switch',
     labelRu: 'Включить FakeIP',
     labelEn: 'Enable FakeIP',
-    descRu:
-      'Выдаёт виртуальные IPv4/IPv6 адреса доменам для быстрой маршрутизации без задержки внешнего DNS. Выключение переводит DNS на прямой резолв.',
-    descEn:
-      'Assigns virtual IPv4/IPv6 addresses to domains for fast routing without waiting on external DNS. Disabling falls back to direct DNS resolution.',
+    dynamicDesc: () => tr('Виртуальные IP для быстрой маршрутизации доменов.', 'Virtual IPs for fast domain routing.'),
     defaultValue: true,
   },
   {
@@ -540,10 +537,7 @@ export const DNS_SCHEMA: readonly SettingsFieldSpec[] = [
     type: 'text',
     labelRu: 'Диапазон FakeIP IPv4 (CIDR)',
     labelEn: 'FakeIP IPv4 Range (CIDR)',
-    descRu:
-      'Подсеть IPv4 для виртуальных FakeIP-ответов (по умолчанию: 198.18.0.0/15). Не должна пересекаться с подсетью TUN IPv4.',
-    descEn:
-      'IPv4 CIDR range reserved for FakeIP responses (default: 198.18.0.0/15). Must not overlap with the TUN IPv4 subnet.',
+    dynamicDesc: () => tr('CIDR IPv4 FakeIP (без пересечения с TUN IPv4).', 'FakeIP IPv4 CIDR (must not overlap TUN IPv4).'),
     defaultValue: '198.18.0.0/15',
     placeholder: '198.18.0.0/15',
     depends: (values) => isTruthy(values.fakeip_enabled),
@@ -560,10 +554,7 @@ export const DNS_SCHEMA: readonly SettingsFieldSpec[] = [
     type: 'text',
     labelRu: 'Диапазон FakeIP IPv6 (CIDR)',
     labelEn: 'FakeIP IPv6 Range (CIDR)',
-    descRu:
-      'Подсеть IPv6 для виртуальных FakeIP-ответов (по умолчанию: 2001:2::/48). Не должна пересекаться с подсетью TUN IPv6.',
-    descEn:
-      'IPv6 CIDR range reserved for FakeIP responses (default: 2001:2::/48). Must not overlap with the TUN IPv6 subnet.',
+    dynamicDesc: () => tr('CIDR IPv6 FakeIP (без пересечения с TUN IPv6).', 'FakeIP IPv6 CIDR (must not overlap TUN IPv6).'),
     defaultValue: '2001:2::/48',
     placeholder: '2001:2::/48',
     depends: (values) => isTruthy(values.fakeip_enabled),
@@ -580,10 +571,7 @@ export const DNS_SCHEMA: readonly SettingsFieldSpec[] = [
     type: 'dynlist',
     labelRu: 'Исключения FakeIP (домены / подсети)',
     labelEn: 'FakeIP Exclude (Domains / Subnets)',
-    descRu:
-      'Домены и подсети (IPv4/IPv6), для которых не выдаются адреса FakeIP (например: lan, 192.168.0.0/16, fe80::/10).',
-    descEn:
-      'Domains or IPv4/IPv6 CIDRs excluded from FakeIP resolution (e.g. lan, 192.168.0.0/16, fe80::/10).',
+    dynamicDesc: () => tr('Домены и подсети без FakeIP.', 'Domains/CIDRs excluded from FakeIP.'),
     placeholder: 'example.com, 192.168.0.0/16, fe80::/10',
     depends: (values) => isTruthy(values.fakeip_enabled),
   },
@@ -592,10 +580,7 @@ export const DNS_SCHEMA: readonly SettingsFieldSpec[] = [
     type: 'switch',
     labelRu: 'Выбирать быстрейший IP (dns.fastest_ip)',
     labelEn: 'Prefer Fastest IP (dns.fastest_ip)',
-    descRu:
-      'Проверяет доступность возвращённых DNS-адресов по TCP:443 (~200 мс) и ставит первый живой узел в начало списка, снижая подвисания на недоступных CDN-узлах.',
-    descEn:
-      'Probes resolved IPs over TCP:443 (~200 ms) and prioritizes the fastest reachable address, preventing hangs on unreachable CDN nodes.',
+    dynamicDesc: () => tr('Проверка TCP:443 (~200 мс) для выбора живого CDN IP.', 'TCP:443 probe (~200 ms) to prefer fastest reachable IP.'),
     defaultValue: false,
   },
   {
@@ -614,10 +599,7 @@ export const DNS_SCHEMA: readonly SettingsFieldSpec[] = [
     type: 'switch',
     labelRu: 'Обратное сопоставление DNS (dns.reverse_mapping)',
     labelEn: 'DNS Reverse Mapping (dns.reverse_mapping)',
-    descRu:
-      'Сохраняет соответствие между возвращёнными IP-адресами и исходными доменными именами для точной маршрутизации по доменам.',
-    descEn:
-      'Keeps a mapping between resolved IP addresses and original domain names for accurate domain-based routing.',
+    dynamicDesc: () => tr('Связь возвращённых IP с исходными доменами.', 'Map resolved IPs back to domain names.'),
     defaultValue: true,
   },
   {
@@ -625,10 +607,7 @@ export const DNS_SCHEMA: readonly SettingsFieldSpec[] = [
     type: 'dynlist',
     labelRu: 'Исключённые IP для сниффера (sniff.ips_excluded)',
     labelEn: 'Sniffer Excluded IPs (sniff.ips_excluded)',
-    descRu:
-      'IP-адреса или подсети CIDR (например 203.0.113.10/32), для которых пропускается анализ заголовков TLS/HTTP.',
-    descEn:
-      'IP addresses or CIDRs (e.g. 203.0.113.10/32) excluded from TLS/HTTP protocol sniffing.',
+    dynamicDesc: () => tr('IP/CIDR без анализа TLS/HTTP.', 'IPs/CIDRs excluded from TLS/HTTP sniffing.'),
     placeholder: '203.0.113.10/32',
   },
   {
@@ -636,10 +615,7 @@ export const DNS_SCHEMA: readonly SettingsFieldSpec[] = [
     type: 'dynlist',
     labelRu: 'Исключённые домены для сниффера (sniff.domains_excluded)',
     labelEn: 'Sniffer Excluded Domains (sniff.domains_excluded)',
-    descRu:
-      'Домены (например corp.example), для которых не выполняется подмена адреса по результатам сниффинга.',
-    descEn:
-      'Domains (e.g. corp.example) excluded from protocol sniffing domain overrides.',
+    dynamicDesc: () => tr('Домены без подмены по сниффингу.', 'Domains excluded from sniffing overrides.'),
     placeholder: 'corp.example',
   },
   {
@@ -647,10 +623,7 @@ export const DNS_SCHEMA: readonly SettingsFieldSpec[] = [
     type: 'switch',
     labelRu: 'Очищать HTTPS/SVCB-подсказки DNS',
     labelEn: 'Strip HTTPS/SVCB DNS hints',
-    descRu:
-      'Подавляет ECH/ALPN-подсказки в ответах HTTPS и SVCB, чтобы клиенты не переключались на альтернативные QUIC/ECH-адреса.',
-    descEn:
-      'Suppresses ECH/ALPN hints in HTTPS and SVCB DNS responses so clients do not negotiate alternate QUIC/ECH endpoints.',
+    dynamicDesc: () => tr('Убирает ECH/ALPN из HTTPS/SVCB-ответов.', 'Strip ECH/ALPN hints from HTTPS/SVCB replies.'),
     defaultValue: true,
   },
   {
@@ -658,10 +631,7 @@ export const DNS_SCHEMA: readonly SettingsFieldSpec[] = [
     type: 'switch',
     labelRu: 'Пакетная оптимизация транспорта DoH / DoT',
     labelEn: 'DoH / DoT transport packet optimization',
-    descRu:
-      'Направляет внешние DoH/DoT-запросы через исходящий канал с адаптивной фрагментацией TCP вместо прямого WAN.',
-    descEn:
-      'Routes remote DoH and DoT upstream queries through the adaptive TCP fragmentation outbound instead of direct WAN.',
+    dynamicDesc: () => tr('Внешний DoH/DoT через фрагментацию TCP.', 'Route DoH/DoT upstream via adaptive TCP split.'),
     defaultValue: false,
   },
   {
@@ -669,8 +639,7 @@ export const DNS_SCHEMA: readonly SettingsFieldSpec[] = [
     type: 'switch',
     labelRu: 'DNS через прокси',
     labelEn: 'DNS through proxy',
-    descRu: 'Направлять основные DNS-запросы через выбранную секцию маршрутизации.',
-    descEn: 'Route main DNS requests through the selected section.',
+    dynamicDesc: () => tr('Основные DNS-запросы через выбранную секцию.', 'Route main DNS through selected section.'),
     defaultValue: false,
   },
   {
@@ -679,7 +648,7 @@ export const DNS_SCHEMA: readonly SettingsFieldSpec[] = [
     labelRu: 'DNS-запросы через секцию',
     labelEn: 'DNS requests through section',
     dynamicOptions: (ctx) =>
-      sectionSelectOptions(ctx, { labelRu: '— Выберите секцию —', labelEn: '— Select section —' }),
+      tunnelSectionSelectOptions(ctx, { labelRu: '— Выберите секцию —', labelEn: '— Select section —' }),
     depends: (values) => isTruthy(values.dns_detour_enabled),
   },
   {
@@ -687,9 +656,7 @@ export const DNS_SCHEMA: readonly SettingsFieldSpec[] = [
     type: 'switch',
     labelRu: 'Оптимистичный DNS-кэш (optimistic)',
     labelEn: 'Optimistic DNS Cache',
-    descRu: 'Мгновенно отдаёт кэшированный DNS-ответ и обновляет запись в фоне.',
-    descEn:
-      'Serves cached DNS answers immediately while refreshing records asynchronously in the background.',
+    dynamicDesc: () => tr('Отдавать кэш сразу и обновлять в фоне.', 'Serve cached reply and refresh in background.'),
     defaultValue: false,
   },
   {
@@ -697,10 +664,7 @@ export const DNS_SCHEMA: readonly SettingsFieldSpec[] = [
     type: 'text',
     labelRu: 'Окно оптимистичного кэша (optimistic.timeout)',
     labelEn: 'Optimistic Cache Window',
-    descRu:
-      'Длительность хранения записей для фонового обновления (например: 1h, 24h).',
-    descEn:
-      'Maximum window to serve and refresh records in the background (e.g. 1h, 24h).',
+    dynamicDesc: () => tr('Окно фонового обновления (напр. 1h, 24h).', 'Background refresh window (e.g. 1h, 24h).'),
     defaultValue: '24h',
     placeholder: '24h',
     depends: (values) => isTruthy(values.dns_optimistic),
@@ -711,9 +675,7 @@ export const DNS_SCHEMA: readonly SettingsFieldSpec[] = [
     type: 'switch',
     labelRu: 'Отдавать устаревшие записи при сбое (serve_stale)',
     labelEn: 'Serve Stale DNS on Upstream Failure',
-    descRu:
-      'Возвращает последнюю кэшированную запись, если все внешние DNS временно недоступны.',
-    descEn: 'Falls back to stale cached DNS entries if upstream resolvers fail.',
+    dynamicDesc: () => tr('Отдавать старый кэш при недоступности DNS.', 'Serve stale cache when upstreams fail.'),
     defaultValue: true,
   },
   {
@@ -721,9 +683,7 @@ export const DNS_SCHEMA: readonly SettingsFieldSpec[] = [
     type: 'text',
     labelRu: 'Срок хранения устаревших записей (serve_stale.timeout)',
     labelEn: 'Serve Stale Window',
-    descRu:
-      'Максимальный возраст устаревших записей при недоступности DNS (например: 24h, 7d).',
-    descEn: 'Maximum age for stale cached DNS fallback (e.g. 24h, 7d).',
+    dynamicDesc: () => tr('Макс. возраст старых записей (напр. 24h, 7d).', 'Max stale record age (e.g. 24h, 7d).'),
     defaultValue: '7d',
     placeholder: '7d',
     depends: (values) => isTruthy(values.dns_serve_stale),
@@ -734,10 +694,7 @@ export const DNS_SCHEMA: readonly SettingsFieldSpec[] = [
     type: 'switch',
     labelRu: 'Сохранять RDRC-кэш маршрутизации (store_rdrc)',
     labelEn: 'Persist RDRC Routing Cache (store_rdrc)',
-    descRu:
-      'Кэширует сопоставление доменов и маршрутов в cache.db для быстрого старта и уменьшения повторных DNS-запросов.',
-    descEn:
-      'Persists rule-driven domain resolution decisions in cache.db for faster warm restarts and fewer redundant lookups.',
+    dynamicDesc: () => tr('Хранить решения доменных маршрутов в cache.db.', 'Persist domain routing cache in cache.db.'),
     defaultValue: true,
   },
   {
@@ -745,9 +702,7 @@ export const DNS_SCHEMA: readonly SettingsFieldSpec[] = [
     type: 'switch',
     labelRu: 'Встроенный mDNS для зоны .local (dns.mdns)',
     labelEn: 'Built-in mDNS (.local)',
-    descRu:
-      'Прозрачно разрешает локальные .local имена через встроенный mDNS-резолвер ядра.',
-    descEn: 'Resolves local .local hostnames natively via the core mDNS engine.',
+    dynamicDesc: () => tr('Разрешать .local через встроенный mDNS.', 'Resolve .local via built-in mDNS.'),
     defaultValue: false,
   },
   {
@@ -755,10 +710,7 @@ export const DNS_SCHEMA: readonly SettingsFieldSpec[] = [
     type: 'switch',
     labelRu: 'WAN DHCP резолвер по умолчанию (dns.dhcp)',
     labelEn: 'WAN DHCP DNS Resolver (dns.dhcp)',
-    descRu:
-      'Использует системный DHCP DNS провайдера вместо жёстко зашитого 77.88.8.8 при отсутствии пользовательского bootstrap DNS.',
-    descEn:
-      'Uses the WAN DHCP resolver dynamically instead of a hardcoded 77.88.8.8 fallback when custom bootstrap servers are omitted.',
+    dynamicDesc: () => tr('Использовать DHCP DNS вместо 77.88.8.8 по умолчанию.', 'Use WAN DHCP DNS instead of hardcoded 77.88.8.8.'),
     defaultValue: true,
   },
   {
@@ -766,10 +718,7 @@ export const DNS_SCHEMA: readonly SettingsFieldSpec[] = [
     type: 'switch',
     labelRu: 'Проверка DNS-ответов (match_response guard)',
     labelEn: 'DNS Response Verification (match_response)',
-    descRu:
-      'Автоматически переотправляет запрос на удалённый DNS при обнаружении заданных RCODE или подставных IP-ответов.',
-    descEn:
-      'Re-routes DNS queries to remote resolvers when local responses match configured RCODEs or placeholder answers.',
+    dynamicDesc: () => tr('Повторять запрос через удалённый DNS при заданных RCODE/IP.', 'Re-query remote DNS on matching RCODEs/IPs.'),
     defaultValue: false,
   },
   {
@@ -777,10 +726,7 @@ export const DNS_SCHEMA: readonly SettingsFieldSpec[] = [
     type: 'dynlist',
     labelRu: 'RCODE для переотправки (response_rcode)',
     labelEn: 'Trigger RCODEs',
-    descRu:
-      'Коды DNS-ответа для повторного запроса через удалённый резолвер (например: NXDOMAIN, REFUSED, SERVFAIL).',
-    descEn:
-      'DNS response codes that trigger fallback to remote resolvers (e.g. NXDOMAIN, REFUSED, SERVFAIL).',
+    dynamicDesc: () => tr('Коды DNS-ответа для повторного запроса через удалённый резолвер (например: NXDOMAIN, REFUSED, SERVFAIL).', 'DNS response codes that trigger fallback to remote resolvers (e.g. NXDOMAIN, REFUSED, SERVFAIL).'),
     placeholder: 'NXDOMAIN',
     depends: (values) => isTruthy(values.dns_response_guard),
   },
@@ -789,10 +735,7 @@ export const DNS_SCHEMA: readonly SettingsFieldSpec[] = [
     type: 'dynlist',
     labelRu: 'IP/заглушки в ответе для переотправки (response_answer)',
     labelEn: 'Trigger Response Answers',
-    descRu:
-      'IP или подсети (например 127.0.0.1, 0.0.0.0), при возврате которых запрос повторяется через удалённый DNS.',
-    descEn:
-      'Answer IPs or CIDRs (e.g. 127.0.0.1, 0.0.0.0) that trigger re-querying over the remote DNS server.',
+    dynamicDesc: () => tr('IP или подсети (например 127.0.0.1, 0.0.0.0), при возврате которых запрос повторяется через удалённый DNS.', 'Answer IPs or CIDRs (e.g. 127.0.0.1, 0.0.0.0) that trigger re-querying over the remote DNS server.'),
     placeholder: '127.0.0.1',
     depends: (values) => isTruthy(values.dns_response_guard),
   },

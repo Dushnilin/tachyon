@@ -32,6 +32,8 @@ export interface SettingsSchemaContext {
   isKeenetic?: boolean;
   isEntware?: boolean;
   uiMode?: string;
+  keeneticPolicyMode?: string;
+  smartDetectMode?: string;
   lanClients?: Record<string, string>;
   dnsCacheSize?: number;
   capabilities?: Record<string, unknown>;
@@ -57,7 +59,11 @@ export interface SettingsFieldSpec {
   dynamicOptions?: (ctx: SettingsSchemaContext) => SelectOption[];
   dynamicChoices?: (ctx: SettingsSchemaContext) => MultiSelectChoice[];
   dynamicDynlistChoices?: (ctx: SettingsSchemaContext) => Record<string, string>;
-  dynamicDesc?: (ctx: SettingsSchemaContext) => string | undefined;
+  dynamicDesc?: (
+    ctx: SettingsSchemaContext,
+    values?: Record<string, unknown>,
+  ) => string | undefined;
+  dynamicDisabled?: (ctx: SettingsSchemaContext) => boolean;
   dynamicOutsideRight?: (
     ctx: SettingsSchemaContext,
   ) => ((val: string) => ComponentChildren) | undefined;
@@ -318,11 +324,68 @@ export function sectionSelectOptions(
   return out;
 }
 
+const DNS_SCHEMES = /^(?:udp|tcp|tls|https|http|quic|h3|tdns):\/\//i;
+const IPV4_OR_HOST_RE = /^[a-z0-9.-]+$/i;
+const IPV6_BRACKET_RE = /^\[[0-9a-f:]+\](?::(\d{1,5}))?$/i;
+const IPV6_BARE_RE = /^[0-9a-f:]+$/i;
+
+function isValidPort(p?: string): boolean {
+  return !p || (Number(p) >= 1 && Number(p) <= 65535);
+}
+
+export function validateDnsServer(raw: string): true | string {
+  const s = raw.trim();
+  const invalid = tr('Некорректный адрес DNS-сервера', 'Invalid DNS server address');
+  if (!s || /\s/.test(s)) return invalid;
+  if (/^https?:\/\//i.test(s)) {
+    try {
+      return new URL(s).hostname ? true : invalid;
+    } catch {
+      return invalid;
+    }
+  }
+  const hasScheme = DNS_SCHEMES.test(s);
+  if (s.includes('://') && !hasScheme) return invalid;
+  const body = hasScheme ? s.slice(s.indexOf('://') + 3).split('/')[0] : s.split('/')[0];
+  if (!body) return invalid;
+  const br = body.match(IPV6_BRACKET_RE);
+  if (br) return isValidPort(br[1]) ? true : invalid;
+  const parts = body.split(':');
+  if (parts.length > 2) return IPV6_BARE_RE.test(body) ? true : invalid;
+  if (!parts[0] || !IPV4_OR_HOST_RE.test(parts[0])) return invalid;
+  if (parts.length === 2 && (!/^\d{1,5}$/.test(parts[1]) || !isValidPort(parts[1]))) return invalid;
+  return true;
+}
+
+export function validateDnsServerList(
+  value: unknown,
+  requireNonEmpty = true,
+): true | string {
+  if (Array.isArray(value)) {
+    const list = value.map((item) => String(item ?? '').trim()).filter(Boolean);
+    if (requireNonEmpty && list.length === 0) {
+      return tr('Добавьте хотя бы один DNS-сервер', 'Add at least one DNS server');
+    }
+    for (const item of list) {
+      const v = validateDnsServer(item);
+      if (v !== true) return v;
+    }
+    return true;
+  }
+  const text = String(value ?? '').trim();
+  if (!text) {
+    return requireNonEmpty
+      ? tr('Добавьте хотя бы один DNS-сервер', 'Add at least one DNS server')
+      : true;
+  }
+  return validateDnsServer(text);
+}
+
 export function tunnelSectionSelectOptions(
   ctx: SettingsSchemaContext,
   includeEmpty?: { labelRu: string; labelEn: string },
 ): SelectOption[] {
-  const blocked = new Set(['block', 'bypass', 'direct', 'dns', 'desync']);
+  const blocked = new Set(['block', 'bypass', 'direct', 'dns', 'desync', 'hosts']);
   const filtered = ctx.sections.filter(
     (s) => !s.action || !blocked.has(s.action.toLowerCase()),
   );
@@ -396,13 +459,14 @@ export function buildSettingsFields(
             spec.placeholderEn ?? spec.placeholderRu ?? '',
           )
         : spec.placeholder;
+    const disabled = spec.dynamicDisabled ? spec.dynamicDisabled(ctx) : spec.disabled;
     out.push({
       key,
       label: tr(spec.labelRu, spec.labelEn),
       type: spec.type,
       placeholder,
       description,
-      disabled: spec.disabled,
+      disabled,
       secret: spec.secret,
       options,
       choices,

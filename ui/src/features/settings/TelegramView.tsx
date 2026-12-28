@@ -215,14 +215,22 @@ export default function TelegramView(_props: ScreenProps) {
   };
 
   const sectionOptions = useMemo(() => {
+    const blocked = new Set(['block', 'direct', 'bypass', 'hosts', 'dns']);
     const arr = Array.isArray(rawSections)
-      ? (rawSections as Array<{ id?: string; label?: string }>)
+      ? (rawSections as Array<{ id?: string; label?: string; action?: string; enabled?: boolean }>)
       : [];
     return [
-      { value: '', label: tr('По умолчанию (авто — прокси)', 'Default (auto — service proxy)') },
-      { value: 'direct', label: tr('Напрямую (WAN, без прокси)', 'Direct WAN (no proxy)') },
+      { value: '', label: tr('По умолчанию (авто — внутренний смешанный прокси)', 'Default (auto — service mixed proxy)') },
+      { value: 'direct', label: tr('Прямой WAN (без прокси)', 'Direct WAN (no proxy)') },
+      { value: 'fallback_socks', label: tr('Резервный SOCKS5 прокси', 'Fallback SOCKS5 Proxy') },
       ...arr
-        .filter((s) => s && typeof s.id === 'string')
+        .filter(
+          (s) =>
+            s &&
+            typeof s.id === 'string' &&
+            s.enabled !== false &&
+            (!s.action || !blocked.has(String(s.action).toLowerCase())),
+        )
         .map((s) => ({ value: String(s.id), label: String(s.label ?? s.id) })),
     ];
   }, [rawSections]);
@@ -260,8 +268,7 @@ export default function TelegramView(_props: ScreenProps) {
       key: 'bot_token',
       type: 'password',
       secret: true,
-      depends: isBotEnabled,
-      label: tr('Токен бота (BotFather)', 'Bot Token (BotFather)'),
+      label: tr('Токен Telegram-бота', 'Telegram Bot Token'),
       description: tr(
         'Никогда не передаётся обратно в открытом виде.',
         'Never echoed back in plaintext.',
@@ -278,8 +285,7 @@ export default function TelegramView(_props: ScreenProps) {
     {
       key: 'admin_ids',
       type: 'dynlist',
-      depends: isBotEnabled,
-      label: tr('Разрешённые Admin ID', 'Allowed Admin IDs'),
+      label: tr('Chat ID администраторов', 'Administrator Chat IDs'),
       description: tr(
         'Список Telegram User ID через запятую с правами управления ботом.',
         'Comma-separated list of Telegram User IDs allowed to control the bot.',
@@ -302,8 +308,7 @@ export default function TelegramView(_props: ScreenProps) {
     {
       key: 'router_name',
       type: 'text',
-      depends: isBotEnabled,
-      label: tr('Имя роутера в сообщениях', 'Router Name in Messages'),
+      label: tr('Имя роутера', 'Router Name'),
       placeholder: tr('Домашний роутер / Офис / Дача', 'Home Router / Office / Dacha'),
       description: tr(
         'Подпись роутера в заголовках уведомлений Telegram.',
@@ -314,7 +319,7 @@ export default function TelegramView(_props: ScreenProps) {
       key: 'poll_interval',
       type: 'number',
       depends: isBotEnabled,
-      label: tr('Интервал опроса (сек)', 'Poll Interval (s)'),
+      label: tr('Интервал опроса (секунды)', 'Polling Interval (seconds)'),
       placeholder: '5',
       description: tr(
         'Частота проверки новых команд от Telegram API (по умолчанию 5 сек).',
@@ -371,7 +376,7 @@ export default function TelegramView(_props: ScreenProps) {
         'Language used for bot replies and alerts.',
       ),
       options: [
-        { value: '', label: tr('Авто (как в панели)', 'Auto (follow panel)') },
+        { value: '', label: tr('Авто (как в LuCI)', 'Auto (follow LuCI)') },
         { value: 'ru', label: 'Русский' },
         { value: 'en', label: 'English' },
       ],
@@ -386,8 +391,8 @@ export default function TelegramView(_props: ScreenProps) {
         'Indicator format used in bot status messages.',
       ),
       options: [
-        { value: '', label: tr('Текстовые ([OK], [!], [ON])', 'Text ([OK], [!], [ON])') },
-        { value: 'emoji', label: tr('Эмодзи', 'Emoji') },
+        { value: '', label: tr('Текст: [OK] [!] [ON]', 'Text: [OK] [!] [ON]') },
+        { value: 'emoji', label: tr('Эмодзи: ✅ ⚠️ 🟢', 'Emoji: ✅ ⚠️ 🟢') },
       ],
     },
     {
@@ -399,7 +404,7 @@ export default function TelegramView(_props: ScreenProps) {
         'Используется, если основной канал до Telegram API недоступен.',
         'Used if the primary route to Telegram API is unreachable.',
       ),
-      placeholder: 'socks5://127.0.0.1:1080',
+      placeholder: '127.0.0.1:1080',
     },
     {
       key: 'daily_report_enabled',

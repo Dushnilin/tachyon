@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'preact/hooks';
+import { useEffect, useMemo, useState } from 'preact/hooks';
 import { endpoints } from '../../api/endpoints';
 import type { JsonRecord } from '../../api/types';
 import { CommunityListPicker } from '../../components/CommunityListPicker';
@@ -10,6 +10,8 @@ import { Select } from '../../components/Select';
 import { tr } from '../../i18n';
 import { showToast } from '../../store/toastStore';
 import { asBool, asNumber, asString } from '../dashboard/helpers';
+import { DNS_SERVER_CHOICES_BY_PROTOCOL, nextDnsServersForProtocol } from '../settings/schemas/dns';
+import { validateDnsServer } from '../settings/schemas/types';
 import { ClientHelloPreview } from './ClientHelloPreview';
 import {
   FAKE_SNI_SUGGESTIONS,
@@ -37,6 +39,52 @@ export interface SectionModalProps {
 }
 
 type SectionTab = 'settings' | 'conditions' | 'servers' | 'awg_manual';
+
+interface ModeOverrideEntry {
+  mode: string;
+  behavior: string;
+  target_section_id: string;
+  target_outbound: string;
+  replace_conditions: boolean;
+  domains: string[];
+  condition_refs: string[];
+}
+
+interface ProfileChoice {
+  id: string;
+  name: string;
+}
+
+const NON_TUNNEL_ACTIONS = new Set(['block', 'bypass', 'direct', 'dns', 'desync', 'hosts']);
+
+function parseModeOverrides(raw: unknown): ModeOverrideEntry[] {
+  if (!Array.isArray(raw)) return [];
+  const out: ModeOverrideEntry[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const r = item as JsonRecord;
+    const mode = asString(r.mode || r.profile_id).trim().toLowerCase();
+    if (!mode) continue;
+    const behavior = asString(r.behavior || r.action || 'inherit').trim().toLowerCase() || 'inherit';
+    out.push({
+      mode,
+      behavior,
+      target_section_id: asString(r.target_section_id || r.target_section).trim(),
+      target_outbound: asString(r.target_outbound).trim(),
+      replace_conditions: asBool(r.replace_conditions, false),
+      domains: parseStringList(r.domains),
+      condition_refs: parseStringList(r.condition_refs),
+    });
+  }
+  return out;
+}
+
+function defaultRoutingProfileChoices(): ProfileChoice[] {
+  return [
+    { id: 'backup', name: tr('Резерв', 'Backup') },
+    { id: 'whitelist', name: tr('Белые списки', 'Whitelist') },
+  ];
+}
 
 const DROPPED_KEYS = [
   'routed_dns_server',
@@ -105,16 +153,42 @@ export function SectionModal({
   onSaved,
 }: SectionModalProps) {
   const isNew = !initial || !entityId(initial);
-  const [tab, setTab] = useState<SectionTab>(
-    initialTab === 'manual' ? 'awg_manual' : (initialTab ?? 'settings'),
-  );
+  const [tab, setTab] = useState<SectionTab>(() => {
+    const startTab = initialTab === 'manual' ? 'awg_manual' : (initialTab ?? 'settings');
+    return sectionActionValue(initial ?? {}) === 'dns' && (startTab === 'servers' || startTab === 'awg_manual')
+      ? 'settings'
+      : startTab;
+  });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
-  const [modeOverridesText, setModeOverridesText] = useState(() =>
-    Array.isArray(initial?.mode_overrides) && initial.mode_overrides.length > 0
-      ? JSON.stringify(initial.mode_overrides, null, 2)
-      : '',
+  const [modeOverrides, setModeOverrides] = useState<ModeOverrideEntry[]>(() =>
+    parseModeOverrides(initial?.mode_overrides),
   );
+  const [profileChoices, setProfileChoices] = useState<ProfileChoice[]>(defaultRoutingProfileChoices);
+
+  useEffect(() => {
+    let active = true;
+    const listPromise = endpoints.routingProfiles?.list?.();
+    if (!listPromise || typeof listPromise.then !== 'function') return;
+    listPromise
+      .then((resp) => {
+        if (!active) return;
+        const raw = Array.isArray(resp?.profiles) ? (resp.profiles as JsonRecord[]) : [];
+        const loaded: ProfileChoice[] = [];
+        const seen = new Set<string>();
+        for (const p of raw) {
+          const id = asString(p.id).trim().toLowerCase();
+          if (!id || seen.has(id)) continue;
+          seen.add(id);
+          loaded.push({ id, name: asString(p.label || p.name || id) });
+        }
+        if (loaded.length > 0) setProfileChoices(loaded);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const [draft, setDraft] = useState<JsonRecord>(() => {
     const base: JsonRecord = initial ? { ...initial } : {};
@@ -166,6 +240,7 @@ export function SectionModal({
       desync_udp_fake: base.desync_udp_fake === undefined ? true : asBool(base.desync_udp_fake, true),
       desync_udp_keep_socket: base.desync_udp_keep_socket === true || base.desync_udp_keep_socket === '1' ? '1' : '',
       hosts_list_update_interval: asString(base.hosts_list_update_interval, '24h'),
+      dns_servers: parseStringList(base.dns_servers ?? base.dns_server),
       dns_type: asString(base.dns_type, 'udp'),
       dns_upstream_mode: asString(base.dns_upstream_mode, 'parallel'),
       fptn_bypass_method: asString(base.fptn_bypass_method, 'obfuscation'),
@@ -208,6 +283,51 @@ export function SectionModal({
     () => allSections.filter((s) => entityId(s) !== entityId(draft)),
     [allSections, draft],
   );
+  const tunnelOtherSections = useMemo(
+    () => otherSections.filter((s) => !NON_TUNNEL_ACTIONS.has(sectionActionValue(s))),
+    [otherSections],
+  );
+  const dnsProtocol = asString(draft.dns_type, 'udp').toLowerCase();
+  const dnsServerChoices = useMemo(() => {
+    const map = DNS_SERVER_CHOICES_BY_PROTOCOL[dnsProtocol] ?? DNS_SERVER_CHOICES_BY_PROTOCOL.udp;
+    return Object.entries(map).map(([value, label]) => ({ value, label }));
+  }, [dnsProtocol]);
+  const handleDnsTypeChange = (nextType: string) => {
+    const nextPatch: JsonRecord = { dns_type: nextType };
+    if (!asBool(draft.dns_use_wan, false)) {
+      const nextServers = nextDnsServersForProtocol(parseStringList(draft.dns_servers), nextType);
+      if (nextServers) nextPatch.dns_servers = nextServers;
+    }
+    patch(nextPatch);
+  };
+  const setProfileOverride = (modeId: string, behavior: string, targetSectionId?: string) => {
+    const mode = modeId.trim().toLowerCase();
+    setModeOverrides((prev) => {
+      const existing = prev.find((o) => o.mode === mode);
+      if (behavior === 'inherit') {
+        return prev.filter((o) => o.mode !== mode);
+      }
+      const nextEntry: ModeOverrideEntry = existing
+        ? {
+            ...existing,
+            behavior,
+            target_section_id:
+              behavior === 'section'
+                ? (targetSectionId !== undefined ? targetSectionId : existing.target_section_id)
+                : '',
+          }
+        : {
+            mode,
+            behavior,
+            target_section_id: behavior === 'section' ? (targetSectionId ?? '') : '',
+            target_outbound: '',
+            replace_conditions: false,
+            domains: [],
+            condition_refs: [],
+          };
+      return existing ? prev.map((o) => (o.mode === mode ? nextEntry : o)) : [...prev, nextEntry];
+    });
+  };
 
   const logicPreview = useMemo(() => {
     const condMap = new Map(conditions.map((c) => [entityId(c), entityLabel(c)]));
@@ -237,25 +357,51 @@ export function SectionModal({
       setTab('settings');
       return;
     }
-    setSaving(true);
-    setError('');
-    try {
-      let parsedModeOverrides: unknown = [];
-      if (modeOverridesText.trim()) {
-        try {
-          const parsed = JSON.parse(modeOverridesText);
-          if (!Array.isArray(parsed)) {
-            setError(tr('Переопределения режимов должны быть JSON-массивом.', 'Mode overrides must be a JSON array.'));
-            setSaving(false);
-            return;
-          }
-          parsedModeOverrides = parsed;
-        } catch {
-          setError(tr('Некорректный JSON в переопределениях режимов.', 'Invalid JSON in mode overrides.'));
-          setSaving(false);
+    if (action === 'dns') {
+      const dnsList = parseStringList(draft.dns_servers);
+      if (!asBool(draft.dns_use_wan, false) && dnsList.length === 0) {
+        setError(
+          tr(
+            'Добавьте хотя бы один DNS-сервер или включите WAN DNS провайдера',
+            'Add at least one DNS server or enable WAN ISP DNS',
+          ),
+        );
+        setTab('settings');
+        return;
+      }
+      for (const srv of dnsList) {
+        const verdict = validateDnsServer(srv);
+        if (verdict !== true) {
+          setError(verdict);
+          setTab('settings');
           return;
         }
       }
+      if (asBool(draft.dns_detour_enabled, false) && !asString(draft.dns_detour_section).trim()) {
+        setError(
+          tr(
+            'Выберите секцию для маршрутизации DNS',
+            'Select a section for DNS detour',
+          ),
+        );
+        setTab('settings');
+        return;
+      }
+    }
+    setSaving(true);
+    setError('');
+    try {
+      const parsedModeOverrides = modeOverrides
+        .filter((ov) => ov.mode && ov.behavior && ov.behavior !== 'inherit')
+        .map((ov) => ({
+          mode: ov.mode,
+          behavior: ov.behavior,
+          target_section_id: ov.behavior === 'section' ? ov.target_section_id : '',
+          target_outbound: ov.target_outbound || '',
+          replace_conditions: Boolean(ov.replace_conditions),
+          domains: ov.domains,
+          condition_refs: ov.condition_refs,
+        }));
 
       const payload: JsonRecord = {
         ...draft,
@@ -305,12 +451,17 @@ export function SectionModal({
     }
   };
 
-  const tabs: Array<[SectionTab, string]> = [
-    ['settings', tr('Настройки', 'Settings')],
-    ['conditions', tr('Условия', 'Conditions')],
-    ['servers', tr('Серверы', 'Servers')],
-    ['awg_manual', tr('Ручная настройка', 'Manual setup')],
-  ];
+  const tabs: Array<[SectionTab, string]> = action === 'dns'
+    ? [
+        ['settings', tr('Настройки', 'Settings')],
+        ['conditions', tr('Условия', 'Conditions')],
+      ]
+    : [
+        ['settings', tr('Настройки', 'Settings')],
+        ['conditions', tr('Условия', 'Conditions')],
+        ['servers', tr('Серверы', 'Servers')],
+        ['awg_manual', tr('Ручная настройка', 'Manual setup')],
+      ];
 
   const condCsvFields: Array<[string, string]> = [
     ['geoip_codes', tr('Коды GeoIP', 'GeoIP codes')],
@@ -430,7 +581,13 @@ export function SectionModal({
             />
           </FormRow>
           <FormRow label={tr('Действие', 'Action')}>
-            <Select value={action} onChange={(val) => patch({ connection_type: val, action: val })} options={sectionActionOpts} />
+            <Select
+              value={action}
+              onChange={(val) => {
+                patch({ connection_type: val, action: val });
+              }}
+              options={sectionActionOpts}
+            />
           </FormRow>
           <FormRow label={tr('Домен иконки сайта (favicon.ico)', 'Site icon domain (favicon.ico)')}>
             <input type="text" class="ty-input" value={asString(draft.icon_domain)} placeholder="youtube.com" onInput={(e) => patch({ icon_domain: (e.currentTarget as HTMLInputElement).value })} />
@@ -441,38 +598,111 @@ export function SectionModal({
 
           {action === 'dns' && (
             <>
-              <SwitchRow label={tr('Использовать DNS провайдера с порта WAN', 'Use ISP DNS from WAN port')} checked={asBool(draft.dns_use_wan, false)} onChange={(next) => patch({ dns_use_wan: next })} />
-              <SwitchRow label={tr('DNS через секцию', 'DNS via section')} checked={asBool(draft.dns_detour_enabled, false)} onChange={(next) => patch({ dns_detour_enabled: next })} />
-              {asBool(draft.dns_detour_enabled, false) && (
-                <FormRow label={tr('DNS-запросы через секцию', 'DNS queries via section')}>
-                  <Select
-                    value={asString(draft.dns_detour_section)}
-                    onChange={(val) => patch({ dns_detour_section: val })}
-                    options={[{ value: '', label: '—' }, ...otherSections.map((s) => ({ value: entityId(s), label: entityLabel(s) }))]}
-                  />
-                </FormRow>
-              )}
-              <FormRow label={tr('Протокол DNS', 'DNS protocol')}>
+              <FormRow
+                label={tr('Протокол DNS', 'DNS protocol')}
+                desc={tr('Протокол DNS, используемый резолвером', 'DNS protocol used by the resolver')}
+              >
                 <Select
                   value={asString(draft.dns_type, 'udp')}
-                  onChange={(val) => patch({ dns_type: val })}
-                  options={[{ value: 'udp', label: 'UDP' }, { value: 'dot', label: 'DoT' }, { value: 'doh', label: 'DoH' }, { value: 'doq', label: 'DoQ' }]}
+                  onChange={handleDnsTypeChange}
+                  options={[
+                    { value: 'doh', label: tr('DNS через HTTPS (DoH)', 'DNS over HTTPS (DoH)') },
+                    { value: 'dot', label: tr('DNS через TLS (DoT)', 'DNS over TLS (DoT)') },
+                    { value: 'doq', label: tr('DNS через QUIC (DoQ)', 'DNS over QUIC (DoQ)') },
+                    { value: 'udp', label: 'UDP' },
+                  ]}
                 />
               </FormRow>
-              <FormRow label={tr('Режим опроса DNS', 'DNS query mode')}>
+              <FormRow
+                label={tr('DNS-сервер', 'DNS server')}
+                desc={tr(
+                  'DNS-серверы для доменов этой секции. Несколько серверов дают автоматическое переключение при сбоях. Поддерживаются префиксы протоколов: udp://, tcp://, tls://, https://, quic://, h3://, tdns:// (включая IPv6-адреса вида udp://[...]:53).',
+                  'DNS servers for domains in this section. Multiple servers provide automatic failover. Protocol prefixes supported: udp://, tcp://, tls://, https://, quic://, h3://, tdns:// (including IPv6 like udp://[...]:53).',
+                )}
+              >
+                <SearchableMultiSelect
+                  values={parseStringList(draft.dns_servers)}
+                  choices={dnsServerChoices}
+                  allowCustom
+                  showChips
+                  placeholder={tr('Необязательно, если включён WAN DNS', 'Optional when WAN DNS is enabled')}
+                  validateItem={validateDnsServer}
+                  onChange={(next) => patch({ dns_servers: next })}
+                />
+              </FormRow>
+              <FormRow
+                label={tr('Режим опроса DNS', 'DNS query mode')}
+                desc={tr('Параллельно — всем сразу; последовательно — по очереди.', 'Parallel queries all at once; sequential tries one by one.')}
+              >
                 <Select
                   value={asString(draft.dns_upstream_mode, 'parallel')}
                   onChange={(val) => patch({ dns_upstream_mode: val })}
                   options={[
-                    { value: 'parallel', label: tr('Параллельный', 'Parallel') },
-                    { value: 'sequential', label: tr('Последовательный', 'Sequential') },
-                    { value: 'fastest', label: tr('Самый быстрый', 'Fastest') },
+                    {
+                      value: 'parallel',
+                      label: tr(
+                        'Параллельно (запрос всем серверам сразу, быстрее)',
+                        'Parallel (query all servers simultaneously, faster)',
+                      ),
+                    },
+                    {
+                      value: 'sequential',
+                      label: tr(
+                        'Последовательно (по очереди до первого ответа)',
+                        'Sequential (try servers one by one until first reply)',
+                      ),
+                    },
+                    {
+                      value: 'fastest',
+                      label: tr(
+                        'Самый быстрый (выбор сервера с минимальной задержкой)',
+                        'Fastest (prefer lowest latency server)',
+                      ),
+                    },
                   ]}
                 />
               </FormRow>
-              <FormRow label={tr('DNS-серверы секции', 'Section DNS servers')}>
-                <DynamicList values={parseStringList(draft.dns_servers)} placeholder="1.1.1.1 / https://dns.google/dns-query" onChange={(next) => patch({ dns_servers: next })} />
-              </FormRow>
+              <SwitchRow
+                label={tr('Использовать DNS провайдера с порта WAN', 'Use ISP DNS from WAN port')}
+                desc={tr('Через DNS-серверы, полученные на WAN.', 'Use upstream DNS servers from WAN.')}
+                checked={asBool(draft.dns_use_wan, false)}
+                onChange={(next) => patch({ dns_use_wan: next })}
+              />
+            </>
+          )}
+
+          {action !== 'block' && action !== 'hosts' && (
+            <SwitchRow
+              label={tr('Без FakeIP (возвращать реальные IP-адреса)', 'Bypass FakeIP (resolve real IP addresses)')}
+              desc={tr(
+                'Реальные IP вместо FakeIP. Внимание: домены зависят от TLS SNI sniffing и DNS reverse_mapping; ECH, QUIC и кэш IP могут обойти правила.',
+                'Real IPs instead of FakeIP. Warning: domain rules rely on TLS SNI sniffing and DNS reverse_mapping; ECH, QUIC, or cached IPs may miss rules.',
+              )}
+              checked={asBool(draft.disable_fakeip, false)}
+              onChange={(next) => patch({ disable_fakeip: next })}
+            />
+          )}
+
+          {action === 'dns' && (
+            <>
+              <SwitchRow
+                label={tr('DNS через секцию', 'DNS through section')}
+                desc={tr('Направить DNS-запросы через другую секцию.', 'Route DNS queries through another section.')}
+                checked={asBool(draft.dns_detour_enabled, false)}
+                onChange={(next) => patch({ dns_detour_enabled: next })}
+              />
+              {asBool(draft.dns_detour_enabled, false) && (
+                <FormRow label={tr('DNS-запросы через секцию', 'DNS requests through section')}>
+                  <Select
+                    value={asString(draft.dns_detour_section)}
+                    onChange={(val) => patch({ dns_detour_section: val })}
+                    options={[
+                      { value: '', label: '—' },
+                      ...tunnelOtherSections.map((s) => ({ value: entityId(s), label: entityLabel(s) })),
+                    ]}
+                  />
+                </FormRow>
+              )}
             </>
           )}
 
@@ -698,7 +928,6 @@ export function SectionModal({
               </FormRow>
             </>
           )}
-          <SwitchRow label={tr('Без FakeIP (возвращать реальные IP-адреса)', 'Disable FakeIP (return real IPs)')} checked={asBool(draft.disable_fakeip, false)} onChange={(next) => patch({ disable_fakeip: next })} />
           <FormRow label={tr('Серверы маршрутизированного DNS', 'Routed DNS servers')}>
             <DynamicList values={parseStringList(draft.routed_dns_servers)} placeholder="1.1.1.1 / https://dns.google/dns-query" onChange={(next) => patch({ routed_dns_servers: next })} />
           </FormRow>
@@ -746,9 +975,42 @@ export function SectionModal({
           <FormRow label={tr('Таймаут UDP-сессии', 'UDP session timeout')}>
             <input type="text" class="ty-input mono" value={asString(draft.udp_timeout)} onInput={(e) => patch({ udp_timeout: (e.currentTarget as HTMLInputElement).value })} />
           </FormRow>
-          <FormRow label={tr('Поведение в сценариях (Резерв / Белые списки)', 'Scenario overrides (Fallback / Allowlists)')}>
-            <textarea class="ty-input mono" rows={2} data-field="mode_overrides" value={modeOverridesText} placeholder="[]" onInput={(e) => setModeOverridesText((e.currentTarget as HTMLTextAreaElement).value)} />
-          </FormRow>
+          <div class="ty-stack" style={{ gap: '6px' }} data-field="mode_overrides">
+            <div style={{ fontSize: '12.5px', fontWeight: 500 }}>
+              {tr('Поведение в сценариях (Резерв / Белые списки)', 'Scenario overrides (Fallback / Allowlists)')}
+            </div>
+            {profileChoices.map((profile) => {
+              const cur = modeOverrides.find((o) => o.mode === profile.id);
+              const behavior = cur?.behavior ?? 'inherit';
+              return (
+                <FormRow key={profile.id} label={profile.name}>
+                  <div class="ty-stack" style={{ gap: '6px' }} data-mode-override-row={profile.id}>
+                    <Select
+                      value={behavior}
+                      onChange={(val) => setProfileOverride(profile.id, val)}
+                      options={[
+                        { value: 'inherit', label: tr('Как обычно (без изменений)', 'Default (no override)') },
+                        { value: 'disable', label: tr('Отключить секцию в сценарии', 'Disable section in scenario') },
+                        { value: 'direct', label: tr('Напрямую (без прокси)', 'Direct (no proxy)') },
+                        { value: 'block', label: tr('Блокировать', 'Block') },
+                        { value: 'section', label: tr('Перенаправить в другую секцию', 'Redirect to another section') },
+                      ]}
+                    />
+                    {behavior === 'section' && (
+                      <Select
+                        value={cur?.target_section_id ?? ''}
+                        onChange={(val) => setProfileOverride(profile.id, 'section', val)}
+                        options={[
+                          { value: '', label: tr('— Выберите секцию —', '— Select section —') },
+                          ...otherSections.map((s) => ({ value: entityId(s), label: entityLabel(s) })),
+                        ]}
+                      />
+                    )}
+                  </div>
+                </FormRow>
+              );
+            })}
+          </div>
         </div>
       )}
 

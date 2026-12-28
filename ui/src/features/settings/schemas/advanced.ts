@@ -1,7 +1,7 @@
 import { tr } from '../../../i18n';
 import {
   isTruthy,
-  sectionSelectOptions,
+  tunnelSectionSelectOptions,
   validateRange,
   type SettingsFieldSpec,
 } from './types';
@@ -10,12 +10,9 @@ export const ADVANCED_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: 'lite_mode',
     type: 'switch',
-    labelRu: 'Tachyon Lite (эко-режим для слабых MIPS/MIPSEL роутеров)',
+    labelRu: 'Tachyon Lite (Эко-режим для слабых MIPS/MIPSEL роутеров)',
     labelEn: 'Tachyon Lite (Eco Mode for Low-Power MIPS/MIPSEL Routers)',
-    descRu:
-      'Понижает приоритет процесса ядра, сокращает таймауты conntrack и снижает нагрузку фоновых проверок для устройств с ограниченным CPU/RAM.',
-    descEn:
-      'Lowers core priority, tightens conntrack timeouts, and reduces background probes for low-power MIPS/MIPSEL routers.',
+    dynamicDesc: () => tr('Понижает приоритет ядра, сокращает таймауты conntrack и фоновые проверки.', 'Lower core priority, tighter conntrack timeouts, fewer probes.'),
     defaultValue: false,
   },
   {
@@ -23,8 +20,7 @@ export const ADVANCED_SCHEMA: readonly SettingsFieldSpec[] = [
     type: 'switch',
     labelRu: 'Не трогайте мой DHCP!',
     labelEn: 'Dont Touch My DHCP!',
-    descRu: 'Tachyon не будет вносить правки в настройки DHCP-сервера.',
-    descEn: 'Tachyon will not modify your DHCP configuration.',
+    dynamicDesc: () => tr('Не менять настройки DHCP-сервера.', 'Leave DHCP configuration untouched.'),
     defaultValue: false,
   },
   {
@@ -32,19 +28,15 @@ export const ADVANCED_SCHEMA: readonly SettingsFieldSpec[] = [
     type: 'switch',
     labelRu: 'Авто-failover прокси-секций',
     labelEn: 'Auto-failover of proxy sections',
-    descRu:
-      'Watchdog проверяет секции подключения и при серии отказов переключает трафик на резервную секцию.',
-    descEn:
-      'Watchdog probes connection sections and fails over to a healthy backup after consecutive failures.',
-    defaultValue: true,
+    dynamicDesc: () => tr('Переключать трафик на резервную секцию при серии отказов.', 'Fail over to a backup section after consecutive probe failures.'),
+    defaultValue: false,
   },
   {
     uciKey: 'section_failover_threshold',
     type: 'number',
     labelRu: 'Порог срабатывания failover',
     labelEn: 'Failover failure threshold',
-    descRu: 'Число подряд идущих неудачных проверок до смены секции.',
-    descEn: 'Number of consecutive failed probes before switching sections.',
+    dynamicDesc: () => tr('Неудачных проверок до смены секции.', 'Failed probes before switching.'),
     defaultValue: 3,
     placeholder: '3',
     min: 1,
@@ -56,13 +48,9 @@ export const ADVANCED_SCHEMA: readonly SettingsFieldSpec[] = [
     uciKey: 'config_path',
     storeKey: 'core_config_path',
     type: 'select',
-    disabled: true,
     labelRu: 'Путь к файлу конфигурации',
     labelEn: 'Config File Path',
-    descRu:
-      'Информационный путь активного файла конфигурации tachyon-core (изменение через веб-API ограничено политикой безопасности).',
-    descEn:
-      'Active tachyon-core configuration file path (read-only over the web API for safety).',
+    dynamicDesc: () => tr('Путь к конфигу tachyon-core (Flash или RAM).', 'Active tachyon-core config path (Flash or RAM).'),
     defaultValue: '/etc/tachyon/tachyon.yaml',
     options: [
       { value: '/etc/tachyon/tachyon.yaml', labelRu: 'Flash (/etc/tachyon/tachyon.yaml)', labelEn: 'Flash (/etc/tachyon/tachyon.yaml)' },
@@ -76,10 +64,7 @@ export const ADVANCED_SCHEMA: readonly SettingsFieldSpec[] = [
     type: 'combobox',
     labelRu: 'Путь к файлу кэша',
     labelEn: 'Cache File Path',
-    descRu:
-      'Путь к cache.db (для защиты флеш-памяти рекомендуется /tmp/tachyon-core/cache.db).',
-    descEn:
-      'Path for tachyon-core cache file (/tmp/tachyon-core/cache.db is recommended to spare flash).',
+    dynamicDesc: () => tr('Путь к cache.db (для Flash лучше /tmp/tachyon-core/cache.db).', 'cache.db path (/tmp/tachyon-core/cache.db spares flash).'),
     defaultValue: '/tmp/tachyon-core/cache.db',
     placeholder: '/tmp/tachyon-core/cache.db',
     options: [
@@ -102,10 +87,7 @@ export const ADVANCED_SCHEMA: readonly SettingsFieldSpec[] = [
     type: 'switch',
     labelRu: 'Сохранять профили Adaptive на внешний накопитель',
     labelEn: 'Save Adaptive Profiles to External Storage',
-    descRu:
-      'Сохраняет версионные снимки обученных адаптивных профилей на USB-носитель с проверкой SHA-256 (рабочий кэш остаётся в RAM).',
-    descEn:
-      'Saves versioned SHA-256 verified snapshots of learned adaptive profiles to external storage (working cache stays in RAM).',
+    dynamicDesc: () => tr('Снимки профилей Adaptive на USB с SHA-256.', 'Versioned SHA-256 Adaptive snapshots on USB.'),
     defaultValue: false,
   },
   {
@@ -113,9 +95,7 @@ export const ADVANCED_SCHEMA: readonly SettingsFieldSpec[] = [
     type: 'text',
     labelRu: 'Каталог снимков Adaptive (внешний накопитель)',
     labelEn: 'Adaptive Checkpoints Directory (External Storage)',
-    descRu:
-      'Каталог на смонтированном USB-носителе (например /mnt/usb/tachyon-adaptive).',
-    descEn: 'Directory on mounted external storage (e.g. /mnt/usb/tachyon-adaptive).',
+    dynamicDesc: () => tr('Каталог на USB (напр. /mnt/usb/tachyon-adaptive).', 'Mounted USB directory (e.g. /mnt/usb/tachyon-adaptive).'),
     placeholder: '/mnt/usb/tachyon-adaptive',
     depends: (values) => isTruthy(values.adaptive_checkpoint_enabled),
   },
@@ -124,8 +104,7 @@ export const ADVANCED_SCHEMA: readonly SettingsFieldSpec[] = [
     type: 'number',
     labelRu: 'Интервал сохранения снимков Adaptive (секунды)',
     labelEn: 'Adaptive Checkpoint Interval (seconds)',
-    descRu: 'Минимальный интервал записи на накопитель (300..86400 сек, по умолчанию 1800).',
-    descEn: 'Minimum interval between external storage writes (300 to 86400 s).',
+    dynamicDesc: () => tr('Интервал записи, 300..86400 с (по умолчанию 1800).', 'Write interval, 300..86400 s (default 1800).'),
     defaultValue: 1800,
     placeholder: '1800',
     min: 300,
@@ -144,8 +123,7 @@ export const ADVANCED_SCHEMA: readonly SettingsFieldSpec[] = [
     type: 'select',
     labelRu: 'Уровень логирования',
     labelEn: 'Log Level',
-    descRu: 'Выберите уровень детализации журнала tachyon-core.',
-    descEn: 'Select the log level for Tachyon Core.',
+    dynamicDesc: () => tr('Уровень журнала tachyon-core.', 'Tachyon Core log level.'),
     defaultValue: 'warn',
     options: [
       { value: 'trace', labelRu: 'Trace', labelEn: 'Trace' },
@@ -162,19 +140,28 @@ export const ADVANCED_SCHEMA: readonly SettingsFieldSpec[] = [
     type: 'select',
     labelRu: 'Защита от утечек WebRTC',
     labelEn: 'WebRTC Leak Protection',
-    descRu:
-      'Ограничивает STUN/TURN-пакеты в nftables для защиты реального IP-адреса при использовании WebRTC.',
-    descEn:
-      'Detects and drops STUN/TURN packets in nftables to prevent real IP leaks via WebRTC.',
+    dynamicDesc: (ctx) => {
+      const base = tr(
+        'Ограничивает STUN/TURN-пакеты в nftables для защиты реального IP-адреса при использовании WebRTC.',
+        'Detects and drops STUN/TURN packets in nftables to prevent real IP leaks via WebRTC.',
+      );
+      if (ctx.failClosedSections && ctx.failClosedSections.length > 0) {
+        return `${base} ${tr(
+          `В режиме «Авто» защита сейчас включена (Fail-Closed: ${ctx.failClosedSections.join(', ')}).`,
+          `In Auto mode protection is ON now (Fail-Closed: ${ctx.failClosedSections.join(', ')}).`,
+        )}`;
+      }
+      return base;
+    },
     defaultValue: 'auto',
     options: [
       {
         value: 'auto',
-        labelRu: 'Авто (при наличии секции Fail-Closed)',
-        labelEn: 'Auto (while a section is Fail-Closed)',
+        labelRu: 'Авто (включено, пока есть секция с Fail-Closed)',
+        labelEn: 'Auto (on while a section is Fail-Closed)',
       },
-      { value: '1', labelRu: 'Вкл', labelEn: 'On' },
-      { value: '0', labelRu: 'Выкл', labelEn: 'Off' },
+      { value: '1', labelRu: 'Вкл.', labelEn: 'On' },
+      { value: '0', labelRu: 'Выкл.', labelEn: 'Off' },
     ],
   },
   {
@@ -188,10 +175,7 @@ export const ADVANCED_SCHEMA: readonly SettingsFieldSpec[] = [
     type: 'switch',
     labelRu: 'Строгий ECH + DoQ DNS Enforcer',
     labelEn: 'Strict ECH + DoQ DNS Enforcer',
-    descRu:
-      'Принудительно направляет DNS-запросы через DoQ с Encrypted Client Hello (ECH).',
-    descEn:
-      'Forces Tachyon Core to tunnel DNS requests via DoQ with Encrypted Client Hello (ECH).',
+    dynamicDesc: () => tr('Принудительный DoQ с ECH.', 'Force DNS over DoQ with ECH.'),
     defaultValue: false,
   },
   {
@@ -199,15 +183,12 @@ export const ADVANCED_SCHEMA: readonly SettingsFieldSpec[] = [
     type: 'select',
     labelRu: 'Движок приоритета QoS (DSCP)',
     labelEn: 'QoS Priority Engine (DSCP)',
-    descRu:
-      'Приоритизирует DNS, VoIP/WebRTC и игры через DSCP-метки в nftables совместно с SQM (CAKE/FQ_CoDel).',
-    descEn:
-      'Prioritizes interactive DNS, VoIP/WebRTC and gaming via DSCP marking in nftables alongside SQM.',
+    dynamicDesc: () => tr('DSCP-метки для DNS, VoIP и игр совместно с SQM.', 'DSCP marking for DNS, VoIP, gaming with SQM.'),
     defaultValue: 'auto',
     options: [
-      { value: 'auto', labelRu: 'Авто (совместно с SQM/CAKE)', labelEn: 'Auto (cooperative with SQM/CAKE)' },
-      { value: '1', labelRu: 'Включён (всегда)', labelEn: 'Enabled (always prioritize)' },
-      { value: '0', labelRu: 'Выключен', labelEn: 'Disabled' },
+      { value: 'auto', labelRu: 'Авто (кооперация с SQM/CAKE)', labelEn: 'Auto (cooperative with SQM/CAKE)' },
+      { value: '1', labelRu: 'Включено (всегда повышать приоритет)', labelEn: 'Enabled (always prioritize)' },
+      { value: '0', labelRu: 'Отключено', labelEn: 'Disabled' },
     ],
   },
   {
@@ -215,54 +196,46 @@ export const ADVANCED_SCHEMA: readonly SettingsFieldSpec[] = [
     type: 'select',
     labelRu: 'Секция прокси для генератора WARP',
     labelEn: 'WARP Generator Proxy Section',
-    descRu:
-      'Секция для регистрации Cloudflare WARP API при недоступности прямого WAN.',
-    descEn: 'Section used for Cloudflare WARP API registration.',
+    dynamicDesc: () => tr('Секция регистрации Cloudflare WARP API.', 'Section for Cloudflare WARP API registration.'),
     defaultValue: '',
-    dynamicOptions: (ctx) =>
-      sectionSelectOptions(ctx, {
+    dynamicOptions: (ctx) => [
+      ...tunnelSectionSelectOptions(ctx, {
         labelRu: 'По умолчанию (прямой WAN)',
         labelEn: 'Default (Direct WAN)',
       }),
+      ...ctx.interfaces.map((iface) => ({
+        value: `iface:${iface}`,
+        label: `Interface: ${iface}`,
+      })),
+    ],
   },
   {
     uciKey: '_reset_settings',
     type: 'custom',
     labelRu: 'Сбросить настройки',
     labelEn: 'Reset Settings',
-    descRu:
-      'Сбрасывает конфигурацию Tachyon к заводским значениям: правила, подписки и пользовательские DNS будут удалены.',
-    descEn:
-      'Restores factory defaults: all rules, subscriptions, and custom DNS servers will be lost.',
+    dynamicDesc: () => tr('Сброс настроек, правил и подписок к заводским.', 'Reset settings, rules, and subscriptions to defaults.'),
   },
   {
     uciKey: '_snapshots',
     type: 'custom',
     labelRu: 'Снапшоты конфигурации',
     labelEn: 'Config Snapshots',
-    descRu:
-      'Сохраняйте снимки рабочей конфигурации и восстанавливайте их при необходимости.',
-    descEn: 'Save a snapshot of the working config and restore it later if needed.',
+    dynamicDesc: () => tr('Снимки рабочей конфигурации и восстановление.', 'Save and restore working config snapshots.'),
   },
   {
     uciKey: '_recovery_bundle',
     type: 'custom',
     labelRu: 'Пакет восстановления (Recovery Bundle)',
     labelEn: 'Recovery Bundle',
-    descRu:
-      'Экспорт полного пакета конфигурации с контрольными суммами SHA-256 (с опциональным исключением секретов) и проверка целостности.',
-    descEn:
-      'Export a complete configuration bundle with SHA-256 checksums and verify bundle integrity.',
+    dynamicDesc: () => tr('Экспорт и проверка пакета конфигурации (SHA-256).', 'Export and verify SHA-256 config bundle.'),
   },
   {
     uciKey: 'clash_mode',
     type: 'combobox',
     labelRu: 'Режим маршрутизации ядра (clash_mode)',
     labelEn: 'Core Routing Mode (clash_mode)',
-    descRu:
-      'Начальный режим Clash API (rule, global, direct или пользовательский слаг). Во время работы переключается с дашборда без перезапуска.',
-    descEn:
-      'Initial Clash API mode (rule, global, direct, or a custom mode slug). Can be switched live from the dashboard without restarting.',
+    dynamicDesc: () => tr('Начальный режим Clash API (rule, global, direct или свой).', 'Initial Clash API mode (rule, global, direct, or custom).'),
     placeholder: 'rule',
     defaultValue: 'rule',
     options: [
@@ -276,10 +249,7 @@ export const ADVANCED_SCHEMA: readonly SettingsFieldSpec[] = [
     type: 'text',
     labelRu: 'Файл-оверлей конфигурации (--overlay)',
     labelEn: 'Config Overlay File (--overlay)',
-    descRu:
-      'Необязательный путь к JSON-файлу правок, накладываемому поверх сгенерированной конфигурации ядра при проверке и запуске.',
-    descEn:
-      'Optional JSON overlay file path merged on top of the generated core config during validation and startup.',
+    dynamicDesc: () => tr('JSON-оверлей поверх конфигурации ядра.', 'Optional JSON overlay merged onto generated core config.'),
     placeholder: '/etc/tachyon/overlay.json',
   },
 ];

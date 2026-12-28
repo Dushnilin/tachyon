@@ -72,8 +72,8 @@ export function UiQuickControlsWidget() {
         </div>
         <div class="tachyon-ui-quick-card__desc">
           {tr(
-            'Обычный скрывает низкоуровневые параметры, расширенный открывает все настройки.',
-            'Simple hides low-level options; Advanced exposes all controls.',
+            'Обычный скрывает низкоуровневые поля в формах; Расширенный открывает все экспертные настройки. Все пункты меню доступны в обоих режимах.',
+            'Simple hides low-level fields in forms; Advanced exposes all expert settings. All menu items are available in both modes.',
           )}
         </div>
         <div class="tachyon-mode-switcher" style={{ marginTop: 'auto', flexWrap: 'wrap' }}>
@@ -108,21 +108,21 @@ export function UiQuickControlsWidget() {
             class={`tachyon-mode-switcher__btn${sidebarPos === 'left' && !sidebarCollapsed ? ' is-active' : ''}`}
             onClick={() => void persist({ sidebar_pos: 'left', sidebar_collapsed: false })}
           >
-            {tr('Слева (полное)', 'Left (full)')}
+            {tr('Слева (полное)', 'Sidebar')}
           </button>
           <button
             type="button"
             class={`tachyon-mode-switcher__btn${sidebarPos === 'left' && sidebarCollapsed ? ' is-active' : ''}`}
             onClick={() => void persist({ sidebar_pos: 'left', sidebar_collapsed: true })}
           >
-            {tr('Слева (значки)', 'Left (icons)')}
+            {tr('Слева (значки)', 'Icons Only')}
           </button>
           <button
             type="button"
             class={`tachyon-mode-switcher__btn${sidebarPos === 'top' ? ' is-active' : ''}`}
             onClick={() => void persist({ sidebar_pos: 'top' })}
           >
-            {tr('Сверху', 'Top')}
+            {tr('Сверху', 'Top Bar')}
           </button>
         </div>
       </div>
@@ -712,7 +712,7 @@ const TAB_ITEMS: readonly TabOrderItemDef[] = [
   { id: 'settings_network', flag: 'show_tab_settings_network', group: 'system', ru: 'Сеть и TUN', en: 'Network & TUN', descRu: 'TProxy/TUN/eBPF, IPv6 и WAN', descEn: 'TProxy/TUN/eBPF, IPv6 and WAN' },
   { id: 'settings_services', flag: 'show_tab_settings_services', group: 'system', ru: 'Сервисы и порты', en: 'Services & Ports', descRu: 'YACD, QUIC, P2P и Smart Detect', descEn: 'YACD, QUIC, P2P and Smart Detect' },
   { id: 'updates', flag: 'show_tab_updates', group: 'system', ru: 'Компоненты и ядро', en: 'Components', descRu: 'Обновление панели и ядра', descEn: 'Panel and core updates' },
-  { id: 'settings_updates', flag: 'show_tab_settings_updates', group: 'system', ru: 'Обновления списков', en: 'Lists & Presets', descRu: 'Канал и расписание обновлений', descEn: 'Channel and refresh schedule' },
+  { id: 'settings_updates', flag: 'show_tab_settings_updates', group: 'system', ru: 'Обновления и списки', en: 'Lists & Presets', descRu: 'Канал и расписание обновлений', descEn: 'Channel and refresh schedule' },
   { id: 'settings_ai', flag: 'show_tab_settings_ai', group: 'system', ru: 'ИИ и Watchdog', en: 'AI & Watchdog', descRu: 'Самовосстановление и проверки', descEn: 'Self-healing and probes' },
   /* @tachyon-full-only:start */
   { id: 'telegram', flag: 'show_tab_telegram', group: 'system', fullOnly: true, ru: 'Telegram-бот', en: 'Telegram Bot', descRu: 'Уведомления и управление в Telegram', descEn: 'Telegram alerts and control' },

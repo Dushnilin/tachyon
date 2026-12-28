@@ -325,7 +325,7 @@ export const NAV_ITEMS: readonly NavItemDef[] = [
     luciTab: 'settings',
     parentMenu: 'system',
     simpleVisible: true,
-    labelRu: 'Обновления списков',
+    labelRu: 'Обновления и списки',
     labelEn: 'Lists & Presets',
     subtitleRu: 'Расписание обновления гео-баз, правил и компонентов',
     subtitleEn: 'Geo-databases, rulesets and component update schedule',

@@ -315,6 +315,7 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
         type={type}
         class={`ty-input${cls ? ` ${cls}` : ''}`}
         data-field={df}
+        autoComplete="off"
         placeholder={ph}
         value={asString(draft[k])}
         onInput={(e) => patch({ [k]: (e.currentTarget as HTMLInputElement).value })}
