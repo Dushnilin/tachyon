@@ -61,7 +61,7 @@ export const NETWORK_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: 'ipv6_mode',
     type: 'select',
-    labelRu: 'Режим IPv6',
+    labelRu: 'Режим работы IPv6',
     labelEn: 'IPv6 Mode',
     descRu:
       'Только IPv4: отключает выдачу IPv6 (RA/DHCPv6/ULA) в LAN. Авто: включает IPv4 + IPv6 при наличии WAN6 и защищает от утечек без него. Двойной стек: нативный IPv4 + IPv6. Через IPv4-туннель: инкапсулирует IPv6 поверх IPv4-прокси.',
@@ -220,7 +220,7 @@ export const NETWORK_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: 'game_console_optimizer',
     type: 'switch',
-    labelRu: 'Оптимизация игровых консолей (NAT Type 1)',
+    labelRu: 'Оптимизатор игровых консолей (NAT Type 1)',
     labelEn: 'Game Console Optimizer (NAT Type 1)',
     descRu:
       'Направляет UDP-трафик выбранных консолей (PS5/Xbox) напрямую для Full Cone NAT, оставляя TCP через прокси.',
@@ -231,7 +231,7 @@ export const NETWORK_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: 'game_console_ips',
     type: 'dynlist',
-    labelRu: 'IP-адреса игровых консолей',
+    labelRu: 'IP игровых консолей',
     labelEn: 'Game Console IPs',
     descRu: 'Укажите IP-адреса игровых консолей в локальной сети.',
     descEn: 'Enter the LAN IP addresses of your game consoles.',
@@ -431,7 +431,7 @@ export const NETWORK_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: 'source_network_interfaces',
     type: 'multiselect',
-    labelRu: 'Исходные сетевые интерфейсы (LAN)',
+    labelRu: 'Исходный сетевой интерфейс',
     labelEn: 'Source Network Interface',
     descRu: 'Выберите LAN-интерфейсы, с которых перехватывается трафик.',
     descEn: 'Select the network interfaces from which traffic originates.',
@@ -457,7 +457,7 @@ export const NETWORK_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: 'enable_output_network_interface',
     type: 'switch',
-    labelRu: 'Указать исходящий интерфейс вручную',
+    labelRu: 'Включить выходной сетевой интерфейс',
     labelEn: 'Enable Output Network Interface',
     descRu: 'По умолчанию исходящий интерфейс определяется автоматически.',
     descEn: 'Manually select the outgoing network interface (auto-detected by default).',
@@ -466,7 +466,7 @@ export const NETWORK_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: 'output_network_interface',
     type: 'select',
-    labelRu: 'Исходящий сетевой интерфейс',
+    labelRu: 'Выходной сетевой интерфейс',
     labelEn: 'Output Network Interface',
     descRu: 'Интерфейс, через который направляется исходящий трафик.',
     descEn: 'Select the outgoing network interface.',
@@ -487,7 +487,7 @@ export const NETWORK_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: 'enable_badwan_interface_monitoring',
     type: 'switch',
-    labelRu: 'Мониторинг WAN-интерфейсов',
+    labelRu: 'Мониторинг интерфейсов',
     labelEn: 'Interface Monitoring',
     descRu:
       'Отслеживание состояния WAN-интерфейсов, переключение Multi-WAN и автоперезагрузка при изменении линка.',
@@ -525,7 +525,7 @@ export const NETWORK_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: 'badwan_reload_delay',
     type: 'number',
-    labelRu: 'Задержка перезагрузки после подъёма интерфейса (мс)',
+    labelRu: 'Задержка мониторинга интерфейсов',
     labelEn: 'Interface Monitoring Delay',
     descRu: 'Задержка в миллисекундах перед перезагрузкой после события UP.',
     descEn: 'Delay in milliseconds before reloading Tachyon after interface UP.',
@@ -537,7 +537,7 @@ export const NETWORK_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: 'wan_failover_enabled',
     type: 'switch',
-    labelRu: 'Автоматический резерв WAN',
+    labelRu: 'Автопереключение на резервный WAN (Failover)',
     labelEn: 'Automatic WAN Failover',
     descRu:
       'Автоматически проверяет основной WAN и переключает маршрут по умолчанию на резервный при потере связи.',
@@ -548,7 +548,7 @@ export const NETWORK_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: 'wan_failover_primary',
     type: 'select',
-    labelRu: 'Основной WAN-интерфейс',
+    labelRu: 'Основной интерфейс WAN',
     labelEn: 'Primary WAN Interface',
     descRu: 'Основной интерфейс доступа в интернет (например wan).',
     descEn: 'Main internet interface (e.g. wan).',
@@ -558,7 +558,7 @@ export const NETWORK_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: 'wan_failover_backup',
     type: 'select',
-    labelRu: 'Резервный WAN-интерфейс',
+    labelRu: 'Резервный интерфейс WAN',
     labelEn: 'Backup WAN Interface',
     descRu: 'Резервный интерфейс (например wan2, wwan, usb).',
     descEn: 'Fallback internet interface (e.g. wan2, wwan, usb).',
@@ -568,7 +568,7 @@ export const NETWORK_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: 'wan_failover_probe_hosts',
     type: 'dynlist',
-    labelRu: 'Узлы проверки WAN Failover',
+    labelRu: 'Проверочные хосты WAN Failover',
     labelEn: 'WAN Failover Probe Hosts',
     descRu:
       'IP-адреса, проверяемые через основной WAN (по умолчанию: 77.88.8.8, 1.1.1.1, 8.8.8.8).',
@@ -580,7 +580,7 @@ export const NETWORK_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: 'wan_failover_failure_threshold',
     type: 'number',
-    labelRu: 'Порог переключения (неудачных проверок)',
+    labelRu: 'Порог переключения на резерв (неудачных проверок)',
     labelEn: 'Failover Threshold (failed checks)',
     defaultValue: 3,
     min: 1,
@@ -591,7 +591,7 @@ export const NETWORK_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: 'wan_failover_recovery_threshold',
     type: 'number',
-    labelRu: 'Порог возврата (успешных проверок)',
+    labelRu: 'Порог возврата на основной WAN (успешных проверок)',
     labelEn: 'Recovery Threshold (successful checks)',
     defaultValue: 3,
     min: 1,
@@ -619,7 +619,7 @@ export const NETWORK_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: 'route_router_traffic_section',
     type: 'select',
-    labelRu: 'Целевая секция для трафика роутера',
+    labelRu: 'Секция для трафика роутера',
     labelEn: 'Router Traffic Target Section',
     descRu: 'Выберите секцию для исходящего трафика самого роутера.',
     descEn: 'Select the section for outgoing router traffic.',

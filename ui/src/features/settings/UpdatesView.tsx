@@ -718,7 +718,11 @@ export default function UpdatesView(_props: ScreenProps) {
     : outdatedCount > 0
       ? tr('Доступно обновление', 'Update available')
       : tr('Всё актуально', 'All up to date');
-  const summaryDotClass = checking ? 'is-muted' : outdatedCount > 0 ? 'is-accent' : 'is-ok';
+  const summaryDotClass = checking
+    ? 'tachyon_updates-status-dot--neutral'
+    : outdatedCount > 0
+      ? 'tachyon_updates-status-dot--update'
+      : 'tachyon_updates-status-dot--ok';
 
   return (
     <div id="updates-status" class="tachyon_updates-page" data-screen="updates">
@@ -726,32 +730,30 @@ export default function UpdatesView(_props: ScreenProps) {
       <section id="tachyon-safe-update-panel" class="tachyon_updates-panel">
         {safeUpdate?.pending && (
           <div class="tachyon_updates-safe-banner" data-safe-update-banner>
-            <div class="ty-row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
-              <div class="ty-stack" style={{ gap: '2px' }}>
-                <strong style={{ fontSize: '13px' }}>
-                  {tr('Ожидается подтверждение обновления', 'Update confirmation pending')}
-                </strong>
-                <span class="ty-muted ty-tabnum" style={{ fontSize: '12px' }}>
-                  {safeUpdate.state?.component ?? 'tachyon-core'}:{' '}
-                  {safeUpdate.state?.previous_version ?? '—'} →{' '}
-                  {safeUpdate.state?.target_version ?? '—'} ·{' '}
-                  {tr('осталось', 'remaining')}: {formatCountdown(safeUpdate.remaining_secs)}
-                </span>
-              </div>
-              <div class="ty-row" style={{ gap: '8px' }}>
-                <button type="button" class="btn btn-sm btn-primary" onClick={() => void handleSafeConfirm()}>
-                  {tr('Подтвердить обновление', 'Confirm update')}
-                </button>
-                <button type="button" class="btn btn-sm btn-danger" onClick={() => void handleSafeRollback()}>
-                  {tr('Откатить сейчас', 'Rollback now')}
-                </button>
-              </div>
+            <div class="tachyon_updates-safe-banner__info">
+              <strong>
+                {tr('Ожидается подтверждение обновления', 'Update confirmation pending')}
+              </strong>
+              <span class="tachyon_updates-safe-banner__meta">
+                {safeUpdate.state?.component ?? 'tachyon-core'}:{' '}
+                {safeUpdate.state?.previous_version ?? '—'} →{' '}
+                {safeUpdate.state?.target_version ?? '—'} ·{' '}
+                {tr('осталось', 'remaining')}: {formatCountdown(safeUpdate.remaining_secs)}
+              </span>
+            </div>
+            <div class="tachyon_updates-safe-banner__actions">
+              <button type="button" class="btn btn-sm btn-primary" onClick={() => void handleSafeConfirm()}>
+                {tr('Подтвердить обновление', 'Confirm update')}
+              </button>
+              <button type="button" class="btn btn-sm btn-danger" onClick={() => void handleSafeRollback()}>
+                {tr('Откатить сейчас', 'Rollback now')}
+              </button>
             </div>
           </div>
         )}
         <div class="tachyon_updates-safe-settings" data-safe-update-settings>
-          <div class="ty-row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: '10px' }}>
-            <label class="ty-row" style={{ gap: '8px', fontSize: '12.5px', fontWeight: 500 }}>
+          <div class="tachyon_updates-safe-settings__row">
+            <label>
               <input
                 type="checkbox"
                 data-safe-update-toggle
@@ -764,12 +766,12 @@ export default function UpdatesView(_props: ScreenProps) {
               />
               {tr('Безопасное обновление (commit-confirm)', 'Safe update (commit-confirm)')}
             </label>
-            <label class="ty-row" style={{ gap: '8px', fontSize: '12px' }}>
+            <label>
               <span class="ty-muted">{tr('Окно подтверждения', 'Confirmation window')}</span>
               <select
-                class="ty-select"
+                class="ty-select tachyon_updates-channel-select"
                 data-safe-update-window
-                style={{ width: 'auto', minHeight: '28px', fontSize: '12px', padding: '2px 24px 2px 8px' }}
+                style={{ width: 'auto' }}
                 value={String(safeUpdate?.safe_update_confirm_mins ?? 10)}
                 onChange={(e) =>
                   void persistSafeUpdateSetting({
@@ -802,28 +804,23 @@ export default function UpdatesView(_props: ScreenProps) {
       {/* 2. Unified Components List Panel */}
       <section class="tachyon_updates-panel">
         <div class="tachyon_updates-panel__header">
-          <div class="ty-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
-            <div class="card-title" style={{ marginBottom: 0 }}>
+          <div class="tachyon_updates-panel__header-left">
+            <h3 class="tachyon_updates-panel__title">
               {tr('Компоненты и ядро', 'Components & Core')}
-            </div>
+            </h3>
             <span
-              class={`tachyon_updates-summary-pill${outdatedCount > 0 ? ' is-outdated' : ''}`}
+              class={`tachyon_updates-summary-pill${outdatedCount > 0 ? ' tachyon_updates-summary-pill--update' : checking ? '' : ' tachyon_updates-summary-pill--ok'}`}
               data-updates-summary-pill
             >
-              <span class={`tachyon-status-dot-inline ${summaryDotClass}`} />
+              <span class={`tachyon_updates-status-dot ${summaryDotClass}`} />
               <span>{summaryPill}</span>
             </span>
           </div>
-          <div class="ty-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
+          <div class="tachyon_updates-panel__header-actions">
             <select
               id="ty-updates-channel"
-              class="ty-select"
-              style={{
-                width: 'auto',
-                minHeight: '30px',
-                padding: '4px 30px 4px 10px',
-                fontSize: '12px',
-              }}
+              class="ty-select tachyon_updates-channel-select"
+              style={{ width: 'auto' }}
               aria-label={tr('Канал обновлений', 'Update channel')}
               value={channel}
               onChange={(e) =>
@@ -837,7 +834,7 @@ export default function UpdatesView(_props: ScreenProps) {
             {outdatedCount >= 2 && (
               <button
                 type="button"
-                class="btn btn-sm btn-primary"
+                class="btn btn-sm btn-primary tachyon_updates-panel__btn"
                 disabled={busyComp !== null}
                 onClick={() => void handleUpdateAll()}
               >
@@ -846,7 +843,7 @@ export default function UpdatesView(_props: ScreenProps) {
             )}
             <button
               type="button"
-              class="btn btn-sm btn-primary"
+              class="btn btn-sm btn-primary tachyon_updates-panel__btn"
               disabled={checking}
               onClick={() => void checkUpdates(true)}
             >
@@ -873,24 +870,26 @@ export default function UpdatesView(_props: ScreenProps) {
             const repoUrl = isSafeRepoUrl(comp.repo);
             const showPrimaryInstall = !comp.installed || outdated;
             const statusDotClass = !comp.installed
-              ? 'is-warn'
+              ? 'tachyon_updates-status-dot--warn'
               : outdated
-                ? 'is-accent'
+                ? 'tachyon_updates-status-dot--update'
                 : comp.status === 'latest'
-                  ? 'is-ok'
-                  : 'is-muted';
+                  ? 'tachyon_updates-status-dot--ok'
+                  : 'tachyon_updates-status-dot--neutral';
 
             return (
               <div key={comp.id} class="tachyon_updates-row" data-component-card={comp.id}>
                 {/* Col 1: Identity */}
                 <div class="tachyon_updates-row__identity">
-                  <div class="ty-row" style={{ gap: '8px', flexWrap: 'wrap', minWidth: 0 }}>
-                    <span class="tachyon_updates-page__component__title">{comp.title}</span>
-                    <span class="tachyon_updates-page__component__header-version">
+                  <div class="tachyon_updates-row__title-line">
+                    <span class="tachyon_updates-row__name">{comp.title}</span>
+                    <span class="tachyon_updates-row__version">
                       {versionChip}
                     </span>
                     {edBadge && (
-                      <span class="tachyon-edition-badge">{edBadge}</span>
+                      <span class={`tachyon-edition-badge${comp.edition === 'light' ? ' tachyon-edition-badge--light' : ''}`}>
+                        {edBadge}
+                      </span>
                     )}
                   </div>
                   <div class="tachyon_updates-row__subtitle">
@@ -899,16 +898,17 @@ export default function UpdatesView(_props: ScreenProps) {
                 </div>
 
                 {/* Col 2: Status */}
-                <div class="ty-row" style={{ gap: '6px', flexWrap: 'wrap', minWidth: 0 }}>
-                  <span class={`tachyon-status-dot-inline ${statusDotClass}`} />
+                <div class="tachyon_updates-row__status">
+                  <span class={`tachyon_updates-status-dot ${statusDotClass}`} />
                   {!comp.installed ? (
-                    <span class="ty-muted" style={{ fontSize: '12.5px' }}>
+                    <span class="tachyon_updates-row__status-text">
                       {tr('Не установлен', 'Not installed')}
                     </span>
                   ) : sameRelease ? (
                     <button
                       type="button"
-                      class="tachyon-badge-btn"
+                      class="tachyon_updates-row__status-link"
+                      style={{ background: 'transparent', border: 'none', padding: 0, cursor: 'pointer' }}
                       onClick={() =>
                         openReleaseNotesModal({
                           title: comp.title,
@@ -925,11 +925,12 @@ export default function UpdatesView(_props: ScreenProps) {
                     </button>
                   ) : outdated && comp.latestVersion ? (
                     <>
-                      <span style={{ fontSize: '12.5px' }}>
+                      <span class="tachyon_updates-row__status-text">
                         {tr('Доступна', 'Available')}{' '}
                         <button
                           type="button"
-                          class="tachyon-badge-btn"
+                          class="tachyon_updates-row__status-link"
+                          style={{ background: 'transparent', border: 'none', padding: 0, cursor: 'pointer' }}
                           onClick={() =>
                             openReleaseNotesModal({
                               title: comp.title,
@@ -949,11 +950,12 @@ export default function UpdatesView(_props: ScreenProps) {
                       )}
                     </>
                   ) : isDevNewer && comp.latestVersion ? (
-                    <span class="ty-muted" style={{ fontSize: '12.5px' }}>
+                    <span class="tachyon_updates-row__status-text">
                       {tr('Новее релиза', 'Newer than release')}{' '}
                       <button
                         type="button"
-                        class="tachyon-badge-btn"
+                        class="tachyon_updates-row__status-link"
+                        style={{ background: 'transparent', border: 'none', padding: 0, cursor: 'pointer' }}
                         onClick={() =>
                           openReleaseNotesModal({
                             title: comp.title,
@@ -967,7 +969,7 @@ export default function UpdatesView(_props: ScreenProps) {
                       </button>
                     </span>
                   ) : (
-                    <span class="ty-muted" style={{ fontSize: '12.5px' }}>
+                    <span class="tachyon_updates-row__status-text">
                       {comp.status === 'latest'
                         ? tr('Актуально', 'Up to date')
                         : tr('Не проверялось', 'Not checked')}
@@ -976,11 +978,11 @@ export default function UpdatesView(_props: ScreenProps) {
                 </div>
 
                 {/* Col 3: Actions */}
-                <div class="ty-row" style={{ gap: '6px', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+                <div class="tachyon_updates-row__actions">
                   {showPrimaryInstall && (
                     <button
                       type="button"
-                      class="btn btn-sm btn-primary"
+                      class="btn btn-sm btn-primary tachyon_updates-row__btn"
                       data-install-btn={comp.id}
                       disabled={busyComp === comp.id}
                       onClick={() => void runAction(comp, 'update')}
@@ -990,7 +992,7 @@ export default function UpdatesView(_props: ScreenProps) {
                   )}
                   <button
                     type="button"
-                    class="btn btn-sm"
+                    class="btn btn-sm tachyon_updates-row__btn"
                     data-versions-btn={comp.id}
                     disabled={busyComp === comp.id}
                     onClick={() =>
@@ -1009,10 +1011,10 @@ export default function UpdatesView(_props: ScreenProps) {
                   >
                     {tr('Версии', 'Versions')}
                   </button>
-                  <div class="tachyon-updates-menu-wrap">
+                  <div class="tachyon_updates-menu-wrap">
                     <button
                       type="button"
-                      class="btn btn-sm"
+                      class={`tachyon_updates-menu-trigger${openMenuId === comp.id ? ' is-open' : ''}`}
                       aria-label={tr('Дополнительные действия', 'More actions')}
                       onClick={(e) => {
                         e.stopPropagation();
@@ -1022,10 +1024,10 @@ export default function UpdatesView(_props: ScreenProps) {
                       ⋯
                     </button>
                     {openMenuId === comp.id && (
-                      <div class="tachyon-updates-menu" role="menu">
+                      <div class="tachyon_updates-menu" role="menu">
                         <button
                           type="button"
-                          class="tachyon-updates-menu__item"
+                          class="tachyon_updates-menu__item"
                           onClick={() =>
                             openReleaseNotesModal({
                               title: comp.title,
@@ -1040,7 +1042,7 @@ export default function UpdatesView(_props: ScreenProps) {
                         {comp.installed && (
                           <button
                             type="button"
-                            class="tachyon-updates-menu__item"
+                            class="tachyon_updates-menu__item"
                             onClick={() => void runAction(comp, 'check_update')}
                           >
                             {tr('Проверить обновление', 'Check update')}
@@ -1048,7 +1050,7 @@ export default function UpdatesView(_props: ScreenProps) {
                         )}
                         <button
                           type="button"
-                          class="tachyon-updates-menu__item"
+                          class="tachyon_updates-menu__item"
                           onClick={() => void runAction(comp, 'reinstall')}
                         >
                           {tr('Переустановить', 'Reinstall')}
@@ -1056,16 +1058,16 @@ export default function UpdatesView(_props: ScreenProps) {
                         {comp.canRollback && (
                           <button
                             type="button"
-                            class="tachyon-updates-menu__item"
+                            class="tachyon_updates-menu__item"
                             onClick={() => void runAction(comp, 'rollback')}
                           >
                             {tr(`Откатить (${comp.backupVersion})`, `Rollback (${comp.backupVersion})`)}
                           </button>
                         )}
-                        <div class="tachyon-updates-menu__divider" role="separator" />
+                        <div class="tachyon_updates-menu__divider" role="separator" />
                         <button
                           type="button"
-                          class="tachyon-updates-menu__item"
+                          class="tachyon_updates-menu__item"
                           onClick={() =>
                             void copyToClipboard(comp.currentVersion, 'Версия скопирована', 'Version copied')
                           }
@@ -1077,7 +1079,7 @@ export default function UpdatesView(_props: ScreenProps) {
                             href={repoUrl}
                             target="_blank"
                             rel="noopener noreferrer"
-                            class="tachyon-updates-menu__item"
+                            class="tachyon_updates-menu__item"
                             role="menuitem"
                           >
                             {tr('Открыть на GitHub', 'Open on GitHub')}

@@ -321,7 +321,7 @@ describe('native AppShell & chrome', () => {
     }
   });
 
-  it('opens CommandPalette on Ctrl+K and ThemeModal with all 18 themes', () => {
+  it('opens CommandPalette on Ctrl+K and ThemeModal with all 18 themes', async () => {
     const root = mount(
       <>
         <AppShell />
@@ -355,6 +355,12 @@ describe('native AppShell & chrome', () => {
     act(() => {
       themeBtn.click();
     });
+    for (let i = 0; i < 40 && document.querySelectorAll('[data-theme-card-id]').length < 18; i++) {
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 15));
+      });
+    }
+    await flushPromises();
 
     const themeCards = document.querySelectorAll('[data-theme-card-id]');
     expect(themeCards.length).toBe(BUILTIN_THEMES.length);
@@ -461,6 +467,12 @@ describe('native AppShell & chrome', () => {
     act(() => {
       themeBtn.click();
     });
+    for (let i = 0; i < 40 && !document.querySelector('[data-open-theme-builder]'); i++) {
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 15));
+      });
+    }
+    await flushPromises();
     const builderTrigger = document.querySelector('[data-open-theme-builder]') as HTMLButtonElement;
     expect(builderTrigger).not.toBeNull();
     await act(async () => {

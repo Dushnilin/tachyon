@@ -23,7 +23,7 @@ export const SERVICES_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: 'tailscale_web_access',
     type: 'select',
-    labelRu: 'Доступ к веб-панели через Tailscale (:1680)',
+    labelRu: 'Доступ к веб-интерфейсу через Tailscale (:1680)',
     labelEn: 'Tailscale Web UI Access (:1680)',
     descRu:
       'Доверять узлам Tailscale (100.64.0.0/10 и fd7a:115c:a1e0::/48) для входа на порт 1680 без пароля. В режиме Авто активно только при настроенном Tailscale.',
@@ -50,7 +50,7 @@ export const SERVICES_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: 'luci_launcher_auto_open',
     type: 'switch',
-    labelRu: 'Автоматически открывать панель из LuCI',
+    labelRu: 'Автооткрытие панели из LuCI',
     labelEn: 'Auto-open panel from LuCI',
     descRu:
       'Автоматически открывать панель Tachyon в новой вкладке при переходе в Services → Tachyon в LuCI.',
@@ -61,7 +61,7 @@ export const SERVICES_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: 'enable_yacd',
     type: 'switch',
-    labelRu: 'Включить панель YACD',
+    labelRu: 'Включить YACD',
     labelEn: 'Enable YACD',
     defaultValue: true,
     dynamicDesc: (ctx) => {
@@ -72,7 +72,7 @@ export const SERVICES_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: 'enable_yacd_wan_access',
     type: 'switch',
-    labelRu: 'Разрешить доступ к YACD из WAN',
+    labelRu: 'Включить WAN-доступ к YACD',
     labelEn: 'Enable YACD WAN Access',
     descRu:
       'Разрешает доступ к YACD с внешнего интерфейса. Убедитесь, что указан секретный ключ.',
@@ -109,7 +109,7 @@ export const SERVICES_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: 'disable_quic',
     type: 'select',
-    labelRu: 'Отключение QUIC (UDP/443)',
+    labelRu: 'Отключить QUIC',
     labelEn: 'Disable QUIC',
     descRu:
       'Отключение QUIC повышает совместимость видеосервисов. «Только для прокси» ограничивает UDP/443 только на туннелируемом трафике; «Весь трафик» влияет на любой UDP/443 (кроме корпоративных шлюзов ниже).',
@@ -125,7 +125,7 @@ export const SERVICES_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: 'block_doh',
     type: 'switch',
-    labelRu: 'Ограничивать внешние DoH-резолверы',
+    labelRu: 'Блокировать DoH',
     labelEn: 'Block DoH',
     descRu:
       'Отклоняет обращения к известным DoH-серверам, чтобы клиенты LAN использовали DNS роутера.',
@@ -137,7 +137,7 @@ export const SERVICES_SCHEMA: readonly SettingsFieldSpec[] = [
     uciKey: 'dns_intercept_all',
     storeKey: 'dns_intercept_all_mode',
     type: 'select',
-    labelRu: 'Перехватывать весь DNS в LAN',
+    labelRu: 'Перехватывать весь DNS из LAN',
     labelEn: 'Intercept All LAN DNS',
     descRu:
       'Перенаправляет все запросы DNS (порт 53) на резолвер роутера, отклоняет DoT (853) и известные DoH-адреса. Исключённые клиенты не затрагиваются.',
@@ -334,7 +334,7 @@ export const SERVICES_SCHEMA: readonly SettingsFieldSpec[] = [
     uciKey: 'smart_detect_section',
     type: 'select',
     fullOnly: true,
-    labelRu: 'Целевая секция для обнаруженных доменов',
+    labelRu: 'Целевая секция для найденных доменов',
     labelEn: 'Target section for detected domains',
     descRu:
       'Выберите конкретную прокси-секцию или оставьте Авто для проверки списка секций сверху вниз.',
@@ -353,7 +353,7 @@ export const SERVICES_SCHEMA: readonly SettingsFieldSpec[] = [
     storeKey: 'smart_detect_sections',
     type: 'custom',
     fullOnly: true,
-    labelRu: 'Секции проверки доменов',
+    labelRu: 'Секции тестирования доменов',
     labelEn: 'Domain test sections',
     descRu:
       'Порядок прокси-секций, проверяемых сверху вниз при целевой секции «Авто».',
@@ -366,7 +366,7 @@ export const SERVICES_SCHEMA: readonly SettingsFieldSpec[] = [
     uciKey: 'smart_detect_expand_to_root',
     type: 'switch',
     fullOnly: true,
-    labelRu: 'Расширять поддомены до корневого домена',
+    labelRu: 'Расширять обнаруженные поддомены до корневого домена',
     labelEn: 'Expand detected subdomains to root domain',
     descRu:
       'При обнаружении поддомена добавляется весь базовый домен (если он не пересекается с исключениями).',
@@ -379,7 +379,7 @@ export const SERVICES_SCHEMA: readonly SettingsFieldSpec[] = [
     uciKey: 'smart_detect_exclude',
     type: 'dynlist',
     fullOnly: true,
-    labelRu: 'Исключённые домены Smart Detect',
+    labelRu: 'Исключенные из Smart Detect домены',
     labelEn: 'Excluded domains from Smart Detect',
     descRu:
       'Домены и поддомены, которые никогда не добавляются автоматически (например: yandex.net, mail.ru).',
@@ -392,7 +392,7 @@ export const SERVICES_SCHEMA: readonly SettingsFieldSpec[] = [
     uciKey: 'smart_detect_exclude_lists',
     type: 'dynlist',
     fullOnly: true,
-    labelRu: 'Пресеты исключений Smart Detect',
+    labelRu: 'Готовые списки исключений Smart Detect',
     labelEn: 'Preset exclusions for Smart Detect',
     descRu:
       'Выбранные пресеты исключают свои домены из автодобавления Smart Detect (например ru_whitelist, ru_only_inside).',
@@ -406,7 +406,7 @@ export const SERVICES_SCHEMA: readonly SettingsFieldSpec[] = [
     uciKey: '_smart_detect_domains',
     type: 'custom',
     fullOnly: true,
-    labelRu: 'Автоматически обнаруженные домены',
+    labelRu: 'Автоопределённые домены',
     labelEn: 'Auto-detected domains',
     descRu:
       'Список обнаруженных доменов и секция назначения.',

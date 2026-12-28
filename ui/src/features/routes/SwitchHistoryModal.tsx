@@ -1,3 +1,4 @@
+/* @tachyon-full-only:start */
 import { useEffect, useMemo, useState } from 'preact/hooks';
 import { endpoints } from '../../api/endpoints';
 import type { JsonRecord } from '../../api/types';
@@ -239,3 +240,4 @@ export function SwitchHistoryModal() {
     </div>
   );
 }
+/* @tachyon-full-only:end */

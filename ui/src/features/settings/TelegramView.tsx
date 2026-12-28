@@ -49,13 +49,6 @@ const NOTIFY_KEYS: Array<{ key: string; ru: string; en: string; descRu: string; 
     descEn: 'Send a Telegram notification when proxy subscriptions are successfully updated.',
   },
   {
-    key: 'notify_dns_leak',
-    ru: 'Утечка DNS',
-    en: 'DNS leak alerts',
-    descRu: 'Отправлять уведомление при обнаружении потенциальной утечки DNS.',
-    descEn: 'Send a Telegram notification if a potential DNS leak is detected.',
-  },
-  {
     key: 'notify_cert',
     ru: 'Сертификаты TLS',
     en: 'TLS certificates',
@@ -63,25 +56,18 @@ const NOTIFY_KEYS: Array<{ key: string; ru: string; en: string; descRu: string; 
     descEn: 'Send a Telegram notification if SSL/TLS certificates are close to expiration.',
   },
   {
+    key: 'notify_dns_leak',
+    ru: 'Утечка DNS',
+    en: 'DNS leak alerts',
+    descRu: 'Отправлять уведомление при обнаружении потенциальной утечки DNS.',
+    descEn: 'Send a Telegram notification if a potential DNS leak is detected.',
+  },
+  {
     key: 'notify_auto_update',
     ru: 'Автообновление',
     en: 'Auto-update',
     descRu: 'Отправлять уведомление после автоматического обновления компонентов.',
     descEn: 'Send a Telegram notification when components are automatically updated.',
-  },
-  {
-    key: 'notify_honeypot',
-    ru: 'События Honeypot',
-    en: 'Honeypot events',
-    descRu: 'Отправлять уведомление при срабатывании ловушек и сканировании портов.',
-    descEn: 'Send a Telegram notification on honeypot triggers and port scan probes.',
-  },
-  {
-    key: 'notify_parental',
-    ru: 'Квоты и расписания',
-    en: 'Quotas & schedules',
-    descRu: 'Отправлять сообщения при превышении квот устройств, гостевого режима и срабатывании расписаний.',
-    descEn: 'Send Telegram notifications for device/guest quota events and schedule activity.',
   },
   {
     key: 'notify_smart_detect',
@@ -112,6 +98,13 @@ const NOTIFY_KEYS: Array<{ key: string; ru: string; en: string; descRu: string; 
     descEn: 'Send a Telegram notification when component updates become available.',
   },
   {
+    key: 'notify_parental',
+    ru: 'Квоты и расписания',
+    en: 'Quotas & schedules',
+    descRu: 'Отправлять сообщения при превышении квот устройств, гостевого режима и срабатывании расписаний.',
+    descEn: 'Send Telegram notifications for device/guest quota events and schedule activity.',
+  },
+  {
     key: 'notify_route_alert',
     ru: 'Алерты маршрутизации',
     en: 'Route alerts',
@@ -124,6 +117,13 @@ const NOTIFY_KEYS: Array<{ key: string; ru: string; en: string; descRu: string; 
     en: 'Fleet status',
     descRu: 'Отправлять алерты о доступности и состоянии удалённых роутеров.',
     descEn: 'Send Telegram notifications when managed fleet routers go offline or recover.',
+  },
+  {
+    key: 'notify_honeypot',
+    ru: 'События Honeypot',
+    en: 'Honeypot events',
+    descRu: 'Отправлять уведомление при срабатывании ловушек и сканировании портов.',
+    descEn: 'Send a Telegram notification on honeypot triggers and port scan probes.',
   },
 ];
 
@@ -237,6 +237,14 @@ export default function TelegramView(_props: ScreenProps) {
   const isBotEnabled = (vals: Record<string, unknown>) => isEnabledFlag(vals.enabled);
   const configuredToken = Boolean(status?.configured) || rawValues.bot_token === '[REDACTED]';
 
+  const notifyFields: SchemaField[] = NOTIFY_KEYS.map((item): SchemaField => ({
+    key: item.key,
+    type: 'switch',
+    depends: isBotEnabled,
+    label: tr(item.ru, item.en),
+    description: tr(item.descRu, item.descEn),
+  }));
+
   const fields: SchemaField[] = [
     {
       key: 'enabled',
@@ -302,25 +310,26 @@ export default function TelegramView(_props: ScreenProps) {
           : tr('Минимум 1 сек', 'Minimum 1 second');
       },
     },
+    ...notifyFields,
+    {
+      key: 'alert_cooldown_secs',
+      type: 'number',
+      depends: isBotEnabled,
+      label: tr('Пауза между повторными алертами (сек)', 'Alert Cooldown (s)'),
+      min: 0,
+      validate: (val) => {
+        const n = Number(val);
+        return Number.isFinite(n) && n >= 0
+          ? true
+          : tr('Значение не может быть отрицательным', 'Must be >= 0');
+      },
+    },
     {
       key: 'bot_proxy_section',
       type: 'select',
       depends: isBotEnabled,
       label: tr('Секция прокси для бота', 'Proxy Section for Bot'),
       options: sectionOptions,
-    },
-    {
-      key: 'bot_direct_fallback',
-      type: 'switch',
-      depends: isBotEnabled,
-      label: tr('Прямой резервный канал', 'Direct Fallback'),
-    },
-    {
-      key: 'fallback_socks',
-      type: 'text',
-      depends: isBotEnabled,
-      label: tr('Резервный SOCKS5 прокси', 'Fallback SOCKS5 Proxy'),
-      placeholder: 'socks5://127.0.0.1:1080',
     },
     {
       key: 'language',
@@ -344,6 +353,13 @@ export default function TelegramView(_props: ScreenProps) {
       ],
     },
     {
+      key: 'fallback_socks',
+      type: 'text',
+      depends: isBotEnabled,
+      label: tr('Резервный SOCKS5 прокси', 'Fallback SOCKS5 Proxy'),
+      placeholder: 'socks5://127.0.0.1:1080',
+    },
+    {
       key: 'daily_report_enabled',
       type: 'switch',
       depends: isBotEnabled,
@@ -361,19 +377,6 @@ export default function TelegramView(_props: ScreenProps) {
         return Number.isFinite(n) && n >= 0 && n <= 23
           ? true
           : tr('Диапазон 0–23', 'Range 0–23');
-      },
-    },
-    {
-      key: 'alert_cooldown_secs',
-      type: 'number',
-      depends: isBotEnabled,
-      label: tr('Пауза между повторными алертами (сек)', 'Alert Cooldown (s)'),
-      min: 0,
-      validate: (val) => {
-        const n = Number(val);
-        return Number.isFinite(n) && n >= 0
-          ? true
-          : tr('Значение не может быть отрицательным', 'Must be >= 0');
       },
     },
     {
@@ -411,6 +414,12 @@ export default function TelegramView(_props: ScreenProps) {
       label: tr('Пропускать критичные алерты в тихие часы', 'Bypass Quiet Hours for Critical Alerts'),
     },
     {
+      key: 'bot_direct_fallback',
+      type: 'switch',
+      depends: isBotEnabled,
+      label: tr('Прямой резервный канал', 'Direct Fallback'),
+    },
+    {
       key: 'webhook_secret',
       type: 'password',
       secret: true,
@@ -418,14 +427,6 @@ export default function TelegramView(_props: ScreenProps) {
       label: tr('Секрет Webhook (опционально)', 'Webhook Secret (optional)'),
     },
   ];
-
-  const notifyFields: SchemaField[] = NOTIFY_KEYS.map((item): SchemaField => ({
-    key: item.key,
-    type: 'switch',
-    depends: isBotEnabled,
-    label: tr(item.ru, item.en),
-    description: tr(item.descRu, item.descEn),
-  }));
 
   const handleFieldChange = (key: string, val: unknown) => {
     if (key === 'admin_ids' && Array.isArray(val)) {
@@ -516,23 +517,6 @@ export default function TelegramView(_props: ScreenProps) {
       )}
 
       <SchemaForm fields={fields} values={formValues} onChange={handleFieldChange} />
-
-      {isBotEnabled(formValues) && (
-        <div class="tachyon-tg-notify-section" style={{ borderTop: '1px solid var(--border)', paddingTop: '12px' }}>
-          <div style={{ marginBottom: '6px' }}>
-            <div class="card-title" style={{ marginBottom: '2px' }}>
-              {tr('Уведомления', 'Notifications')}
-            </div>
-            <p class="ty-muted" style={{ margin: 0, fontSize: '12px' }}>
-              {tr(
-                'Выберите события, о которых бот будет отправлять сообщения администраторам.',
-                'Choose which events trigger Telegram notifications to administrators.',
-              )}
-            </p>
-          </div>
-          <SchemaForm fields={notifyFields} values={formValues} onChange={handleFieldChange} />
-        </div>
-      )}
 
       <div
         class="ty-form-row"

@@ -532,7 +532,14 @@ function NodeDetailsModal({
         </div>
       ) : (
         <div class="table-wrap">
-          <table class="ty-table">
+          <table class="ty-table tachyon_node-details-table">
+            <colgroup>
+              {isPriority && <col style={{ width: '56px' }} />}
+              <col />
+              <col style={{ width: '82px' }} />
+              <col style={{ width: '74px' }} />
+              <col style={{ width: '148px' }} />
+            </colgroup>
             <thead>
               <tr>
                 {isPriority && <th>{tr('Уровень', 'Level')}</th>}

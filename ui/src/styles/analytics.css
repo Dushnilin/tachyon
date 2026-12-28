@@ -1025,26 +1025,6 @@
   color: var(--text2);
 }
 
-.tachyon-switch-history__list {
-  max-height: min(60vh, 480px);
-  overflow: auto;
-}
-
-.tachyon-switch-history__event {
-  border-top: 1px solid var(--border-strong);
-  padding: 10px 8px;
-}
-
-.tachyon-switch-history__details {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
-  gap: 6px 12px;
-  margin: 10px 0 0;
-  padding: 10px 0 2px;
-  border-top: 1px solid var(--border);
-  font-size: 12px;
-}
-
 /* Shared modal styles: DNS Benchmark, Strategy Fuzzer, AI Doctor, AI Chat */
 .ty-bench-progress {
   width: 100%;
@@ -2522,24 +2502,6 @@
   border-color: var(--danger-border);
 }
 
-.tachyon-check-chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 5px;
-}
-
-.tachyon-check-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  font-size: 11px;
-  padding: 2px 7px;
-  border-radius: 5px;
-  background: var(--hover);
-  border: 1px solid var(--border);
-  font-family: var(--mono);
-}
-
 .tachyon-check-dot {
   width: 6px;
   height: 6px;
@@ -2628,45 +2590,7 @@
   font-family: var(--mono);
 }
 
-/* Monitoring Multi-select & DNS Bar Charts */
-.ty-multiselect {
-  position: relative;
-  display: inline-flex;
-}
-
-.ty-multiselect-menu {
-  position: absolute;
-  top: calc(100% + 4px);
-  left: 0;
-  z-index: 40;
-  min-width: 220px;
-  max-height: 260px;
-  overflow-y: auto;
-  padding: 6px;
-  border-radius: var(--r-btn);
-  border: 1px solid var(--border-strong);
-  background: var(--surface, var(--bg));
-  box-shadow: var(--shadow-card);
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.ty-multiselect-item {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 4px 6px;
-  border-radius: 5px;
-  font-size: 12px;
-  cursor: pointer;
-}
-
-.ty-multiselect-item:hover {
-  background: var(--hover);
-}
-
+/* DNS Bar Charts */
 .ty-dns-bar-cell {
   display: inline-flex;
   align-items: center;

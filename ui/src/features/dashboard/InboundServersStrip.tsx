@@ -1,3 +1,4 @@
+/* @tachyon-full-only:start */
 import { useState } from 'preact/hooks';
 import { IconChevronDown, IconQrCode, IconSettings, IconWarning } from '../../components/Icons';
 import { tr } from '../../i18n';
@@ -366,3 +367,4 @@ export function InboundServersStrip({
     </div>
   );
 }
+/* @tachyon-full-only:end */

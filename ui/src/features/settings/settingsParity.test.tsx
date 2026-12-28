@@ -1580,8 +1580,8 @@ describe('Settings 9 tabs (100% parity + widgets + Updates + Telegram)', () => {
     draftStore.setField('telegram', 'enabled', true);
     const tgRoot = mount(<TelegramView navKey="telegram" />);
     await flushPromises();
-    expect(tgRoot.querySelector('.tachyon-tg-notify-section')).not.toBeNull();
-    expect(tgRoot.textContent).toContain('Уведомления');
+    expect(tgRoot.querySelector('[data-field-key="notify_server_switch"]')).not.toBeNull();
+    expect(tgRoot.textContent).toContain('Переключение сервера');
     expect(tgRoot.textContent).toContain('переключается на другой сервер');
   });
 
@@ -1757,7 +1757,7 @@ describe('Settings 9 tabs (100% parity + widgets + Updates + Telegram)', () => {
     const moreBtn = updRoot.querySelector('[data-component-card="tachyon"] button[aria-label]') as HTMLButtonElement;
     act(() => moreBtn.click());
     await flushPromises(4);
-    const rollbackBtn = Array.from(updRoot.querySelectorAll('.tachyon-updates-menu__item')).find((b) =>
+    const rollbackBtn = Array.from(updRoot.querySelectorAll('.tachyon_updates-menu__item')).find((b) =>
       b.textContent?.includes('Откатить (2.0.4)'),
     ) as HTMLButtonElement;
     expect(rollbackBtn).toBeDefined();
@@ -1782,5 +1782,105 @@ describe('Settings 9 tabs (100% parity + widgets + Updates + Telegram)', () => {
     act(() => listsBtn.click());
     await flushPromises(8);
     expect(document.body.textContent).toContain('Синхронизировано списков: 14');
+  });
+
+  it('Wave 3 parity: verbatim ru.po labels, tachyon.yaml default, DNS items above dropdown, PanelAuth, Telegram order, and UpdatesView beta.8 classes', async () => {
+    const labelOf = (tab: SettingsSubTab, uciKey: string) =>
+      ALL_SETTINGS_SCHEMAS[tab].find((f) => f.uciKey === uciKey)?.labelRu;
+
+    expect(labelOf('navigation', 'router_name')).toBe('Имя роутера');
+    expect(labelOf('dns', '_dns_speed_test')).toBe('Проверка скорости DNS');
+    expect(labelOf('dns', 'dns_server')).toBe('DNS-серверы');
+    expect(
+      ALL_SETTINGS_SCHEMAS.dns
+        .find((f) => f.uciKey === 'dns_type')
+        ?.options?.find((o) => o.value === 'doh')?.labelRu,
+    ).toBe('DNS через HTTPS (DoH)');
+    expect(labelOf('network', 'ipv6_mode')).toBe('Режим работы IPv6');
+    expect(labelOf('services', 'disable_quic')).toBe('Отключить QUIC');
+    expect(labelOf('updates', 'list_update_enabled')).toBe('Включить обновление списков');
+    expect(labelOf('ai', '_watchdog_status')).toBe('Статус Watchdog');
+    expect(labelOf('advanced', 'dont_touch_dhcp')).toBe('Не трогайте мой DHCP!');
+    expect(labelOf('advanced', '_snapshots')).toBe('Снапшоты конфигурации');
+
+    // advanced.ts defaults to /etc/tachyon/tachyon.yaml
+    const configPathSpec = ALL_SETTINGS_SCHEMAS.advanced.find((f) => f.uciKey === 'config_path');
+    expect(configPathSpec?.defaultValue).toBe('/etc/tachyon/tachyon.yaml');
+    expect(configPathSpec?.options?.[0]?.labelRu).toBe('Flash (/etc/tachyon/tachyon.yaml)');
+    expect(configPathSpec?.options?.[2]?.labelRu).toContain('legacy');
+
+    seedBaseStore({ core_config_path: '' });
+    const advRoot = mount(<SettingsTabView navKey="settings:advanced" />);
+    await flushPromises();
+    const cfgSelect = advRoot.querySelector('#ty-field-core_config_path') as HTMLSelectElement;
+    expect(cfgSelect?.value).toBe('/etc/tachyon/tachyon.yaml');
+
+    // SchemaForm renders selected DNS items ABOVE .tachyon-ms dropdown trigger
+    appStore.setState({ uiMode: 'advanced' });
+    vi.spyOn(endpoints.dns, 'speedTestStatus').mockResolvedValue({
+      ok: true,
+      id: '',
+      running: false,
+      domains: TWELVE_DOMAINS,
+      results: [],
+    });
+    const dnsRoot = mount(<SettingsTabView navKey="settings:dns" />);
+    await flushPromises();
+    for (const key of ['dns_servers', 'bootstrap_dns_servers', 'dns_fallback_servers']) {
+      const wrap = dnsRoot.querySelector(`[data-field-key="${key}"] .ty-dynlist`);
+      expect(wrap, `Missing dynlist wrapper for ${key}`).not.toBeNull();
+      const children = Array.from(wrap!.children);
+      const firstItemIdx = children.findIndex((el) => el.classList.contains('ty-dynlist__item'));
+      const msIdx = children.findIndex((el) => el.classList.contains('tachyon-ms'));
+      expect(firstItemIdx).toBeGreaterThanOrEqual(0);
+      expect(msIdx).toBeGreaterThan(firstItemIdx);
+    }
+
+    // PanelAuthWidget verbatim strings & classes
+    vi.spyOn(endpoints.auth, 'status').mockResolvedValue({
+      ok: true,
+      auth_enabled: true,
+      auth_mode: 'luci',
+      username: 'root',
+    });
+    const authRoot = mount(<PanelAuthWidget />);
+    await flushPromises();
+    expect(authRoot.querySelector('.tachyon-auth-switch-row')).not.toBeNull();
+    expect(authRoot.querySelector('.tachyon-auth-mode-tabs')).not.toBeNull();
+    expect(authRoot.querySelector('.tachyon-auth-mode-btn.is-active')?.textContent).toContain(
+      'Как в LuCI (по умолчанию)',
+    );
+    expect(authRoot.textContent).toContain('Требовать вход по логину и паролю');
+
+    // TelegramView inline notify_* order before bot_proxy_section
+    vi.spyOn(endpoints.telegram, 'status').mockResolvedValue({
+      ok: true,
+      running: true,
+      configured: true,
+    });
+    const tgRoot = mount(<TelegramView navKey="telegram" />);
+    await flushPromises();
+    const tgKeys = Array.from(tgRoot.querySelectorAll('[data-field-key]')).map((el) =>
+      el.getAttribute('data-field-key'),
+    );
+    expect(tgKeys.indexOf('notify_crash')).toBeGreaterThan(tgKeys.indexOf('poll_interval'));
+    expect(tgKeys.indexOf('notify_crash')).toBeLessThan(tgKeys.indexOf('bot_proxy_section'));
+    expect(tgKeys.indexOf('alert_cooldown_secs')).toBeLessThan(tgKeys.indexOf('bot_proxy_section'));
+
+    // UpdatesView exact beta.8 class names
+    vi.spyOn(endpoints.updates, 'check').mockResolvedValue({
+      ok: true,
+      components: [
+        { id: 'tachyon', name: 'Tachyon', version: '2.0.5-beta.8', latest: '2.0.5-beta.9', installed: true },
+        { id: 'tachyon-core', name: 'Tachyon Core', version: '1.9.0', latest: '1.9.0', installed: true },
+      ],
+    });
+    vi.spyOn(endpoints.updates, 'safeUpdateStatus').mockResolvedValue({ ok: true, pending: false });
+    const updRoot = mount(<UpdatesView navKey="updates" />);
+    await flushPromises(8);
+    expect(updRoot.querySelector('.tachyon_updates-row__name')?.textContent).toBe('Tachyon');
+    expect(updRoot.querySelector('.tachyon_updates-status-dot')).not.toBeNull();
+    expect(updRoot.querySelector('.tachyon_updates-channel-select')).not.toBeNull();
+    expect(updRoot.querySelector('.tachyon_updates-menu-trigger')).not.toBeNull();
   });
 });

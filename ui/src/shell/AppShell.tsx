@@ -3,7 +3,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks'
 import { endpoints } from '../api/endpoints';
 import type { SidebarPos, UiMode } from '../api/types';
 import { CommandPalette } from '../components/CommandPalette';
-import { openConfigHistoryModal } from '../components/ConfigHistoryModal';
 import {
   IconActivity,
   IconChevronDown,
@@ -41,10 +40,10 @@ import {
 import {
   applyAndBroadcastTheme,
   openThemeBuilderLazy,
-  openThemeModal,
+  openThemeModalLazy,
   subscribeActiveTheme,
   useActiveTheme,
-} from '../components/ThemeModal';
+} from '../theme/activeTheme';
 import { getLang, setLang, tr, useLang } from '../i18n';
 import { appStore, useAppSelector } from '../store/appStore';
 import { draftStore, useDraft } from '../store/draftStore';
@@ -575,11 +574,22 @@ export function AppShell({ onOpenWizard, children }: AppShellProps) {
   }, [onOpenWizard]);
 
   const handleOpenHistory = useCallback(() => {
-    openConfigHistoryModal({
-      onApplied: () => {
-        void appStore.refreshStatus();
-      },
-    });
+    /* @tachyon-full-only:start */
+    void import('../components/ConfigHistoryModal')
+      .then((mod) => {
+        mod.openConfigHistoryModal({
+          onApplied: () => {
+            void appStore.refreshStatus();
+          },
+        });
+      })
+      .catch(() => {
+        showToast(
+          tr('Не удалось открыть историю изменений', 'Failed to open change history'),
+          'error',
+        );
+      });
+    /* @tachyon-full-only:end */
   }, []);
 
   const handleServiceAction = useCallback(
@@ -963,7 +973,7 @@ export function AppShell({ onOpenWizard, children }: AppShellProps) {
         type="button"
         class="tachyon-topbar__icon-btn tachyon-topbar__theme-btn"
         title={tr('Выбрать тему и шрифты', 'Choose theme and fonts')}
-        onClick={() => openThemeModal()}
+        onClick={() => openThemeModalLazy()}
       >
         <span
           class="tachyon-theme-pill-dot"
@@ -992,7 +1002,9 @@ export function AppShell({ onOpenWizard, children }: AppShellProps) {
   const renderTopbarControls = (compact: boolean) => (
     <>
       {renderSearchBtn()}
+      {/* @tachyon-full-only:start */}
       {renderHistoryButton('tachyon-topbar__history-btn', true)}
+      {/* @tachyon-full-only:end */}
       {renderWizardBtn()}
       {compact && (
         <>
@@ -1396,7 +1408,9 @@ export function AppShell({ onOpenWizard, children }: AppShellProps) {
 
               {showSaveBar && (
                 <div class="tachyon-subnav-actions">
+                  {/* @tachyon-full-only:start */}
                   {renderHistoryButton('tachyon-subnav-history-btn', false)}
+                  {/* @tachyon-full-only:end */}
                   <button
                     type="button"
                     class="btn btn-primary"
@@ -1428,7 +1442,7 @@ export function AppShell({ onOpenWizard, children }: AppShellProps) {
         onNavigate={navigateTo}
         onOpenWizard={handleOpenWizard}
         onOpenHistory={handleOpenHistory}
-        onOpenThemes={() => openThemeModal()}
+        onOpenThemes={() => openThemeModalLazy()}
         onOpenThemeBuilder={() => openThemeBuilderLazy()}
         store={store}
         ecoActive={ecoActive}

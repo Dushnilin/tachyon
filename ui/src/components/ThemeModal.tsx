@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'preact/hooks';
+import { useState } from 'preact/hooks';
 import { tr } from '../i18n';
 import { openModal } from '../store/modalStore';
 import {
@@ -15,79 +15,23 @@ import {
 } from '../theme/catalog';
 import {
   loadThemeConfig,
-  resolveActiveTheme,
-  saveThemeConfig,
   type ThemeConfig,
 } from '../theme/engine';
-import { showToast } from '../store/toastStore';
+import {
+  applyAndBroadcastTheme,
+  getActiveThemeDef,
+  openThemeBuilderLazy,
+  subscribeActiveTheme,
+  useActiveTheme,
+} from '../theme/activeTheme';
 import { Switch } from './Switch';
 
-type ThemeListener = (theme: TachyonThemeDefinition) => void;
-const themeListeners = new Set<ThemeListener>();
-
-function getActiveThemeDef(
-  cfg: ThemeConfig = loadThemeConfig(),
-): TachyonThemeDefinition {
-  return resolveActiveTheme(cfg);
-}
-
-export function subscribeActiveTheme(listener: ThemeListener): () => void {
-  themeListeners.add(listener);
-  return () => {
-    themeListeners.delete(listener);
-  };
-}
-
-export function useActiveTheme(): TachyonThemeDefinition {
-  const [theme, setTheme] = useState<TachyonThemeDefinition>(() =>
-    getActiveThemeDef(),
-  );
-  useEffect(() => {
-    setTheme(getActiveThemeDef());
-    return subscribeActiveTheme((next) => setTheme(next));
-  }, []);
-  return theme;
-}
-
-export function applyAndBroadcastTheme(
-  patch: Partial<ThemeConfig>,
-): Promise<ThemeConfig> {
-  const promise = saveThemeConfig(patch);
-  const nextCfg = { ...loadThemeConfig(), ...patch };
-  const nextTheme = getActiveThemeDef(nextCfg);
-  for (const listener of themeListeners) {
-    listener(nextTheme);
-  }
-  return promise.then((saved) => {
-    const resolved = getActiveThemeDef(saved);
-    for (const listener of themeListeners) {
-      listener(resolved);
-    }
-    return saved;
-  });
-}
-
-export function openThemeBuilderLazy(opts?: {
-  editingTheme?: TachyonThemeDefinition | null;
-  openJsonInitially?: boolean;
-  onChanged?: () => void;
-}): void {
-  void import('./ThemeBuilderModal')
-    .then((mod) => {
-      mod.openThemeBuilderModal({
-        editingTheme: opts?.editingTheme,
-        openJsonInitially: opts?.openJsonInitially,
-        onSaved: () => opts?.onChanged?.(),
-        onDeleted: () => opts?.onChanged?.(),
-      });
-    })
-    .catch(() => {
-      showToast(
-        tr('Не удалось открыть конструктор тем', 'Failed to open theme builder'),
-        'error',
-      );
-    });
-}
+export {
+  applyAndBroadcastTheme,
+  openThemeBuilderLazy,
+  subscribeActiveTheme,
+  useActiveTheme,
+};
 
 export function ThemeModalContent() {
   const [cfg, setCfg] = useState<ThemeConfig>(() => loadThemeConfig());

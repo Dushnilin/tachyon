@@ -1,3 +1,4 @@
+/* @tachyon-full-only:start */
 import { useCallback, useEffect, useState } from 'preact/hooks';
 import { apiClient } from '../api/client';
 import { endpoints } from '../api/endpoints';
@@ -47,12 +48,10 @@ function formatScopeLabel(scope: string): string {
   switch (scope) {
     case 'settings':
       return tr('Настройки', 'Settings');
-    /* @tachyon-full-only:start */
     case 'guest_mode':
       return tr('Гостевой режим', 'Guest mode');
     case 'telegram':
       return 'Telegram';
-    /* @tachyon-full-only:end */
     case 'device':
       return tr('Устройство', 'Device');
     default:
@@ -609,3 +608,4 @@ export function openConfigHistoryModal(
     content: <ConfigHistoryModalContent {...opts} />,
   });
 }
+/* @tachyon-full-only:end */

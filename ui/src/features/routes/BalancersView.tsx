@@ -1,7 +1,9 @@
 import { useMemo, useState } from 'preact/hooks';
 import { endpoints } from '../../api/endpoints';
 import type { JsonRecord } from '../../api/types';
+/* @tachyon-full-only:start */
 import { IconHistory } from '../../components/Icons';
+/* @tachyon-full-only:end */
 import { Switch } from '../../components/Switch';
 import { tr } from '../../i18n';
 import type { ScreenProps } from '../../shell/screenRegistry';
@@ -22,7 +24,9 @@ import {
   renderActionGlyph,
 } from './studioHelpers';
 import { StudioDeckHeader } from './StudioDeckHeader';
+/* @tachyon-full-only:start */
 import { SwitchHistoryModal } from './SwitchHistoryModal';
+/* @tachyon-full-only:end */
 import {
   entityId,
   entityLabel,
@@ -87,6 +91,7 @@ export default function BalancersView(_props: ScreenProps) {
     });
   };
 
+  /* @tachyon-full-only:start */
   const openHistory = () => {
     openModal({
       title: tr('История переключений', 'Switch history'),
@@ -94,6 +99,7 @@ export default function BalancersView(_props: ScreenProps) {
       content: <SwitchHistoryModal />,
     });
   };
+  /* @tachyon-full-only:end */
 
   const openQuickCreate = () => {
     void import('./QuickCreateModal').then((mod) => {
@@ -268,10 +274,12 @@ export default function BalancersView(_props: ScreenProps) {
             >
               {tr('Шаблоны', 'Templates')}
             </button>
+            {/* @tachyon-full-only:start */}
             <button type="button" class="tachyon-studio-btn tachyon-studio-btn--ghost" onClick={openHistory}>
               <IconHistory size={13} />
               <span>{tr('История переключений', 'Switch history')}</span>
             </button>
+            {/* @tachyon-full-only:end */}
           </>
         }
       >

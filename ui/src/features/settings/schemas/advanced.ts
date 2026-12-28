@@ -20,7 +20,7 @@ export const ADVANCED_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: 'dont_touch_dhcp',
     type: 'switch',
-    labelRu: 'Не изменять конфигурацию DHCP',
+    labelRu: 'Не трогайте мой DHCP!',
     labelEn: 'Dont Touch My DHCP!',
     descRu: 'Tachyon не будет вносить правки в настройки DHCP-сервера.',
     descEn: 'Tachyon will not modify your DHCP configuration.',
@@ -29,7 +29,7 @@ export const ADVANCED_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: 'section_failover_enabled',
     type: 'switch',
-    labelRu: 'Автопереключение прокси-секций',
+    labelRu: 'Авто-failover прокси-секций',
     labelEn: 'Auto-failover of proxy sections',
     descRu:
       'Watchdog проверяет секции подключения и при серии отказов переключает трафик на резервную секцию.',
@@ -40,7 +40,7 @@ export const ADVANCED_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: 'section_failover_threshold',
     type: 'number',
-    labelRu: 'Порог отказов для переключения секций',
+    labelRu: 'Порог срабатывания failover',
     labelEn: 'Failover failure threshold',
     descRu: 'Число подряд идущих неудачных проверок до смены секции.',
     descEn: 'Number of consecutive failed probes before switching sections.',
@@ -56,17 +56,18 @@ export const ADVANCED_SCHEMA: readonly SettingsFieldSpec[] = [
     storeKey: 'core_config_path',
     type: 'select',
     disabled: true,
-    labelRu: 'Путь к файлу конфигурации ядра',
+    labelRu: 'Путь к файлу конфигурации',
     labelEn: 'Config File Path',
     descRu:
       'Информационный путь активного файла конфигурации tachyon-core (изменение через веб-API ограничено политикой безопасности).',
     descEn:
       'Active tachyon-core configuration file path (read-only over the web API for safety).',
+    defaultValue: '/etc/tachyon/tachyon.yaml',
     options: [
       { value: '/etc/tachyon/tachyon.yaml', labelRu: 'Flash (/etc/tachyon/tachyon.yaml)', labelEn: 'Flash (/etc/tachyon/tachyon.yaml)' },
       { value: '/tmp/tachyon-core/tachyon.yaml', labelRu: 'RAM (/tmp/tachyon-core/tachyon.yaml)', labelEn: 'RAM (/tmp/tachyon-core/tachyon.yaml)' },
-      { value: '/etc/tachyon-core/config.json', labelRu: 'Flash (/etc/tachyon-core/config.json)', labelEn: 'Flash (/etc/tachyon-core/config.json)' },
-      { value: '/tmp/tachyon-core/config.json', labelRu: 'RAM (/tmp/tachyon-core/config.json)', labelEn: 'RAM (/tmp/tachyon-core/config.json)' },
+      { value: '/etc/tachyon-core/config.json', labelRu: 'Flash (/etc/tachyon-core/config.json, legacy)', labelEn: 'Flash (/etc/tachyon-core/config.json, legacy)' },
+      { value: '/tmp/tachyon-core/config.json', labelRu: 'RAM (/tmp/tachyon-core/config.json, legacy)', labelEn: 'RAM (/tmp/tachyon-core/config.json, legacy)' },
     ],
   },
   {
@@ -84,7 +85,7 @@ export const ADVANCED_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: 'adaptive_checkpoint_enabled',
     type: 'switch',
-    labelRu: 'Сохранять адаптивные профили на внешний накопитель',
+    labelRu: 'Сохранять профили Adaptive на внешний накопитель',
     labelEn: 'Save Adaptive Profiles to External Storage',
     descRu:
       'Сохраняет версионные снимки обученных адаптивных профилей на USB-носитель с проверкой SHA-256 (рабочий кэш остаётся в RAM).',
@@ -95,7 +96,7 @@ export const ADVANCED_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: 'adaptive_checkpoint_dir',
     type: 'text',
-    labelRu: 'Каталог контрольных точек (внешний накопитель)',
+    labelRu: 'Каталог снимков Adaptive (внешний накопитель)',
     labelEn: 'Adaptive Checkpoints Directory (External Storage)',
     descRu:
       'Каталог на смонтированном USB-носителе (например /mnt/usb/tachyon-adaptive).',
@@ -106,7 +107,7 @@ export const ADVANCED_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: 'adaptive_checkpoint_interval_secs',
     type: 'number',
-    labelRu: 'Интервал сохранения контрольных точек (сек)',
+    labelRu: 'Интервал сохранения снимков Adaptive (секунды)',
     labelEn: 'Adaptive Checkpoint Interval (seconds)',
     descRu: 'Минимальный интервал записи на накопитель (300..86400 сек, по умолчанию 1800).',
     descEn: 'Minimum interval between external storage writes (300 to 86400 s).',
@@ -120,7 +121,7 @@ export const ADVANCED_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: '_adaptive_checkpoint_panel',
     type: 'custom',
-    labelRu: 'Статус контрольных точек адаптации',
+    labelRu: 'Состояние снимков Adaptive',
     labelEn: 'Adaptive Checkpoints Status',
   },
   {
@@ -170,7 +171,7 @@ export const ADVANCED_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: 'dns_doq_ech',
     type: 'switch',
-    labelRu: 'Строгий режим ECH + DoQ для DNS',
+    labelRu: 'Строгий ECH + DoQ DNS Enforcer',
     labelEn: 'Strict ECH + DoQ DNS Enforcer',
     descRu:
       'Принудительно направляет DNS-запросы через DoQ с Encrypted Client Hello (ECH).',
@@ -181,7 +182,7 @@ export const ADVANCED_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: 'qos_priority_engine',
     type: 'select',
-    labelRu: 'Движок приоритетов QoS (DSCP)',
+    labelRu: 'Движок приоритета QoS (DSCP)',
     labelEn: 'QoS Priority Engine (DSCP)',
     descRu:
       'Приоритизирует DNS, VoIP/WebRTC и игры через DSCP-метки в nftables совместно с SQM (CAKE/FQ_CoDel).',
@@ -197,7 +198,7 @@ export const ADVANCED_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: 'warp_proxy_section',
     type: 'select',
-    labelRu: 'Секция для генератора WARP',
+    labelRu: 'Секция прокси для генератора WARP',
     labelEn: 'WARP Generator Proxy Section',
     descRu:
       'Секция для регистрации Cloudflare WARP API при недоступности прямого WAN.',
@@ -212,7 +213,7 @@ export const ADVANCED_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: '_reset_settings',
     type: 'custom',
-    labelRu: 'Сброс настроек',
+    labelRu: 'Сбросить настройки',
     labelEn: 'Reset Settings',
     descRu:
       'Сбрасывает конфигурацию Tachyon к заводским значениям: правила, подписки и пользовательские DNS будут удалены.',
@@ -222,7 +223,7 @@ export const ADVANCED_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: '_snapshots',
     type: 'custom',
-    labelRu: 'Снимки конфигурации',
+    labelRu: 'Снапшоты конфигурации',
     labelEn: 'Config Snapshots',
     descRu:
       'Сохраняйте снимки рабочей конфигурации и восстанавливайте их при необходимости.',

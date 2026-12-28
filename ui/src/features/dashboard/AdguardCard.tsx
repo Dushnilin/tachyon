@@ -1,3 +1,4 @@
+/* @tachyon-full-only:start */
 import { IconRefresh } from '../../components/Icons';
 import { tr } from '../../i18n';
 import {
@@ -273,3 +274,4 @@ export function AdguardCard({
     </div>
   );
 }
+/* @tachyon-full-only:end */

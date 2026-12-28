@@ -14,7 +14,7 @@ export const NAVIGATION_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: 'router_name',
     type: 'text',
-    labelRu: 'Название роутера',
+    labelRu: 'Имя роутера',
     labelEn: 'Router Name',
     descRu:
       'Своё название роутера, отображаемое в заголовке вкладки браузера и рядом с надписью Tachyon в верхнем меню.',
@@ -81,7 +81,7 @@ export const NAVIGATION_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: '_tabs_order_widget',
     type: 'custom',
-    labelRu: 'Порядок и видимость вкладок меню',
+    labelRu: 'Порядок и видимость вкладок',
     labelEn: 'Tab Order & Visibility',
     descRu:
       'Настройте порядок и видимость вкладок главного меню. Используйте стрелки для перемещения и переключатели для показа/скрытия.',

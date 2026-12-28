@@ -6,9 +6,9 @@ import { Switch } from '../../../components/Switch';
 import {
   applyAndBroadcastTheme,
   openThemeBuilderLazy,
-  openThemeModal,
+  openThemeModalLazy,
   useActiveTheme,
-} from '../../../components/ThemeModal';
+} from '../../../theme/activeTheme';
 import { tr } from '../../../i18n';
 import { appStore, isFullFeatureAvailable, useAppSelector } from '../../../store/appStore';
 import { draftStore, useDraft } from '../../../store/draftStore';
@@ -228,7 +228,7 @@ export function UiThemeWidget() {
         </label>
       </div>
       <div class="ty-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
-        <button type="button" class="btn btn-sm btn-primary" onClick={() => openThemeModal()}>
+        <button type="button" class="btn btn-sm btn-primary" onClick={() => openThemeModalLazy()}>
           <IconPalette size={14} />
           <span>{tr('Настроить тему оформления', 'Customize theme')}</span>
         </button>
@@ -350,8 +350,8 @@ export function PanelAuthWidget() {
           </div>
           <div class="tachyon-auth-sub">
             {tr(
-              'Используйте учётные данные роутера (LuCI) или задайте отдельный логин и пароль для входа.',
-              'Use router (LuCI) credentials or configure a separate login and password.',
+              'По умолчанию используются логин и пароль роутера (LuCI). Вы можете задать отдельные учётные данные только для панели Tachyon.',
+              'Router (LuCI) credentials are used by default. You can set separate credentials for the Tachyon panel only.',
             )}
           </div>
         </div>
@@ -369,22 +369,24 @@ export function PanelAuthWidget() {
         </div>
       )}
 
-      <label class="ty-row" style={{ gap: '8px', fontSize: '12.5px' }}>
+      <label class="tachyon-auth-switch-row">
         <Switch checked={authEnabled} onChange={(next) => setAuthEnabled(next)} />
-        {tr('Требовать вход в панель', 'Require panel authentication')}
+        <span class="tachyon-auth-switch-text">
+          {tr('Требовать вход по логину и паролю', 'Require login and password')}
+        </span>
       </label>
 
-      <div class="ty-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
+      <div class="tachyon-auth-mode-tabs" role="tablist">
         <button
           type="button"
-          class={`btn btn-sm ${authMode === 'luci' ? 'btn-primary' : ''}`}
+          class={`tachyon-auth-mode-btn${authMode === 'luci' ? ' is-active' : ''}`}
           onClick={() => setAuthMode('luci')}
         >
-          {tr('Учётные данные роутера (LuCI)', 'Router (LuCI) credentials')}
+          {tr('Как в LuCI (по умолчанию)', 'Same as LuCI (default)')}
         </button>
         <button
           type="button"
-          class={`btn btn-sm ${authMode === 'custom' ? 'btn-primary' : ''}`}
+          class={`tachyon-auth-mode-btn${authMode === 'custom' ? ' is-active' : ''}`}
           onClick={() => setAuthMode('custom')}
         >
           {tr('Отдельный логин и пароль', 'Separate login & password')}
@@ -397,7 +399,7 @@ export function PanelAuthWidget() {
           <div class="tachyon-auth-pw-wrap">
             <input
               type={revealCurrent ? 'text' : 'password'}
-              class="ty-input"
+              class="ty-input tachyon-auth-input"
               autoComplete="current-password"
               data-lpignore="true"
               value={currentPassword}
@@ -407,7 +409,7 @@ export function PanelAuthWidget() {
             />
             <button
               type="button"
-              class="btn btn-sm"
+              class="btn btn-sm tachyon-auth-eye-btn"
               aria-label={tr('Показать пароль', 'Toggle password visibility')}
               onClick={() => setRevealCurrent((v) => !v)}
             >
@@ -421,7 +423,7 @@ export function PanelAuthWidget() {
               <span class="tachyon-auth-label">{tr('Логин', 'Username')}</span>
               <input
                 type="text"
-                class="ty-input"
+                class="ty-input tachyon-auth-input"
                 autoComplete="off"
                 value={username}
                 aria-label={tr('Логин', 'Username')}
@@ -434,7 +436,7 @@ export function PanelAuthWidget() {
               <div class="tachyon-auth-pw-wrap">
                 <input
                   type={revealNew ? 'text' : 'password'}
-                  class="ty-input"
+                  class="ty-input tachyon-auth-input"
                   autoComplete="new-password"
                   data-lpignore="true"
                   value={newPassword}
@@ -444,7 +446,7 @@ export function PanelAuthWidget() {
                 />
                 <button
                   type="button"
-                  class="btn btn-sm"
+                  class="btn btn-sm tachyon-auth-eye-btn"
                   aria-label={tr('Показать новый пароль', 'Toggle new password visibility')}
                   onClick={() => setRevealNew((v) => !v)}
                 >
@@ -457,7 +459,7 @@ export function PanelAuthWidget() {
               <div class="tachyon-auth-pw-wrap">
                 <input
                   type={revealConfirm ? 'text' : 'password'}
-                  class="ty-input"
+                  class="ty-input tachyon-auth-input"
                   autoComplete="new-password"
                   data-lpignore="true"
                   value={confirm}
@@ -467,7 +469,7 @@ export function PanelAuthWidget() {
                 />
                 <button
                   type="button"
-                  class="btn btn-sm"
+                  class="btn btn-sm tachyon-auth-eye-btn"
                   aria-label={tr('Показать подтверждение', 'Toggle confirm password visibility')}
                   onClick={() => setRevealConfirm((v) => !v)}
                 >

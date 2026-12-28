@@ -104,6 +104,9 @@ function normalizeSettingsValues(raw: Record<string, unknown>): Record<string, u
   if (next.webrtc_leak_protect_mode === undefined) {
     next.webrtc_leak_protect_mode = raw.webrtc_leak_protect === true ? '1' : 'auto';
   }
+  if (!String(next.core_config_path ?? '').trim()) {
+    next.core_config_path = '/etc/tachyon/tachyon.yaml';
+  }
   return next;
 }
 

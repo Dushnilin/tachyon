@@ -35,7 +35,7 @@ export const AI_SCHEMA: readonly SettingsFieldSpec[] = [
     type: 'password',
     secret: true,
     fullOnly: true,
-    labelRu: 'Bearer-токен REST API для ИИ-агента',
+    labelRu: 'Токен Bearer для REST API ИИ-агента',
     labelEn: 'AI Agent REST API Bearer Token',
     descRu:
       'Секретный токен для авторизации операций записи (POST/PUT) на REST API агента. Хранится отдельно в защищённом хранилище.',
@@ -92,7 +92,7 @@ export const AI_SCHEMA: readonly SettingsFieldSpec[] = [
     uciKey: 'ai_doctor_lang',
     type: 'select',
     fullOnly: true,
-    labelRu: 'Язык ответов ИИ-диагностики',
+    labelRu: 'Язык ИИ-доктора',
     labelEn: 'AI Doctor Language',
     descRu: 'Язык заключений ИИ-диагностики.',
     descEn: 'Language for AI Doctor diagnosis responses.',
@@ -135,7 +135,7 @@ export const AI_SCHEMA: readonly SettingsFieldSpec[] = [
     uciKey: 'ai_doctor_custom_url',
     type: 'text',
     fullOnly: true,
-    labelRu: 'Пользовательский URL API',
+    labelRu: 'Пользовательский URL эндпоинта API',
     labelEn: 'Custom API Endpoint URL',
     descRu:
       'Базовый URL OpenAI-совместимого API (например http://192.168.1.100:11434/v1/chat/completions).',
@@ -160,14 +160,14 @@ export const AI_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: '_watchdog_status',
     type: 'custom',
-    labelRu: 'Состояние Watchdog',
+    labelRu: 'Статус Watchdog',
     labelEn: 'Watchdog Status',
     depends: (values) => isTruthy(values.enable_watchdog),
   },
   {
     uciKey: 'ai_proxy_health_enabled',
     type: 'switch',
-    labelRu: 'Монитор доступности прокси',
+    labelRu: 'Включить мониторинг здоровья прокси',
     labelEn: 'Enable Proxy Health Monitor',
     descRu:
       'Периодически проверяет отклик прокси и перезапускает ядро после серии ошибок.',
@@ -179,7 +179,7 @@ export const AI_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: 'ai_proxy_health_interval',
     type: 'number',
-    labelRu: 'Интервал проверки прокси (сек)',
+    labelRu: 'Интервал проверки здоровья прокси (с)',
     labelEn: 'Proxy Health Check Interval (s)',
     descRu: 'Период проверки состояния прокси (минимум 15 сек, по умолчанию 60).',
     descEn: 'How often to check proxy health in seconds (default 60).',
@@ -203,7 +203,7 @@ export const AI_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: 'ai_proxy_health_url',
     type: 'text',
-    labelRu: 'URL проверки прокси',
+    labelRu: 'URL проверки здоровья прокси',
     labelEn: 'Proxy Health Check URL',
     descRu: 'Адрес для проверки через прокси (по умолчанию Cloudflare 204).',
     descEn: 'URL to test through the proxy (default: Cloudflare 204).',
@@ -214,7 +214,7 @@ export const AI_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: 'emergency_direct_bypass',
     type: 'switch',
-    labelRu: 'Аварийный прямой маршрут',
+    labelRu: 'Аварийный прямой выход через WAN',
     labelEn: 'Emergency Direct Bypass',
     descRu:
       'Если все попытки восстановления исчерпаны, направляет трафик напрямую через WAN. Отключено при активной секции Fail-Closed.',
@@ -226,7 +226,7 @@ export const AI_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: 'ai_dns_continuous_enabled',
     type: 'switch',
-    labelRu: 'Непрерывный контроль DNS',
+    labelRu: 'Непрерывная проверка DNS',
     labelEn: 'Enable DNS Continuous Check',
     descRu: 'Ускоренный мониторинг состояния DNS с переключением bootstrap при сбое.',
     descEn: 'Faster DNS health monitoring that switches bootstrap DNS on failure.',
@@ -236,7 +236,7 @@ export const AI_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: 'ai_dns_interval',
     type: 'number',
-    labelRu: 'Интервал проверки DNS (сек)',
+    labelRu: 'Интервал проверки DNS (с)',
     labelEn: 'DNS Check Interval (s)',
     descRu: 'Период проверки состояния DNS (минимум 30 сек, по умолчанию 180).',
     descEn: 'How often to check DNS health in seconds (default 180).',
@@ -248,7 +248,7 @@ export const AI_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: 'ai_reload_dedup_enabled',
     type: 'switch',
-    labelRu: 'Дедупликация перезагрузок firewall',
+    labelRu: 'Включить дедупликацию перезагрузки файрвола',
     labelEn: 'Enable Firewall Reload Dedup',
     descRu:
       'Предотвращает повторные перезагрузки firewall в пределах 120 секунд.',
@@ -260,7 +260,7 @@ export const AI_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: 'ai_metrics_enabled',
     type: 'switch',
-    labelRu: 'Сбор метрик состояния',
+    labelRu: 'Включить метрики здоровья',
     labelEn: 'Enable Health Metrics',
     descRu: 'Сохраняет часовые срезы задержки и состояния прокси/DNS.',
     descEn: 'Records hourly proxy/DNS latency and health buckets.',
@@ -270,7 +270,7 @@ export const AI_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: 'ai_metrics_retention_hours',
     type: 'number',
-    labelRu: 'Хранение метрик (часов)',
+    labelRu: 'Хранение метрик (часы)',
     labelEn: 'Metrics Retention (hours)',
     descRu: 'Сколько часов хранить метрики (по умолчанию 24).',
     descEn: 'How many hours of metrics to keep (default 24).',
@@ -282,7 +282,7 @@ export const AI_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: 'ai_smart_cooldowns_enabled',
     type: 'switch',
-    labelRu: 'Адаптивные интервалы охлаждения',
+    labelRu: "Включить умные cooldown'ы",
     labelEn: 'Enable Smart Cooldowns',
     descRu: '3-уровневые интервалы проверок: 15с, 120с и 300с.',
     descEn: '3-tier check intervals: fast (15s), normal (120s), slow (300s).',
@@ -292,7 +292,7 @@ export const AI_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: 'ai_config_validation_enabled',
     type: 'switch',
-    labelRu: 'Валидация конфигурации перед перезапуском',
+    labelRu: 'Включить проверку конфигурации',
     labelEn: 'Enable Config Validation',
     descRu: 'Проверяет конфиг tachyon-core перед перезапуском.',
     descEn: 'Validates Tachyon Core config before restart to prevent crash loops.',
@@ -302,7 +302,7 @@ export const AI_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: 'ai_graceful_degradation_enabled',
     type: 'switch',
-    labelRu: 'Плавная деградация проверок',
+    labelRu: 'Включить мягкое деградирование',
     labelEn: 'Enable Graceful Degradation',
     descRu:
       'При ошибке отдельной проверки продолжает выполнять остальные проверки.',
@@ -315,7 +315,7 @@ export const AI_SCHEMA: readonly SettingsFieldSpec[] = [
     uciKey: 'ai_persistent_smart_detect',
     type: 'switch',
     fullOnly: true,
-    labelRu: 'Постоянное хранение Smart Detect',
+    labelRu: 'Постоянное умное определение',
     labelEn: 'Persistent Smart Detect',
     descRu:
       'Сохраняет автоматически обнаруженные домены в /etc вместо /tmp между перезагрузками.',
@@ -327,7 +327,7 @@ export const AI_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: 'ai_adaptive_intervals_enabled',
     type: 'switch',
-    labelRu: 'Адаптивное увеличение интервалов',
+    labelRu: 'Включить адаптивные интервалы',
     labelEn: 'Enable Adaptive Intervals',
     descRu:
       'Увеличивает интервал до 5 мин в штатном режиме и сокращает до 120с при сбоях.',
@@ -340,7 +340,7 @@ export const AI_SCHEMA: readonly SettingsFieldSpec[] = [
     uciKey: 'service_health_mode',
     type: 'select',
     fullOnly: true,
-    labelRu: 'Режим телеметрии сервисов',
+    labelRu: 'Режим анализа состояния сервисов',
     labelEn: 'Service Health Mode',
     descRu:
       'Отслеживает причинную телеметрию по секциям (WAN / DNS / firewall / узел). Режим assist дополнительно сбрасывает зависшие потоки.',
@@ -370,7 +370,7 @@ export const AI_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: 'ai_anomaly_detection_enabled',
     type: 'switch',
-    labelRu: 'Обнаружение аномалий переподключений',
+    labelRu: 'Включить обнаружение аномалий',
     labelEn: 'Enable Anomaly Detection',
     descRu: 'Отслеживает частоту переподключений ядра и предупреждает при всплесках.',
     descEn: 'Monitors reconnect frequency and alerts when threshold is exceeded.',
@@ -380,7 +380,7 @@ export const AI_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: 'ai_anomaly_reconnect_threshold',
     type: 'number',
-    labelRu: 'Порог переподключений (в час)',
+    labelRu: 'Порог переподключений',
     labelEn: 'Reconnect Threshold',
     descRu: 'Максимум переподключений в час до предупреждения (по умолчанию 5).',
     descEn: 'Max reconnects per hour before alert (default 5).',

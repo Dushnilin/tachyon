@@ -5,7 +5,7 @@ import { tr } from '../i18n';
 import type { NavItemDef, NavKey } from '../shell/navConfig';
 import { BUILTIN_THEMES, loadCustomThemes } from '../theme/catalog';
 import { IconSearch } from './Icons';
-import { applyAndBroadcastTheme, useActiveTheme } from './ThemeModal';
+import { applyAndBroadcastTheme, useActiveTheme } from '../theme/activeTheme';
 
 export interface CommandPaletteItem {
   id: string;

@@ -32,7 +32,9 @@ import {
   type NormalizedConnection,
 } from '../helpers';
 import { ConnectionsTable } from './ConnectionsTable';
+/* @tachyon-full-only:start */
 import { DnsJournalTable } from './DnsJournalTable';
+/* @tachyon-full-only:end */
 
 type MonitoringTab = 'connections' | 'closed' | 'blocked';
 type DataSourceFilter = 'all' | 'core' | 'conntrack';
@@ -883,9 +885,11 @@ export default function MonitoringView(_props: ScreenProps) {
             </div>
           )}
 
+          {/* @tachyon-full-only:start */}
           {hasAdguardHosts && activeTab === 'blocked' && (
             <DnsJournalTable searchQuery={search} onCountChange={setBlockedCount} />
           )}
+          {/* @tachyon-full-only:end */}
         </div>
       </div>
     </div>

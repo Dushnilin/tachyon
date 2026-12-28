@@ -208,39 +208,6 @@
   box-shadow: var(--shadow-card);
 }
 
-.preset-bar {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-  padding: 8px 12px;
-  background: var(--bg);
-  border: 1px solid var(--border);
-  border-radius: var(--r-btn);
-  margin-bottom: 14px;
-}
-
-.preset-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 4px 10px;
-  border-radius: var(--r-xs);
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--text2);
-  background: var(--surface);
-  border: 1px solid var(--border);
-  cursor: pointer;
-}
-
-.preset-chip.active {
-  color: var(--accent-text);
-  border-color: var(--accent);
-  background: var(--accent-soft);
-  font-weight: 600;
-}
-
 .progress {
   height: 5px;
   background: var(--elevated);
@@ -1230,8 +1197,7 @@ select::-ms-expand {
   overscroll-behavior: contain;
 }
 
-.ty-modal__actions,
-.tachyon-partial-modal__footer {
+.ty-modal__actions {
   display: flex;
   justify-content: flex-end;
   align-items: center;
@@ -1416,13 +1382,11 @@ select::-ms-expand {
     max-height: calc(100dvh - 16px);
     padding: 14px;
   }
-  .ty-modal__actions,
-  .tachyon-partial-modal__footer {
+  .ty-modal__actions {
     flex-direction: column-reverse;
     align-items: stretch;
   }
-  .ty-modal__actions .btn,
-  .tachyon-partial-modal__footer .btn {
+  .ty-modal__actions .btn {
     width: 100%;
     min-height: 40px;
   }

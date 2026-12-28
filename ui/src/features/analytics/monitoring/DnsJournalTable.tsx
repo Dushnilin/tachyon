@@ -1,3 +1,4 @@
+/* @tachyon-full-only:start */
 import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
 import { endpoints } from '../../../api/endpoints';
 import { IconRefresh, IconTrash } from '../../../components/Icons';
@@ -286,3 +287,4 @@ export function DnsJournalTable({
     </div>
   );
 }
+/* @tachyon-full-only:end */

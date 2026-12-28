@@ -358,16 +358,6 @@ export function SchemaForm({
                 .filter(Boolean)
                 .join(' ')}
             >
-              <SearchableMultiSelect
-                values={itemList}
-                choices={field.choices ?? []}
-                allowCustom={field.allowCustom}
-                showChips={false}
-                placeholder={field.placeholder}
-                disabled={field.disabled}
-                validateItem={itemValidate}
-                onChange={(next) => onChange(field.key, next)}
-              />
               {itemList.map((val, idx) => (
                 <div key={`${val}-${idx}`} class="item ty-dynlist__item">
                   <div class="ty-dynlist__item-main">
@@ -396,6 +386,16 @@ export function SchemaForm({
                   </span>
                 </div>
               ))}
+              <SearchableMultiSelect
+                values={itemList}
+                choices={field.choices ?? []}
+                allowCustom={field.allowCustom}
+                showChips={false}
+                placeholder={field.placeholder}
+                disabled={field.disabled}
+                validateItem={itemValidate}
+                onChange={(next) => onChange(field.key, next)}
+              />
             </div>
           ) : (
             <SearchableMultiSelect

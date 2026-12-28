@@ -9,16 +9,21 @@ import { appStore, useAppSelector } from '../../store/appStore';
 import { closeModal, openModal } from '../../store/modalStore';
 import { showToast } from '../../store/toastStore';
 import { ActiveClientsDrawer } from './ActiveClientsDrawer';
+/* @tachyon-full-only:start */
 import { AdguardCard } from './AdguardCard';
+/* @tachyon-full-only:end */
 import {
-  openAdguardJournalModal,
   openPolicyReorderConflictModal,
   openPriorityDetailsModal,
   openSectionTypesModal,
   openUrlTestDetailsModal,
 } from './DashboardModals';
 /* @tachyon-full-only:start */
-import { openInboundClientsModal, openServerShareQrModal } from './DashboardModals';
+import {
+  openAdguardJournalModal,
+  openInboundClientsModal,
+  openServerShareQrModal,
+} from './DashboardModals';
 import { InboundServersStrip } from './InboundServersStrip';
 /* @tachyon-full-only:end */
 import {
@@ -1172,6 +1177,7 @@ export default function DashboardView(_props: ScreenProps) {
             onEditSectionIcon={openIconPicker}
           />
         );
+      /* @tachyon-full-only:start */
       case 'adblock':
         return (
           <AdguardCard
@@ -1188,6 +1194,7 @@ export default function DashboardView(_props: ScreenProps) {
             }
           />
         );
+      /* @tachyon-full-only:end */
       default:
         return null;
     }

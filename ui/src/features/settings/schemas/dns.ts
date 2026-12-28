@@ -195,7 +195,7 @@ export const DNS_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: '_dns_speed_test',
     type: 'custom',
-    labelRu: 'Тест скорости DNS',
+    labelRu: 'Проверка скорости DNS',
     labelEn: 'DNS speed test',
     descRu:
       'Проверка выбранных Main, Bootstrap и Fallback DNS-серверов с этого роутера без изменения настроек. Нажмите на значение пинга для деталей.',
@@ -211,7 +211,7 @@ export const DNS_SCHEMA: readonly SettingsFieldSpec[] = [
     descEn: 'Select DNS protocol to use for main servers.',
     defaultValue: 'udp',
     options: [
-      { value: 'doh', labelRu: 'DNS over HTTPS (DoH)', labelEn: 'DNS over HTTPS (DoH)' },
+      { value: 'doh', labelRu: 'DNS через HTTPS (DoH)', labelEn: 'DNS over HTTPS (DoH)' },
       { value: 'dot', labelRu: 'DNS over TLS (DoT)', labelEn: 'DNS over TLS (DoT)' },
       { value: 'doq', labelRu: 'DNS over QUIC (DoQ)', labelEn: 'DNS over QUIC (DoQ)' },
       { value: 'udp', labelRu: 'UDP (незашифрованный DNS)', labelEn: 'UDP (Unencrypted DNS)' },
@@ -220,7 +220,7 @@ export const DNS_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: 'dns_upstream_mode',
     type: 'select',
-    labelRu: 'Режим опроса DNS-серверов',
+    labelRu: 'Режим DNS Upstream',
     labelEn: 'Upstream Mode',
     descRu:
       'Последовательный: переключение на следующий сервер после N ошибок. Параллельный: быстрое переключение за секунды (1 ошибка = переход), удобно при нестабильных DoH/DoT каналах.',
@@ -245,7 +245,7 @@ export const DNS_SCHEMA: readonly SettingsFieldSpec[] = [
     storeKey: 'dns_servers',
     type: 'multiselect',
     allowCustom: true,
-    labelRu: 'Основные DNS-серверы',
+    labelRu: 'DNS-серверы',
     labelEn: 'DNS Servers',
     descRu:
       'Основные серверы разрешения имён. При указании нескольких адресов таймаут переключает запросы на резервный.',
@@ -288,7 +288,7 @@ export const DNS_SCHEMA: readonly SettingsFieldSpec[] = [
     storeKey: 'dns_fallback_servers',
     type: 'multiselect',
     allowCustom: true,
-    labelRu: 'Резервные DNS-серверы (Fallback)',
+    labelRu: 'Резервные DNS серверы',
     labelEn: 'Fallback DNS Servers',
     descRu:
       'Обычные UDP DNS-серверы, используемые как последний резерв, если все основные недоступны (например: 1.1.1.1, 8.8.8.8).',
@@ -307,7 +307,7 @@ export const DNS_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: 'fallback_wan_main',
     type: 'switch',
-    labelRu: 'Резерв через DNS провайдера для Main DNS',
+    labelRu: 'Резервный WAN DNS для основного DNS',
     labelEn: 'Enable WAN DNS Fallback for Main DNS',
     descRu:
       'Если все основные DNS не отвечают 3 раза подряд, запросы уйдут на DNS провайдера без шифрования. Используйте только как крайний резерв.',
@@ -318,7 +318,7 @@ export const DNS_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: 'fallback_wan_bootstrap',
     type: 'switch',
-    labelRu: 'Резерв через DNS провайдера для Bootstrap DNS',
+    labelRu: 'Резервный WAN DNS для Bootstrap DNS',
     labelEn: 'Enable WAN DNS Fallback for Bootstrap DNS',
     descRu:
       'Если все Bootstrap DNS не отвечают 3 раза подряд, запросы уйдут на DNS провайдера без шифрования.',
@@ -339,7 +339,7 @@ export const DNS_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: 'dns_recovery_check_interval',
     type: 'text',
-    labelRu: 'Интервал проверки приоритетного DNS',
+    labelRu: 'Проверка DNS с более высоким приоритетом',
     labelEn: 'Higher-priority DNS Check',
     descRu:
       'Как часто проверять, восстановился ли более приоритетный DNS-сервер.',
@@ -351,7 +351,7 @@ export const DNS_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: 'dns_check_timeout',
     type: 'text',
-    labelRu: 'Таймаут проверки доступности DNS',
+    labelRu: 'Таймаут недоступности DNS',
     labelEn: 'DNS Unavailability Timeout',
     descRu:
       'Максимальное время ожидания ответа example.com при проверке состояния DNS.',
@@ -375,7 +375,7 @@ export const DNS_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: 'dns_recovery_threshold',
     type: 'number',
-    labelRu: 'Успешных проверок до возврата',
+    labelRu: 'Успешных проверок DNS до восстановления',
     labelEn: 'DNS Successful Checks Before Recovery',
     descRu:
       'Число подряд идущих успешных проверок до возврата на более приоритетный DNS-сервер.',
@@ -389,7 +389,7 @@ export const DNS_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: 'dns_rewrite_ttl',
     type: 'number',
-    labelRu: 'TTL перезаписи DNS (сек)',
+    labelRu: 'TTL DNS-записей',
     labelEn: 'DNS Rewrite TTL',
     descRu: 'Время кэширования DNS-записей в секундах (по умолчанию: 60).',
     descEn: 'Time in seconds for DNS record caching (default: 60).',
@@ -400,7 +400,7 @@ export const DNS_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: 'dns_turbo_cache',
     type: 'switch',
-    labelRu: 'DNS Turbo Cache',
+    labelRu: 'Быстрый DNS-кэш',
     labelEn: 'DNS Turbo Cache',
     descRu:
       'Сохраняет кэш FakeIP между перезагрузками и заранее разрешает популярные домены при старте для мгновенного отклика.',
@@ -422,7 +422,7 @@ export const DNS_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: 'dns_cache_size',
     type: 'number',
-    labelRu: 'Размер кэша DNS (записей)',
+    labelRu: 'Размер DNS-кэша (записей)',
     labelEn: 'DNS Cache Size (entries)',
     descRu:
       'Максимум записей в кэше dnsmasq (10000 ≈ 1.2 МБ RAM). Для роутеров с 64 МБ RAM рекомендуется 2500–5000.',
@@ -621,7 +621,7 @@ export const DNS_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: 'dns_strip_svcb_hints',
     type: 'switch',
-    labelRu: 'Удалять HTTPS/SVCB DNS-подсказки',
+    labelRu: 'Очищать HTTPS/SVCB-подсказки DNS',
     labelEn: 'Strip HTTPS/SVCB DNS hints',
     descRu:
       'Подавляет ECH/ALPN-подсказки в ответах HTTPS и SVCB, чтобы клиенты не переключались на альтернативные QUIC/ECH-адреса.',
@@ -632,7 +632,7 @@ export const DNS_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: 'dns_desync_doh_dot',
     type: 'switch',
-    labelRu: 'Оптимизация пакетов для DoH / DoT',
+    labelRu: 'Пакетная оптимизация транспорта DoH / DoT',
     labelEn: 'DoH / DoT transport packet optimization',
     descRu:
       'Направляет внешние DoH/DoT-запросы через исходящий канал с адаптивной фрагментацией TCP вместо прямого WAN.',
@@ -643,7 +643,7 @@ export const DNS_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: 'dns_detour_enabled',
     type: 'switch',
-    labelRu: 'DNS через секцию прокси',
+    labelRu: 'DNS через прокси',
     labelEn: 'DNS through proxy',
     descRu: 'Направлять основные DNS-запросы через выбранную секцию маршрутизации.',
     descEn: 'Route main DNS requests through the selected section.',
@@ -652,7 +652,7 @@ export const DNS_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: 'dns_detour_section',
     type: 'select',
-    labelRu: 'Секция для DNS-запросов',
+    labelRu: 'DNS-запросы через секцию',
     labelEn: 'DNS requests through section',
     dynamicOptions: (ctx) =>
       sectionSelectOptions(ctx, { labelRu: '— Выберите секцию —', labelEn: '— Select section —' }),

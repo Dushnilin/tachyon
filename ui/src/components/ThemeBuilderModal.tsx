@@ -17,7 +17,7 @@ import {
 } from '../theme/catalog';
 import { resolveActiveTheme } from '../theme/engine';
 import { ModalActions } from './Modal';
-import { applyAndBroadcastTheme } from './ThemeModal';
+import { applyAndBroadcastTheme } from '../theme/activeTheme';
 
 export interface ThemeBuilderProps {
   editingTheme?: TachyonThemeDefinition | null;

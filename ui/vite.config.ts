@@ -71,7 +71,10 @@ export default defineConfig(({ mode }) => {
             if (
               norm.includes('/node_modules/preact/') ||
               norm.includes('/src/api/') ||
-              (norm.includes('/src/components/') && !norm.includes('ThemeBuilderModal')) ||
+              (norm.includes('/src/components/') &&
+                !norm.includes('ThemeBuilderModal') &&
+                !norm.includes('ThemeModal') &&
+                !norm.includes('ConfigHistoryModal')) ||
               norm.includes('/src/helpers/') ||
               norm.includes('/src/i18n/') ||
               norm.includes('/src/shell/') ||

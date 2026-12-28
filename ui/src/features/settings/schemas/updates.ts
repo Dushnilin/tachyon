@@ -11,7 +11,7 @@ export const UPDATES_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: 'list_update_enabled',
     type: 'switch',
-    labelRu: 'Включить автообновление списков',
+    labelRu: 'Включить обновление списков',
     labelEn: 'Enable list updates',
     descRu: 'Автоматическое обновление удалённых списков и наборов правил (.trs).',
     descEn: 'Enable automatic updates for remote lists and rule sets (.trs).',
@@ -21,7 +21,7 @@ export const UPDATES_SCHEMA: readonly SettingsFieldSpec[] = [
     uciKey: 'github_token',
     type: 'password',
     secret: true,
-    labelRu: 'GitHub API Token (опционально)',
+    labelRu: 'Токен GitHub API (необязательно)',
     labelEn: 'GitHub API Token (optional)',
     descRu:
       'Персональный токен для снятия ограничения 60 запросов/час GitHub API при проверке обновлений.',
@@ -52,7 +52,7 @@ export const UPDATES_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: 'download_all_presets',
     type: 'switch',
-    labelRu: 'Предзагружать все встроенные списки',
+    labelRu: 'Предзагрузить все предустановленные списки',
     labelEn: 'Pre-download all preset lists',
     descRu:
       'Кэширует все встроенные списки и базы. Рекомендуется при наличии свободного места или USB-накопителя.',
@@ -80,7 +80,7 @@ export const UPDATES_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: 'component_update_check_enabled',
     type: 'switch',
-    labelRu: 'Автопроверка обновлений компонентов',
+    labelRu: 'Автоматическая проверка обновлений компонентов',
     labelEn: 'Automatic component update checks',
     descRu: 'Периодически проверять наличие новых версий установленных компонентов.',
     descEn: 'Automatically check installed components for new versions.',
@@ -89,7 +89,7 @@ export const UPDATES_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: 'component_update_check_interval',
     type: 'text',
-    labelRu: 'Интервал проверки компонентов',
+    labelRu: 'Интервал проверки обновлений компонентов',
     labelEn: 'Component update check interval',
     descRu: 'Формат длительности: например 1d, 12h или 30m.',
     descEn: 'Use duration format like 1d, 12h or 30m.',
@@ -101,7 +101,7 @@ export const UPDATES_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: 'component_auto_update_enabled',
     type: 'switch',
-    labelRu: 'Автообновление компонентов',
+    labelRu: 'Автоматическое обновление компонентов',
     labelEn: 'Automatic component updates',
     descRu: 'Автоматически загружать и устанавливать новые версии компонентов.',
     descEn: 'Automatically download and install new versions of components.',
@@ -125,7 +125,7 @@ export const UPDATES_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: 'component_auto_update_time',
     type: 'text',
-    labelRu: 'Время планового автообновления',
+    labelRu: 'Время обновления по расписанию',
     labelEn: 'Scheduled auto-update time',
     descRu: 'Время суток в формате ЧЧ:ММ (24ч), например 04:00.',
     descEn: 'Time of day in HH:MM (24h) format, e.g. 04:00.',
@@ -138,7 +138,7 @@ export const UPDATES_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: 'component_auto_update_window_start',
     type: 'text',
-    labelRu: 'Начало окна обновления',
+    labelRu: 'Начало окна обновлений',
     labelEn: 'Update window start',
     descRu:
       'Начало ежедневного окна в формате ЧЧ:ММ. Если пусто — используется время выше.',
@@ -151,7 +151,7 @@ export const UPDATES_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: 'component_auto_update_window_end',
     type: 'text',
-    labelRu: 'Конец окна обновления',
+    labelRu: 'Конец окна обновлений',
     labelEn: 'Update window end',
     descRu:
       'Окончание окна в формате ЧЧ:ММ. Если раньше начала — окно переходит через полночь.',
@@ -194,7 +194,7 @@ export const UPDATES_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: 'component_auto_update_targets',
     type: 'multiselect',
-    labelRu: 'Компоненты для автообновления',
+    labelRu: 'Разрешенные компоненты для автообновления',
     labelEn: 'Eligible components for auto-update',
     descRu: 'Выберите компоненты, разрешённые для автоматического обновления.',
     descEn: 'Select components permitted to update automatically.',
@@ -210,7 +210,7 @@ export const UPDATES_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: 'component_backup_enabled',
     type: 'switch',
-    labelRu: 'Сохранять резервную копию компонента перед обновлением',
+    labelRu: 'Сохранять резервную копию перед обновлением',
     labelEn: 'Save component backup before update',
     descRu:
       'Хранить предыдущий рабочий бинарник/пакет на флеш для быстрого офлайн-отката.',
@@ -220,7 +220,7 @@ export const UPDATES_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: 'latency_test_url',
     type: 'text',
-    labelRu: 'URL проверки задержки',
+    labelRu: 'URL для теста задержки',
     labelEn: 'Latency test URL',
     descRu: 'Адрес по умолчанию для проверки доступности и задержки серверов.',
     descEn: 'Default address for checking server availability and latency.',
@@ -230,7 +230,7 @@ export const UPDATES_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: 'latency_test_mode',
     type: 'select',
-    labelRu: 'Режим измерения задержки',
+    labelRu: 'Режим замера задержки (пинга)',
     labelEn: 'Latency Measurement Mode',
     descRu:
       'Стандартный измеряет полное рукопожатие + HTTP HEAD. KeepAlive измеряет второй запрос поверх установленной TLS-сессии.',
@@ -245,7 +245,7 @@ export const UPDATES_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: 'download_lists_via_proxy',
     type: 'switch',
-    labelRu: 'Скачивать списки через секцию',
+    labelRu: 'Загружать списки через секцию',
     labelEn: 'Download lists through a section',
     descRu: 'Загружать удалённые списки и наборы правил через выбранную секцию.',
     descEn: 'Download remote lists and rule sets via the selected section.',
@@ -254,7 +254,7 @@ export const UPDATES_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: 'download_lists_via_proxy_section',
     type: 'select',
-    labelRu: 'Секция для загрузки списков',
+    labelRu: 'Загружать списки через',
     labelEn: 'Download lists through',
     dynamicOptions: (ctx) =>
       sectionSelectOptions(ctx, { labelRu: '— Выберите секцию —', labelEn: '— Select section —' }),
@@ -263,7 +263,7 @@ export const UPDATES_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: 'download_components_via_proxy',
     type: 'switch',
-    labelRu: 'Скачивать компоненты через секцию',
+    labelRu: 'Загружать компоненты через секцию',
     labelEn: 'Download components through a section',
     descRu: 'Загружать пакеты компонентов через выбранную секцию.',
     descEn: 'Download component packages via the selected section.',
@@ -272,7 +272,7 @@ export const UPDATES_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: 'download_components_via_proxy_section',
     type: 'select',
-    labelRu: 'Секция для загрузки компонентов',
+    labelRu: 'Загружать компоненты через',
     labelEn: 'Download components through',
     dynamicOptions: (ctx) =>
       sectionSelectOptions(ctx, { labelRu: '— Выберите секцию —', labelEn: '— Select section —' }),
