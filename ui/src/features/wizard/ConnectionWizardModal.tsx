@@ -18,7 +18,10 @@ import { getDesyncFoolingOptions, getDesyncModes, getDesyncPresets } from '../ro
 import './wizard.css';
 import {
   CUSTOM_PROTO_LIST,
+  DESYNC_FAKE_SNI_PRESETS,
+  DIRECT_BYPASS_DNS_PRESETS,
   DIRECT_BYPASS_PRESETS,
+  FPTN_BYPASS_MODES,
   TRAFFIC_PRESETS,
   WIZARD_GLOBAL_DNS_PRESETS,
   WIZARD_QUICK_PRESETS,
@@ -32,15 +35,17 @@ import {
   canMethodUseUrlTest,
   createInitialWizardDraft,
   detectQuickConnectionInput,
-  expandPresetListKeys,
   getOutboundMethods,
   getPreviewInputText,
+  parseOvpnProfile,
   parsePreviewResponse,
   resolveMeasuredDnsPreset,
   resolveWizardSourceName,
   resolveWizardSourceType,
+  type DirectDnsPresetId,
   type DnsBenchmarkMeasurement,
   type FptnServerOption,
+  type WizardDirection,
   type WizardDraft,
   type WizardMethodId,
   type WizardPreviewResult,
@@ -81,33 +86,30 @@ function LazyWarpAutoPanel(props: {
     );
   }
   if (!Comp) {
-    return (
-      <div class="ty-muted" style={{ fontSize: '12px' }}>
-        {tr('Загрузка WARP Auto...', 'Loading...')}
-      </div>
-    );
+    return <div class="ty-muted" style={{ fontSize: '12px' }}>{tr('Загрузка WARP Auto...', 'Loading...')}</div>;
   }
   return <Comp {...props} />;
 }
 
-function openFuzzerLazily(): void {
+function openFuzzerLazily(onApply: (args: string) => void): void {
   void import('../analytics/diagnostic/StrategyFuzzerModal')
     .then((mod) => {
-      mod.openStrategyFuzzerModal();
+      mod.openStrategyFuzzerModal({
+        onApplyStrategy: (_engine, args) => {
+          onApply(args);
+        },
+      });
     })
     .catch(() => {
-      showToast(
-        tr('Не удалось открыть подбор стратегии', 'Failed to open strategy fuzzer'),
-        'error',
-      );
+      showToast(tr('Не удалось открыть подбор стратегии', 'Failed to open strategy fuzzer'), 'error');
     });
 }
-/* @tachyon-full-only:end */
 
-/* @tachyon-full-only:start */
 type InboundWizardComp = typeof import('./InboundWizardSteps').InboundWizardSteps;
 
 function LazyInboundWizardSteps(props: {
+  subStep: 2 | 3;
+  onSubStepChange: (s: 2 | 3) => void;
   onBackToOutbound: () => void;
   onClose: () => void;
   onApplied: () => void;
@@ -136,16 +138,79 @@ function LazyInboundWizardSteps(props: {
       </div>
     );
   }
-  if (!Comp) {
-    return <div class="ty-skeleton" style={{ height: '140px' }} />;
-  }
-  return <Comp {...props} />;
+  if (!Comp) return <div class="ty-skeleton" style={{ height: '140px' }} />;
+  return <Comp {...props} hideStepPills />;
 }
 /* @tachyon-full-only:end */
 
 export interface ConnectionWizardContentProps {
   modalId: string;
+  initialDirection?: WizardDirection;
   onApplied?: () => void;
+}
+
+// Compact field descriptor format: "key|label|flags|placeholderOrOpts"
+// key prefix '@'=base field, '~'=switch, '!'=select, '#'=number, '*'=password, '+'=textarea
+// flags: 'f'=full width, 'm'=mono, 'M'=masque attr, 'O'=ovpn, 'I'=iface
+type FieldSpec = { k: string; l: string; t: string; ph?: string; opts?: Array<[string, string]>; full?: boolean; mono?: boolean; attr?: string; base?: string };
+
+const BASE_KEYS: Record<string, string> = { server: 'Сервер', port: 'Порт', username: 'Имя пользователя', password: 'Пароль', sni: 'TLS SNI' };
+function decodeFields(rows: readonly string[]): FieldSpec[] {
+  return rows.map((row) => {
+    const [rawKey, rawLbl = '', flags = '', extra = ''] = row.split('|');
+    const c = rawKey[0];
+    const k = '@~!*#+'.includes(c) ? rawKey.slice(1) : rawKey;
+    const t = c === '~' ? 'switch' : c === '!' ? 'select' : c === '#' ? 'number' : c === '*' ? 'password' : c === '+' ? 'textarea' : flags.includes('O') ? 'ovpn' : flags.includes('I') ? 'iface' : 'text';
+    const base = c === '@' || flags.includes('O') || flags.includes('I') || k === 'openconnect_protocol' || k === 'custom_json' ? k : undefined;
+    const l = rawLbl || BASE_KEYS[k] || k;
+    return {
+      k, l, t, base,
+      full: flags.includes('f') || t === 'switch',
+      mono: flags.includes('m'),
+      attr: flags.includes('M') ? 'data-custom-masque-uri' : undefined,
+      ph: t === 'select' ? undefined : extra || undefined,
+      opts: t === 'select' ? extra.split(',').map((item) => { const [v, lbl] = item.split('='); return [v, lbl ?? v] as [string, string]; }) : undefined,
+    };
+  });
+}
+
+const H = '@server||';
+const P = '@port||m';
+const U = '@username||';
+const W = '*password|Пароль|';
+const S = '@sni|TLS SNI|';
+const PROTO_SPECS: Record<string, readonly string[]> = {
+  anytls: [H, P, '*password|Пароль AnyTLS', S, 'anytls_alpn|ALPN|m|h2,http/1.1', '#anytls_min_idle_session|Min idle', 'anytls_idle_session_timeout|Idle timeout|m|30s', 'anytls_padding_scheme|Padding|m', '~insecure|Allow Insecure'],
+  naive: [H, P, U, W, S, '!naive_quic_congestion_control|Congestion||bbr=BBR,bbr2=BBRv2,cubic=CUBIC,reno=Reno', '#naive_insecure_concurrency|Concurrency||1', '~naive_quic|HTTP/3 QUIC', '~naive_udp_over_tcp|UoT'],
+  mieru: [H, '@port|Порт|m|2012-2022', U, W, '!mieru_transport|Транспорт||TCP,UDP', '!mieru_multiplexing|Mux||MULTIPLEXING_HIGH=High,MULTIPLEXING_MIDDLE=Mid,MULTIPLEXING_LOW=Low,MULTIPLEXING_OFF=Off', '!mieru_handshake_mode|Handshake||HANDSHAKE_STANDARD=Std,HANDSHAKE_NO_WAIT=0-RTT'],
+  snell: [H, P, '*password|PSK', '!snell_version|Версия||4=v4,5=v5,6=v6', '!snell_obfs|Obfs||tls=TLS,http=HTTP,=None', 'snell_obfs_host|Obfs Host||www.bing.com', '~snell_uot|UoT'],
+  masque: [H, P, 'masque_public_key|Public Key|m', 'masque_local_address|IPv4 CIDR|m|172.16.0.2/32', '#masque_mtu|MTU||1280', '@sni|SNI', 'masque_uri|MASQUE URI|fmM|https://...', '~masque_vhttp|vHTTP (H3)'],
+  trusttunnel: [H, P, U, W, S, '~trusttunnel_quic|HTTP/3 QUIC', '~trusttunnel_health_check|Health Check'],
+  tewfai: [H, '@port|Порт|m|8443', '@username|UUID', '*password|PSK', S, 'tewfai_transport|Transports|m|quic,h2,tcp', '!tewfai_inner_cipher|PQC Cipher||=Auto,aes-256-gcm=AES-256-GCM,none=None', '!tewfai_morph_profile|Morph||auto=Auto,browsing=Web,video=Video,webrtc=WebRTC,bulk=Bulk,=Default', '~tewfai_desync_enabled|First-Flight Desync'],
+  csqtt: [H, '@port|Порт|m|46000', '*password|Ключ', '!csqtt_mode|Режим||csqtt,csqtt_v1,wg,raw', '!csqtt_obfs|obfs||audio,video,unified', 'csqtt_hashes|Хеши CSQTT|m', '#csqtt_workers|Воркеры||1', '#csqtt_mtu|MTU||1350', '!csqtt_turn_transport|TURN||=Auto,auto,tcp,udp,tcp_tls,tls', 'csqtt_turn_server|Сервер TURN|m', 'csqtt_turn_urls|URL TURN|m', 'csqtt_device_id|Device ID|m', 'csqtt_turn_username|TURN User', '*csqtt_turn_password|TURN Pass', '!csqtt_vk_auth_mode|VK Auth||=Default,vkcalls,legacy,cookie,oneme,max,yandex,telemost', '*csqtt_vk_cookie|VK Cookie', 'csqtt_vk_client_ids|VK Client IDs|m', '#csqtt_wg_port|WG Port||56000', '#csqtt_local_port|Local Port', '*csqtt_wg_private_key|WG Priv|m', 'csqtt_wg_peer_public_key|WG Pub|m', 'csqtt_wg_address|WG Addr|m|10.66.0.2/32', '~csqtt_chunk1|Chunk1'],
+  shadowtls: [H, P, W, '!shadowtls_version|Версия||3=v3,2=v2,1=v1', '@sni|SNI|f|www.microsoft.com'],
+  openconnect: [H, P, '!openconnect_protocol|Шлюз||anyconnect=AnyConnect,gp=GlobalProtect,fortinet=Fortinet,pulse=Pulse,nc=Juniper,f5=F5,array=Array', 'openconnect_authgroup|Auth Group', U, W, 'openconnect_servercert|pin-sha256:...|fm', '~openconnect_no_dtls|No DTLS'],
+  openvpn: ['openvpn_config|OpenVPN (.ovpn)|fO', H, '@port|Порт|m|1194', '!openvpn_proto|Транспорт||udp=UDP,tcp=TCP', 'openvpn_cipher|Cipher|m|AES-256-GCM', U, W],
+  tailscale: ['tailscale_auth_key|Auth Key|fm|tskey-auth-...', 'tailscale_hostname|Hostname||tachyon-router', 'tailscale_control_url|Control URL|m|https://controlplane.tailscale.com', 'tailscale_exit_node|Exit Node|fm', '~tailscale_accept_routes|Accept routes', '~tailscale_accept_dns|MagicDNS', '~tailscale_ephemeral|Ephemeral'],
+  tor: ['tor_socks_host|SOCKS5 хост|m|127.0.0.1', '@port|SOCKS5 порт|m|9050', 'tor_bridges|Мосты Tor|fm|obfs4 ...'],
+  interface: ['interface_name|Имя интерфейса|fI|wg0, awg0, tun0'],
+  outbound_json: ['+custom_json|JSON outbound|fm|{"type":"vless","server":"..."}'],
+};
+const BASE_MAP: Record<string, keyof WizardDraft> = {
+  server: 'customServer', port: 'customPort', username: 'customUsername', password: 'customPassword',
+  sni: 'customSni', interface_name: 'customInterfaceName', custom_json: 'customJson',
+  openvpn_config: 'customOpenvpnConfig', openconnect_protocol: 'customOpenconnectProtocol',
+};
+const DEF_ON = new Set(['snell_uot', 'trusttunnel_health_check', 'tailscale_accept_routes', 'tailscale_accept_dns']);
+const getProtoFields = (proto: string): FieldSpec[] => decodeFields(PROTO_SPECS[proto] ?? PROTO_SPECS.anytls);
+
+function Field({ label, children, full }: { label: string; children: ComponentChildren; full?: boolean }) {
+  return (
+    <label class="ty-wizard__field" style={full ? { gridColumn: '1 / -1' } : undefined}>
+      <span class="ty-wizard__label">{label}</span>
+      {children}
+    </label>
+  );
 }
 
 function readExistingSections(store: StoreSnapshot | null): WizardSectionRef[] {
@@ -154,13 +219,16 @@ function readExistingSections(store: StoreSnapshot | null): WizardSectionRef[] {
     .filter((item): item is JsonRecord => Boolean(item && typeof item === 'object'))
     .map((rec) => {
       const id = asString(rec.id);
-      if (!id) return null;
-      return { id, label: asString(rec.label || rec.name, id) };
+      return id ? { id, label: asString(rec.label || rec.name, id) } : null;
     })
     .filter((item): item is WizardSectionRef => item !== null);
 }
 
-export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizardContentProps) {
+export function ConnectionWizardContent({
+  modalId,
+  initialDirection,
+  onApplied,
+}: ConnectionWizardContentProps) {
   const store = useAppSelector((s) => s.store);
   const statusInfo = useAppSelector((s) => s.status ?? {});
   const sysInfo = useAppSelector((s) => s.bootstrap?.system ?? {});
@@ -173,25 +241,23 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
   let fuzzerEnabled = false;
   let inboundWizardEnabled = false;
   /* @tachyon-full-only:start */
-  warpAutoEnabled =
-    edition === 'full' && capabilities.warp_auto !== false && isFullFeatureAvailable('warp_auto');
-  fuzzerEnabled =
-    edition === 'full' && capabilities.fuzzer !== false && isFullFeatureAvailable('fuzzer');
-  inboundWizardEnabled =
-    edition === 'full' &&
-    capabilities.server_inbounds !== false &&
-    isFullFeatureAvailable('server_inbounds');
+  warpAutoEnabled = edition === 'full' && capabilities.warp_auto !== false && isFullFeatureAvailable('warp_auto');
+  fuzzerEnabled = edition === 'full' && capabilities.fuzzer !== false && isFullFeatureAvailable('fuzzer');
+  inboundWizardEnabled = edition === 'full' && capabilities.server_inbounds !== false && isFullFeatureAvailable('server_inbounds');
   /* @tachyon-full-only:end */
   void edition;
   void capabilities;
   void isFullFeatureAvailable;
 
+  const startInbound = Boolean(initialDirection === 'inbound' && inboundWizardEnabled);
   const methods = useMemo(() => getOutboundMethods(warpAutoEnabled), [warpAutoEnabled]);
-  const [direction, setDirection] = useState<'outbound' | 'inbound'>('outbound');
+  const [direction, setDirection] = useState<WizardDirection>(startInbound ? 'inbound' : 'outbound');
+  const [inboundSubStep, setInboundSubStep] = useState<2 | 3>(2);
 
-  const [draft, setDraft] = useState<WizardDraft>(() =>
-    createInitialWizardDraft(existingSections),
-  );
+  const [draft, setDraft] = useState<WizardDraft>(() => ({
+    ...createInitialWizardDraft(existingSections),
+    step: initialDirection ? 2 : 1,
+  }));
   const [warpBusy, setWarpBusy] = useState(false);
   const [fptnBusy, setFptnBusy] = useState(false);
   const [fptnServers, setFptnServers] = useState<FptnServerOption[]>([]);
@@ -204,22 +270,52 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
   const [dnsBenchError, setDnsBenchError] = useState('');
   const [dnsBenchProgress, setDnsBenchProgress] = useState<{ pct: number; server: string } | null>(null);
   const [dnsBenchResult, setDnsBenchResult] = useState<DnsBenchmarkMeasurement | null>(null);
+  const [detectedIfaces, setDetectedIfaces] = useState<string[]>(['wg0', 'awg0', 'tun0']);
+  const [ifacesLoaded, setIfacesLoaded] = useState(false);
+
+  const coreInstalled =
+    (sysInfo as JsonRecord).tachyon_core_installed !== false &&
+    (sysInfo as JsonRecord).core_installed !== false &&
+    (statusInfo as JsonRecord).core_installed !== false;
+
+  useEffect(() => {
+    if (ifacesLoaded || draft.method !== 'custom_proto' || draft.customProto !== 'interface') return;
+    setIfacesLoaded(true);
+    void endpoints.devices
+      .networkInterfaces()
+      .then((resp) => {
+        const list = Array.isArray(resp.interfaces) ? resp.interfaces : [];
+        const names = list
+          .map((item) => (typeof item === 'string' ? item : asString(asRecord(item).name || asRecord(item).device)))
+          .filter(Boolean);
+        if (names.length > 0) setDetectedIfaces((prev) => Array.from(new Set([...prev, ...names])));
+      })
+      .catch(() => null);
+  }, [draft.method, draft.customProto, ifacesLoaded]);
 
   const patchDraft = (patch: Partial<WizardDraft>) => {
     setStepError('');
     setDraft((prev) => ({ ...prev, ...patch }));
   };
 
+  const patchExtra = (key: string, val: string | boolean | number) => {
+    setStepError('');
+    setDraft((prev) => ({
+      ...prev,
+      customExtra: { ...(prev.customExtra ?? {}), [key]: val },
+      ...(key === 'masque_uri' ? { customMasqueUri: String(val) } : {}),
+    }));
+  };
+
+  const visiblePresets = useMemo(
+    () => WIZARD_QUICK_PRESETS.filter((p) => p.id !== 'dpi_desync_no_vpn' || coreInstalled),
+    [coreInstalled],
+  );
   const quickPreset = useMemo(
-    () =>
-      WIZARD_QUICK_PRESETS.find((p) => p.id === draft.selectedQuickPresetId) ??
-      WIZARD_QUICK_PRESETS[0],
-    [draft.selectedQuickPresetId],
+    () => visiblePresets.find((p) => p.id === draft.selectedQuickPresetId) ?? visiblePresets[0],
+    [visiblePresets, draft.selectedQuickPresetId],
   );
-  const quickDetection = useMemo(
-    () => detectQuickConnectionInput(draft.quickInputText),
-    [draft.quickInputText],
-  );
+  const quickDetection = useMemo(() => detectQuickConnectionInput(draft.quickInputText), [draft.quickInputText]);
 
   const setStep = (next: WizardStep) => {
     setStepError('');
@@ -233,30 +329,29 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
     setDraft((prev) => ({ ...prev, method, step: 2 }));
   };
 
+  const resolveQuick = () => {
+    const applied = applyQuickInputToDraft(applyQuickPresetToDraft(draft, quickPreset.id, existingSections), quickPreset, draft.quickInputText);
+    if (!applied.ok) setStepError(tr(applied.detection.summaryRu, applied.detection.summaryEn));
+    return applied.ok ? applied.next : null;
+  };
+
   const handleQuickStepThrough = () => {
-    const withPreset = applyQuickPresetToDraft(draft, quickPreset.id, existingSections);
     if (draft.quickInputText.trim() || !quickPreset.requiresConnection) {
-      const applied = applyQuickInputToDraft(withPreset, quickPreset, draft.quickInputText);
-      if (!applied.ok) {
-        setStepError(tr(applied.detection.summaryRu, applied.detection.summaryEn));
-        return;
-      }
-      setDraft({ ...applied.next, step: 3 });
+      const next = resolveQuick();
+      if (next) setDraft({ ...next, step: 3 });
       return;
     }
-    setDraft({ ...withPreset, step: 2 });
+    setDraft({ ...applyQuickPresetToDraft(draft, quickPreset.id, existingSections), step: 2 });
   };
 
   const handlePasteClipboard = async () => {
     try {
       if (typeof navigator !== 'undefined' && navigator.clipboard?.readText) {
         const text = await navigator.clipboard.readText();
-        if (text.trim()) {
-          patchDraft({ quickInputText: text.trim() });
-        }
+        if (text.trim()) patchDraft({ quickInputText: text.trim() });
       }
     } catch {
-      // Clipboard access denied; user can paste manually.
+      // Clipboard unavailable; user can paste manually.
     }
   };
 
@@ -266,16 +361,11 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
     try {
       const resp = await endpoints.sources.warpRegister();
       if (!asBool(resp.ok, true)) {
-        setStepError(
-          asString(resp.error, tr('Не удалось сгенерировать ключи WARP', 'Failed to generate WARP keys')),
-        );
+        setStepError(asString(resp.error, tr('Ошибка генерации WARP', 'WARP keygen error')));
         return;
       }
       setDraft((prev) => applyGeneratedWarpToDraft(prev, resp));
-      showToast(
-        tr('Ключи Cloudflare WARP сгенерированы', 'Cloudflare WARP keys generated'),
-        'success',
-      );
+      showToast(tr('WARP: ключи созданы', 'WARP keys ready'), 'success');
     } catch (err) {
       setStepError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -294,28 +384,16 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
     try {
       const resp = await endpoints.sources.fptnDecode(token);
       if (!asBool(resp.ok, false)) {
-        setStepError(
-          asString(resp.error, tr('Не удалось декодировать токен FPTN', 'Failed to decode FPTN token')),
-        );
+        setStepError(asString(resp.error, tr('Ошибка декодирования FPTN', 'FPTN decode error')));
         return;
       }
-      const serversRaw = Array.isArray(resp.servers) ? resp.servers : [];
-      const servers = serversRaw.map((item, idx) => {
+      const servers = (Array.isArray(resp.servers) ? resp.servers : []).map((item, idx) => {
         const rec = asRecord(item);
-        return {
-          name: asString(rec.name || rec.host, `FPTN #${idx + 1}`),
-          host: asString(rec.host),
-          port: asNumber(rec.port, 443),
-        };
+        return { name: asString(rec.name || rec.host, `FPTN #${idx + 1}`), host: asString(rec.host), port: asNumber(rec.port, 443) };
       });
       setFptnServers(servers);
-      if (servers.length > 0 && !draft.fptnPreferredServer) {
-        patchDraft({ fptnPreferredServer: servers[0].name });
-      }
-      showToast(
-        tr(`Найдено серверов FPTN: ${servers.length}`, `Decoded FPTN servers: ${servers.length}`),
-        'success',
-      );
+      if (servers.length > 0 && !draft.fptnPreferredServer) patchDraft({ fptnPreferredServer: servers[0].name });
+      showToast(`FPTN: ${servers.length}`, 'success');
     } catch (err) {
       setStepError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -324,27 +402,35 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
   };
 
   const handleAmneziaFile = (ev: Event) => {
-    const input = ev.currentTarget as HTMLInputElement;
-    const file = input.files?.[0];
+    const file = (ev.currentTarget as HTMLInputElement).files?.[0];
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        patchDraft({ amneziaText: reader.result });
-      }
-    };
-    reader.readAsText(file);
+    void file.text().then((text) => {
+      const autoName = file.name.replace(/\.(conf|wg|txt)$/i, '');
+      setDraft((prev) => ({ ...prev, amneziaText: text, connName: prev.connName.trim() ? prev.connName : autoName }));
+    });
+  };
+
+  const handleOvpnFile = (ev: Event) => {
+    const inp = ev.currentTarget as HTMLInputElement;
+    const file = inp.files?.[0];
+    if (!file) return;
+    void file.text().then((text) => {
+      const parsed = parseOvpnProfile(text);
+      const autoName = file.name.replace(/\.(ovpn|conf|txt)$/i, '');
+      setDraft((prev) => ({
+        ...prev, customOpenvpnConfig: text,
+        customServer: parsed.server ?? prev.customServer, customPort: parsed.port ?? prev.customPort,
+        connName: prev.connName.trim() ? prev.connName : autoName,
+        customExtra: { ...(prev.customExtra ?? {}), ...(parsed.proto ? { openvpn_proto: parsed.proto } : {}), ...(parsed.cipher ? { openvpn_cipher: parsed.cipher } : {}) },
+      }));
+    });
+    inp.value = '';
   };
 
   const handlePreview = async () => {
     const rawInput = getPreviewInputText(draft);
     if (!rawInput) {
-      setPreviewError(
-        tr(
-          'Для этого протокола предпросмотр по ссылке не требуется',
-          'URL preview is not required for this protocol',
-        ),
-      );
+      setPreviewError(tr('Нет ссылки для предпросмотра', 'No link to preview'));
       return;
     }
     setPreviewBusy(true);
@@ -353,11 +439,7 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
       const resp = await endpoints.wizard.preview(buildWizardPreviewPayload(rawInput));
       const parsed = parsePreviewResponse(resp);
       setPreviewResult(parsed);
-      if (!parsed.ok) {
-        setPreviewError(
-          parsed.error || tr('Не удалось распознать узлы', 'Failed to parse nodes'),
-        );
-      }
+      if (!parsed.ok) setPreviewError(parsed.error || tr('Не удалось распознать узлы', 'Failed to parse nodes'));
     } catch (err) {
       setPreviewError(err instanceof Error ? err.message : String(err));
       setPreviewResult(null);
@@ -366,78 +448,55 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
     }
   };
 
-  const validateStep2 = (): boolean => {
-    if (draft.method === 'subscription' && !draft.subUrl.trim()) {
-      setStepError(tr('Укажите ссылку на подписку (URL)', 'Enter a subscription URL'));
-      return false;
-    }
-    if (draft.method === 'proxy_links' && !draft.proxyLinksText.trim()) {
-      setStepError(tr('Вставьте хотя бы одну прокси-ссылку', 'Paste at least one proxy link'));
-      return false;
-    }
-    if (draft.method === 'amnezia_config' && !draft.amneziaText.trim()) {
-      setStepError(tr('Вставьте конфиг .conf или ссылку vpn://', 'Paste a .conf configuration or vpn:// link'));
-      return false;
-    }
-    if (draft.method === 'amnezia_premium' && !draft.amneziaPremiumKey.trim()) {
-      setStepError(tr('Введите ключ подписки Amnezia Premium (vpn://)', 'Enter an Amnezia Premium subscription key (vpn://)'));
-      return false;
-    }
-    if (draft.method === 'fptn' && !draft.fptnToken.trim()) {
-      setStepError(tr('Введите токен доступа fptn://', 'Enter an fptn:// access token'));
-      return false;
-    }
-    return true;
-  };
-
-  const handleNext = () => {
-    if (draft.step === 2 && !validateStep2()) return;
-    if (draft.step < 4) {
-      setStep((draft.step + 1) as WizardStep);
-    }
-  };
-
-  const handleBack = () => {
-    if (draft.step > 1) {
-      setStep((draft.step - 1) as WizardStep);
-    }
+  const validateStep2 = (d: WizardDraft = draft): boolean => {
+    const err =
+      d.method === 'subscription' && !d.subUrl.trim() ? tr('Укажите URL', 'Enter URL')
+      : d.method === 'proxy_links' && !d.proxyLinksText.trim() ? tr('Вставьте ссылки', 'Paste links')
+      : d.method === 'amnezia_config' && !d.amneziaText.trim() ? tr('Вставьте .conf или vpn://', 'Paste .conf or vpn://')
+      : d.method === 'amnezia_premium' && !d.amneziaPremiumKey.trim() ? tr('Введите ключ vpn://', 'Enter vpn:// key')
+      : d.method === 'fptn' && !d.fptnToken.trim() ? tr('Введите токен fptn://', 'Enter fptn:// token')
+      : '';
+    if (err) setStepError(err);
+    return !err;
   };
 
   const applyWizardDraft = async (nextDraft: WizardDraft, saveOnly = false) => {
     setApplyBusy(true);
     setStepError('');
     try {
+      let effectiveDraft = nextDraft;
+      if (effectiveDraft.method === 'warp' && !effectiveDraft.warpPrivateKey.trim()) {
+        try {
+          showToast(tr('Регистрация WARP...', 'Registering WARP...'), 'info');
+          const reg = await endpoints.sources.warpRegister();
+          if (asBool(reg.ok, true)) {
+            effectiveDraft = applyGeneratedWarpToDraft(effectiveDraft, reg);
+            setDraft(effectiveDraft);
+          }
+        } catch {
+          // Proceed even if auto-registration is unreachable.
+        }
+      }
+
       let baseStore = appStore.getState().store;
       try {
         const fetched = await endpoints.store.get();
-        if (fetched && typeof fetched === 'object') {
-          baseStore = fetched;
-        }
+        if (fetched && typeof fetched === 'object') baseStore = fetched;
       } catch {
-        // Fallback to cached bootstrap store if GET /api/store is unavailable.
+        // Fallback to cached bootstrap store.
       }
-      if (!baseStore) {
-        baseStore = { settings: {} };
-      }
-
-      const payload = buildWizardStorePayload(baseStore, nextDraft, previewResult);
+      const payload = buildWizardStorePayload(baseStore ?? { settings: {} }, effectiveDraft, previewResult);
       const res = saveOnly
         ? await endpoints.store.put(payload as unknown as JsonRecord)
         : await endpoints.wizard.apply(payload);
       if (res && res.ok === false) {
-        setStepError(
-          asString(res.error, tr('Не удалось применить настройки', 'Failed to apply configuration')),
-        );
+        setStepError(asString(res.error, tr('Не удалось применить настройки', 'Failed to apply configuration')));
         return;
       }
       const nextBootstrap = await appStore.refreshBootstrap();
-      if (nextBootstrap?.store) {
-        draftStore.initBaseline(nextBootstrap.store);
-      }
+      if (nextBootstrap?.store) draftStore.initBaseline(nextBootstrap.store);
       showToast(
-        saveOnly
-          ? tr('Настройки сохранены без применения', 'Settings saved without applying')
-          : tr('Подключение добавлено и применено', 'Connection added and applied'),
+        saveOnly ? tr('Черновик сохранён', 'Draft saved') : tr('Подключение применено', 'Connection applied'),
         'success',
       );
       onApplied?.();
@@ -450,14 +509,10 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
   };
 
   const handleQuickLaunch = async () => {
-    const withPreset = applyQuickPresetToDraft(draft, quickPreset.id, existingSections);
-    const applied = applyQuickInputToDraft(withPreset, quickPreset, draft.quickInputText);
-    if (!applied.ok) {
-      setStepError(tr(applied.detection.summaryRu, applied.detection.summaryEn));
-      return;
-    }
-    setDraft(applied.next);
-    await applyWizardDraft(applied.next);
+    const next = resolveQuick();
+    if (!next) return;
+    setDraft(next);
+    await applyWizardDraft(next);
   };
 
   const handleRunDnsBenchmark = async () => {
@@ -471,9 +526,7 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
         await endpoints.dns.benchmarkStart();
         for (let i = 0; i < 25; i++) {
           const st = await endpoints.dns.benchmarkStatus();
-          const curSrv = asString(st.current_server);
-          const pct = Math.max(0, Math.min(100, asNumber(st.progress_pct ?? st.progress, 0)));
-          setDnsBenchProgress({ pct, server: curSrv });
+          setDnsBenchProgress({ pct: Math.max(0, Math.min(100, asNumber(st.progress_pct ?? st.progress, 0))), server: asString(st.current_server) });
           if (st.running === false || st.completed === true || Array.isArray(st.results)) {
             resp = st;
             break;
@@ -483,14 +536,9 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
       } catch {
         resp = await endpoints.dns.benchmark();
       }
-      if (!resp) {
-        resp = await endpoints.dns.benchmark();
-      }
-      const measured = resolveMeasuredDnsPreset(resp);
+      const measured = resolveMeasuredDnsPreset(resp ?? (await endpoints.dns.benchmark()));
       if (!measured) {
-        setDnsBenchError(
-          tr('Не удалось подобрать доступный DNS-сервер', 'No reachable DNS server found'),
-        );
+        setDnsBenchError(tr('Нет доступного DNS', 'No DNS reachable'));
         return;
       }
       setDnsBenchResult(measured);
@@ -500,13 +548,7 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
         autotuneDnsServers: measured.servers,
         autotuneDnsBootstrap: measured.bootstrap,
       });
-      showToast(
-        tr(
-          `Выбран быстрый DNS: ${measured.label}${measured.latencyMs > 0 ? ` (${measured.latencyMs} мс)` : ''}`,
-          `Selected fastest DNS: ${measured.label}${measured.latencyMs > 0 ? ` (${measured.latencyMs} ms)` : ''}`,
-        ),
-        'success',
-      );
+      showToast(`DNS: ${measured.label}${measured.latencyMs > 0 ? ` (${measured.latencyMs} мс)` : ''}`, 'success');
     } catch (err) {
       setDnsBenchError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -515,163 +557,259 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
     }
   };
 
-  const handleApply = async (saveOnly = false) => {
-    if (!validateStep2()) {
-      setStep(2);
-      return;
-    }
-    await applyWizardDraft(draft, saveOnly);
-  };
+  const toggleListItem = (list: string[], key: string) =>
+    list.includes(key) ? list.filter((k) => k !== key) : [...list, key];
 
-  const toggleTrafficPreset = (lists: string[]) => {
-    setDraft((prev) => {
-      const current = new Set(prev.selectedLists);
-      const allSelected = lists.every((k) => current.has(k));
-      if (allSelected) {
-        for (const k of lists) current.delete(k);
-      } else {
-        for (const k of lists) current.add(k);
-      }
-      return { ...prev, selectedLists: Array.from(current) };
-    });
-  };
+  const stepsMeta =
+    direction === 'inbound'
+      ? ([
+          { num: 1, label: tr('Тип', 'Type') },
+          { num: 2, label: tr('Протокол сервера', 'Server Protocol') },
+          { num: 3, label: tr('Параметры запуска', 'Launch Settings') },
+        ] as const)
+      : ([
+          { num: 1, label: tr('Тип', 'Type') },
+          { num: 2, label: tr('Подключение', 'Connection') },
+          { num: 3, label: tr('Маршрут и списки', 'Routing & Lists') },
+          { num: 4, label: tr('DNS и Игры / РФ', 'DNS & Games / Direct') },
+        ] as const);
 
-  const toggleDirectBypassList = (key: string) => {
-    setDraft((prev) => {
-      const exists = prev.directBypassLists.includes(key);
-      return {
-        ...prev,
-        directBypassLists: exists
-          ? prev.directBypassLists.filter((k) => k !== key)
-          : [...prev.directBypassLists, key],
-      };
-    });
-  };
-
-  const stepsMeta: Array<{ num: WizardStep; label: string }> = [
-    { num: 1, label: tr('Шаг 1 · Тип', 'Step 1 · Type') },
-    { num: 2, label: tr('Шаг 2 · Подключение', 'Step 2 · Connection') },
-    { num: 3, label: tr('Шаг 3 · Маршрут и .trs', 'Step 3 · Route & .trs') },
-    { num: 4, label: tr('Шаг 4 · Запуск', 'Step 4 · Apply') },
-  ];
-
+  const currentStep = direction === 'inbound' ? inboundSubStep : draft.step;
   const sourceIdPreview = buildWizardSourceId(draft);
   const trsUrlsPreview = useMemo(() => buildTrsUrls(draft.selectedLists), [draft.selectedLists]);
   const selectedDnsPreset =
-    WIZARD_GLOBAL_DNS_PRESETS.find((p) => p.id === draft.globalDnsPreset) ??
-    WIZARD_GLOBAL_DNS_PRESETS[0];
+    WIZARD_GLOBAL_DNS_PRESETS.find((p) => p.id === draft.globalDnsPreset) ?? WIZARD_GLOBAL_DNS_PRESETS[0];
+
+  const renderProtoField = (spec: FieldSpec) => {
+    const extra = draft.customExtra ?? {};
+    const cls = `ty-input${spec.mono ? ' mono' : ''}`;
+    const baseKey = spec.base ? BASE_MAP[spec.base] : undefined;
+    const readVal = () =>
+      baseKey ? String(draft[baseKey] ?? '') : String(extra[spec.k] ?? (spec.k === 'masque_uri' ? draft.customMasqueUri : ''));
+    const writeVal = (val: string) => {
+      if (spec.base === 'openvpn_config') {
+        const parsed = parseOvpnProfile(val);
+        setDraft((prev) => ({
+          ...prev, customOpenvpnConfig: val,
+          customServer: parsed.server ?? prev.customServer, customPort: parsed.port ?? prev.customPort,
+          customExtra: { ...(prev.customExtra ?? {}), ...(parsed.proto ? { openvpn_proto: parsed.proto } : {}), ...(parsed.cipher ? { openvpn_cipher: parsed.cipher } : {}) },
+        }));
+      } else if (baseKey) {
+        patchDraft({ [baseKey]: val } as Partial<WizardDraft>);
+      } else {
+        patchExtra(spec.k, val);
+      }
+    };
+
+    if (spec.t === 'switch') {
+      return (
+        <div key={spec.k} style={spec.full ? { gridColumn: '1 / -1' } : undefined}>
+          <Switch checked={Boolean(extra[spec.k] ?? DEF_ON.has(spec.k))} onChange={(next) => patchExtra(spec.k, next)} label={spec.l} />
+        </div>
+      );
+    }
+    if (spec.t === 'ovpn') {
+      return (
+        <div key={spec.k} class="ty-wizard__field" style={{ gridColumn: '1 / -1' }}>
+          <div class="ty-wizard__bar">
+            <span class="ty-wizard__label">{spec.l}</span>
+            <label class="btn btn-sm" style={{ cursor: 'pointer' }}>
+              {tr('Загрузить .ovpn', 'Upload .ovpn profile')}
+              <input type="file" accept=".ovpn,.conf,.txt" data-wizard-ovpn-file="true" hidden onChange={handleOvpnFile} />
+            </label>
+          </div>
+          <textarea
+            class="ty-textarea mono"
+            rows={4}
+            data-custom-openvpn-config
+            placeholder={'client\ndev tun\nproto udp\nremote ...'}
+            value={draft.customOpenvpnConfig}
+            onInput={(e) => writeVal((e.currentTarget as HTMLTextAreaElement).value)}
+          />
+        </div>
+      );
+    }
+    if (spec.t === 'iface') {
+      const selected = new Set(draft.customInterfaceName.split(/[\s,]+/).map((x) => x.trim()).filter(Boolean));
+      return (
+        <div key={spec.k} class="ty-wizard__field" style={{ gridColumn: '1 / -1' }}>
+          <span class="ty-wizard__label">{spec.l}</span>
+          <input type="text" class={cls} placeholder={spec.ph} value={readVal()} onInput={(e) => writeVal((e.currentTarget as HTMLInputElement).value)} />
+          <div class="ty-wizard__chip-grid" data-wizard-iface-chips>
+            {detectedIfaces.map((name) => {
+              const active = selected.has(name);
+              return (
+                <button
+                  key={name}
+                  type="button"
+                  data-iface-chip={name}
+                  class={`btn btn-sm${active ? ' btn-primary' : ''}`}
+                  onClick={() => {
+                    const next = new Set(selected);
+                    if (next.has(name)) next.delete(name);
+                    else next.add(name);
+                    writeVal(Array.from(next).join(', '));
+                  }}
+                >
+                  {name}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      );
+    }
+    if (spec.t === 'textarea') {
+      return (
+        <Field key={spec.k} label={spec.l} full={spec.full}>
+          <textarea class={`ty-textarea${spec.mono ? ' mono' : ''}`} rows={5} placeholder={spec.ph} value={readVal()} onInput={(e) => writeVal((e.currentTarget as HTMLTextAreaElement).value)} />
+        </Field>
+      );
+    }
+    if (spec.t === 'select') {
+      return (
+        <Field key={spec.k} label={spec.l} full={spec.full}>
+          <select class="ty-select" value={readVal()} onChange={(e) => writeVal((e.currentTarget as HTMLSelectElement).value)}>
+            {(spec.opts ?? []).map(([v, lbl]) => <option key={v} value={v}>{lbl}</option>)}
+          </select>
+        </Field>
+      );
+    }
+    const inputProps = spec.attr ? { [spec.attr]: 'true' } : {};
+    return (
+      <Field key={spec.k} label={spec.l} full={spec.full}>
+        <input
+          type={spec.t ?? 'text'}
+          class={cls}
+          placeholder={spec.ph}
+          value={readVal()}
+          {...inputProps}
+          onInput={(e) => writeVal((e.currentTarget as HTMLInputElement).value)}
+        />
+      </Field>
+    );
+  };
 
   let warpAutoSlot: ComponentChildren = null;
+  let fuzzerAction: ComponentChildren = null;
+  let inboundWizardSlot: ComponentChildren = null;
+  let inboundDirectionCard: ComponentChildren = null;
   /* @tachyon-full-only:start */
   if (warpAutoEnabled && draft.method === 'warp_auto') {
-    warpAutoSlot = (
-      <LazyWarpAutoPanel
-        sourceId={sourceIdPreview}
-        draft={draft}
-        onPatch={patchDraft}
-      />
-    );
+    warpAutoSlot = <LazyWarpAutoPanel sourceId={sourceIdPreview} draft={draft} onPatch={patchDraft} />;
   }
-  /* @tachyon-full-only:end */
-
-  let fuzzerAction: ComponentChildren = null;
-  /* @tachyon-full-only:start */
   if (fuzzerEnabled && draft.method === 'desync') {
     fuzzerAction = (
       <button
         type="button"
         class="btn btn-sm"
         data-wizard-open-fuzzer
-        onClick={openFuzzerLazily}
+        onClick={() => openFuzzerLazily((args) => patchDraft({ method: 'desync', desyncPreset: 'custom', desyncOpts: args }))}
       >
         <IconSparkles size={13} />
-        <span>{tr('Подобрать стратегию (Fuzzer)', 'Auto-tune strategy (Fuzzer)')}</span>
+        <span>{tr('Подобрать стратегию сканером', 'Scan Strategies')}</span>
       </button>
     );
   }
-  /* @tachyon-full-only:end */
-
-  let inboundWizardSlot: ComponentChildren = null;
-  /* @tachyon-full-only:start */
   if (inboundWizardEnabled && direction === 'inbound') {
     inboundWizardSlot = (
-      <div class="ty-wizard" data-connection-wizard data-wizard-direction="inbound">
-        <LazyInboundWizardSteps
-          onBackToOutbound={() => setDirection('outbound')}
-          onClose={() => closeModal(modalId)}
-          onApplied={() => onApplied?.()}
-        />
-      </div>
+      <LazyInboundWizardSteps
+        subStep={inboundSubStep}
+        onSubStepChange={setInboundSubStep}
+        onBackToOutbound={() => {
+          setDirection('outbound');
+          setStep(1);
+        }}
+        onClose={() => closeModal(modalId)}
+        onApplied={() => onApplied?.()}
+      />
     );
   }
-  /* @tachyon-full-only:end */
-
-  if (inboundWizardSlot) {
-    return inboundWizardSlot;
-  }
-
-  let inboundDirectionCard: ComponentChildren = null;
-  /* @tachyon-full-only:start */
   if (inboundWizardEnabled) {
     inboundDirectionCard = (
       <button
         type="button"
-        class="tachyon-wizard__choice-card"
+        class={`tachyon-wizard__choice-card${direction === 'inbound' ? ' is-selected' : ''}`}
         data-direction-btn="inbound"
-        onClick={() => setDirection('inbound')}
+        onClick={() => {
+          setDirection('inbound');
+          setInboundSubStep(2);
+        }}
       >
         <div class="tachyon-wizard__choice-head">
-          <span class="ty-wizard__method-title">
-            {tr('Входящий сервер на роутере (Инбаунд)', 'Inbound router server')}
-          </span>
+          <span class="ty-wizard__method-title">{tr('Входящий сервер на роутере (Инбаунд)', 'Inbound Server on Router (Host)')}</span>
           <span class="tachyon-wizard__choice-badge">INBOUND</span>
         </div>
-        <span class="ty-wizard__method-desc">{tr('Свой VLESS, AWG, Hysteria2 или SS сервер с QR.', 'Own VLESS, AWG, Hysteria2, or SS server with QR code.')}</span>
+        <span class="ty-wizard__method-desc">
+          {tr('Свой VPN/прокси-сервер (VLESS, AWG, HY2, TUIC, TewFai, AnyTLS).', 'Host your own VPN/proxy server on this router.')}
+        </span>
       </button>
     );
   }
   /* @tachyon-full-only:end */
 
-  return (
-    <div class="ty-wizard" data-connection-wizard data-wizard-direction="outbound">
-      <div class="tachyon-wizard__header">
-        <TachyonLogo size={28} />
-        <div>
-          <h3 class="tachyon-wizard__title">{tr('Мастер подключений', 'Connection Wizard')}</h3>
-          <p class="tachyon-wizard__subtitle">{tr('Быстрый профиль или пошаговая настройка.', 'Choose a quick profile or step-by-step setup.')}</p>
+  const header = (
+    <div class="tachyon-wizard__header">
+      <div class="tachyon-wizard__brand">
+        <TachyonLogo size={42} />
+        <div class="tachyon-wizard__brand-text">
+          <h3 class="tachyon-wizard__title">{tr('Мастер подключения Tachyon', 'Tachyon Connection Wizard')}</h3>
+          <p class="tachyon-wizard__caption">
+            {direction === 'outbound'
+              ? tr('Исходящий маршрут и оптимизация трафика', 'Outbound routing')
+              : tr('VPN / Прокси сервер на роутере', 'Host VPN server')}
+          </p>
         </div>
       </div>
-
       <div class="tachyon-wizard__steps" role="tablist">
         {stepsMeta.map((s) => (
           <button
             key={s.num}
             type="button"
             role="tab"
-            aria-selected={draft.step === s.num}
+            aria-selected={currentStep === s.num}
             data-wizard-step={s.num}
-            class={[
-              'tachyon-wizard__step-pill',
-              draft.step === s.num ? 'is-active' : '',
-              draft.step > s.num ? 'is-done' : '',
-            ]
-              .filter(Boolean)
-              .join(' ')}
-            onClick={() => setStep(s.num)}
+            class={['tachyon-wizard__step-pill', currentStep === s.num ? 'is-active' : '', currentStep > s.num ? 'is-done' : ''].filter(Boolean).join(' ')}
+            onClick={() => {
+              if (direction === 'inbound') {
+                if (s.num === 1) {
+                  setDirection('outbound');
+                  setStep(1);
+                } else {
+                  setInboundSubStep(s.num as 2 | 3);
+                }
+              } else {
+                setStep(s.num as WizardStep);
+              }
+            }}
           >
-            <span class="ty-wizard__step-num">
-              {draft.step > s.num ? <IconCheck size={11} /> : s.num}
-            </span>
+            <span class="ty-wizard__step-num">{currentStep > s.num ? <IconCheck size={11} /> : s.num}</span>
             <span class="ty-wizard__step-label">{s.label}</span>
           </button>
         ))}
       </div>
+    </div>
+  );
 
-      {stepError && (
-        <div class="badge badge-danger" style={{ whiteSpace: 'normal', padding: '8px 10px' }}>
-          {stepError}
-        </div>
-      )}
+  if (inboundWizardSlot) {
+    return (
+      <div class="ty-wizard" data-connection-wizard data-wizard-direction="inbound">
+        {header}
+        {inboundWizardSlot}
+      </div>
+    );
+  }
+
+  const wan6Val = asString((statusInfo as JsonRecord).wan6_prefix || (statusInfo as JsonRecord).wan_ipv6 || sysInfo.wan6_ip);
+  const fakeipOn = (store?.settings as JsonRecord | undefined)?.fakeip_enabled !== false && (store?.settings as JsonRecord | undefined)?.fakeip_enabled !== '0';
+  const fakeipRange = asString((statusInfo as JsonRecord).fakeip_ipv6_range ?? (store?.settings as JsonRecord | undefined)?.fakeip_inet6_range, '2001:2::/48');
+  const activeDnsStrategy = draft.ipv6Mode === 'off' ? 'ipv4_only' : draft.wizardDnsStrategy ?? 'prefer_ipv4';
+
+  return (
+    <div class="ty-wizard" data-connection-wizard data-wizard-direction="outbound">
+      {header}
+
+      {stepError && <div class="badge badge-danger" style={{ whiteSpace: 'normal', padding: '8px 10px' }}>{stepError}</div>}
 
       {draft.step === 1 && (
         <div class="ty-wizard__body">
@@ -679,17 +817,17 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
             <div class="tachyon-wizard__quick-hero-head">
               <div class="tachyon-wizard__quick-hero-titles">
                 <div class="tachyon-wizard__quick-hero-title">
-                  <IconZap size={16} />
-                  <span>{tr('Быстрый выбор сценария', 'Quick presets')}</span>
+                  <IconZap size={15} />
+                  <span>{tr('Быстрый старт по пресету — вставьте подписку и всё запустится', '1-Click Preset Quick Start — paste subscription & launch')}</span>
                 </div>
-                <p class="tachyon-wizard__quick-hero-sub" style={{ margin: 0 }}>
-                  {tr('Выберите готовый профиль маршрутизации или вставьте подписку / ссылку ниже.', 'Select a ready routing profile or paste a subscription / proxy link below.')}
+                <p class="tachyon-wizard__quick-hero-sub">
+                  {tr('Выберите сценарий и вставьте подписку или ключи.', 'Pick a preset and paste links.')}
                 </p>
               </div>
             </div>
 
             <div class="tachyon-wizard__quick-presets-grid">
-              {WIZARD_QUICK_PRESETS.map((preset) => {
+              {visiblePresets.map((preset) => {
                 const selected = preset.id === quickPreset.id;
                 const tags = tr('ru', 'en') === 'ru' ? preset.tagsRu : preset.tagsEn;
                 return (
@@ -698,32 +836,20 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
                     type="button"
                     data-quick-preset-id={preset.id}
                     class={`tachyon-wizard__quick-preset-card${selected ? ' is-selected' : ''}`}
-                    onClick={() =>
-                      setDraft((prev) =>
-                        applyQuickPresetToDraft(prev, preset.id, existingSections),
-                      )
-                    }
+                    onClick={() => setDraft((prev) => applyQuickPresetToDraft(prev, preset.id, existingSections))}
                   >
                     <div class="tachyon-wizard__quick-preset-top">
-                      <span class="tachyon-wizard__quick-preset-title">
-                        {tr(preset.titleRu, preset.titleEn)}
-                      </span>
-                      <span
-                        class={`tachyon-wizard__quick-preset-badge${preset.id === 'ru_all_in_one' ? ' is-hit' : ''}`}
-                      >
+                      <div class="tachyon-wizard__quick-preset-title-wrap">
+                        <span class="tachyon-wizard__quick-preset-title">{tr(preset.titleRu, preset.titleEn)}</span>
+                        <div class="tachyon-wizard__quick-preset-tags">
+                          {tags.map((tag) => <span key={tag} class="tachyon-wizard__quick-preset-tag">{tag}</span>)}
+                        </div>
+                      </div>
+                      <span class={`tachyon-wizard__quick-preset-badge${preset.id === 'ru_all_in_one' ? ' is-hit' : ''}`}>
                         {tr(preset.badgeRu, preset.badgeEn)}
                       </span>
                     </div>
-                    <span class="tachyon-wizard__quick-preset-desc">
-                      {tr(preset.descRu, preset.descEn)}
-                    </span>
-                    <div class="ty-wizard__tags">
-                      {tags.map((tag) => (
-                        <span key={tag} class="ty-wizard__tag">
-                          {tag}
-                        </span>
-                      ))}
-                    </div>
+                    <span class="tachyon-wizard__quick-preset-desc">{tr(preset.descRu, preset.descEn)}</span>
                   </button>
                 );
               })}
@@ -733,14 +859,10 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
                 <label class="ty-wizard__label">
                   {quickPreset.requiresConnection
-                    ? tr('Ссылка на подписку или ключи прокси', 'Subscription URL or proxy links')
-                    : tr('Подписка или ключи (необязательно для Desync)', 'Subscription URL or proxy links (optional for Desync)')}
+                    ? tr('Ссылка на подписку или ключи прокси', 'Subscription URL or links')
+                    : tr('Подписка или ключи (опц. для Desync)', 'Links (optional for Desync)')}
                 </label>
-                <button
-                  type="button"
-                  class="btn btn-sm"
-                  onClick={() => void handlePasteClipboard()}
-                >
+                <button type="button" class="btn btn-sm" onClick={() => void handlePasteClipboard()}>
                   {tr('Вставить из буфера', 'Paste from clipboard')}
                 </button>
               </div>
@@ -749,58 +871,35 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
                 rows={2}
                 data-wizard-quick-input
                 value={draft.quickInputText}
-                placeholder="https://... | vless://... | hysteria2://... | vpn://... | fptn://..."
-                onInput={(e) =>
-                  patchDraft({ quickInputText: (e.currentTarget as HTMLTextAreaElement).value })
-                }
+                placeholder="https://... | vless://... | vpn://..."
+                onInput={(e) => patchDraft({ quickInputText: (e.currentTarget as HTMLTextAreaElement).value })}
               />
-              <div
-                class={[
-                  'tachyon-wizard__quick-detect',
-                  !draft.quickInputText.trim()
-                    ? 'is-idle'
-                    : quickDetection.valid
-                      ? 'is-valid'
-                      : 'is-invalid',
-                ]
-                  .filter(Boolean)
-                  .join(' ')}
-              >
+              <div class={['tachyon-wizard__quick-detect', !draft.quickInputText.trim() ? 'is-idle' : quickDetection.valid ? 'is-valid' : 'is-invalid'].join(' ')}>
                 {!draft.quickInputText.trim() && !quickPreset.requiresConnection
-                  ? tr(
-                      'Для этого сценария подписка не требуется — используется встроенный Tachyon Core Desync',
-                      'No subscription required — built-in Tachyon Core Desync will be used',
-                    )
+                  ? tr('✓ Без подписки (Core Desync)', '✓ Core Desync')
                   : tr(quickDetection.summaryRu, quickDetection.summaryEn)}
               </div>
             </div>
 
             <div class="tachyon-wizard__quick-actions">
-              <button
-                type="button"
-                class="btn btn-primary"
-                data-wizard-quick-launch
-                disabled={applyBusy}
-                onClick={() => void handleQuickLaunch()}
-              >
-                {applyBusy
-                  ? tr('Запуск...', 'Launching...')
-                  : tr('Подключить и запустить в 1 клик', 'Connect & launch in 1 click')}
+              <button type="button" class="btn btn-primary tachyon-wizard__quick-launch-btn" data-wizard-quick-launch disabled={applyBusy} onClick={() => void handleQuickLaunch()}>
+                <IconZap size={14} />
+                <span>{applyBusy ? tr('Запуск...', 'Launching...') : tr('Подключить и запустить в 1 клик', 'Connect & Launch in 1 Click')}</span>
               </button>
               <button type="button" class="btn" disabled={applyBusy} onClick={handleQuickStepThrough}>
-                {tr('Настроить детали по шагам (4 шага) →', 'Configure details step by step (4 steps) →')}
+                {tr('Настроить по шагам →', 'Step-by-step →')}
               </button>
             </div>
           </div>
 
           <div class="tachyon-wizard__manual-divider">
-            {tr('Или выберите ручную пошаговую настройку', 'Or choose manual step-by-step setup')}
+            {tr('Или ручная настройка по шагам', 'Or manual setup')}
           </div>
 
           <div class="tachyon-wizard__cards-2col">
             <button
               type="button"
-              class="tachyon-wizard__choice-card"
+              class={`tachyon-wizard__choice-card${direction === 'outbound' ? ' is-selected' : ''}`}
               data-direction-btn="outbound"
               onClick={() => {
                 setDirection('outbound');
@@ -808,12 +907,12 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
               }}
             >
               <div class="tachyon-wizard__choice-head">
-                <span class="ty-wizard__method-title">
-                  {tr('Исходящее подключение по шагам (Аутбаунд)', 'Outbound connection (step by step)')}
-                </span>
+                <span class="ty-wizard__method-title">{tr('Исходящее подключение (Аутбаунд)', 'Outbound Connection')}</span>
                 <span class="tachyon-wizard__choice-badge">OUTBOUND</span>
               </div>
-              <span class="ty-wizard__method-desc">{tr('Подписки, VLESS, AWG, WARP, FPTN, Desync и .trs.', 'Subscriptions, VLESS, AWG, WARP, FPTN, Desync, and .trs.')}</span>
+              <span class="ty-wizard__method-desc">
+                {tr('Подписка, VLESS / HY2 / TUIC, AWG, WARP, Desync, OpenVPN, Tor.', 'Manual protocol and routing setup.')}
+              </span>
             </button>
             {inboundDirectionCard}
           </div>
@@ -822,145 +921,67 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
 
       {draft.step === 2 && (
         <div class="ty-wizard__body">
-          <div class="ty-wizard__panel">
-            <div class="ty-wizard__section-title">
-              {tr('Выберите тип подключения', 'Choose connection method')}
-            </div>
-            <div class="tachyon-wizard__methods-grid">
-              {methods.map((m) => (
-                <button
-                  key={m.id}
-                  type="button"
-                  data-wizard-method={m.id}
-                  class={`tachyon-wizard__choice-card${draft.method === m.id ? ' is-selected' : ''}`}
-                  onClick={() => selectMethod(m.id)}
-                >
-                  <div class="tachyon-wizard__choice-head">
-                    <span class="ty-wizard__method-title">{tr(m.titleRu, m.titleEn)}</span>
-                    <span class="tachyon-wizard__method-badge">{m.badge}</span>
-                  </div>
-                  <span class="ty-wizard__method-desc">{tr(m.descRu, m.descEn)}</span>
-                </button>
-              ))}
-            </div>
+          <div class="tachyon-wizard__methods-grid">
+            {methods.map((m) => (
+              <button
+                key={m.id}
+                type="button"
+                data-wizard-method={m.id}
+                class={`tachyon-wizard__choice-card${draft.method === m.id ? ' is-selected' : ''}`}
+                onClick={() => selectMethod(m.id)}
+              >
+                <div class="tachyon-wizard__choice-head">
+                  <span class="ty-wizard__method-title">{tr(m.titleRu, m.titleEn ?? m.titleRu)}</span>
+                  <span class="tachyon-wizard__method-badge">{m.badge}</span>
+                </div>
+                <span class="ty-wizard__method-desc">{tr(m.descRu, m.descEn ?? m.descRu)}</span>
+              </button>
+            ))}
           </div>
 
           <div class="ty-wizard__panel">
-            <label class="ty-wizard__field">
-              <span class="ty-wizard__label">{tr('Название подключения', 'Connection name')}</span>
-              <input
-                type="text"
-                class="ty-input"
-                data-wizard-conn-name
-                value={draft.connName}
-                placeholder={resolveWizardSourceName(draft)}
-                onInput={(e) =>
-                  patchDraft({ connName: (e.currentTarget as HTMLInputElement).value })
-                }
-              />
-            </label>
+            <Field label={tr('Название подключения', 'Connection name')}>
+              <input type="text" class="ty-input" data-wizard-conn-name value={draft.connName} placeholder={resolveWizardSourceName(draft)} onInput={(e) => patchDraft({ connName: (e.currentTarget as HTMLInputElement).value })} />
+            </Field>
 
             {draft.method === 'subscription' && (
               <div class="ty-stack" style={{ gap: '8px' }}>
-                <div class="ty-wizard__field">
-                  <label class="ty-wizard__label">
-                    {tr('Ссылка на подписку (URL)', 'Subscription URL')}
-                  </label>
-                  <input
-                    type="url"
-                    class="ty-input"
-                    data-wizard-sub-url
-                    value={draft.subUrl}
-                    placeholder="https://example.com/sub"
-                    onInput={(e) =>
-                      patchDraft({ subUrl: (e.currentTarget as HTMLInputElement).value })
-                    }
-                  />
-                </div>
+                <Field label={tr('Ссылка на подписку (URL)', 'Subscription URL')}>
+                  <input type="url" class="ty-input" data-wizard-sub-url value={draft.subUrl} placeholder="https://example.com/sub" onInput={(e) => patchDraft({ subUrl: (e.currentTarget as HTMLInputElement).value })} />
+                </Field>
                 <div class="ty-wizard__row-2">
-                  <label class="ty-wizard__field">
-                    <span class="ty-wizard__label">{tr('Интервал обновления', 'Update interval')}</span>
-                    <Select
-                      value={draft.subUpdateInterval ?? '6h'}
-                      options={[
-                        { value: '1h', label: '1h' },
-                        { value: '3h', label: '3h' },
-                        { value: '6h', label: '6h' },
-                        { value: '12h', label: '12h' },
-                        { value: '24h', label: '24h' },
-                      ]}
-                      onChange={(val) => patchDraft({ subUpdateInterval: val })}
-                    />
-                  </label>
-                  <label class="ty-wizard__field">
-                    <span class="ty-wizard__label">{tr('Префикс узлов (опц.)', 'Node prefix (opt.)')}</span>
-                    <input
-                      type="text"
-                      class="ty-input"
-                      value={draft.subPrefixNodes ?? ''}
-                      placeholder="EU"
-                      onInput={(e) =>
-                        patchDraft({ subPrefixNodes: (e.currentTarget as HTMLInputElement).value })
-                      }
-                    />
-                  </label>
+                  <Field label={tr('Интервал обновления', 'Update interval')}>
+                    <Select value={draft.subUpdateInterval ?? '6h'} options={['1h', '3h', '6h', '12h', '24h'].map((v) => ({ value: v, label: v }))} onChange={(val) => patchDraft({ subUpdateInterval: val })} />
+                  </Field>
+                  <Field label={tr('Префикс узлов (опц.)', 'Node prefix (opt.)')}>
+                    <input type="text" class="ty-input" value={draft.subPrefixNodes ?? ''} placeholder="EU" onInput={(e) => patchDraft({ subPrefixNodes: (e.currentTarget as HTMLInputElement).value })} />
+                  </Field>
                 </div>
-                <Switch
-                  checked={draft.subAutoUpdate !== false}
-                  onChange={(next) => patchDraft({ subAutoUpdate: next })}
-                  label={tr('Автообновление подписки', 'Auto-update subscription')}
-                />
+                <Switch checked={draft.subAutoUpdate !== false} onChange={(next) => patchDraft({ subAutoUpdate: next })} label={tr('Автообновление подписки', 'Auto-update subscription')} />
               </div>
             )}
 
             {draft.method === 'proxy_links' && (
-              <div class="ty-wizard__field">
-                <label class="ty-wizard__label">
-                  {tr('Прокси-ссылки (по одной на строку)', 'Proxy links (one per line)')}
-                </label>
-                <textarea
-                  class="ty-textarea"
-                  rows={6}
-                  data-wizard-proxy-links
-                  value={draft.proxyLinksText}
-                  placeholder={'vless://...\nhysteria2://...\ntuic://...'}
-                  onInput={(e) =>
-                    patchDraft({ proxyLinksText: (e.currentTarget as HTMLTextAreaElement).value })
-                  }
-                />
-              </div>
+              <Field label={tr('Прокси-ссылки (по одной на строку)', 'Proxy links (one per line)')}>
+                <textarea class="ty-textarea" rows={6} data-wizard-proxy-links value={draft.proxyLinksText} placeholder={'vless://...\nhysteria2://...\ntuic://...'} onInput={(e) => patchDraft({ proxyLinksText: (e.currentTarget as HTMLTextAreaElement).value })} />
+              </Field>
             )}
 
             {draft.method === 'amnezia_config' && (
               <div class="ty-wizard__field">
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
-                  <label class="ty-wizard__label">
-                    {tr('Конфигурация AmneziaWG / WireGuard (.conf или vpn://)', 'AmneziaWG / WireGuard configuration (.conf or vpn://)')}
-                  </label>
+                <div class="ty-wizard__bar">
+                  <span class="ty-wizard__label">{tr('Ключ vpn:// или содержимое файла .conf', 'vpn:// link or .conf file content')}</span>
                   <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
                     <label class="btn btn-sm" style={{ cursor: 'pointer' }}>
-                      {tr('Загрузить .conf', 'Load .conf')}
-                      <input type="file" accept=".conf,.txt" hidden onChange={handleAmneziaFile} />
+                      {tr('Загрузить файл .conf', 'Upload .conf file')}
+                      <input type="file" accept=".conf,.wg,.txt" data-wizard-amnezia-file="true" hidden onChange={handleAmneziaFile} />
                     </label>
-                    <button
-                      type="button"
-                      class="btn btn-sm"
-                      onClick={() => patchDraft({ method: 'amnezia_premium' })}
-                    >
+                    <button type="button" class="btn btn-sm" onClick={() => patchDraft({ method: 'amnezia_premium' })}>
                       {tr('Это ключ Amnezia Premium?', 'Is this an Amnezia Premium key?')}
                     </button>
                   </div>
                 </div>
-                <textarea
-                  class="ty-textarea"
-                  rows={6}
-                  data-wizard-amnezia-text
-                  value={draft.amneziaText}
-                  placeholder="[Interface]&#10;PrivateKey = ...&#10;..."
-                  onInput={(e) =>
-                    patchDraft({ amneziaText: (e.currentTarget as HTMLTextAreaElement).value })
-                  }
-                />
+                <textarea class="ty-textarea" rows={6} data-wizard-amnezia-text value={draft.amneziaText} placeholder="vpn://... или [Interface] ... [Peer] ..." onInput={(e) => patchDraft({ amneziaText: (e.currentTarget as HTMLTextAreaElement).value })} />
               </div>
             )}
 
@@ -978,9 +999,7 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
                 onEndpointChange={(val) => patchDraft({ amneziaPremiumEndpoint: val })}
                 onPublicKeyChange={(val) => patchDraft({ amneziaPremiumPublicKey: val })}
                 onProtocolChange={(val) => patchDraft({ amneziaPremiumProtocol: val })}
-                onCountriesChange={(next) =>
-                  patchDraft({ amneziaPremiumCountries: next.slice(0, 3) })
-                }
+                onCountriesChange={(next) => patchDraft({ amneziaPremiumCountries: next.slice(0, 3) })}
                 onMetaUpdate={(meta) => patchDraft({ amneziaPremiumMeta: meta })}
               />
             )}
@@ -988,63 +1007,21 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
             {draft.method === 'warp' && (
               <div class="ty-stack" style={{ gap: '10px' }}>
                 <div>
-                  <button
-                    type="button"
-                    class="btn btn-primary"
-                    disabled={warpBusy}
-                    onClick={() => void handleGenerateWarp()}
-                  >
-                    {warpBusy
-                      ? tr('Регистрация ключей WARP...', 'Registering WARP keys...')
-                      : tr(
-                          'Сгенерировать ключи Cloudflare WARP в 1 клик',
-                          'Auto-generate Cloudflare WARP keys in 1 click',
-                        )}
+                  <button type="button" class="btn btn-primary" disabled={warpBusy} onClick={() => void handleGenerateWarp()}>
+                    {warpBusy ? tr('Регистрация ключей WARP...', 'Registering WARP keys...') : tr('Сгенерировать ключи Cloudflare WARP в 1 клик', 'Auto-generate Cloudflare WARP keys in 1 click')}
                   </button>
                 </div>
                 <div class="ty-wizard__row-2">
-                  <label class="ty-wizard__field">
-                    <span class="ty-wizard__label">{tr('Приватный ключ', 'Private key')}</span>
-                    <input
-                      type="text"
-                      class="ty-input"
-                      data-wizard-warp-priv
-                      value={draft.warpPrivateKey}
-                      onInput={(e) =>
-                        patchDraft({ warpPrivateKey: (e.currentTarget as HTMLInputElement).value })
-                      }
-                    />
-                  </label>
-                  <label class="ty-wizard__field">
-                    <span class="ty-wizard__label">{tr('Публичный ключ узла', 'Peer public key')}</span>
-                    <input
-                      type="text"
-                      class="ty-input"
-                      data-wizard-warp-pub
-                      value={draft.warpPeerPublicKey}
-                      onInput={(e) =>
-                        patchDraft({
-                          warpPeerPublicKey: (e.currentTarget as HTMLInputElement).value,
-                        })
-                      }
-                    />
-                  </label>
-                  <label class="ty-wizard__field">
-                    <span class="ty-wizard__label">{tr('Локальный IPv4', 'Local IPv4')}</span>
-                    <input
-                      type="text"
-                      class="ty-input"
-                      data-wizard-warp-addr
-                      value={draft.warpLocalAddress}
-                      onInput={(e) =>
-                        patchDraft({
-                          warpLocalAddress: (e.currentTarget as HTMLInputElement).value,
-                        })
-                      }
-                    />
-                  </label>
-                  <label class="ty-wizard__field">
-                    <span class="ty-wizard__label">{tr('Endpoint (host:port)', 'Endpoint')}</span>
+                  <Field label={tr('Приватный ключ', 'Private key')}>
+                    <input type="text" class="ty-input" data-wizard-warp-priv value={draft.warpPrivateKey} onInput={(e) => patchDraft({ warpPrivateKey: (e.currentTarget as HTMLInputElement).value })} />
+                  </Field>
+                  <Field label={tr('Публичный ключ узла', 'Peer public key')}>
+                    <input type="text" class="ty-input" data-wizard-warp-pub value={draft.warpPeerPublicKey} onInput={(e) => patchDraft({ warpPeerPublicKey: (e.currentTarget as HTMLInputElement).value })} />
+                  </Field>
+                  <Field label={tr('Локальный IPv4', 'Local IPv4')}>
+                    <input type="text" class="ty-input" data-wizard-warp-addr value={draft.warpLocalAddress} placeholder="172.16.0.2/32" onInput={(e) => patchDraft({ warpLocalAddress: (e.currentTarget as HTMLInputElement).value })} />
+                  </Field>
+                  <Field label="Endpoint (host:port)">
                     <input
                       type="text"
                       class="ty-input"
@@ -1053,65 +1030,22 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
                       onInput={(e) => {
                         const val = (e.currentTarget as HTMLInputElement).value.trim();
                         const m = val.match(/^\[?([^\]]+)\]?:(\d+)$/);
-                        if (m) {
-                          patchDraft({ warpServer: m[1], warpServerPort: m[2] });
-                        } else {
-                          patchDraft({ warpServer: val });
-                        }
+                        patchDraft(m ? { warpServer: m[1], warpServerPort: m[2] } : { warpServer: val });
                       }}
                     />
-                  </label>
-                  <label class="ty-wizard__field">
-                    <span class="ty-wizard__label">Reserved</span>
-                    <input
-                      type="text"
-                      class="ty-input"
-                      data-wizard-warp-reserved
-                      value={draft.warpReserved}
-                      placeholder="12,34,56"
-                      onInput={(e) =>
-                        patchDraft({ warpReserved: (e.currentTarget as HTMLInputElement).value })
-                      }
-                    />
-                  </label>
-                  <label class="ty-wizard__field">
-                    <span class="ty-wizard__label">IPv6</span>
-                    <input
-                      type="text"
-                      class="ty-input"
-                      value={draft.warpIpv6}
-                      onInput={(e) =>
-                        patchDraft({ warpIpv6: (e.currentTarget as HTMLInputElement).value })
-                      }
-                    />
-                  </label>
-                  <label class="ty-wizard__field">
-                    <span class="ty-wizard__label">MTU</span>
-                    <input
-                      type="number"
-                      class="ty-input tabnum"
-                      value={String(draft.warpMtu || 1280)}
-                      onInput={(e) =>
-                        patchDraft({
-                          warpMtu: Number((e.currentTarget as HTMLInputElement).value) || 1280,
-                        })
-                      }
-                    />
-                  </label>
-                  <label class="ty-wizard__field">
-                    <span class="ty-wizard__label">Fake packets</span>
-                    <input
-                      type="text"
-                      class="ty-input mono"
-                      placeholder="1-3"
-                      value={draft.warpFakePackets ?? ''}
-                      onInput={(e) =>
-                        patchDraft({
-                          warpFakePackets: (e.currentTarget as HTMLInputElement).value,
-                        })
-                      }
-                    />
-                  </label>
+                  </Field>
+                  <Field label="Reserved">
+                    <input type="text" class="ty-input" data-wizard-warp-reserved value={draft.warpReserved} placeholder="12,34,56" onInput={(e) => patchDraft({ warpReserved: (e.currentTarget as HTMLInputElement).value })} />
+                  </Field>
+                  <Field label="IPv6">
+                    <input type="text" class="ty-input" value={draft.warpIpv6} onInput={(e) => patchDraft({ warpIpv6: (e.currentTarget as HTMLInputElement).value })} />
+                  </Field>
+                  <Field label="MTU">
+                    <input type="number" class="ty-input tabnum" value={String(draft.warpMtu || 1280)} onInput={(e) => patchDraft({ warpMtu: Number((e.currentTarget as HTMLInputElement).value) || 1280 })} />
+                  </Field>
+                  <Field label="AWG Fake Packets">
+                    <input type="text" class="ty-input mono" placeholder="5-10" value={draft.warpFakePackets ?? ''} onInput={(e) => patchDraft({ warpFakePackets: (e.currentTarget as HTMLInputElement).value })} />
+                  </Field>
                 </div>
               </div>
             )}
@@ -1120,184 +1054,82 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
 
             {draft.method === 'fptn' && (
               <div class="ty-stack" style={{ gap: '10px' }}>
-                <label class="ty-wizard__field">
-                  <span class="ty-wizard__label">{tr('Токен доступа FPTN (fptn://)', 'FPTN access token (fptn://)')}</span>
-                  <textarea
-                    class="ty-textarea"
-                    rows={3}
-                    data-wizard-fptn-token
-                    value={draft.fptnToken}
-                    placeholder="fptn://..."
-                    onInput={(e) =>
-                      patchDraft({ fptnToken: (e.currentTarget as HTMLTextAreaElement).value })
-                    }
-                  />
-                </label>
+                <Field label={tr('Токен доступа FPTN (fptn:// или fptnb://)', 'FPTN Access Token (fptn:// or fptnb://)')}>
+                  <textarea class="ty-textarea" rows={3} data-wizard-fptn-token value={draft.fptnToken} placeholder="fptn://..." onInput={(e) => patchDraft({ fptnToken: (e.currentTarget as HTMLTextAreaElement).value })} />
+                </Field>
                 <div class="ty-wizard__pills">
-                  <button
-                    type="button"
-                    class="btn btn-sm btn-primary"
-                    disabled={fptnBusy}
-                    onClick={() => void handleDecodeFptn()}
-                  >
-                    {fptnBusy
-                      ? tr('Декодирование...', 'Decoding...')
-                      : tr('Проверить токен', 'Decode token')}
+                  <button type="button" class="btn btn-sm btn-primary" disabled={fptnBusy} onClick={() => void handleDecodeFptn()}>
+                    {fptnBusy ? tr('Декодирование...', 'Decoding...') : tr('Проверить токен', 'Decode token')}
                   </button>
                 </div>
-                {fptnServers.length > 0 && (
-                  <label class="ty-wizard__field">
-                    <span class="ty-wizard__label">{tr('Предпочитаемый сервер FPTN', 'FPTN server')}</span>
-                    <Select
-                      value={draft.fptnPreferredServer}
-                      options={fptnServers.map((s) => ({
-                        value: s.name,
-                        label: `${s.name} (${s.host}:${s.port})`,
-                      }))}
-                      onChange={(val) => patchDraft({ fptnPreferredServer: val })}
-                    />
-                  </label>
-                )}
                 <div class="ty-wizard__row-2">
-                  <label class="ty-wizard__field">
-                    <span class="ty-wizard__label">SNI</span>
-                    <input
-                      type="text"
-                      class="ty-input"
-                      value={draft.fptnSni}
-                      onInput={(e) =>
-                        patchDraft({ fptnSni: (e.currentTarget as HTMLInputElement).value })
-                      }
-                    />
-                  </label>
-                  <label class="ty-wizard__field">
-                    <span class="ty-wizard__label">{tr('Режим транспорта', 'Transport mode')}</span>
-                    <Select
-                      value={draft.fptnBypassMethod}
-                      options={[
-                        { value: 'obfuscation', label: 'Obfuscation' },
-                        { value: 'sni_reality', label: 'SNI Reality' },
-                        { value: 'none', label: 'Direct TLS' },
-                      ]}
-                      onChange={(val) => patchDraft({ fptnBypassMethod: val })}
-                    />
-                  </label>
+                  <Field label={tr('Метод маскировки трафика', 'Traffic Masking Method')}>
+                    <select class="ty-select" data-wizard-fptn-mode value={draft.fptnBypassMethod} onChange={(e) => patchDraft({ fptnBypassMethod: (e.currentTarget as HTMLSelectElement).value })}>
+                      {FPTN_BYPASS_MODES.map(([v, lbl]) => <option key={v} value={v}>{lbl}</option>)}
+                    </select>
+                  </Field>
+                  <Field label="SNI">
+                    <input type="text" class="ty-input" placeholder="www.google.com" value={draft.fptnSni} onInput={(e) => patchDraft({ fptnSni: (e.currentTarget as HTMLInputElement).value })} />
+                  </Field>
                 </div>
+                <Field label={tr('Предпочитаемый сервер FPTN', 'Preferred FPTN Server')}>
+                  <input
+                    type="text"
+                    class="ty-input"
+                    data-wizard-fptn-server
+                    value={draft.fptnPreferredServer}
+                    placeholder={tr('Автовыбор узла из токена', 'Auto-select node')}
+                    onInput={(e) => patchDraft({ fptnPreferredServer: (e.currentTarget as HTMLInputElement).value })}
+                  />
+                </Field>
+                {fptnServers.length > 0 && (
+                  <Field label={tr('Серверы из токена', 'Decoded servers')}>
+                    <select class="ty-select" value={draft.fptnPreferredServer} onChange={(e) => patchDraft({ fptnPreferredServer: (e.currentTarget as HTMLSelectElement).value })}>
+                      {fptnServers.map((s) => <option key={s.name} value={s.name}>{`${s.name} (${s.host}:${s.port})`}</option>)}
+                    </select>
+                  </Field>
+                )}
               </div>
             )}
 
             {draft.method === 'desync' && (
               <div class="ty-stack" style={{ gap: '10px' }}>
                 <div class="ty-wizard__row-2">
-                  <label class="ty-wizard__field">
-                    <span class="ty-wizard__label">{tr('Пресет десинхронизации', 'Desync preset')}</span>
-                    <Select
-                      value={draft.desyncPreset}
-                      options={getDesyncPresets()}
-                      onChange={(val) => patchDraft({ desyncPreset: val })}
-                    />
-                  </label>
-                  <label class="ty-wizard__field">
-                    <span class="ty-wizard__label">{tr('Режим фрагментации', 'Fragmentation mode')}</span>
-                    <Select
-                      value={draft.desyncMode}
-                      options={getDesyncModes()}
-                      onChange={(val) => patchDraft({ desyncMode: val })}
-                    />
-                  </label>
-                  <label class="ty-wizard__field">
-                    <span class="ty-wizard__label">Fake SNI</span>
-                    <input
-                      type="text"
-                      class="ty-input"
-                      value={draft.desyncFakeSni}
-                      placeholder="www.google.com"
-                      onInput={(e) =>
-                        patchDraft({ desyncFakeSni: (e.currentTarget as HTMLInputElement).value })
-                      }
-                    />
-                  </label>
-                  <label class="ty-wizard__field">
-                    <span class="ty-wizard__label">{tr('Метод заголовков', 'Header method')}</span>
-                    <Select
-                      value={draft.desyncFooling}
-                      options={getDesyncFoolingOptions()}
-                      onChange={(val) => patchDraft({ desyncFooling: val })}
-                    />
-                  </label>
-                  <label class="ty-wizard__field">
-                    <span class="ty-wizard__label">TTL</span>
-                    <input
-                      type="number"
-                      class="ty-input tabnum"
-                      value={String(draft.desyncTtl ?? '')}
-                      placeholder="auto"
-                      onInput={(e) =>
-                        patchDraft({
-                          desyncTtl: Number((e.currentTarget as HTMLInputElement).value) || undefined,
-                        })
-                      }
-                    />
-                  </label>
-                  <label class="ty-wizard__field">
-                    <span class="ty-wizard__label">{tr('Повторы (repeats)', 'Repeats')}</span>
-                    <input
-                      type="number"
-                      class="ty-input tabnum"
-                      value={String(draft.desyncRepeats ?? '')}
-                      placeholder="1"
-                      onInput={(e) =>
-                        patchDraft({
-                          desyncRepeats: Number((e.currentTarget as HTMLInputElement).value) || undefined,
-                        })
-                      }
-                    />
-                  </label>
-                  <label class="ty-wizard__field">
-                    <span class="ty-wizard__label">Split pos</span>
-                    <input
-                      type="text"
-                      class="ty-input mono"
-                      value={draft.desyncSplitPos ?? ''}
-                      placeholder="1,midsld"
-                      onInput={(e) =>
-                        patchDraft({ desyncSplitPos: (e.currentTarget as HTMLInputElement).value })
-                      }
-                    />
-                  </label>
-                  <label class="ty-wizard__field">
-                    <span class="ty-wizard__label">SeqOvl</span>
-                    <input
-                      type="number"
-                      class="ty-input tabnum"
-                      value={String(draft.desyncSeqovl ?? '')}
-                      placeholder="0"
-                      onInput={(e) =>
-                        patchDraft({
-                          desyncSeqovl: Number((e.currentTarget as HTMLInputElement).value) || undefined,
-                        })
-                      }
-                    />
-                  </label>
+                  <Field label={tr('Пресет десинхронизации', 'Desync preset')}>
+                    <Select value={draft.desyncPreset} options={getDesyncPresets()} onChange={(val) => patchDraft({ desyncPreset: val })} />
+                  </Field>
+                  <Field label={tr('Режим фрагментации', 'Fragmentation mode')}>
+                    <Select value={draft.desyncMode} options={getDesyncModes()} onChange={(val) => patchDraft({ desyncMode: val })} />
+                  </Field>
+                  <Field label={tr('Fake SNI домен', 'Fake SNI Domain')}>
+                    <select class="ty-select" data-wizard-fake-sni-select value={draft.desyncFakeSni} onChange={(e) => patchDraft({ desyncFakeSni: (e.currentTarget as HTMLSelectElement).value })}>
+                      {DESYNC_FAKE_SNI_PRESETS.map(([v, lbl]) => <option key={v} value={v}>{lbl}</option>)}
+                    </select>
+                    <input type="text" class="ty-input" data-wizard-fake-sni-input value={draft.desyncFakeSni} placeholder="ya.ru, max.ru, padencap, rndsni..." onInput={(e) => patchDraft({ desyncFakeSni: (e.currentTarget as HTMLInputElement).value })} />
+                  </Field>
+                  <Field label={tr('Метод заголовков', 'Header method')}>
+                    <Select value={draft.desyncFooling} options={getDesyncFoolingOptions()} onChange={(val) => patchDraft({ desyncFooling: val })} />
+                  </Field>
+                  <Field label="TTL">
+                    <input type="number" class="ty-input tabnum" value={String(draft.desyncTtl ?? '')} placeholder="auto" onInput={(e) => patchDraft({ desyncTtl: Number((e.currentTarget as HTMLInputElement).value) || undefined })} />
+                  </Field>
+                  <Field label={tr('Повторы (repeats)', 'Repeats')}>
+                    <input type="number" class="ty-input tabnum" value={String(draft.desyncRepeats ?? '')} placeholder="1" onInput={(e) => patchDraft({ desyncRepeats: Number((e.currentTarget as HTMLInputElement).value) || undefined })} />
+                  </Field>
+                  <Field label="Split pos">
+                    <input type="text" class="ty-input mono" value={draft.desyncSplitPos ?? ''} placeholder="1,midsld" onInput={(e) => patchDraft({ desyncSplitPos: (e.currentTarget as HTMLInputElement).value })} />
+                  </Field>
+                  <Field label="SeqOvl">
+                    <input type="number" class="ty-input tabnum" value={String(draft.desyncSeqovl ?? '')} placeholder="0" onInput={(e) => patchDraft({ desyncSeqovl: Number((e.currentTarget as HTMLInputElement).value) || undefined })} />
+                  </Field>
                 </div>
-                <Switch
-                  checked={Boolean(draft.desyncTlsrecFirst)}
-                  onChange={(next) => patchDraft({ desyncTlsrecFirst: next })}
-                  label={tr('Разделение TLS Record до фрагментации (tlsrec_first)', 'Split TLS Record first (tlsrec_first)')}
-                />
-                <ClientHelloPreview
-                  sampleHost={draft.desyncFakeSni || 'www.google.com'}
-                  mode={draft.desyncMode}
-                  splitPos={draft.desyncSplitPos || '1,midsld'}
-                  seqovl={draft.desyncSeqovl ?? 0}
-                  tlsrecFirst={Boolean(draft.desyncTlsrecFirst)}
-                />
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                  <Switch
-                    checked={draft.desyncQuicFake}
-                    onChange={(next) => patchDraft({ desyncQuicFake: next })}
-                    label={tr('Фрагментация QUIC Initial (UDP 443)', 'Fragment QUIC Initial (UDP 443)')}
-                  />
+                <Field label={tr('Дополнительная CLI-строка (desync_opts)', 'Extra CLI Strategy String (desync_opts)')}>
+                  <input type="text" class="ty-input mono" data-wizard-desync-opts value={draft.desyncOpts ?? ''} placeholder="mode=fake_disorder split_pos=midsld" onInput={(e) => patchDraft({ desyncOpts: (e.currentTarget as HTMLInputElement).value })} />
+                </Field>
+                <Switch checked={Boolean(draft.desyncTlsrecFirst)} onChange={(next) => patchDraft({ desyncTlsrecFirst: next })} label={tr('TLS Record Split (tlsrec_first)', 'tlsrec_first')} />
+                <ClientHelloPreview sampleHost={draft.desyncFakeSni || 'www.google.com'} mode={draft.desyncMode} splitPos={draft.desyncSplitPos || '1,midsld'} seqovl={draft.desyncSeqovl ?? 0} tlsrecFirst={Boolean(draft.desyncTlsrecFirst)} />
+                <div class="ty-wizard__bar">
+                  <Switch checked={draft.desyncQuicFake} onChange={(next) => patchDraft({ desyncQuicFake: next })} label={tr('QUIC Initial (UDP 443)', 'QUIC Initial')} />
                   {fuzzerAction}
                 </div>
               </div>
@@ -1305,301 +1137,63 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
 
             {draft.method === 'custom_proto' && (
               <div class="ty-stack" style={{ gap: '10px' }}>
-                <label class="ty-wizard__field">
-                  <span class="ty-wizard__label">{tr('Протокол / интерфейс', 'Protocol / interface')}</span>
-                  <Select
+                <Field label={tr('Протокол или источник', 'Protocol or Source')}>
+                  <select
+                    class="ty-select"
                     value={draft.customProto}
-                    options={CUSTOM_PROTO_LIST.map((item) => ({
-                      value: item.id,
-                      label: tr(item.labelRu, item.labelEn),
-                    }))}
-                    onChange={(val) => {
+                    onChange={(e) => {
+                      const val = (e.currentTarget as HTMLSelectElement).value;
                       const found = CUSTOM_PROTO_LIST.find((p) => p.id === val);
-                      patchDraft({
-                        customProto: val,
-                        customPort: found?.defaultPort ?? draft.customPort,
-                      });
+                      patchDraft({ customProto: val, customPort: found?.defaultPort ?? draft.customPort });
                     }}
-                  />
-                </label>
-
-                {draft.customProto === 'interface' ? (
-                  <label class="ty-wizard__field">
-                    <span class="ty-wizard__label">{tr('Имя интерфейса', 'Interface name')}</span>
-                    <input
-                      type="text"
-                      class="ty-input"
-                      value={draft.customInterfaceName}
-                      placeholder="wg0 / awg0 / tun0"
-                      onInput={(e) =>
-                        patchDraft({
-                          customInterfaceName: (e.currentTarget as HTMLInputElement).value,
-                        })
-                      }
-                    />
-                  </label>
-                ) : draft.customProto === 'masque' ? (
-                  <label class="ty-wizard__field">
-                    <span class="ty-wizard__label">MASQUE URI</span>
-                    <input
-                      type="text"
-                      class="ty-input mono"
-                      data-custom-masque-uri
-                      value={draft.customMasqueUri}
-                      placeholder="masque://host:443/..."
-                      onInput={(e) =>
-                        patchDraft({
-                          customMasqueUri: (e.currentTarget as HTMLInputElement).value,
-                        })
-                      }
-                    />
-                  </label>
-                ) : draft.customProto === 'openvpn' ? (
-                  <div class="ty-stack" style={{ gap: '8px' }}>
-                    <div class="ty-row" style={{ justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap' }}>
-                      <span class="ty-wizard__label">{tr('Конфигурация OpenVPN (.ovpn)', 'OpenVPN configuration (.ovpn)')}</span>
-                      <label class="btn btn-sm" style={{ cursor: 'pointer' }}>
-                        {tr('Загрузить .ovpn', 'Load .ovpn')}
-                        <input
-                          type="file"
-                          accept=".ovpn,.conf,.txt"
-                          data-wizard-ovpn-file="true"
-                          hidden
-                          onChange={(e) => {
-                            const inp = e.currentTarget as HTMLInputElement;
-                            const file = inp.files?.[0];
-                            if (!file) return;
-                            void file.text().then((text) => patchDraft({ customOpenvpnConfig: text }));
-                            inp.value = '';
-                          }}
-                        />
-                      </label>
-                    </div>
-                    <div class="ty-wizard__row-2">
-                      <label class="ty-wizard__field">
-                        <span class="ty-wizard__label">{tr('Сервер', 'Server')}</span>
-                        <input type="text" class="ty-input" value={draft.customServer} onInput={(e) => patchDraft({ customServer: (e.currentTarget as HTMLInputElement).value })} />
-                      </label>
-                      <label class="ty-wizard__field">
-                        <span class="ty-wizard__label">{tr('Порт', 'Port')}</span>
-                        <input type="text" class="ty-input" value={draft.customPort} onInput={(e) => patchDraft({ customPort: (e.currentTarget as HTMLInputElement).value })} />
-                      </label>
-                      <label class="ty-wizard__field">
-                        <span class="ty-wizard__label">{tr('Логин', 'Username')}</span>
-                        <input type="text" class="ty-input" value={draft.customUsername} onInput={(e) => patchDraft({ customUsername: (e.currentTarget as HTMLInputElement).value })} />
-                      </label>
-                      <label class="ty-wizard__field">
-                        <span class="ty-wizard__label">{tr('Пароль', 'Password')}</span>
-                        <input type="password" class="ty-input" value={draft.customPassword} onInput={(e) => patchDraft({ customPassword: (e.currentTarget as HTMLInputElement).value })} />
-                      </label>
-                    </div>
-                    <textarea
-                      class="ty-textarea"
-                      rows={5}
-                      data-custom-openvpn-config
-                      value={draft.customOpenvpnConfig}
-                      placeholder="client\ndev tun\nremote ..."
-                      onInput={(e) =>
-                        patchDraft({
-                          customOpenvpnConfig: (e.currentTarget as HTMLTextAreaElement).value,
-                        })
-                      }
-                    />
-                  </div>
-                ) : draft.customProto === 'outbound_json' ? (
-                    <label class="ty-wizard__field">
-                      <span class="ty-wizard__label">{tr('JSON исходящего узла', 'Outbound JSON')}</span>
-                      <textarea
-                        class="ty-textarea"
-                        rows={6}
-                        value={draft.customJson}
-                        placeholder='{"type": "vless", "server": "..."}'
-                        onInput={(e) =>
-                          patchDraft({ customJson: (e.currentTarget as HTMLTextAreaElement).value })
-                        }
-                      />
-                    </label>
-                ) : (
-                  <div class="ty-wizard__row-2">
-                    <label class="ty-wizard__field">
-                      <span class="ty-wizard__label">{tr('Сервер', 'Server')}</span>
-                      <input
-                        type="text"
-                        class="ty-input"
-                        value={draft.customServer}
-                        onInput={(e) =>
-                          patchDraft({ customServer: (e.currentTarget as HTMLInputElement).value })
-                        }
-                      />
-                    </label>
-                    <label class="ty-wizard__field">
-                      <span class="ty-wizard__label">{tr('Порт', 'Port')}</span>
-                      <input
-                        type="text"
-                        class="ty-input"
-                        value={draft.customPort}
-                        onInput={(e) =>
-                          patchDraft({ customPort: (e.currentTarget as HTMLInputElement).value })
-                        }
-                      />
-                    </label>
-                    <label class="ty-wizard__field">
-                      <span class="ty-wizard__label">{tr('Пользователь', 'Username')}</span>
-                      <input
-                        type="text"
-                        class="ty-input"
-                        value={draft.customUsername}
-                        onInput={(e) =>
-                          patchDraft({
-                            customUsername: (e.currentTarget as HTMLInputElement).value,
-                          })
-                        }
-                      />
-                    </label>
-                    <label class="ty-wizard__field">
-                      <span class="ty-wizard__label">{tr('Пароль / ключ', 'Password / key')}</span>
-                      <input
-                        type="password"
-                        class="ty-input"
-                        value={draft.customPassword}
-                        onInput={(e) =>
-                          patchDraft({
-                            customPassword: (e.currentTarget as HTMLInputElement).value,
-                          })
-                        }
-                      />
-                    </label>
-                    <label class="ty-wizard__field">
-                      <span class="ty-wizard__label">SNI</span>
-                      <input
-                        type="text"
-                        class="ty-input"
-                        value={draft.customSni}
-                        onInput={(e) =>
-                          patchDraft({ customSni: (e.currentTarget as HTMLInputElement).value })
-                        }
-                      />
-                    </label>
-                    {draft.customProto === 'openconnect' && (
-                      <label class="ty-wizard__field">
-                        <span class="ty-wizard__label">{tr('Протокол', 'Protocol')}</span>
-                        <Select
-                          value={draft.customOpenconnectProtocol}
-                          options={[
-                            { value: 'anyconnect', label: 'AnyConnect' },
-                            { value: 'gp', label: 'GlobalProtect' },
-                            { value: 'nc', label: 'Juniper / Ivanti' },
-                            { value: 'pulse', label: 'Pulse Secure' },
-                          ]}
-                          onChange={(val) => patchDraft({ customOpenconnectProtocol: val })}
-                        />
-                      </label>
-                    )}
-                    {draft.customProto === 'anytls' && (
-                      <>
-                        <label class="ty-wizard__field">
-                          <span class="ty-wizard__label">ALPN</span>
-                          <input type="text" class="ty-input mono" placeholder="h2,http/1.1" value={String(draft.customExtra?.anytls_alpn ?? '')} onInput={(e) => patchDraft({ customExtra: { ...(draft.customExtra ?? {}), anytls_alpn: (e.currentTarget as HTMLInputElement).value } })} />
-                        </label>
-                        <label class="ty-wizard__field">
-                          <span class="ty-wizard__label">{tr('Схема заполнения (Padding)', 'Padding scheme')}</span>
-                          <input type="text" class="ty-input mono" value={String(draft.customExtra?.anytls_padding_scheme ?? '')} onInput={(e) => patchDraft({ customExtra: { ...(draft.customExtra ?? {}), anytls_padding_scheme: (e.currentTarget as HTMLInputElement).value } })} />
-                        </label>
-                      </>
-                    )}
-                    {draft.customProto === 'naive' && (
-                      <>
-                        <label class="ty-wizard__field">
-                          <span class="ty-wizard__label">QUIC</span>
-                          <Select value={String(Boolean(draft.customExtra?.naive_quic))} options={[{ value: 'false', label: 'HTTP/2' }, { value: 'true', label: 'QUIC / HTTP/3' }]} onChange={(val) => patchDraft({ customExtra: { ...(draft.customExtra ?? {}), naive_quic: val === 'true' } })} />
-                        </label>
-                        <label class="ty-wizard__field">
-                          <span class="ty-wizard__label">{tr('Управление перегрузкой', 'Congestion control')}</span>
-                          <input type="text" class="ty-input mono" placeholder="bbr" value={String(draft.customExtra?.naive_quic_congestion_control ?? '')} onInput={(e) => patchDraft({ customExtra: { ...(draft.customExtra ?? {}), naive_quic_congestion_control: (e.currentTarget as HTMLInputElement).value } })} />
-                        </label>
-                      </>
-                    )}
-                    {draft.customProto === 'mieru' && (
-                      <>
-                        <label class="ty-wizard__field">
-                          <span class="ty-wizard__label">{tr('Транспорт', 'Transport')}</span>
-                          <Select value={String(draft.customExtra?.mieru_transport ?? 'TCP')} options={[{ value: 'TCP', label: 'TCP' }, { value: 'UDP', label: 'UDP' }]} onChange={(val) => patchDraft({ customExtra: { ...(draft.customExtra ?? {}), mieru_transport: val } })} />
-                        </label>
-                        <label class="ty-wizard__field">
-                          <span class="ty-wizard__label">{tr('Мультиплексирование', 'Multiplexing')}</span>
-                          <input type="text" class="ty-input mono" placeholder="MULTIPLEXING_LOW" value={String(draft.customExtra?.mieru_multiplexing ?? '')} onInput={(e) => patchDraft({ customExtra: { ...(draft.customExtra ?? {}), mieru_multiplexing: (e.currentTarget as HTMLInputElement).value } })} />
-                        </label>
-                      </>
-                    )}
-                    {draft.customProto === 'snell' && (
-                      <>
-                        <label class="ty-wizard__field">
-                          <span class="ty-wizard__label">{tr('Версия Snell', 'Snell version')}</span>
-                          <Select value={String(draft.customExtra?.snell_version ?? '4')} options={[{ value: '4', label: 'v4' }, { value: '5', label: 'v5' }, { value: '6', label: 'v6' }]} onChange={(val) => patchDraft({ customExtra: { ...(draft.customExtra ?? {}), snell_version: val } })} />
-                        </label>
-                        <label class="ty-wizard__field">
-                          <span class="ty-wizard__label">{tr('Обфускация', 'Obfuscation')}</span>
-                          <input type="text" class="ty-input mono" placeholder="http / tls" value={String(draft.customExtra?.snell_obfs ?? '')} onInput={(e) => patchDraft({ customExtra: { ...(draft.customExtra ?? {}), snell_obfs: (e.currentTarget as HTMLInputElement).value } })} />
-                        </label>
-                      </>
-                    )}
-                    {draft.customProto === 'trusttunnel' && (
-                      <label class="ty-wizard__field">
-                        <span class="ty-wizard__label">QUIC / HTTP/3</span>
-                        <Select value={String(Boolean(draft.customExtra?.trusttunnel_quic))} options={[{ value: 'false', label: 'HTTP/2' }, { value: 'true', label: 'HTTP/3 QUIC' }]} onChange={(val) => patchDraft({ customExtra: { ...(draft.customExtra ?? {}), trusttunnel_quic: val === 'true' } })} />
-                      </label>
-                    )}
-                    {draft.customProto === 'tewfai' && (
-                      <>
-                        <label class="ty-wizard__field">
-                          <span class="ty-wizard__label">{tr('Транспорт', 'Transport')}</span>
-                          <input type="text" class="ty-input mono" placeholder="auto / quic / h2" value={String(draft.customExtra?.tewfai_transport ?? '')} onInput={(e) => patchDraft({ customExtra: { ...(draft.customExtra ?? {}), tewfai_transport: (e.currentTarget as HTMLInputElement).value } })} />
-                        </label>
-                        <label class="ty-wizard__field">
-                          <span class="ty-wizard__label">{tr('Профиль маскирования', 'Morph profile')}</span>
-                          <input type="text" class="ty-input mono" value={String(draft.customExtra?.tewfai_morph_profile ?? '')} onInput={(e) => patchDraft({ customExtra: { ...(draft.customExtra ?? {}), tewfai_morph_profile: (e.currentTarget as HTMLInputElement).value } })} />
-                        </label>
-                      </>
-                    )}
-                    {draft.customProto === 'csqtt' && (
-                      <>
-                        <label class="ty-wizard__field">
-                          <span class="ty-wizard__label">{tr('Хеши CSQTT', 'CSQTT hashes')}</span>
-                          <input type="text" class="ty-input mono" value={String(draft.customExtra?.csqtt_hashes ?? '')} onInput={(e) => patchDraft({ customExtra: { ...(draft.customExtra ?? {}), csqtt_hashes: (e.currentTarget as HTMLInputElement).value } })} />
-                        </label>
-                        <label class="ty-wizard__field">
-                          <span class="ty-wizard__label">{tr('Сервер TURN', 'TURN server')}</span>
-                          <input type="text" class="ty-input mono" value={String(draft.customExtra?.csqtt_turn_server ?? '')} onInput={(e) => patchDraft({ customExtra: { ...(draft.customExtra ?? {}), csqtt_turn_server: (e.currentTarget as HTMLInputElement).value } })} />
-                        </label>
-                      </>
-                    )}
-                    {draft.customProto === 'shadowtls' && (
-                      <label class="ty-wizard__field">
-                        <span class="ty-wizard__label">{tr('Версия ShadowTLS', 'ShadowTLS version')}</span>
-                        <Select value={String(draft.customExtra?.shadowtls_version ?? '3')} options={[{ value: '1', label: 'v1' }, { value: '2', label: 'v2' }, { value: '3', label: 'v3' }]} onChange={(val) => patchDraft({ customExtra: { ...(draft.customExtra ?? {}), shadowtls_version: Number(val) } })} />
-                      </label>
-                    )}
-                    {draft.customProto === 'tailscale' && (
-                      <>
-                        <label class="ty-wizard__field">
-                          <span class="ty-wizard__label">{tr('Выходной узел', 'Exit node')}</span>
-                          <input type="text" class="ty-input mono" value={String(draft.customExtra?.tailscale_exit_node ?? '')} onInput={(e) => patchDraft({ customExtra: { ...(draft.customExtra ?? {}), tailscale_exit_node: (e.currentTarget as HTMLInputElement).value } })} />
-                        </label>
-                        <div class="ty-wizard__field">
-                          <Switch checked={Boolean(draft.customExtra?.tailscale_accept_routes)} onChange={(next) => patchDraft({ customExtra: { ...(draft.customExtra ?? {}), tailscale_accept_routes: next } })} label={tr('Принимать маршруты', 'Accept routes')} />
-                        </div>
-                      </>
-                    )}
-                    {draft.customProto === 'tor' && (
-                      <label class="ty-wizard__field">
-                        <span class="ty-wizard__label">{tr('Мосты Tor', 'Tor bridges')}</span>
-                        <input type="text" class="ty-input mono" placeholder="obfs4 ..." value={String(draft.customExtra?.tor_bridges ?? '')} onInput={(e) => patchDraft({ customExtra: { ...(draft.customExtra ?? {}), tor_bridges: (e.currentTarget as HTMLInputElement).value } })} />
-                      </label>
-                    )}
-                  </div>
-                )}
+                  >
+                    {CUSTOM_PROTO_LIST.map((item) => <option key={item.id} value={item.id}>{tr(item.labelRu, item.labelEn)}</option>)}
+                  </select>
+                </Field>
+                <div class="ty-wizard__row-2">
+                  {getProtoFields(draft.customProto).map(renderProtoField)}
+                </div>
               </div>
             )}
+          </div>
+
+          <div class="tachyon-wizard__step2-preset-bar" data-wizard-step2-preset-bar>
+            <div class="tachyon-wizard__step2-preset-head">
+              <div class="tachyon-wizard__step2-preset-title">
+                <IconZap size={14} />
+                <span>{tr('Пресет маршрутизации — запуск в 1 клик:', 'Quick preset — 1-click launch:')}</span>
+              </div>
+            </div>
+            <div class="tachyon-wizard__step2-preset-controls">
+              <select
+                class="ty-select"
+                style={{ flex: '1 1 260px' }}
+                value={draft.selectedQuickPresetId}
+                onChange={(e) => {
+                  const nextId = (e.currentTarget as HTMLSelectElement).value;
+                  setDraft((prev) => applyQuickPresetToDraft(prev, nextId, existingSections));
+                }}
+              >
+                {WIZARD_QUICK_PRESETS.filter((p) => p.requiresConnection).map((p) => (
+                  <option key={p.id} value={p.id}>{`${tr(p.titleRu, p.titleEn)} — ${tr(p.badgeRu, p.badgeEn)}`}</option>
+                ))}
+              </select>
+              <button
+                type="button"
+                class="btn btn-primary tachyon-wizard__quick-launch-btn"
+                disabled={applyBusy}
+                data-wizard-step2-quick-apply
+                onClick={() => {
+                  if (!validateStep2()) return;
+                  const nextDraft = applyQuickPresetToDraft(draft, draft.selectedQuickPresetId, existingSections);
+                  setDraft(nextDraft);
+                  void applyWizardDraft(nextDraft);
+                }}
+              >
+                <IconZap size={14} />
+                <span>{tr('Применить пресет и запустить в 1 клик', 'Apply & Launch')}</span>
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -1607,293 +1201,99 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
       {draft.step === 3 && (
         <div class="ty-wizard__body">
           <div class="ty-wizard__panel">
-            <div class="ty-wizard__section-title">
-              {tr('Куда направить подключение', 'Where to route this connection')}
-            </div>
-
+            <div class="ty-wizard__section-title">{tr('1. Куда направить это подключение?', '1. Where should this connection be used?')}</div>
             <div class="ty-wizard__pills">
               {existingSections.length > 0 && (
-                <button
-                  type="button"
-                  class={`btn btn-sm${draft.targetMode === 'existing' ? ' btn-primary' : ''}`}
-                  onClick={() => patchDraft({ targetMode: 'existing' })}
-                >
-                  {tr('В существующую секцию', 'Existing section')}
+                <button type="button" class={`btn btn-sm${draft.targetMode === 'existing' ? ' btn-primary' : ''}`} onClick={() => patchDraft({ targetMode: 'existing' })}>
+                  {tr('В существующую секцию', 'Attach to existing routing section')}
                 </button>
               )}
-              <button
-                type="button"
-                class={`btn btn-sm${draft.targetMode === 'new' ? ' btn-primary' : ''}`}
-                onClick={() => patchDraft({ targetMode: 'new' })}
-              >
-                {tr('+ Новая секция', '+ New section')}
+              <button type="button" class={`btn btn-sm${draft.targetMode === 'new' ? ' btn-primary' : ''}`} onClick={() => patchDraft({ targetMode: 'new' })}>
+                {tr('+ Создать новую секцию маршрутизации', '+ Create new routing section')}
               </button>
-              <button
-                type="button"
-                class={`btn btn-sm${draft.targetMode === 'pool_only' ? ' btn-primary' : ''}`}
-                onClick={() => patchDraft({ targetMode: 'pool_only' })}
-              >
-                {tr('Только в пул подключений', 'Pool only')}
+              <button type="button" class={`btn btn-sm${draft.targetMode === 'pool_only' ? ' btn-primary' : ''}`} onClick={() => patchDraft({ targetMode: 'pool_only' })}>
+                {tr('Только в пул подключений (без секции)', 'Add to Connections Pool only')}
               </button>
             </div>
 
             {draft.targetMode === 'existing' && existingSections.length > 0 && (
               <div class="ty-stack" style={{ gap: '8px' }}>
-                <label class="ty-wizard__field">
-                  <span class="ty-wizard__label">{tr('Секция маршрутизации', 'Routing section')}</span>
-                  <Select
-                    value={draft.targetExistingSection}
-                    options={existingSections.map((s) => ({
-                      value: s.id,
-                      label: `${s.label} (${s.id})`,
-                    }))}
-                    onChange={(val) => patchDraft({ targetExistingSection: val })}
-                  />
-                </label>
-                <Switch
-                  checked={draft.appendListsToExisting}
-                  onChange={(next) => patchDraft({ appendListsToExisting: next })}
-                  label={tr('Добавить выбранные списки .trs в эту секцию', 'Append selected .trs lists to this section')}
-                />
+                <Field label={tr('Выберите секцию', 'Select Section')}>
+                  <Select value={draft.targetExistingSection} options={existingSections.map((s) => ({ value: s.id, label: `${s.label} (${s.id})` }))} onChange={(val) => patchDraft({ targetExistingSection: val })} />
+                </Field>
+                <Switch checked={draft.appendListsToExisting} onChange={(next) => patchDraft({ appendListsToExisting: next })} label={tr('Дополнить секцию списками .trs', 'Append .trs lists')} />
               </div>
             )}
 
             {draft.targetMode === 'new' && (
-              <label class="ty-wizard__field">
-                <span class="ty-wizard__label">{tr('Название новой секции', 'New section name')}</span>
-                <input
-                  type="text"
-                  class="ty-input"
-                  data-wizard-section-name
-                  value={draft.newSectionName}
-                  placeholder="Main"
-                  onInput={(e) =>
-                    patchDraft({ newSectionName: (e.currentTarget as HTMLInputElement).value })
-                  }
-                />
-              </label>
+              <Field label={tr('Название новой секции', 'New Section Name')}>
+                <input type="text" class="ty-input" data-wizard-section-name value={draft.newSectionName} placeholder="Main" onInput={(e) => patchDraft({ newSectionName: (e.currentTarget as HTMLInputElement).value })} />
+              </Field>
             )}
 
-            {draft.targetMode !== 'pool_only' &&
-              (draft.targetMode === 'new' || draft.appendListsToExisting) && (
-                <div class="ty-stack" style={{ gap: '10px' }}>
-                  <div class="ty-wizard__field">
-                    <span class="ty-wizard__label">
-                      {tr('Быстрые наборы сервисов (.trs)', 'Quick service presets (.trs)')}
-                    </span>
-                    <div class="ty-wizard__chip-grid">
-                      {WIZARD_QUICK_PRESETS.slice(0, 4).map((p) => {
-                        const presetLists = expandPresetListKeys(p.presetIds, p.individualLists);
-                        return (
-                          <button
-                            key={p.id}
-                            type="button"
-                            class={`btn btn-sm${draft.selectedQuickPresetId === p.id ? ' btn-primary' : ''}`}
-                            onClick={() =>
-                              patchDraft({
-                                selectedQuickPresetId: p.id,
-                                selectedLists: presetLists,
-                                enableDirectBypass: p.enableDirectGamesBypass,
-                                directBypassLists: [...p.directBypassLists],
-                              })
-                            }
-                          >
-                            {tr(p.badgeRu, p.badgeEn)}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-
-                  <div class="ty-wizard__field">
-                    <span class="ty-wizard__label">
-                      {tr('Быстрые категории сервисов (.trs)', 'Quick service categories (.trs)')}
-                    </span>
-                    <div class="ty-wizard__chip-grid" data-wizard-traffic-presets>
-                      {TRAFFIC_PRESETS.map((tp) => {
-                        const allSelected = tp.lists.every((k) => draft.selectedLists.includes(k));
-                        return (
-                          <button
-                            key={tp.id}
-                            type="button"
-                            data-traffic-preset={tp.id}
-                            class={`btn btn-sm${allSelected ? ' btn-primary' : ''}`}
-                            aria-pressed={allSelected}
-                            onClick={() => {
-                              setDraft((prev) => {
-                                const hasAll = tp.lists.every((k) =>
-                                  prev.selectedLists.includes(k),
-                                );
-                                const next = hasAll
-                                  ? prev.selectedLists.filter((k) => !tp.lists.includes(k))
-                                  : Array.from(new Set([...prev.selectedLists, ...tp.lists]));
-                                return { ...prev, selectedLists: next };
-                              });
-                            }}
-                          >
-                            {tr(tp.labelRu, tp.labelEn)}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-
-                  <CommunityListPicker
-                    values={draft.selectedLists}
-                    onChange={(next) => patchDraft({ selectedLists: next })}
-                  />
-
-                  <label class="ty-wizard__field">
-                    <span class="ty-wizard__label">
-                      {tr('Дополнительные домены (по одному на строку)', 'Additional domains (one per line)')}
-                    </span>
-                    <textarea
-                      class="ty-textarea"
-                      rows={2}
-                      value={draft.customDomainsText}
-                      placeholder="example.com"
-                      onInput={(e) =>
-                        patchDraft({
-                          customDomainsText: (e.currentTarget as HTMLTextAreaElement).value,
-                        })
-                      }
-                    />
-                  </label>
-
-                  <div class="ty-wizard__field">
-                    <Switch
-                      checked={draft.enableDirectBypass}
-                      onChange={(next) => patchDraft({ enableDirectBypass: next })}
-                      label={tr('Прямой маршрут для банков РФ и игр', 'Direct route for RU banks and games')}
-                    />
-                    {draft.enableDirectBypass && (
-                      <div class="ty-wizard__chip-grid" style={{ marginTop: '6px' }}>
-                        {DIRECT_BYPASS_PRESETS.map((item) => {
-                          const active = draft.directBypassLists.includes(item.key);
-                          return (
-                            <button
-                              key={item.key}
-                              type="button"
-                              class={`btn btn-sm${active ? ' btn-primary' : ''}`}
-                              onClick={() => toggleDirectBypassList(item.key)}
-                            >
-                              {tr(item.labelRu, item.labelEn)}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    )}
+            {draft.targetMode !== 'pool_only' && (draft.targetMode === 'new' || draft.appendListsToExisting) && (
+              <div class="ty-stack" style={{ gap: '10px' }}>
+                <div class="ty-wizard__field">
+                  <span class="ty-wizard__label">{tr('Быстрые категории сервисов (.trs)', 'Quick service categories (.trs)')}</span>
+                  <div class="ty-wizard__chip-grid" data-wizard-traffic-presets>
+                    {TRAFFIC_PRESETS.map((tp) => {
+                      const allSelected = tp.lists.every((k) => draft.selectedLists.includes(k));
+                      return (
+                        <button
+                          key={tp.id}
+                          type="button"
+                          data-traffic-preset={tp.id}
+                          class={`btn btn-sm${allSelected ? ' btn-primary' : ''}`}
+                          aria-pressed={allSelected}
+                          onClick={() =>
+                            setDraft((prev) => ({
+                              ...prev,
+                              selectedLists: tp.lists.every((k) => prev.selectedLists.includes(k))
+                                ? prev.selectedLists.filter((k) => !tp.lists.includes(k))
+                                : Array.from(new Set([...prev.selectedLists, ...tp.lists])),
+                            }))
+                          }
+                        >
+                          {tr(tp.labelRu, tp.labelEn)}
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
-              )}
+                <CommunityListPicker values={draft.selectedLists} onChange={(next) => patchDraft({ selectedLists: next })} />
+                <Field label={tr('Дополнительные домены', 'Extra domains')}>
+                  <textarea class="ty-textarea" rows={2} value={draft.customDomainsText} placeholder="example.com" onInput={(e) => patchDraft({ customDomainsText: (e.currentTarget as HTMLTextAreaElement).value })} />
+                </Field>
+              </div>
+            )}
 
             {canMethodUseUrlTest(draft.method) && (
-              <Switch
-                checked={draft.enableAutoUrlTest}
-                onChange={(next) => patchDraft({ enableAutoUrlTest: next })}
-                label={tr(
-                  'Автовыбор самого быстрого узла (URLTest)',
-                  'Auto-select fastest node (URLTest)',
-                )}
-              />
+              <Switch checked={draft.enableAutoUrlTest} onChange={(next) => patchDraft({ enableAutoUrlTest: next })} label={tr('Автовыбор узла (URLTest)', 'Auto URLTest')} />
             )}
 
-            <Switch
-              checked={draft.enableAdBlockSection}
-              onChange={(next) => patchDraft({ enableAdBlockSection: next })}
-              label={tr(
-                'Добавить секцию блокировки рекламы (HaGeZi Pro)',
-                'Add ad-blocking section (HaGeZi Pro)',
-              )}
-            />
-
             <div class="ty-wizard__preview-box">
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                <span class="ty-wizard__section-title">
-                  {tr('Предпросмотр подключения', 'Connection preview')}
-                </span>
-                <button
-                  type="button"
-                  class="btn btn-sm btn-primary"
-                  disabled={previewBusy}
-                  onClick={() => void handlePreview()}
-                >
-                  {previewBusy
-                    ? tr('Проверка...', 'Checking...')
-                    : tr('Предпросмотр', 'Preview')}
+              <div class="ty-wizard__bar">
+                <span class="ty-wizard__section-title">{tr('Предпросмотр подключения', 'Connection preview')}</span>
+                <button type="button" class="btn btn-sm btn-primary" disabled={previewBusy} onClick={() => void handlePreview()}>
+                  {previewBusy ? tr('Проверка...', 'Checking...') : tr('Предпросмотр', 'Preview')}
                 </button>
               </div>
-
-              {previewError && (
-                <div class="badge badge-danger" style={{ whiteSpace: 'normal', padding: '6px 8px' }}>
-                  {previewError}
-                </div>
-              )}
-
+              {previewError && <div class="badge badge-danger" style={{ whiteSpace: 'normal', padding: '6px 8px' }}>{previewError}</div>}
               {previewResult && (
                 <div class="ty-stack" style={{ gap: '6px', fontSize: '12px' }}>
                   <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
-                    <span class={`badge ${previewResult.ok ? 'badge-ok' : 'badge-warn'}`}>
-                      {tr(`Принято: ${previewResult.accepted}`, `Accepted: ${previewResult.accepted}`)}
-                    </span>
-                    <span class="badge badge-off">
-                      {tr(`Пропущено: ${previewResult.skipped}`, `Skipped: ${previewResult.skipped}`)}
-                    </span>
+                    <span class={`badge ${previewResult.ok ? 'badge-ok' : 'badge-warn'}`}>{tr(`Принято: ${previewResult.accepted}`, `Accepted: ${previewResult.accepted}`)}</span>
+                    <span class="badge badge-off">{tr(`Пропущено: ${previewResult.skipped}`, `Skipped: ${previewResult.skipped}`)}</span>
                     {previewResult.title && <strong>{previewResult.title}</strong>}
                   </div>
-                  {previewResult.countries.length > 0 && (
-                    <div class="ty-wizard__chip-grid">
-                      {previewResult.countries.map((c) => (
-                        <span key={c.code} class="badge badge-proto">
-                          {c.code}: {c.count}
-                        </span>
-                      ))}
-                    </div>
-                  )}
-                  {previewResult.protocols.length > 0 && (
-                    <div class="ty-wizard__chip-grid">
-                      {previewResult.protocols.map((p) => (
-                        <span key={p.proto} class="badge badge-proto">
-                          {p.proto}: {p.count}
-                        </span>
-                      ))}
-                    </div>
-                  )}
+                  {previewResult.countries.length > 0 && <div class="ty-wizard__chip-grid">{previewResult.countries.map((c) => <span key={c.code} class="badge badge-proto">{c.code}: {c.count}</span>)}</div>}
+                  {previewResult.protocols.length > 0 && <div class="ty-wizard__chip-grid">{previewResult.protocols.map((p) => <span key={p.proto} class="badge badge-proto">{p.proto}: {p.count}</span>)}</div>}
                 </div>
               )}
-
               {!previewResult && !previewError && (
-                <span class="ty-muted" style={{ fontSize: '12px' }}>
-                  {tr(
-                    'Нажмите «Предпросмотр», чтобы проверить подписку или ссылки перед применением.',
-                    'Click Preview to parse the subscription or links before applying.',
-                  )}
-                </span>
+                <span class="ty-muted" style={{ fontSize: '12px' }}>{tr('Проверка подписки или ссылок.', 'Preview links.')}</span>
               )}
             </div>
-
-            {draft.targetMode !== 'pool_only' && (
-              <div class="ty-wizard__field">
-                <span class="ty-wizard__label">
-                  {tr('Наборы правил', 'Rule sets')}: {draft.selectedLists.length}
-                </span>
-                <div class="ty-wizard__chip-grid">
-                  {draft.selectedLists.slice(0, 12).map((key) => (
-                    <button
-                      key={key}
-                      type="button"
-                      class="btn btn-sm"
-                      onClick={() => toggleTrafficPreset([key])}
-                    >
-                      {key}.trs
-                    </button>
-                  ))}
-                  {draft.selectedLists.length > 12 && (
-                    <span class="badge badge-off">+{draft.selectedLists.length - 12}</span>
-                  )}
-                </div>
-              </div>
-            )}
           </div>
         </div>
       )}
@@ -1901,9 +1301,7 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
       {draft.step === 4 && (
         <div class="ty-wizard__body">
           <div class="ty-wizard__panel">
-            <div class="ty-wizard__section-title">
-              {tr('1. Основной DNS роутера', '1. Primary router DNS')}
-            </div>
+            <div class="ty-wizard__section-title">{tr('1. Основной DNS роутера', '1. Router Primary DNS')}</div>
             <div class="tachyon-wizard__dns-presets-grid">
               {WIZARD_GLOBAL_DNS_PRESETS.map((preset) => {
                 const isAuto = preset.id === 'autotune';
@@ -1911,12 +1309,7 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
                 let badge = preset.badge;
                 if (isAuto) {
                   if (dnsBenchBusy) {
-                    desc = dnsBenchProgress?.server
-                      ? tr(
-                          `Проверка ${dnsBenchProgress.server} (${dnsBenchProgress.pct}%)`,
-                          `Testing ${dnsBenchProgress.server} (${dnsBenchProgress.pct}%)`,
-                        )
-                      : tr('Замер задержки DNS-серверов...', 'Benchmarking DNS servers...');
+                    desc = dnsBenchProgress?.server ? `${dnsBenchProgress.server} (${dnsBenchProgress.pct}%)` : tr('Замер скорости DNS...', 'Benchmarking DNS...');
                     badge = dnsBenchProgress ? `${dnsBenchProgress.pct}%` : '...';
                   } else if (dnsBenchError) {
                     desc = dnsBenchError;
@@ -1940,13 +1333,11 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
                       patchDraft({ globalDnsPreset: preset.id });
                     }}
                   >
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px' }}>
+                    <div class="ty-wizard__bar">
                       <strong style={{ fontSize: '12px' }}>{tr(preset.shortRu, preset.shortEn)}</strong>
                       <span class="badge badge-proto">{badge}</span>
                     </div>
-                    <span class="ty-muted" style={{ fontSize: '11px' }}>
-                      {desc}
-                    </span>
+                    <span class="ty-muted" style={{ fontSize: '11px' }}>{desc}</span>
                   </button>
                 );
               })}
@@ -1959,7 +1350,7 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
                   {([
                     [tr('Основной', 'Primary'), dnsBenchResult.servers[0] || dnsBenchResult.label, dnsBenchResult.latencyMs > 0 ? `${dnsBenchResult.latencyMs} ms` : dnsBenchResult.dnsType.toUpperCase(), true],
                     [tr('Резервный', 'Backup'), dnsBenchResult.servers[1] || '1.1.1.1', dnsBenchResult.dnsType.toUpperCase(), false],
-                    ['Bootstrap', dnsBenchResult.bootstrap || '77.88.8.8', 'UDP/53', false],
+                    ['Bootstrap', dnsBenchResult.bootstrap.join(', ') || '77.88.8.8', 'UDP/53', false],
                   ] as const).map(([lbl, val, sub, win]) => (
                     <div key={lbl} class={`tachyon-wizard__dns-srv-chip${win ? ' is-winner' : ''}`}>
                       <span class="ty-wizard__summary-k">{lbl}</span>
@@ -1968,254 +1359,172 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
                     </div>
                   ))}
                 </div>
-                {dnsBenchResult.servers.length > 0 && (
-                  <div class="tachyon-wizard__dns-top-grid">
-                    {dnsBenchResult.servers.slice(0, 4).map((srv, idx) => (
-                      <div key={srv} class={`tachyon-wizard__dns-srv-chip${idx === 0 ? ' is-winner' : ''}`}>
-                        <strong class="mono" style={{ fontSize: '11px' }}>{srv}</strong>
-                        <span class="ty-muted" style={{ fontSize: '10.5px' }}>#{idx + 1} · {dnsBenchResult.dnsType.toUpperCase()}</span>
-                      </div>
-                    ))}
-                  </div>
-                )}
               </div>
             )}
 
             {draft.globalDnsPreset === 'custom' && (
-              <div class="ty-wizard__row-2" style={{ marginTop: '8px' }}>
-                <label class="ty-wizard__field">
-                  <span class="ty-wizard__label">{tr('Протокол DNS', 'DNS Protocol')}</span>
-                  <Select
-                    value={draft.customGlobalDnsType}
-                    options={[
-                      { value: 'udp', label: 'UDP (порт 53)' },
-                      { value: 'doh', label: 'DNS over HTTPS (DoH)' },
-                      { value: 'dot', label: 'DNS over TLS (DoT)' },
-                    ]}
-                    onChange={(val) =>
-                      patchDraft({
-                        customGlobalDnsType: (val as 'udp' | 'doh' | 'dot') || 'doh',
-                      })
-                    }
-                  />
-                </label>
-                <label class="ty-wizard__field">
-                  <span class="ty-wizard__label">{tr('Адрес DNS-сервера', 'DNS server address')}</span>
-                  <input
-                    type="text"
-                    class="ty-input"
-                    data-wizard-custom-dns
-                    placeholder="77.88.8.8, 1.1.1.1 или https://..."
-                    value={draft.customGlobalDnsServer}
-                    onInput={(e) =>
-                      patchDraft({
-                        customGlobalDnsServer: (e.currentTarget as HTMLInputElement).value,
-                      })
-                    }
-                  />
-                </label>
+              <div class="ty-wizard__row-2">
+                <Field label={tr('Протокол DNS', 'DNS Protocol')}>
+                  <select class="ty-select" value={draft.customGlobalDnsType} onChange={(e) => patchDraft({ customGlobalDnsType: (e.currentTarget as HTMLSelectElement).value as 'udp' | 'doh' | 'dot' })}>
+                    <option value="udp">UDP (53)</option>
+                    <option value="doh">DoH (HTTPS)</option>
+                    <option value="dot">DoT (TLS)</option>
+                  </select>
+                </Field>
+                <Field label={tr('Адрес DNS-сервера', 'DNS Server Address')}>
+                  <input type="text" class="ty-input" data-wizard-custom-dns placeholder="77.88.8.8, 1.1.1.1" value={draft.customGlobalDnsServer} onInput={(e) => patchDraft({ customGlobalDnsServer: (e.currentTarget as HTMLInputElement).value })} />
+                </Field>
               </div>
             )}
 
             {draft.targetMode !== 'pool_only' && (
-              <div style={{ marginTop: '8px' }}>
-                <Switch
-                  checked={draft.enableDnsDetour}
-                  onChange={(next) => patchDraft({ enableDnsDetour: next })}
-                  label={tr(
-                    'Направлять DNS-запросы через этот туннель (DNS Detour)',
-                    'Route DNS queries through this tunnel (DNS Detour)',
-                  )}
-                />
-              </div>
+              <Switch checked={draft.enableDnsDetour} onChange={(next) => patchDraft({ enableDnsDetour: next })} label={tr('DNS через туннель (DNS Detour)', 'DNS Detour')} />
             )}
 
-            <div class="ty-wizard__field" style={{ marginTop: '8px' }}>
-              <span class="ty-wizard__label">{tr('Режим работы IPv6', 'IPv6 Mode')}</span>
-              <div class="ty-row" style={{ gap: '6px', marginBottom: '4px', flexWrap: 'wrap' }}>
-                <span class={`badge ${asBool((statusInfo as JsonRecord).wan6_up ?? sysInfo.wan6_ip, false) ? 'badge-ok' : 'badge-off'}`} data-wizard-wan6-pill>
-                  WAN6: {asBool((statusInfo as JsonRecord).wan6_up ?? sysInfo.wan6_ip, false) ? tr('активен', 'active') : tr('нет', 'off')}
+            <div class="tachyon-wizard__toggle-box">
+              <div class="ty-wizard__section-title">{tr('IPv6, FakeIPv6 и защита от утечек', 'IPv6, FakeIPv6 & Leak Protection')}</div>
+              <div class="tachyon-ipv6-status-box">
+                <span class={`tachyon-ipv6-status-pill${wan6Val ? ' tachyon-ipv6-status-pill--ok' : ''}`} data-wizard-wan6-pill>
+                  {wan6Val ? `WAN6: ${wan6Val}` : tr('WAN6: не обнаружен (только IPv4)', 'WAN6: not detected (IPv4 only)')}
                 </span>
-                <span class="badge badge-proto" data-wizard-fakeipv6-pill>
-                  FakeIPv6: {asString((statusInfo as JsonRecord).fakeip_ipv6_range ?? (store?.settings as JsonRecord | undefined)?.fakeip_ipv6_range, 'fdfe:dcba:9876::/48')}
+                <span class={`tachyon-ipv6-status-pill${fakeipOn ? ' tachyon-ipv6-status-pill--ok' : ''}`} data-wizard-fakeipv6-pill>
+                  {fakeipOn ? `FakeIPv6: ${fakeipRange}` : tr('FakeIPv6: выкл', 'FakeIPv6: off')}
                 </span>
               </div>
-              <Select
-                value={draft.ipv6Mode}
-                options={[
-                  { value: 'auto', label: tr('Авто (по наличию WAN6)', 'Auto (detect WAN6)') },
-                  { value: 'off', label: tr('Выключен (только IPv4)', 'Disabled (IPv4 only)') },
-                  { value: 'dual_stack', label: tr('Dual-Stack (IPv4 + IPv6)', 'Dual-Stack (IPv4 + IPv6)') },
-                  { value: 'tunnel_over_v4', label: tr('Туннель IPv6 поверх IPv4', 'IPv6 tunnel over IPv4') },
-                ]}
-                onChange={(val) =>
-                  patchDraft({
-                    ipv6Mode: val as 'off' | 'auto' | 'dual_stack' | 'tunnel_over_v4',
-                  })
-                }
-              />
-            </div>
-
-            <div class="ty-wizard__row-2" style={{ marginTop: '8px' }}>
-              <label class="ty-wizard__field">
-                <span class="ty-wizard__label">{tr('Приоритет DNS IPv4/IPv6', 'DNS IPv4/IPv6 Priority')}</span>
-                <Select
-                  value={draft.wizardDnsStrategy ?? 'prefer_ipv4'}
-                  options={[
-                    { value: 'prefer_ipv4', label: tr('Предпочитать IPv4', 'Prefer IPv4') },
-                    { value: 'prefer_ipv6', label: tr('Предпочитать IPv6', 'Prefer IPv6') },
-                    { value: 'ipv4_only', label: tr('Только IPv4', 'IPv4 only') },
-                    { value: 'ipv6_only', label: tr('Только IPv6', 'IPv6 only') },
-                  ]}
-                  onChange={(val) =>
-                    patchDraft({
-                      wizardDnsStrategy: val as 'prefer_ipv4' | 'prefer_ipv6' | 'ipv4_only' | 'ipv6_only',
-                    })
-                  }
-                />
-              </label>
-              <div class="ty-wizard__field" style={{ justifyContent: 'flex-end' }}>
-                <Switch
-                  checked={draft.wizardIpv6LeakGuard !== false}
-                  onChange={(next) => patchDraft({ wizardIpv6LeakGuard: next })}
-                  label={tr('Защита от утечек IPv6 (Leak Guard)', 'IPv6 Leak Guard')}
-                />
-              </div>
-            </div>
-
-            {(draft.wizardDnsStrategy === 'prefer_ipv6' || draft.wizardDnsStrategy === 'ipv6_only') && (
-              <div class="tachyon-auth-warn" role="status" style={{ marginTop: '6px' }}>
-                {tr(
-                  'При выборе приоритета IPv6 запросы AAAA будут использоваться в первую очередь — убедитесь, что провайдер и туннель поддерживают IPv6.',
-                  'With IPv6 DNS priority enabled, AAAA responses are preferred — ensure your ISP and tunnel support IPv6.',
-                )}
-              </div>
-            )}
-
-            {draft.enableDirectBypass && (
-              <div class="ty-stack" style={{ gap: '6px', marginTop: '8px' }}>
-                <label class="ty-wizard__field">
-                  <span class="ty-wizard__label">{tr('DNS для прямого маршрута (Direct)', 'Direct Route DNS Preset')}</span>
-                  <Select
-                    value={draft.directBypassDnsPreset ?? 'yandex_udp'}
-                    options={[
-                      { value: 'yandex_udp', label: tr('Яндекс UDP (77.88.8.8)', 'Yandex UDP (77.88.8.8)') },
-                      { value: 'yandex_dot', label: tr('Яндекс DoT', 'Yandex DoT') },
-                      { value: 'yandex_doh', label: tr('Яндекс DoH', 'Yandex DoH') },
-                      { value: 'adguard_udp', label: tr('AdGuard UDP', 'AdGuard UDP') },
-                      { value: 'custom', label: tr('Свой', 'Custom') },
-                    ]}
-                    onChange={(val) =>
-                      patchDraft({
-                        directBypassDnsPreset: val as 'yandex_udp' | 'yandex_dot' | 'yandex_doh' | 'adguard_udp' | 'custom',
-                      })
-                    }
-                  />
-                </label>
-                {draft.directBypassDnsPreset === 'custom' && (
-                  <input
-                    type="text"
-                    class="ty-input mono"
-                    placeholder="77.88.8.8"
-                    value={draft.directBypassCustomDns ?? ''}
-                    onInput={(e) =>
-                      patchDraft({ directBypassCustomDns: (e.currentTarget as HTMLInputElement).value })
-                    }
-                  />
-                )}
-                {draft.directBypassLists.includes('ru_whitelist') &&
-                  draft.directBypassLists.includes('ru_only_inside') && (
-                    <div class="tachyon-auth-warn" role="status" data-wizard-subsumption-warn>
-                      {tr(
-                        'Список ru_whitelist уже включает значительную часть доменов из ru_only_inside.',
-                        'ru_whitelist already subsumes most domains from ru_only_inside.',
-                      )}
+              <div class="ty-wizard__row-2">
+                <Field label={tr('Режим работы IPv6', 'IPv6 Mode')}>
+                  <select class="ty-select" value={draft.ipv6Mode} onChange={(e) => patchDraft({ ipv6Mode: (e.currentTarget as HTMLSelectElement).value as WizardDraft['ipv6Mode'] })}>
+                    <option value="off">{tr('Только IPv4 (выкл)', 'IPv4 only (off)')}</option>
+                    <option value="auto">{tr('Авто (по наличию WAN6)', 'Auto (detect WAN6)')}</option>
+                    <option value="dual_stack">{tr('Dual-Stack (IPv4 + IPv6)', 'Dual-Stack (IPv4 + IPv6)')}</option>
+                    <option value="tunnel_over_v4">{tr('Туннель IPv6 поверх IPv4', 'IPv6 tunnel over IPv4')}</option>
+                  </select>
+                </Field>
+                <Field label={tr('Приоритет DNS (IPv4 / IPv6)', 'DNS IPv4 / IPv6 Priority')}>
+                  {draft.ipv6Mode === 'off' ? (
+                    <div class="tachyon-ipv6-status-pill" data-wizard-dns-ipv4-locked>
+                      {tr('Только DNS IPv4 (A) — фиксировано в режиме «Только IPv4»', 'IPv4 DNS only (A) — locked in IPv4 Only mode')}
                     </div>
+                  ) : (
+                    <select class="ty-select" value={activeDnsStrategy} onChange={(e) => patchDraft({ wizardDnsStrategy: (e.currentTarget as HTMLSelectElement).value as WizardDraft['wizardDnsStrategy'] })}>
+                      <option value="prefer_ipv4">{tr('Приоритет IPv4', 'Prefer IPv4')}</option>
+                      <option value="prefer_ipv6">{tr('Приоритет IPv6', 'Prefer IPv6')}</option>
+                      <option value="ipv4_only">{tr('Только DNS IPv4 (A)', 'IPv4 DNS only (A)')}</option>
+                      <option value="ipv6_only">{tr('Только DNS IPv6 (AAAA)', 'IPv6 DNS only (AAAA)')}</option>
+                    </select>
                   )}
+                </Field>
+              </div>
+              <Switch checked={draft.wizardIpv6LeakGuard !== false} onChange={(next) => patchDraft({ wizardIpv6LeakGuard: next })} label={tr('Защита от утечек IPv6 (IPv6 Leak Guard)', 'IPv6 Leak Protection (IPv6 Leak Guard)')} />
+              {draft.ipv6Mode !== 'off' && activeDnsStrategy === 'ipv6_only' && (
+                <div class="tachyon-ipv6-warning-banner" role="status" data-wizard-ipv6-only-warn>
+                  {tr('Только IPv6 (AAAA): сайты без AAAA недоступны.', 'IPv6-only: no A records.')}
+                </div>
+              )}
+            </div>
+
+            <div class="ty-wizard__section-title">
+              {tr('2. Прямой маршрут игр и РФ', '2. Direct Games & RU')}
+            </div>
+            <Switch
+              checked={draft.enableDirectBypass}
+              onChange={(next) => patchDraft({ enableDirectBypass: next })}
+              label={tr('Игры и РФ напрямую (Яндекс DNS)', 'Direct games & RU')}
+            />
+            {draft.enableDirectBypass && (
+              <div class="tachyon-wizard__toggle-box">
+                <Field label={tr('DNS для прямого маршрута', 'Direct DNS')}>
+                  <select class="ty-select" value={draft.directBypassDnsPreset ?? 'yandex_udp'} onChange={(e) => patchDraft({ directBypassDnsPreset: (e.currentTarget as HTMLSelectElement).value as DirectDnsPresetId })}>
+                    {DIRECT_BYPASS_DNS_PRESETS.map((p) => <option key={p.id} value={p.id}>{tr(p.labelRu, p.labelEn)}</option>)}
+                  </select>
+                </Field>
+                {draft.directBypassDnsPreset === 'custom' && (
+                  <Field label={tr('IP-адрес DNS провайдера', 'ISP DNS IP address')}>
+                    <input type="text" class="ty-input mono" placeholder="77.88.8.8, 77.88.8.1" value={draft.directBypassCustomDns ?? ''} onInput={(e) => patchDraft({ directBypassCustomDns: (e.currentTarget as HTMLInputElement).value })} />
+                  </Field>
+                )}
+                <div class="ty-wizard__chip-grid" data-wizard-direct-presets>
+                  {DIRECT_BYPASS_PRESETS.map((item) => {
+                    const active = draft.directBypassLists.includes(item.key);
+                    return (
+                      <button
+                        key={item.key}
+                        type="button"
+                        data-direct-preset={item.key}
+                        class={`btn btn-sm${active ? ' btn-primary' : ''}`}
+                        onClick={() => setDraft((prev) => ({ ...prev, directBypassLists: toggleListItem(prev.directBypassLists, item.key) }))}
+                      >
+                        {tr(item.labelRu, item.labelEn)}
+                      </button>
+                    );
+                  })}
+                </div>
+                {draft.directBypassLists.includes('ru_whitelist') && draft.directBypassLists.includes('ru_only_inside') && (
+                  <div class="tachyon-ipv6-warning-banner" role="status" data-wizard-subsumption-warn>
+                    {tr('ru_whitelist включает ru_only_inside.', 'ru_whitelist covers ru_only_inside.')}
+                  </div>
+                )}
+                <div class="ty-wizard__row-2">
+                  <Field label={tr('Свои домены/игры напрямую', 'Custom direct domains/games')}>
+                    <input type="text" class="ty-input" data-wizard-direct-domains placeholder="lesta.ru, tanki.su, vkplay.ru" value={draft.directBypassCustomDomains ?? ''} onInput={(e) => patchDraft({ directBypassCustomDomains: (e.currentTarget as HTMLInputElement).value })} />
+                  </Field>
+                  <Field label={tr('IP устройств в LAN для полного прямого выхода', 'LAN Device IPs for direct bypass')}>
+                    <input type="text" class="ty-input mono" data-wizard-direct-ips placeholder="192.168.1.50" value={draft.directBypassSourceIps ?? ''} onInput={(e) => patchDraft({ directBypassSourceIps: (e.currentTarget as HTMLInputElement).value })} />
+                  </Field>
+                </div>
               </div>
             )}
+
+            <Switch
+              checked={draft.enableAdBlockSection}
+              onChange={(next) => patchDraft({ enableAdBlockSection: next })}
+              label={tr('Антиреклама (HaGeZi PRO + WinSpy + Xiaomi)', 'AdBlock (HaGeZi PRO)')}
+            />
           </div>
 
           <div class="ty-wizard__panel">
-            <div class="ty-wizard__section-title">
-              {tr('2. Сводка перед применением', '2. Summary before apply')}
-            </div>
+            <div class="ty-wizard__section-title">{tr('Сводка перед применением', 'Summary before apply')}</div>
             <div class="ty-wizard__summary-grid">
-              <div class="ty-wizard__summary-item">
-                <span class="ty-wizard__summary-k">{tr('Подключение', 'Connection')}</span>
-                <span class="ty-wizard__summary-v">{resolveWizardSourceName(draft)}</span>
-              </div>
-              <div class="ty-wizard__summary-item">
-                <span class="ty-wizard__summary-k">{tr('Тип', 'Type')}</span>
-                <span class="ty-wizard__summary-v">{resolveWizardSourceType(draft)}</span>
-              </div>
-              <div class="ty-wizard__summary-item">
-                <span class="ty-wizard__summary-k">{tr('Маршрутизация', 'Routing target')}</span>
-                <span class="ty-wizard__summary-v">
-                  {draft.targetMode === 'pool_only'
-                    ? tr('Только в пул', 'Pool only')
-                    : draft.targetMode === 'existing'
-                      ? draft.targetExistingSection
-                      : draft.newSectionName || 'Main'}
-                </span>
-              </div>
-              <div class="ty-wizard__summary-item">
-                <span class="ty-wizard__summary-k">{tr('Балансировщик URLTest', 'URLTest balancer')}</span>
-                <span class="ty-wizard__summary-v">
-                  {draft.enableAutoUrlTest && canMethodUseUrlTest(draft.method)
-                    ? tr('Включён', 'Enabled')
-                    : tr('Отключён', 'Disabled')}
-                </span>
-              </div>
-              <div class="ty-wizard__summary-item">
-                <span class="ty-wizard__summary-k">DNS</span>
-                <span class="ty-wizard__summary-v">
-                  {tr(selectedDnsPreset.shortRu, selectedDnsPreset.shortEn)}
-                </span>
-              </div>
-              <div class="ty-wizard__summary-item">
-                <span class="ty-wizard__summary-k">{tr('Предпросмотр узлов', 'Previewed nodes')}</span>
-                <span class="ty-wizard__summary-v">
-                  {previewResult ? String(previewResult.accepted) : '—'}
-                </span>
-              </div>
+              {([
+                [tr('Подключение', 'Connection'), resolveWizardSourceName(draft)],
+                [tr('Тип', 'Type'), resolveWizardSourceType(draft)],
+                [tr('Маршрутизация', 'Routing target'), draft.targetMode === 'pool_only' ? tr('Только в пул', 'Pool only') : draft.targetMode === 'existing' ? draft.targetExistingSection : draft.newSectionName || 'Main'],
+                ['URLTest', draft.enableAutoUrlTest && canMethodUseUrlTest(draft.method) ? tr('Включён', 'Enabled') : tr('Отключён', 'Disabled')],
+                ['DNS', tr(selectedDnsPreset.shortRu, selectedDnsPreset.shortEn)],
+                [tr('Узлов', 'Nodes'), previewResult ? String(previewResult.accepted) : '—'],
+              ] as const).map(([k, v]) => (
+                <div key={k} class="ty-wizard__summary-item">
+                  <span class="ty-wizard__summary-k">{k}</span>
+                  <span class="ty-wizard__summary-v">{v}</span>
+                </div>
+              ))}
             </div>
-
             {draft.targetMode !== 'pool_only' && trsUrlsPreview.length > 0 && (
-              <div class="ty-wizard__field">
-                <span class="ty-wizard__label">
-                  {tr('Списки правил (.trs)', 'Rule-set lists (.trs)')} ({trsUrlsPreview.length})
-                </span>
-                <pre class="ty-wizard__code-list">{trsUrlsPreview.join('\n')}</pre>
-              </div>
-            )}
-
-            {draft.method === 'amnezia_premium' && (
-              <div class="ty-muted" style={{ fontSize: '12px' }}>
-                {tr(
-                  `Выбранные страны Amnezia Premium: ${draft.amneziaPremiumCountries.slice(0, 3).join(', ') || 'авто (до 3)'}`,
-                  `Selected Amnezia Premium countries: ${draft.amneziaPremiumCountries.slice(0, 3).join(', ') || 'auto (max 3)'}`,
-                )}
-              </div>
+              <pre class="ty-wizard__code-list">{trsUrlsPreview.join('\n')}</pre>
             )}
           </div>
         </div>
       )}
 
       <div class="tachyon-wizard__footer">
-        <div class="ty-wizard__footer-left">
+        <button type="button" class="btn" disabled={applyBusy} onClick={() => closeModal(modalId)}>
+          {tr('Отмена', 'Cancel')}
+        </button>
+        <div class="tachyon-wizard__footer-right">
           {draft.step > 1 && (
-            <button type="button" class="btn" disabled={applyBusy} onClick={handleBack}>
+            <button type="button" class="btn" disabled={applyBusy} onClick={() => setStep((draft.step - 1) as WizardStep)}>
               {tr('← Назад', '← Back')}
             </button>
           )}
-        </div>
-        <div class="tachyon-wizard__footer-right">
-          <button type="button" class="btn" disabled={applyBusy} onClick={() => closeModal(modalId)}>
-            {tr('Отмена', 'Cancel')}
-          </button>
           {draft.step < 4 ? (
-            <button type="button" class="btn btn-primary" onClick={handleNext}>
+            <button
+              type="button"
+              class="btn btn-primary"
+              onClick={() => {
+                if (draft.step === 2 && !validateStep2()) return;
+                setStep((draft.step + 1) as WizardStep);
+              }}
+            >
               {tr('Далее →', 'Next →')}
             </button>
           ) : (
@@ -2225,19 +1534,31 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
                 class="btn"
                 disabled={applyBusy}
                 data-wizard-save-only="true"
-                onClick={() => void handleApply(true)}
+                onClick={() => {
+                  if (!validateStep2()) {
+                    setStep(2);
+                    return;
+                  }
+                  void applyWizardDraft(draft, true);
+                }}
               >
-                {tr('Создать (в черновик)', 'Create (draft)')}
+                <IconCheck size={14} />
+                <span>{tr('Создать (в черновик)', 'Create (Draft)')}</span>
               </button>
               <button
                 type="button"
                 class="btn btn-primary"
                 disabled={applyBusy}
-                onClick={() => void handleApply(false)}
+                onClick={() => {
+                  if (!validateStep2()) {
+                    setStep(2);
+                    return;
+                  }
+                  void applyWizardDraft(draft, false);
+                }}
               >
-                {applyBusy
-                  ? tr('Применение...', 'Applying...')
-                  : tr('Создать и применить', 'Create & apply')}
+                <IconZap size={14} />
+                <span>{applyBusy ? tr('Применение...', 'Applying...') : tr('Создать и применить', 'Create & Apply')}</span>
               </button>
             </>
           )}
@@ -2247,13 +1568,22 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
   );
 }
 
-export function openConnectionWizardModal(opts?: { onApplied?: () => void }): void {
+export function openConnectionWizardModal(opts?: {
+  initialDirection?: WizardDirection;
+  onApplied?: () => void;
+}): void {
   const modalId = 'connection-wizard';
   openModal({
     id: modalId,
     title: tr('Мастер подключения Tachyon', 'Tachyon Connection Wizard'),
-    size: 'xl',
-    content: <ConnectionWizardContent modalId={modalId} onApplied={opts?.onApplied} />,
+    size: 'lg',
+    content: (
+      <ConnectionWizardContent
+        modalId={modalId}
+        initialDirection={opts?.initialDirection}
+        onApplied={opts?.onApplied}
+      />
+    ),
   });
 }
 

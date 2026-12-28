@@ -2,7 +2,7 @@ import { useState } from 'preact/hooks';
 import { endpoints } from '../../api/endpoints';
 import type { JsonRecord } from '../../api/types';
 import { SwitchRow } from '../../components/FormRow';
-import { IconCheck, IconCopy } from '../../components/Icons';
+import { IconCheck, IconCopy, IconZap } from '../../components/Icons';
 import { qrSvgDataUri } from '../../helpers/qr';
 import { tr } from '../../i18n';
 import { appStore, useAppSelector } from '../../store/appStore';
@@ -17,7 +17,7 @@ export interface InboundProtocolOption {
   awgVersion?: string;
   title: string;
   badge: string;
-  defaultPort: number;
+  defaultPort: number | string;
   security: string;
   descRu: string;
   descEn: string;
@@ -27,7 +27,7 @@ export const INBOUND_PROTOCOLS: readonly InboundProtocolOption[] = [
   {
     id: 'vless',
     title: 'VLESS + Reality',
-    badge: 'RECOMMENDED',
+    badge: 'РЕКОМЕНДУЕТСЯ',
     defaultPort: 443,
     security: 'reality',
     descRu: 'Маскировка TLS 1.3 под популярный сайт без покупки домена.',
@@ -113,7 +113,7 @@ export const INBOUND_PROTOCOLS: readonly InboundProtocolOption[] = [
     id: 'mieru',
     title: 'Mieru Multi-Port',
     badge: 'MULTI-PORT',
-    defaultPort: 2012,
+    defaultPort: '2012-2022',
     security: 'none',
     descRu: 'Мультипортовый протокол (TCP/UDP) с обфускацией и мультиплексированием.',
     descEn: 'Multi-port TCP/UDP proxy with AEAD obfuscation and mux.',
@@ -184,7 +184,7 @@ export const INBOUND_PROTOCOLS: readonly InboundProtocolOption[] = [
   {
     id: 'shadowsocks',
     title: 'Shadowsocks 2022 / AEAD',
-    badge: 'AEAD',
+    badge: 'LIGHTWEIGHT',
     defaultPort: 8388,
     security: 'none',
     descRu: 'Лёгкий и быстрый прокси с шифрованием 2022-blake3 / AES-GCM.',
@@ -203,7 +203,7 @@ export const INBOUND_PROTOCOLS: readonly InboundProtocolOption[] = [
     id: 'mixed',
     title: 'Mixed (HTTP + SOCKS5)',
     badge: 'LAN / WAN',
-    defaultPort: 10808,
+    defaultPort: 2080,
     security: 'none',
     descRu: 'Локальный HTTP/SOCKS5-прокси на одном порту.',
     descEn: 'Combined SOCKS5 and HTTP/HTTPS proxy on a single port.',
@@ -247,12 +247,18 @@ export const INBOUND_PROTOCOLS: readonly InboundProtocolOption[] = [
 ];
 
 export interface InboundWizardStepsProps {
+  subStep?: 2 | 3;
+  onSubStepChange?: (step: 2 | 3) => void;
+  hideStepPills?: boolean;
   onBackToOutbound: () => void;
   onClose: () => void;
   onApplied: () => void;
 }
 
 export function InboundWizardSteps({
+  subStep: controlledStep,
+  onSubStepChange,
+  hideStepPills,
   onBackToOutbound,
   onClose,
   onApplied,
@@ -262,7 +268,12 @@ export function InboundWizardSteps({
     ? (store.sections as JsonRecord[]).filter((x) => Boolean(x) && typeof x === 'object')
     : [];
 
-  const [subStep, setSubStep] = useState<2 | 3>(2);
+  const [localStep, setLocalStep] = useState<2 | 3>(2);
+  const subStep = controlledStep ?? localStep;
+  const setSubStep = (next: 2 | 3) => {
+    setLocalStep(next);
+    onSubStepChange?.(next);
+  };
   const [protocol, setProtocol] = useState<string>('vless');
   const [label, setLabel] = useState('Home VLESS Reality');
   const [listenPort, setListenPort] = useState('443');
@@ -294,14 +305,30 @@ export function InboundWizardSteps({
   const handlePickProtocol = (opt: InboundProtocolOption) => {
     setProtocol(opt.id);
     setLabel(`Home ${opt.title}`);
-    setListenPort(opt.defaultPort > 0 ? String(opt.defaultPort) : '');
+    setListenPort(
+      typeof opt.defaultPort === 'string'
+        ? opt.defaultPort
+        : opt.defaultPort > 0
+          ? String(opt.defaultPort)
+          : '',
+    );
     if (opt.awgVersion) setAwgVersion(opt.awgVersion);
   };
 
   const handleCreateServer = async (draftOnly = false) => {
-    const portNum = Number(listenPort);
+    const trimmedPort = listenPort.trim();
+    const rangeMatch = trimmedPort.match(/^(\d+)(?:-(\d+))?$/);
+    const portNum = rangeMatch ? Number(rangeMatch[1]) : NaN;
+    const portEnd = rangeMatch?.[2] ? Number(rangeMatch[2]) : portNum;
     const needsPort = resolvedApiProto !== 'tailscale' && resolvedApiProto !== 'json_inbound';
-    if (needsPort && (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535)) {
+    const validPort =
+      Number.isInteger(portNum) &&
+      portNum >= 1 &&
+      portNum <= 65535 &&
+      Number.isInteger(portEnd) &&
+      portEnd >= portNum &&
+      portEnd <= 65535;
+    if (needsPort && !validPort) {
       setError(tr('Укажите порт от 1 до 65535.', 'Enter a port between 1 and 65535.'));
       return;
     }
@@ -327,6 +354,7 @@ export function InboundWizardSteps({
         listen_port: needsPort ? portNum : 0,
         public_host: publicHost.trim() || asString(autoDefaults.public_host),
         public_port: needsPort ? portNum : 0,
+        ...(needsPort && trimmedPort.includes('-') ? { port_range: trimmedPort } : {}),
         security: selectedProto.security || asString(autoDefaults.security, 'none'),
         country: country.trim().toUpperCase(),
         open_firewall_port: openFirewall,
@@ -442,30 +470,32 @@ export function InboundWizardSteps({
 
   return (
     <div class="ty-wizard__body" data-inbound-wizard>
-      <div class="tachyon-wizard__steps" role="tablist">
-        <button type="button" class="tachyon-wizard__step-pill is-done" onClick={onBackToOutbound}>
-          <span class="ty-wizard__step-num"><IconCheck size={11} /></span>
-          <span class="ty-wizard__step-label">{tr('Шаг 1 · Направление', 'Step 1 · Direction')}</span>
-        </button>
-        <button
-          type="button"
-          class={`tachyon-wizard__step-pill${subStep === 2 ? ' is-active' : ' is-done'}`}
-          data-inbound-step="2"
-          onClick={() => setSubStep(2)}
-        >
-          <span class="ty-wizard__step-num">{subStep > 2 ? <IconCheck size={11} /> : 2}</span>
-          <span class="ty-wizard__step-label">{tr('Шаг 2 · Протокол сервера', 'Step 2 · Protocol')}</span>
-        </button>
-        <button
-          type="button"
-          class={`tachyon-wizard__step-pill${subStep === 3 ? ' is-active' : ''}`}
-          data-inbound-step="3"
-          onClick={() => setSubStep(3)}
-        >
-          <span class="ty-wizard__step-num">3</span>
-          <span class="ty-wizard__step-label">{tr('Шаг 3 · Параметры и запуск', 'Step 3 · Setup & Create')}</span>
-        </button>
-      </div>
+      {!hideStepPills && (
+        <div class="tachyon-wizard__steps" role="tablist">
+          <button type="button" class="tachyon-wizard__step-pill is-done" onClick={onBackToOutbound}>
+            <span class="ty-wizard__step-num"><IconCheck size={11} /></span>
+            <span class="ty-wizard__step-label">{tr('Тип', 'Type')}</span>
+          </button>
+          <button
+            type="button"
+            class={`tachyon-wizard__step-pill${subStep === 2 ? ' is-active' : ' is-done'}`}
+            data-inbound-step="2"
+            onClick={() => setSubStep(2)}
+          >
+            <span class="ty-wizard__step-num">{subStep > 2 ? <IconCheck size={11} /> : 2}</span>
+            <span class="ty-wizard__step-label">{tr('Протокол сервера', 'Server Protocol')}</span>
+          </button>
+          <button
+            type="button"
+            class={`tachyon-wizard__step-pill${subStep === 3 ? ' is-active' : ''}`}
+            data-inbound-step="3"
+            onClick={() => setSubStep(3)}
+          >
+            <span class="ty-wizard__step-num">3</span>
+            <span class="ty-wizard__step-label">{tr('Параметры запуска', 'Launch Settings')}</span>
+          </button>
+        </div>
+      )}
 
       {error && (
         <div class="badge badge-danger" style={{ whiteSpace: 'normal', padding: '8px 10px' }}>
@@ -516,11 +546,10 @@ export function InboundWizardSteps({
               <label class="ty-wizard__field">
                 <span class="ty-wizard__label">{tr('Порт', 'Port')}</span>
                 <input
-                  type="number"
-                  min={1}
-                  max={65535}
+                  type="text"
                   class="ty-input tabnum"
                   data-inbound-port
+                  placeholder="443"
                   value={listenPort}
                   onInput={(e) => setListenPort((e.currentTarget as HTMLInputElement).value)}
                 />
@@ -701,12 +730,12 @@ export function InboundWizardSteps({
       )}
 
       <div class="tachyon-wizard__footer">
-        <button type="button" class="btn" onClick={subStep === 2 ? onBackToOutbound : () => setSubStep(2)}>
-          {tr('← Назад', '← Back')}
+        <button type="button" class="btn" disabled={saving} onClick={onClose}>
+          {tr('Отмена', 'Cancel')}
         </button>
         <div class="tachyon-wizard__footer-right">
-          <button type="button" class="btn" disabled={saving} onClick={onClose}>
-            {tr('Отмена', 'Cancel')}
+          <button type="button" class="btn" onClick={subStep === 2 ? onBackToOutbound : () => setSubStep(2)}>
+            {tr('← Назад', '← Back')}
           </button>
           {subStep === 2 ? (
             <button
@@ -726,7 +755,8 @@ export function InboundWizardSteps({
                 data-inbound-draft
                 onClick={() => void handleCreateServer(true)}
               >
-                {tr('Создать сервер (в черновик)', 'Create server (draft)')}
+                <IconCheck size={14} />
+                <span>{tr('Создать сервер (в черновик)', 'Create Server (Draft)')}</span>
               </button>
               <button
                 type="button"
@@ -735,7 +765,8 @@ export function InboundWizardSteps({
                 data-inbound-create
                 onClick={() => void handleCreateServer(false)}
               >
-                {saving ? tr('Создание...', 'Creating...') : tr('Создать и запустить', 'Create & launch')}
+                <IconZap size={14} />
+                <span>{saving ? tr('Создание...', 'Creating...') : tr('Создать и запустить', 'Create & Start')}</span>
               </button>
             </>
           )}

@@ -219,7 +219,14 @@ describe('ConnectionWizard (native 4-step)', () => {
     expect(getModals()).toHaveLength(1);
     const dialog = document.querySelector('[role="dialog"]') as HTMLElement;
     expect(dialog).not.toBeNull();
-    expect(dialog.textContent).toContain('Шаг 1');
+    expect(dialog.textContent).toContain('Мастер подключения Tachyon');
+    expect(dialog.querySelector('[data-wizard-step="1"]')?.textContent).toContain('Тип');
+    expect(dialog.querySelector('[data-wizard-step="2"]')?.textContent).toContain('Подключение');
+    expect(dialog.querySelector('[data-wizard-step="3"]')?.textContent).toContain('Маршрут и списки');
+    expect(dialog.querySelector('[data-wizard-step="4"]')?.textContent).toContain('DNS и Игры / РФ');
+    expect(dialog.querySelector('.tachyon-project-logo')?.getAttribute('width')).toBe('42');
+    const footerFirst = dialog.querySelector('.tachyon-wizard__footer > button');
+    expect(footerFirst?.textContent).toContain('Отмена');
 
     // Step 1: click OUTBOUND direction card -> advances to Step 2 with method grid
     expect(dialog.querySelector('[data-wizard-direction-switch]')).toBeNull();
@@ -715,12 +722,21 @@ describe('ConnectionWizard (native 4-step)', () => {
     // Step 1 shows Outbound / Inbound direction toggle in full edition
     expect(root.querySelector('[data-direction-btn="inbound"]')).not.toBeNull();
 
-    // Switch to Step 3 -> 12 TRAFFIC_PRESETS toggles + AdBlock switch visible
+    // Switch to Step 3 -> 12 TRAFFIC_PRESETS toggles (Direct Bypass & AdBlock are on Step 4)
     act(() => {
       (root.querySelector('[data-wizard-step="3"]') as HTMLButtonElement).click();
     });
     expect(root.querySelectorAll('[data-traffic-preset]').length).toBe(12);
-    expect(root.textContent).toContain('HaGeZi Pro');
+    expect(root.querySelector('[data-direct-preset]')).toBeNull();
+
+    // Switch to Step 4 -> 21 DIRECT_BYPASS_PRESETS + AdBlock + custom domains/LAN IPs
+    act(() => {
+      (root.querySelector('[data-wizard-step="4"]') as HTMLButtonElement).click();
+    });
+    expect(root.querySelectorAll('[data-direct-preset]').length).toBe(21);
+    expect(root.querySelector('[data-wizard-direct-domains]')).not.toBeNull();
+    expect(root.querySelector('[data-wizard-direct-ips]')).not.toBeNull();
+    expect(root.textContent).toContain('HaGeZi PRO');
 
     // Switch to Step 2 custom_proto=masque -> shows MASQUE URI input
     act(() => {
@@ -877,5 +893,144 @@ describe('ConnectionWizard (native 4-step)', () => {
       render(null, host);
       host.remove();
     }
+  });
+
+  it('Wave 9: 1-to-1 parity with v2.0.5-beta.8 wizard (initialDirection, presets, custom_proto, IPv6 lock, Step 2 bar, fptn, desync)', async () => {
+    const { TRAFFIC_PRESETS, DIRECT_BYPASS_PRESETS, DESYNC_FAKE_SNI_PRESETS, FPTN_BYPASS_MODES, ADBLOCK_DEFAULT_LISTS, applyQuickPresetToDraft, parseOvpnProfile } = await import('./wizardSteps');
+    const devCloud = TRAFFIC_PRESETS.find((t) => t.id === 'dev_cloud')!;
+    expect(devCloud.lists.length).toBe(12);
+    expect(devCloud.lists).toEqual(expect.arrayContaining(['akamai', 'fastly', 'cdn_web_assets']));
+    expect(DIRECT_BYPASS_PRESETS.length).toBe(21);
+    expect(DESYNC_FAKE_SNI_PRESETS.length).toBe(20);
+    expect(FPTN_BYPASS_MODES.map(([v]) => v)).toEqual(['obfuscation', 'split', 'auto-sni', 'reality', 'plain']);
+    expect([...ADBLOCK_DEFAULT_LISTS]).toEqual(['ads_hagezi_pro', 'win_spy', 'xiaomi_smarttv_ads']);
+
+    // Inbound badges & default ports
+    const byId = new Map(INBOUND_PROTOCOLS.map((p) => [p.id, p]));
+    expect(byId.get('vless')?.badge).toBe('РЕКОМЕНДУЕТСЯ');
+    expect(byId.get('mieru')?.defaultPort).toBe('2012-2022');
+    expect(byId.get('mixed')?.defaultPort).toBe(2080);
+    expect(byId.get('shadowsocks')?.badge).toBe('LIGHTWEIGHT');
+
+    // ru_max_adblock 3 lists + yandex_dot without tls:// + direct bypass custom domains/IPs
+    const adDraft = applyQuickPresetToDraft(createInitialWizardDraft([]), 'ru_max_adblock', []);
+    adDraft.directBypassDnsPreset = 'yandex_dot';
+    adDraft.directBypassCustomDomains = 'lesta.ru, tanki.su';
+    adDraft.directBypassSourceIps = '192.168.1.50';
+    adDraft.ipv6Mode = 'off';
+    const adPayload = buildWizardStorePayload(makeBaseStore(), adDraft, null);
+    const adSec = (adPayload.sections as JsonRecord[]).find((s) => s.id === 'sec_adblock')!;
+    expect(adSec.community_lists).toEqual(['ads_hagezi_pro', 'win_spy', 'xiaomi_smarttv_ads']);
+    const dirSec = (adPayload.sections as JsonRecord[]).find((s) => s.id === 'sec_direct_bypass')!;
+    expect(dirSec.routed_dns_servers).toEqual(['common.dot.dns.yandex.net']);
+    expect(dirSec.user_domains).toEqual(['lesta.ru', 'tanki.su']);
+    expect(dirSec.source_ip_cidr).toEqual(['192.168.1.50']);
+    expect((adPayload.settings as JsonRecord).dns_strategy).toBe('ipv4_only');
+
+    // OpenVPN parser
+    expect(parseOvpnProfile('proto tcp\nremote vpn.test 4443\ncipher AES-128-GCM')).toEqual({
+      server: 'vpn.test',
+      port: '4443',
+      proto: 'tcp',
+      cipher: 'AES-128-GCM',
+    });
+
+    // initialDirection opens Step 2 directly with unified header visible
+    const inboundHost = mount(
+      <>
+        <ModalHost />
+        <ToastHost />
+      </>,
+    );
+    act(() => {
+      openConnectionWizardModal({ initialDirection: 'inbound' });
+    });
+    await flushPromises();
+    const dlg = inboundHost.ownerDocument.querySelector('[role="dialog"]') as HTMLElement;
+    expect(dlg.querySelector('[data-wizard-direction="inbound"]')).not.toBeNull();
+    expect(dlg.querySelector('.tachyon-wizard__header')).not.toBeNull();
+    expect(dlg.querySelector('[data-wizard-step="2"]')?.classList.contains('is-active')).toBe(true);
+    expect(dlg.textContent).toContain('Протокол сервера');
+    closeAllModals();
+
+    // Hides 5th no-proxy desync preset when tachyon-core not installed
+    appStore.setState({ bootstrap: { edition: 'full', store: makeBaseStore(), system: { tachyon_core_installed: false } } });
+    const noCoreRoot = mount(<ConnectionWizardContent modalId="wiz-nocore" />);
+    expect(noCoreRoot.querySelector('[data-quick-preset-id="dpi_desync_no_vpn"]')).toBeNull();
+    appStore.setState({ bootstrap: { edition: 'full', store: makeBaseStore(), system: { tachyon_core_installed: true } } });
+
+    // Step 2: quick-launch bar, fptn manual server, desync 20 SNI + opts + Fuzzer callback, custom_proto fields & iface chips
+    vi.spyOn(endpoints.devices, 'networkInterfaces').mockResolvedValue({ interfaces: [{ name: 'wg_test0' }] });
+    vi.spyOn(endpoints.sources, 'warpRegister').mockResolvedValue({ ok: true, private_key: 'AUTO_PRIV', peer_public_key: 'AUTO_PUB', server: '162.159.192.1', server_port: 2408 });
+    vi.spyOn(endpoints.store, 'get').mockResolvedValue(makeBaseStore());
+    const applySpy = vi.spyOn(endpoints.wizard, 'apply').mockResolvedValue({ ok: true });
+    vi.spyOn(endpoints.bootstrap, 'get').mockResolvedValue({ edition: 'full', store: makeBaseStore() });
+
+    const root = mount(<><ConnectionWizardContent modalId="wiz-w9" initialDirection="outbound" /><ToastHost /></>);
+    expect(root.querySelector('[data-wizard-step="2"]')?.classList.contains('is-active')).toBe(true);
+    expect(root.querySelector('[data-wizard-step2-preset-bar]')).not.toBeNull();
+
+    // WARP defaults & auto-register on empty key submit
+    act(() => (root.querySelector('[data-wizard-method="warp"]') as HTMLButtonElement).click());
+    expect((root.querySelector('[data-wizard-warp-addr]') as HTMLInputElement).value).toBe('172.16.0.2/32');
+    expect((root.querySelector('[data-wizard-warp-endpoint]') as HTMLInputElement).value).toBe('162.159.192.1:2408');
+    act(() => (root.querySelector('[data-wizard-step2-quick-apply]') as HTMLButtonElement).click());
+    await flushPromises();
+    expect((applySpy.mock.calls[0][0] as JsonRecord).outbound_sources).toEqual(
+      expect.arrayContaining([expect.objectContaining({ warp_private_key: 'AUTO_PRIV' })]),
+    );
+
+    // FPTN 5 modes + manual server before decode
+    act(() => (root.querySelector('[data-wizard-method="fptn"]') as HTMLButtonElement).click());
+    expect((root.querySelector('[data-wizard-fptn-mode]') as HTMLSelectElement).options.length).toBe(5);
+    expect(root.querySelector('[data-wizard-fptn-server]')).not.toBeNull();
+
+    // Desync 20 SNI + desync_opts + Fuzzer onApplyStrategy
+    const fuzzerSpy = vi.spyOn(await import('../analytics/diagnostic/StrategyFuzzerModal'), 'openStrategyFuzzerModal').mockImplementation(() => {});
+    act(() => (root.querySelector('[data-wizard-method="desync"]') as HTMLButtonElement).click());
+    expect((root.querySelector('[data-wizard-fake-sni-select]') as HTMLSelectElement).options.length).toBe(20);
+    expect(root.querySelector('[data-wizard-desync-opts]')).not.toBeNull();
+    act(() => (root.querySelector('[data-wizard-open-fuzzer]') as HTMLButtonElement).click());
+    await flushPromises();
+    expect(fuzzerSpy).toHaveBeenCalledTimes(1);
+    const fuzzerOpts = fuzzerSpy.mock.calls[0][0];
+    act(() => {
+      void fuzzerOpts?.onApplyStrategy?.('desync', 'mode=disorder split_pos=midsld', { id: '1', name: 's1', engine: 'desync', args: 'mode=disorder split_pos=midsld', success: true, ttfb_ms: 10, speed_kbps: 100, score: 1 });
+    });
+    expect((root.querySelector('[data-wizard-desync-opts]') as HTMLInputElement).value).toBe('mode=disorder split_pos=midsld');
+
+    // custom_proto checks: anytls (no username), openconnect (7 protocols), tailscale (no server), interface chips
+    act(() => (root.querySelector('[data-wizard-method="custom_proto"]') as HTMLButtonElement).click());
+    const sel = () => root.querySelector('select') as HTMLSelectElement;
+    const pick = (v: string) => act(() => { sel().value = v; sel().dispatchEvent(new Event('change', { bubbles: true })); });
+    expect(root.textContent).not.toContain('Имя пользователя');
+    pick('openconnect');
+    const ocOpts = Array.from(root.querySelectorAll('select')[1].options).map((o) => o.value);
+    expect(ocOpts).toEqual(['anyconnect', 'gp', 'fortinet', 'pulse', 'nc', 'f5', 'array']);
+    pick('tailscale');
+    expect(root.textContent).not.toContain('TLS SNI');
+    expect(root.textContent).toContain('Control URL');
+    pick('masque');
+    expect(root.querySelector('[data-custom-masque-uri]')).not.toBeNull();
+    expect(root.textContent).toContain('vHTTP');
+    pick('interface');
+    await flushPromises();
+    expect(root.querySelector('[data-iface-chip="wg0"]')).not.toBeNull();
+    expect(root.querySelector('[data-iface-chip="wg_test0"]')).not.toBeNull();
+    act(() => (root.querySelector('[data-iface-chip="wg_test0"]') as HTMLButtonElement).click());
+    expect((root.querySelector('input[placeholder="wg0, awg0, tun0"]') as HTMLInputElement).value).toBe('wg_test0');
+
+    // Step 4 IPv6 off lock & warning only on ipv6_only
+    act(() => (root.querySelector('[data-wizard-step="4"]') as HTMLButtonElement).click());
+    expect(root.querySelector('[data-wizard-ipv6-only-warn]')).toBeNull();
+    const ipv6Sel = Array.from(root.querySelectorAll('select')).find((s) => Array.from(s.options).some((o) => o.value === 'off')) as HTMLSelectElement;
+    act(() => { ipv6Sel.value = 'off'; ipv6Sel.dispatchEvent(new Event('change', { bubbles: true })); });
+    expect(root.querySelector('[data-wizard-dns-ipv4-locked]')?.textContent).toContain('Только DNS IPv4 (A) — фиксировано');
+    act(() => { ipv6Sel.value = 'dual_stack'; ipv6Sel.dispatchEvent(new Event('change', { bubbles: true })); });
+    const stratSel = Array.from(root.querySelectorAll('select')).find((s) => Array.from(s.options).some((o) => o.value === 'ipv6_only')) as HTMLSelectElement;
+    act(() => { stratSel.value = 'prefer_ipv6'; stratSel.dispatchEvent(new Event('change', { bubbles: true })); });
+    expect(root.querySelector('[data-wizard-ipv6-only-warn]')).toBeNull();
+    act(() => { stratSel.value = 'ipv6_only'; stratSel.dispatchEvent(new Event('change', { bubbles: true })); });
+    expect(root.querySelector('[data-wizard-ipv6-only-warn]')).not.toBeNull();
   });
 });

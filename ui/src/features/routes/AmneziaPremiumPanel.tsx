@@ -271,49 +271,54 @@ export function AmneziaPremiumPanel({
         )}
       </label>
 
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '8px' }}>
-        <label class="ty-stack" style={{ gap: '4px' }}>
-          <span style={{ fontSize: '12px', fontWeight: 500 }}>
-            {tr('Протокол', 'Protocol')}
-          </span>
-          <Select
-            value={protocol || 'auto'}
-            onChange={onProtocolChange}
-            options={[
-              { value: 'auto', label: tr('Авто (по умолчанию из ключа)', 'Auto (key default)') },
-              { value: 'awg', label: 'AmneziaWG (AWG)' },
-              { value: 'vless', label: 'VLESS / Xray' },
-              { value: 'all', label: tr('Все доступные (только 1 страна)', 'All available (1 country only)') },
-            ]}
-          />
-        </label>
+      <label class="ty-stack" style={{ gap: '4px' }}>
+        <span style={{ fontSize: '12px', fontWeight: 500 }}>
+          {tr('Протокол', 'Protocol')}
+        </span>
+        <Select
+          value={protocol || 'auto'}
+          onChange={onProtocolChange}
+          options={[
+            { value: 'auto', label: tr('Авто (по умолчанию из ключа)', 'Auto (key default)') },
+            { value: 'awg', label: 'AmneziaWG (AWG)' },
+            { value: 'vless', label: 'VLESS / Xray' },
+            { value: 'all', label: tr('Все доступные (только 1 страна)', 'All available (1 country only)') },
+          ]}
+        />
+      </label>
 
-        <label class="ty-stack" style={{ gap: '4px' }}>
-          <span style={{ fontSize: '12px', fontWeight: 500 }}>
-            {tr('API Endpoint (необязательно)', 'API Endpoint (optional)')}
-          </span>
-          <input
-            type="text"
-            class="ty-input"
-            placeholder="https://..."
-            value={endpoint}
-            onInput={(e) => onEndpointChange((e.currentTarget as HTMLInputElement).value)}
-          />
-        </label>
+      <details open={Boolean(endpoint.trim() || publicKey.trim())}>
+        <summary style={{ cursor: 'pointer', fontSize: '12px', fontWeight: 600, color: 'var(--text2)' }}>
+          {tr('Дополнительные настройки шлюза (опционально)', 'Advanced Gateway Overrides (Optional)')}
+        </summary>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '8px', marginTop: '8px' }}>
+          <label class="ty-stack" style={{ gap: '4px' }}>
+            <span style={{ fontSize: '12px', fontWeight: 500 }}>
+              {tr('API Endpoint (необязательно)', 'API Endpoint (optional)')}
+            </span>
+            <input
+              type="text"
+              class="ty-input"
+              placeholder="https://..."
+              value={endpoint}
+              onInput={(e) => onEndpointChange((e.currentTarget as HTMLInputElement).value)}
+            />
+          </label>
 
-        <label class="ty-stack" style={{ gap: '4px' }}>
-          <span style={{ fontSize: '12px', fontWeight: 500 }}>
-            {tr('Public Key (необязательно)', 'Public Key (optional)')}
-          </span>
-          <input
-            type="text"
-            class="ty-input"
-            value={publicKey}
-            placeholder={isPubKeyRedacted ? '[REDACTED]' : undefined}
-            onInput={(e) => onPublicKeyChange((e.currentTarget as HTMLInputElement).value)}
-          />
-        </label>
-      </div>
+          <label class="ty-stack" style={{ gap: '4px' }}>
+            <span style={{ fontSize: '12px', fontWeight: 500 }}>
+              {tr('Public Key (необязательно)', 'Public Key (optional)')}
+            </span>
+            <input
+              type="text"
+              class="ty-input"
+              value={publicKey}
+              placeholder={isPubKeyRedacted ? '[REDACTED]' : undefined}
+              onInput={(e) => onPublicKeyChange((e.currentTarget as HTMLInputElement).value)}
+            />
+          </label>
+        </div>
+      </details>
 
       {protocol === 'all' && selectedUpper.length > 1 && (
         <div
