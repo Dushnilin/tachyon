@@ -405,9 +405,13 @@
   font-weight: 600;
 }
 
-.tachyon-sidebar__nav-label,
 .tachyon-sidebar__subitem-dot {
-  display: none;
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  background: currentColor;
+  opacity: 0.45;
+  flex-shrink: 0;
 }
 
 .tachyon-sidebar__brand-name {
@@ -1785,26 +1789,36 @@
 }
 
 .tachyon-theme-scheme-tabs {
-  display: inline-flex;
-  flex-wrap: wrap;
-  gap: 4px;
+  display: flex;
+  width: 100%;
+  gap: 3px;
+  padding: 3px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg);
 }
 
 .tachyon-theme-scheme-btn {
-  padding: 5px 10px;
-  border-radius: var(--r-xs);
-  border: 1px solid var(--border);
-  background: var(--hover);
+  flex: 1 1 0;
+  text-align: center;
+  padding: 6px 10px;
+  border-radius: 6px;
+  border: none;
+  background: transparent;
   color: var(--text2);
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
 }
 
+.tachyon-theme-scheme-btn:hover {
+  color: var(--text);
+}
+
 .tachyon-theme-scheme-btn.is-active {
-  background: var(--accent-soft);
-  border-color: var(--accent-ring);
-  color: var(--accent-text);
+  background: var(--elevated);
+  color: var(--text);
+  font-weight: 600;
 }
 
 .tachyon-theme-cards-grid {

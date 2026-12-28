@@ -495,7 +495,6 @@ export default function ServersView(_props: ScreenProps) {
         summary={inboundSummary}
         isRunning={isRunning}
         onOpenSubscription={openSubscriptionModal}
-        onOpenServers={() => undefined}
         onShowServerQr={(item) => {
           const found = findSrvById(item.id);
           if (found) openShareModal(found);

@@ -58,7 +58,7 @@ export default defineConfig(({ mode }) => {
     build: {
       target: 'es2020',
       sourcemap: false,
-      cssCodeSplit: true,
+      cssCodeSplit: edition === 'full',
       emptyOutDir: true,
       chunkSizeWarningLimit: 4500,
       rollupOptions: {

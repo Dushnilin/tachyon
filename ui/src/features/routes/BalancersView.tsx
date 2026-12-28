@@ -57,11 +57,16 @@ export default function BalancersView(_props: ScreenProps) {
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
+    const poolModes = new Set([
+      'sticky', 'least_load', 'weighted', 'hedged', 'throughput', 'quota', 'round_robin', 'random',
+    ]);
     return entities.balancers.filter((bal) => {
       const bt = asString(bal.balancer_type, 'urltest').toLowerCase();
+      const mode = asString(bal.mode).toLowerCase();
+      const isPool = bt === 'pool' || (bt === 'urltest' && poolModes.has(mode)) || parseStringList(bal.balancer_pool).length > 0;
       if (selectedFilters.length > 0) {
         const match = selectedFilters.some((f) =>
-          f === 'pool' ? parseStringList(bal.balancer_pool).length > 0 || bt === 'pool' : bt === f,
+          f === 'pool' ? isPool : f === 'urltest' ? bt === 'urltest' && !isPool : bt === f,
         );
         if (!match) return false;
       }
@@ -69,7 +74,7 @@ export default function BalancersView(_props: ScreenProps) {
       return (
         entityLabel(bal).toLowerCase().includes(q) ||
         entityId(bal).toLowerCase().includes(q) ||
-        asString(bal.mode).toLowerCase().includes(q)
+        mode.includes(q)
       );
     });
   }, [entities.balancers, search, selectedFilters]);

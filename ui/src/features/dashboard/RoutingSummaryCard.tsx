@@ -214,7 +214,7 @@ export function RoutingSummaryCard(props: RoutingSummaryCardProps) {
       title={ipv6.tooltip}
       data-ipv6-telemetry="1"
     >
-      IPv6 {ipv6.label}
+      {ipv6.label}
     </span>
   );
 

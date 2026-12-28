@@ -16,7 +16,7 @@ export interface InboundServersStripProps {
   isRunning: boolean;
   viewMode?: string;
   onOpenSubscription: () => void;
-  onOpenServers: () => void;
+  onOpenServers?: () => void;
   onShowServerQr: (server: ServerInboundItem) => void;
   onOpenServerSettings: (server: ServerInboundItem) => void;
   onOpenServerClients?: (server: ServerInboundItem) => void;
@@ -151,14 +151,16 @@ export function InboundServersStrip({
           >
             {tr('Подписка (URL / QR)', 'Configure subscription')}
           </button>
-          <button
-            type="button"
-            class="btn btn-sm tachyon-inbounds-sub-btn"
-            title={tr('Перейти во вкладку «Серверы»', 'Go to Servers tab')}
-            onClick={onOpenServers}
-          >
-            {tr('Серверы →', 'Servers →')}
-          </button>
+          {onOpenServers && (
+            <button
+              type="button"
+              class="btn btn-sm tachyon-inbounds-sub-btn"
+              title={tr('Перейти во вкладку «Серверы»', 'Go to Servers tab')}
+              onClick={onOpenServers}
+            >
+              {tr('Серверы →', 'Servers →')}
+            </button>
+          )}
         </div>
       </div>
 

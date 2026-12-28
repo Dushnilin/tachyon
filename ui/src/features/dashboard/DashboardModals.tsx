@@ -745,6 +745,7 @@ function NodeDetailsModal({
   );
 }
 
+/* @tachyon-full-only:start */
 function AdguardJournalModal({
   stats,
   period,
@@ -863,6 +864,7 @@ function AdguardJournalModal({
     </div>
   );
 }
+/* @tachyon-full-only:end */
 
 /* @tachyon-full-only:start */
 export function openInboundClientsModal(server: ServerInboundItem, isRunning: boolean): void {
@@ -1056,6 +1058,7 @@ export function openPriorityDetailsModal(
   });
 }
 
+/* @tachyon-full-only:start */
 export function openAdguardJournalModal(
   stats: AdblockStats,
   period: AdblockPeriod,
@@ -1068,6 +1071,7 @@ export function openAdguardJournalModal(
     content: <AdguardJournalModal stats={stats} period={period} onCleared={onCleared} />,
   });
 }
+/* @tachyon-full-only:end */
 
 export function openPolicyReorderConflictModal(
   warnings: string[],
