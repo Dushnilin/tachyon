@@ -634,6 +634,17 @@ export function buildWizardSourceId(draft: WizardDraft, existingIds?: Iterable<s
   return `${base}_${i}`;
 }
 
+export const PROTO_DEFAULTS: Record<string, Record<string, string | boolean>> = {
+  naive: { naive_quic_congestion_control: 'bbr' },
+  mieru: { mieru_transport: 'TCP', mieru_multiplexing: 'MULTIPLEXING_HIGH', mieru_handshake_mode: 'HANDSHAKE_STANDARD' },
+  snell: { snell_version: '4', snell_obfs: 'tls', snell_uot: true },
+  trusttunnel: { trusttunnel_health_check: true },
+  csqtt: { csqtt_mode: 'csqtt', csqtt_obfs: 'audio' },
+  shadowtls: { shadowtls_version: '3' },
+  openvpn: { openvpn_proto: 'udp' },
+  tailscale: { tailscale_accept_routes: true, tailscale_accept_dns: true },
+};
+
 const LIST_KEYS = new Set(['anytls_alpn', 'csqtt_hashes', 'csqtt_turn_urls', 'csqtt_vk_client_ids', 'tor_bridges']);
 const NUM_KEYS = new Set(['anytls_min_idle_session', 'naive_insecure_concurrency', 'snell_version', 'masque_mtu', 'shadowtls_version', 'csqtt_workers', 'csqtt_mtu', 'csqtt_wg_port', 'csqtt_local_port']);
 
@@ -735,7 +746,10 @@ export function buildWizardStorePayload(
     if (draft.desyncOpts?.trim()) source.desync_opts = draft.desyncOpts.trim();
   } else if (draft.method === 'custom_proto') {
     const p = draft.customProto;
-    const extra = draft.customExtra ?? {};
+    const extra: Record<string, string | boolean | number> = {
+      ...(PROTO_DEFAULTS[p] ?? {}),
+      ...(draft.customExtra ?? {}),
+    };
     if (p === 'interface') source.interface_name = draft.customInterfaceName.trim();
     else if (p === 'outbound_json') source.custom_json = draft.customJson.trim();
     else if (p === 'tor') {
@@ -745,7 +759,17 @@ export function buildWizardStorePayload(
       source.tor_socks_port = tp;
     } else if (p !== 'tailscale') {
       source.server = draft.customServer.trim();
-      source.server_port = parseU16(draft.customPort);
+      const rawPort = draft.customPort.trim();
+      if (p === 'mieru' && /[-,]/.test(rawPort)) {
+        const parts = rawPort.split(',').map((x) => x.trim()).filter(Boolean);
+        if (parts.length) {
+          source.server_ports = parts;
+          const first = parts[0].match(/^\d+/);
+          source.server_port = first ? Number(first[0]) : 0;
+        }
+      } else {
+        source.server_port = parseU16(rawPort);
+      }
       if (!['anytls', 'snell', 'masque', 'shadowtls', 'csqtt'].includes(p)) source.username = draft.customUsername.trim();
       source.password = draft.customPassword;
       if (draft.customSni.trim()) { source.sni = draft.customSni.trim(); source.tls_sni = draft.customSni.trim(); }

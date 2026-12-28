@@ -22,6 +22,7 @@ import {
   DIRECT_BYPASS_DNS_PRESETS,
   DIRECT_BYPASS_PRESETS,
   FPTN_BYPASS_MODES,
+  PROTO_DEFAULTS,
   TRAFFIC_PRESETS,
   WIZARD_GLOBAL_DNS_PRESETS,
   WIZARD_QUICK_PRESETS,
@@ -180,7 +181,7 @@ const U = '@username||';
 const W = '*password|Пароль|';
 const S = '@sni|TLS SNI|';
 const PROTO_SPECS: Record<string, readonly string[]> = {
-  anytls: [H, P, '*password|Пароль AnyTLS', S, 'anytls_alpn|ALPN|m|h2,http/1.1', '#anytls_min_idle_session|Min idle', 'anytls_idle_session_timeout|Idle timeout|m|30s', 'anytls_padding_scheme|Padding|m', '~insecure|Allow Insecure'],
+  anytls: [H, P, '*password|Пароль AnyTLS', S, 'anytls_alpn|ALPN|m|h2,http/1.1', '#anytls_min_idle_session|Min idle', 'anytls_idle_session_timeout|Idle timeout|m|30s', '~tls_insecure|Allow Insecure'],
   naive: [H, P, U, W, S, '!naive_quic_congestion_control|Congestion||bbr=BBR,bbr2=BBRv2,cubic=CUBIC,reno=Reno', '#naive_insecure_concurrency|Concurrency||1', '~naive_quic|HTTP/3 QUIC', '~naive_udp_over_tcp|UoT'],
   mieru: [H, '@port|Порт|m|2012-2022', U, W, '!mieru_transport|Транспорт||TCP,UDP', '!mieru_multiplexing|Mux||MULTIPLEXING_HIGH=High,MULTIPLEXING_MIDDLE=Mid,MULTIPLEXING_LOW=Low,MULTIPLEXING_OFF=Off', '!mieru_handshake_mode|Handshake||HANDSHAKE_STANDARD=Std,HANDSHAKE_NO_WAIT=0-RTT'],
   snell: [H, P, '*password|PSK', '!snell_version|Версия||4=v4,5=v5,6=v6', '!snell_obfs|Obfs||tls=TLS,http=HTTP,=None', 'snell_obfs_host|Obfs Host||www.bing.com', '~snell_uot|UoT'],
@@ -201,7 +202,6 @@ const BASE_MAP: Record<string, keyof WizardDraft> = {
   sni: 'customSni', interface_name: 'customInterfaceName', custom_json: 'customJson',
   openvpn_config: 'customOpenvpnConfig', openconnect_protocol: 'customOpenconnectProtocol',
 };
-const DEF_ON = new Set(['snell_uot', 'trusttunnel_health_check', 'tailscale_accept_routes', 'tailscale_accept_dns']);
 const getProtoFields = (proto: string): FieldSpec[] => decodeFields(PROTO_SPECS[proto] ?? PROTO_SPECS.anytls);
 
 function Field({ label, children, full }: { label: string; children: ComponentChildren; full?: boolean }) {
@@ -583,9 +583,10 @@ export function ConnectionWizardContent({
   const renderProtoField = (spec: FieldSpec) => {
     const extra = draft.customExtra ?? {};
     const cls = `ty-input${spec.mono ? ' mono' : ''}`;
+    const pDefs = PROTO_DEFAULTS[draft.customProto] ?? {};
     const baseKey = spec.base ? BASE_MAP[spec.base] : undefined;
     const readVal = () =>
-      baseKey ? String(draft[baseKey] ?? '') : String(extra[spec.k] ?? (spec.k === 'masque_uri' ? draft.customMasqueUri : ''));
+      baseKey ? String(draft[baseKey] ?? '') : String(extra[spec.k] ?? pDefs[spec.k] ?? (spec.k === 'masque_uri' ? draft.customMasqueUri : ''));
     const writeVal = (val: string) => {
       if (spec.base === 'openvpn_config') {
         const parsed = parseOvpnProfile(val);
@@ -604,7 +605,7 @@ export function ConnectionWizardContent({
     if (spec.t === 'switch') {
       return (
         <div key={spec.k} style={spec.full ? { gridColumn: '1 / -1' } : undefined}>
-          <Switch checked={Boolean(extra[spec.k] ?? DEF_ON.has(spec.k))} onChange={(next) => patchExtra(spec.k, next)} label={spec.l} />
+          <Switch checked={Boolean(extra[spec.k] ?? pDefs[spec.k])} onChange={(next) => patchExtra(spec.k, next)} label={spec.l} />
         </div>
       );
     }
@@ -630,26 +631,21 @@ export function ConnectionWizardContent({
       );
     }
     if (spec.t === 'iface') {
-      const selected = new Set(draft.customInterfaceName.split(/[\s,]+/).map((x) => x.trim()).filter(Boolean));
+      const current = draft.customInterfaceName.trim();
       return (
         <div key={spec.k} class="ty-wizard__field" style={{ gridColumn: '1 / -1' }}>
           <span class="ty-wizard__label">{spec.l}</span>
           <input type="text" class={cls} placeholder={spec.ph} value={readVal()} onInput={(e) => writeVal((e.currentTarget as HTMLInputElement).value)} />
           <div class="ty-wizard__chip-grid" data-wizard-iface-chips>
             {detectedIfaces.map((name) => {
-              const active = selected.has(name);
+              const active = current === name;
               return (
                 <button
                   key={name}
                   type="button"
                   data-iface-chip={name}
                   class={`btn btn-sm${active ? ' btn-primary' : ''}`}
-                  onClick={() => {
-                    const next = new Set(selected);
-                    if (next.has(name)) next.delete(name);
-                    else next.add(name);
-                    writeVal(Array.from(next).join(', '));
-                  }}
+                  onClick={() => writeVal(active ? '' : name)}
                 >
                   {name}
                 </button>

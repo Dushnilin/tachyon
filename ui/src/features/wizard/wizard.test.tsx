@@ -1033,4 +1033,64 @@ describe('ConnectionWizard (native 4-step)', () => {
     act(() => { stratSel.value = 'ipv6_only'; stratSel.dispatchEvent(new Event('change', { bubbles: true })); });
     expect(root.querySelector('[data-wizard-ipv6-only-warn]')).not.toBeNull();
   });
+
+  it('Wave 9 review fixes: mieru server_ports, canonical proto defaults, anytls tls_insecure without padding_scheme, interface single-select', async () => {
+    // 1. mieru port range emits server_ports + numeric first server_port
+    const mDraft = createInitialWizardDraft([]);
+    mDraft.method = 'custom_proto';
+    mDraft.customProto = 'mieru';
+    mDraft.customServer = 'm.example.com';
+    mDraft.customPort = '2012-2022';
+    const mSrc = (buildWizardStorePayload(makeBaseStore(), mDraft, null).outbound_sources as JsonRecord[])[0];
+    expect(mSrc.server_ports).toEqual(['2012-2022']);
+    expect(mSrc.server_port).toBe(2012);
+    expect(mSrc.mieru_transport).toBe('TCP');
+    expect(mSrc.mieru_multiplexing).toBe('MULTIPLEXING_HIGH');
+    expect(mSrc.mieru_handshake_mode).toBe('HANDSHAKE_STANDARD');
+
+    // 2. untouched protocol default switch/select values are emitted into payload
+    const sDraft = createInitialWizardDraft([]);
+    sDraft.method = 'custom_proto';
+    sDraft.customProto = 'snell';
+    sDraft.customServer = 's.example.com';
+    const sSrc = (buildWizardStorePayload(makeBaseStore(), sDraft, null).outbound_sources as JsonRecord[])[0];
+    expect(sSrc.snell_version).toBe(4);
+    expect(sSrc.snell_obfs).toBe('tls');
+    expect(sSrc.snell_uot).toBe(true);
+
+    const ttDraft = createInitialWizardDraft([]);
+    ttDraft.method = 'custom_proto';
+    ttDraft.customProto = 'trusttunnel';
+    ttDraft.customServer = 't.example.com';
+    const ttSrc = (buildWizardStorePayload(makeBaseStore(), ttDraft, null).outbound_sources as JsonRecord[])[0];
+    expect(ttSrc.trusttunnel_health_check).toBe(true);
+
+    // 3. anytls uses tls_insecure (not insecure) and drops dead outbound anytls_padding_scheme
+    const aDraft = createInitialWizardDraft([]);
+    aDraft.method = 'custom_proto';
+    aDraft.customProto = 'anytls';
+    aDraft.customServer = 'a.example.com';
+    aDraft.customExtra = { tls_insecure: true };
+    const aSrc = (buildWizardStorePayload(makeBaseStore(), aDraft, null).outbound_sources as JsonRecord[])[0];
+    expect(aSrc.tls_insecure).toBe(true);
+    expect('insecure' in aSrc).toBe(false);
+
+    // 4. UI: anytls has no Padding field & toggles tls_insecure; interface chips are single-select
+    vi.spyOn(endpoints.devices, 'networkInterfaces').mockResolvedValue({ interfaces: [{ name: 'wg_a' }, { name: 'wg_b' }] });
+    const root = mount(<ConnectionWizardContent modalId="wiz-w9-fix" initialDirection="outbound" />);
+    act(() => (root.querySelector('[data-wizard-method="custom_proto"]') as HTMLButtonElement).click());
+    expect(root.textContent).not.toContain('Padding');
+    const insecCb = root.querySelector('input[type="checkbox"]') as HTMLInputElement;
+    expect(insecCb).not.toBeNull();
+    const sel = root.querySelector('select') as HTMLSelectElement;
+    act(() => { sel.value = 'interface'; sel.dispatchEvent(new Event('change', { bubbles: true })); });
+    await flushPromises();
+    const ifaceInput = root.querySelector('input[placeholder="wg0, awg0, tun0"]') as HTMLInputElement;
+    act(() => (root.querySelector('[data-iface-chip="wg_a"]') as HTMLButtonElement).click());
+    expect(ifaceInput.value).toBe('wg_a');
+    act(() => (root.querySelector('[data-iface-chip="wg_b"]') as HTMLButtonElement).click());
+    expect(ifaceInput.value).toBe('wg_b');
+    act(() => (root.querySelector('[data-iface-chip="wg_b"]') as HTMLButtonElement).click());
+    expect(ifaceInput.value).toBe('');
+  });
 });
