@@ -625,7 +625,7 @@ export function DnsBenchmarkButton() {
 
   return (
     <div>
-      <button type="button" class="btn btn-sm" disabled={opening} onClick={() => void handleOpen()}>
+      <button type="button" class="btn btn-primary btn-sm" disabled={opening} onClick={() => void handleOpen()}>
         {opening
           ? tr('Загрузка…', 'Loading…')
           : tr('Запустить бенчмарк DNS', 'Run DNS Benchmark')}

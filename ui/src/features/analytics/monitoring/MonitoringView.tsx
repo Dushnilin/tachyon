@@ -565,20 +565,20 @@ export default function MonitoringView(_props: ScreenProps) {
     <div id="monitoring-status" class="tachyon_monitoring-page">
       <div class="tachyon_monitoring-page__panel">
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '10px' }}>
-          <div class="modal-tabs" role="tablist" style={{ marginBottom: 0 }}>
-            <button type="button" role="tab" aria-selected={activeTab === 'connections'} class={`modal-tab${activeTab === 'connections' ? ' active' : ''}`} onClick={() => setActiveTab('connections')}>
+          <div class="tachyon_monitoring-page__tabs" role="tablist">
+            <button type="button" role="tab" aria-selected={activeTab === 'connections'} class={`tachyon_monitoring-page__tab${activeTab === 'connections' ? ' tachyon_monitoring-page__tab--active' : ''}`} onClick={() => setActiveTab('connections')}>
               {tr(`Соединения (${filteredConnections.length})`, `Connections (${filteredConnections.length})`)}
             </button>
-            <button type="button" role="tab" aria-selected={activeTab === 'closed'} class={`modal-tab${activeTab === 'closed' ? ' active' : ''}`} onClick={() => setActiveTab('closed')}>
+            <button type="button" role="tab" aria-selected={activeTab === 'closed'} class={`tachyon_monitoring-page__tab${activeTab === 'closed' ? ' tachyon_monitoring-page__tab--active' : ''}`} onClick={() => setActiveTab('closed')}>
               {tr(`Закрытые (${filteredClosed.length})`, `Closed (${filteredClosed.length})`)}
             </button>
-            <button type="button" role="tab" aria-selected={activeTab === 'domains'} class={`modal-tab${activeTab === 'domains' ? ' active' : ''}`} onClick={() => setActiveTab('domains')}>
+            <button type="button" role="tab" aria-selected={activeTab === 'domains'} class={`tachyon_monitoring-page__tab${activeTab === 'domains' ? ' tachyon_monitoring-page__tab--active' : ''}`} onClick={() => setActiveTab('domains')}>
               {tr('Домены', 'Domains')}
             </button>
-            <button type="button" role="tab" aria-selected={activeTab === 'dns'} class={`modal-tab${activeTab === 'dns' ? ' active' : ''}`} onClick={() => setActiveTab('dns')}>
+            <button type="button" role="tab" aria-selected={activeTab === 'dns'} class={`tachyon_monitoring-page__tab${activeTab === 'dns' ? ' tachyon_monitoring-page__tab--active' : ''}`} onClick={() => setActiveTab('dns')}>
               {tr(`Журнал DNS (${blockedCount})`, `Blocked / DNS Journal (${blockedCount})`)}
             </button>
-            <button type="button" role="tab" aria-selected={activeTab === 'logs'} class={`modal-tab${activeTab === 'logs' ? ' active' : ''}`} onClick={() => setActiveTab('logs')}>
+            <button type="button" role="tab" aria-selected={activeTab === 'logs'} class={`tachyon_monitoring-page__tab${activeTab === 'logs' ? ' tachyon_monitoring-page__tab--active' : ''}`} onClick={() => setActiveTab('logs')}>
               {tr('Логи ядра', 'Core Logs')}
             </button>
           </div>
@@ -772,7 +772,7 @@ export default function MonitoringView(_props: ScreenProps) {
                       {visibleClosed.map((conn) => (
                         <tr key={`closed-${conn.id}-${conn.closedAt}`}>
                           <td>{conn.host || conn.dstIp || '—'}</td>
-                          <td><span class="badge badge-proto">{conn.network.toUpperCase()}</span></td>
+                          <td><span class={`badge badge-proto badge-proto--${conn.network.toLowerCase()}`}>{conn.network.toUpperCase()}</span></td>
                           <td><span class={routeToneClass(conn.outbound)} style={{ fontSize: '12.5px' }}>{humanizeRouteTag(conn.outbound)}</span></td>
                           <td style={{ textAlign: 'right', fontSize: '12px' }}>{prettyBytes(conn.download)}</td>
                           <td style={{ textAlign: 'right', fontSize: '12px' }}>{prettyBytes(conn.upload)}</td>

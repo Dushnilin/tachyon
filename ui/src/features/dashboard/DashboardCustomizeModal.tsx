@@ -97,7 +97,7 @@ const ICON_PRESETS: readonly string[] = [
   'steam:store.steampowered.com',
 ];
 
-function SectionIconPickerBody({ section, onSaved }: { section: DashboardSectionItem; onSaved?: () => void }) {
+function SectionIconPickerBody({ section, onSaved }: { section: Pick<DashboardSectionItem, 'id' | 'label'>; onSaved?: () => void }) {
   const list = appStore.getState().store?.sections;
   const raw = (Array.isArray(list) ? (list as JsonRecord[]) : []).find((s) => asString(s.id) === section.id) ?? {};
   const [icon, setIcon] = useState(asString(raw.icon));
@@ -156,7 +156,7 @@ export function openDashboardCustomizeModal(currentLayout: DashboardLayoutConfig
   });
 }
 
-export function openSectionIconPickerModal(section: DashboardSectionItem, onSaved?: () => void): void {
+export function openSectionIconPickerModal(section: Pick<DashboardSectionItem, 'id' | 'label'>, onSaved?: () => void): void {
   openModal({
     id: 'section-icon-picker',
     title: `${tr('Иконка', 'Icon')}: ${section.label}`,

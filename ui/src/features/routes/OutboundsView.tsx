@@ -117,7 +117,7 @@ export default function OutboundsView(_props: ScreenProps) {
 
   const openEditor = (src: JsonRecord | null) => {
     const modalId = openModal({
-      title: src ? `${tr('Источник:', 'Source:')} ${entityLabel(src)}` : tr('Новый источник', 'New'),
+      title: src ? `${tr('Источник:', 'Source:')} ${entityLabel(src)}` : tr('Новый источник', 'New source'),
       size: 'xl',
       content: (
         <OutboundModal
@@ -170,7 +170,7 @@ export default function OutboundsView(_props: ScreenProps) {
     (([asRecord(resp.data).entries, resp.entries, resp.results, resp.nodes, resp.top].find(Array.isArray) ?? []) as unknown[])
       .filter((x): x is JsonRecord => Boolean(x) && typeof x === 'object');
   const rowMs = (x: JsonRecord) => asNumber(x.latency_ms ?? x.delay_ms ?? x.avg_ms ?? x.delay ?? x.rtt_ms, 0);
-  const rowOk = (x: JsonRecord, fb: boolean) => asBool(x.ok ?? x.success, fb);
+  const rowOk = (x: JsonRecord, fb: boolean) => asBool(x.reachable ?? x.ok ?? x.success, fb);
 
   const handleBenchmark = async (id: string) => {
     setBusyId(id);
@@ -184,7 +184,7 @@ export default function OutboundsView(_props: ScreenProps) {
       const best = asNumber(resp.best_latency_ms ?? resp.latency_ms, 0);
       if (!rows.length && best > 0) rows.push({ label: tr('Лучший', 'Best'), latencyMs: best, ok: true, error: undefined });
       setBenchmarkBySource((prev) => ({ ...prev, [id]: rows }));
-      showToast(rows[0]?.latencyMs ? `${tr('Бенчмарк:', 'Bench:')} ${rows[0].latencyMs} ms` : tr('Готово', 'Done'), 'success');
+      showToast(rows[0]?.latencyMs ? `${tr('Бенчмарк:', 'Benchmark:')} ${rows[0].latencyMs} ms` : tr('Готово', 'Done'), 'success');
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), 'error');
     } finally {
@@ -193,7 +193,7 @@ export default function OutboundsView(_props: ScreenProps) {
   };
 
   const handleDelete = (src: JsonRecord) =>
-    deleteRouteEntity(tr('Удалить?', 'Delete?'), entityLabel(src), () => endpoints.sources.delete(entityId(src)), tr('Удалено', 'Deleted'));
+    deleteRouteEntity(tr('Удалить источник?', 'Delete source?'), entityLabel(src), () => endpoints.sources.delete(entityId(src)), tr('Удалено', 'Deleted'));
 
   const handleProbeUrl = async () => {
     const url = probeUrl.trim();
@@ -202,19 +202,33 @@ export default function OutboundsView(_props: ScreenProps) {
     setProbeSummary(null);
     setProbeRows([]);
     try {
-      const resp = await endpoints.sources.probeUrl({ url, target: probeTarget.trim() || undefined });
+      const resp = await endpoints.sources.probeUrl({ url, group: probeTarget.trim() || 'all' });
       const ok = rowOk(resp, false);
       const ms0 = asNumber(resp.latency_ms ?? resp.delay, 0);
       const st0 = asNumber(resp.status_code ?? resp.http_status, 0);
-      setProbeRows(
-        pickRows(resp).map((x, i) => {
-          const ms = rowMs(x);
-          const code = asNumber(x.status_code ?? x.http_status, 0);
-          const rOk = rowOk(x, ms > 0 || code > 0);
-          return { node: asString(x.tag || x.name || x.node || x.target, `#${i + 1}`), status: code > 0 ? `HTTP ${code}` : rOk ? 'OK' : asString(x.error, 'ERR'), latencyMs: ms, ok: rOk };
-        }),
-      );
-      setProbeSummary(ok ? `${tr('Доступен', 'OK')}${ms0 > 0 ? ` · ${ms0} ms` : ''}${st0 > 0 ? ` · HTTP ${st0}` : ''}` : asString(resp.error, tr('Недоступен', 'Fail')));
+      const parsedRows = pickRows(resp).map((x, i) => {
+        const ms = rowMs(x);
+        const code = asNumber(x.status_code ?? x.http_status, 0);
+        const rOk = rowOk(x, ms > 0 || code > 0);
+        return {
+          node: asString(x.tag || x.name || x.node || x.target, `#${i + 1}`),
+          status: code > 0 ? `HTTP ${code}` : rOk ? 'OK' : asString(x.error, 'ERR'),
+          latencyMs: ms,
+          ok: rOk,
+        };
+      });
+      setProbeRows(parsedRows);
+      const reachableCount = resp.reachable_count;
+      const totalCount = resp.total_count;
+      if (reachableCount !== undefined && totalCount !== undefined) {
+        setProbeSummary(`${asNumber(reachableCount, 0)} / ${asNumber(totalCount, 0)}`);
+      } else {
+        setProbeSummary(
+          ok
+            ? `${tr('Доступен', 'Reachable')}${ms0 > 0 ? ` · ${ms0} ms` : ''}${st0 > 0 ? ` · HTTP ${st0}` : ''}`
+            : asString(resp.error, tr('Недоступен', 'Unreachable')),
+        );
+      }
     } catch (err) {
       setProbeSummary(err instanceof Error ? err.message : String(err));
     } finally {
@@ -257,7 +271,7 @@ export default function OutboundsView(_props: ScreenProps) {
     const transports = Array.from(transSet).slice(0, 3);
 
     const typeBadge =
-      st === 'subscription' ? `${tr('ПОДПИСКА', 'SUB')} • ${nodes.length}`
+      st === 'subscription' ? `${tr('ПОДПИСКА', 'SUBSCRIPTION')} • ${nodes.length}`
         : st === 'proxy_links' ? `${tr('ССЫЛКИ', 'LINKS')}: ${nodes.length}`
           : st === 'desync' ? `DESYNC (${asString(src.desync_preset, 'auto')})`
             : st === 'fptn' || st === 'masque' ? st.toUpperCase()
@@ -376,7 +390,7 @@ export default function OutboundsView(_props: ScreenProps) {
         {benchmarkBySource[sid] && benchmarkBySource[sid].length > 0 && (
           <div data-benchmark-results={sid} class="ty-stack tachyon-studio-bench-box">
             <div class="ty-row" style={{ justifyContent: 'space-between' }}>
-              <strong>{tr('Результаты бенчмарка', 'Bench')}</strong>
+              <strong>{tr('Результаты бенчмарка', 'Benchmark results')}</strong>
               <button
                 type="button"
                 class="tachyon-studio-action-btn"
@@ -412,22 +426,22 @@ export default function OutboundsView(_props: ScreenProps) {
             )}
             {(st === 'subscription' || decodedTitle || trafficText || expiry.updatedAtText) && (
               <div class="tachyon-studio-source-inspector__row">
-                <span class="tachyon-studio-source-inspector__label">{tr('Подписка:', 'Sub:')}</span>
-                {decodedTitle && <span>{tr('Провайдер:', 'Title:')} <strong>{decodedTitle}</strong></span>}
-                {trafficText && <span class="tabnum">{tr('Трафик:', 'Tx:')} <strong>{trafficText}</strong></span>}
+                <span class="tachyon-studio-source-inspector__label">{tr('Подписка:', 'Subscription:')}</span>
+                {decodedTitle && <span>{tr('Провайдер:', 'Provider:')} <strong>{decodedTitle}</strong></span>}
+                {trafficText && <span class="tabnum">{tr('Трафик:', 'Traffic:')} <strong>{trafficText}</strong></span>}
                 <span style={{ color: expiry.isWarning ? 'var(--warn)' : undefined }}>{expiry.text}</span>
-                {expiry.updatedAtText && <span class="ty-muted">{tr('Обновлено:', 'Upd:')} {expiry.updatedAtText}</span>}
+                {expiry.updatedAtText && <span class="ty-muted">{tr('Обновлено:', 'Updated:')} {expiry.updatedAtText}</span>}
               </div>
             )}
             {decodedAnnounce && (
               <div class="tachyon-studio-source-inspector__row">
-                <span class="tachyon-studio-source-inspector__label">{tr('Объявление:', 'Note:')}</span>
+                <span class="tachyon-studio-source-inspector__label">{tr('Объявление:', 'Announcement:')}</span>
                 <span style={{ whiteSpace: 'pre-wrap' }}>
                   {announceLong && !showFullAnnounce ? `${decodedAnnounce.slice(0, 110)}…` : decodedAnnounce}
                 </span>
                 {announceLong && (
                   <button type="button" class="tachyon-studio-action-btn" onClick={() => setAnnounceFullIds((p) => ({ ...p, [sid]: !p[sid] }))}>
-                    {showFullAnnounce ? tr('Свернуть', 'Less') : tr('Ещё', 'More')}
+                    {showFullAnnounce ? tr('Свернуть', 'Show less') : tr('Ещё', 'Show more')}
                   </button>
                 )}
               </div>
@@ -450,10 +464,10 @@ export default function OutboundsView(_props: ScreenProps) {
   return (
     <section class="tachyon-studio-deck" data-view-mode={viewMode}>
       <StudioDeckHeader
-        kicker={tr('ИСХОДЯЩИЕ УЗЛЫ', 'SOURCES')}
-        title={tr('Узлы и подписки', 'Outbounds')}
-        panelTitle={tr('Узлы и подписки', 'Outbounds')}
-        subtitle={tr('Подписки, Amnezia, WARP, FPTN.', 'Subs/WARP')}
+        kicker={tr('ИСХОДЯЩИЕ УЗЛЫ', 'OUTBOUND SOURCES')}
+        title={tr('Узлы и подписки', 'Nodes & Subscriptions')}
+        panelTitle={tr('Узлы и подписки', 'Nodes & Subscriptions')}
+        subtitle={tr('Подписки, Amnezia, WARP, FPTN.', 'Manage subscriptions, Amnezia, WARP, and FPTN sources.')}
         activeCount={activeCount}
         totalCount={entities.sources.length}
         viewMode={viewMode}
@@ -464,22 +478,22 @@ export default function OutboundsView(_props: ScreenProps) {
         selectedFilters={selectedFilters}
         onSelectedFiltersChange={setSelectedFilters}
         filterOptions={[
-          { value: 'subscription', label: tr('Подписки', 'Subs') },
-          { value: 'proxy_links', label: tr('Ссылки', 'Links') },
+          { value: 'subscription', label: tr('Подписки', 'Subscriptions') },
+          { value: 'proxy_links', label: tr('Ссылки', 'Proxy Links') },
           { value: 'amnezia_premium', label: 'Amnezia Premium' },
           { value: 'awg', label: 'AmneziaWG' },
           { value: 'warp', label: 'WARP' },
           { value: 'fptn', label: 'FPTN' },
           { value: 'vless', label: 'VLESS' },
         ]}
-        addLabel={tr('Добавить источник', 'Add')}
+        addLabel={tr('Добавить источник', 'Add source')}
         onAdd={openQuickCreate}
       >
         <StudioDeckBody
           items={filtered}
           isActive={(s) => isEnabled(s)}
-          bodyClass="tachyon-studio-body--pipeline"
-          emptyText={tr('Нет источников.', 'Empty.')}
+          bodyClass={viewMode === 'cards' ? 'tachyon-studio-body--cards' : 'tachyon-studio-body--pipeline'}
+          emptyText={tr('Нет источников.', 'No outbound sources configured yet.')}
           renderItem={renderSourceCard}
         />
       </StudioDeckHeader>
@@ -494,7 +508,7 @@ export default function OutboundsView(_props: ScreenProps) {
 
       <div class="tachyon-studio-panel" data-url-prober>
         <div class="tachyon-studio-panel__header">
-          <h4 class="tachyon-studio-panel__title">{tr('Проверка доступности URL (URL Prober)', 'Prober')}</h4>
+          <h4 class="tachyon-studio-panel__title">{tr('Проверка доступности URL (URL Prober)', 'URL Reachability Prober')}</h4>
         </div>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center' }}>
           <input
@@ -512,15 +526,18 @@ export default function OutboundsView(_props: ScreenProps) {
             value={probeTarget}
             onChange={(e) => setProbeTarget((e.currentTarget as HTMLSelectElement).value)}
           >
-            <option value="">{tr('Все активные узлы', 'All')}</option>
+            <option value="all">{tr('Все активные узлы', 'All active nodes')}</option>
             {([
-              [entities.sources, tr('Источник:', 'Source:')],
-              [entities.balancers, tr('Балансировщик:', 'Bal:')],
-              [entities.groups, tr('Группа:', 'Group:')],
-            ] as const).map(([list, pfx]) =>
-              list.map((it) => (
-                <option key={entityId(it)} value={entityId(it)}>{`${pfx} ${entityLabel(it)}`}</option>
-              )),
+              [entities.sources, 'src:', tr('Источник:', 'Source:')],
+              [entities.balancers, 'bal:', tr('Балансировщик:', 'Balancer:')],
+              [entities.groups, '', tr('Группа:', 'Group:')],
+            ] as const).map(([list, valPrefix, pfx]) =>
+              list.map((it) => {
+                const val = `${valPrefix}${entityId(it)}`;
+                return (
+                  <option key={val} value={val}>{`${pfx} ${entityLabel(it)}`}</option>
+                );
+              }),
             )}
           </select>
           <button
@@ -531,7 +548,7 @@ export default function OutboundsView(_props: ScreenProps) {
             onClick={() => void handleProbeUrl()}
           >
             <IconActivity size={13} />
-            <span>{probeLoading ? tr('Проверка…', 'Busy…') : tr('Проверить', 'Check')}</span>
+            <span>{probeLoading ? tr('Проверка…', 'Checking…') : tr('Проверить', 'Check')}</span>
           </button>
           {probeSummary && (
             <span class="tachyon-studio-chip tabnum">{probeSummary}</span>

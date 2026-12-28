@@ -468,10 +468,24 @@ export function parseDnsBlockStats(
   };
 }
 
+const HTML_ERROR_RE = /<(?:!doctype|html|head|body)\b/i;
+
 export function extractErrorMessage(err: unknown, fallback: string): string {
-  if (err instanceof Error && err.message.trim()) return err.message.trim();
-  if (typeof err === 'string' && err.trim()) return err.trim();
-  return fallback;
+  const raw =
+    err instanceof Error && err.message.trim()
+      ? err.message.trim()
+      : typeof err === 'string' && err.trim()
+        ? err.trim()
+        : '';
+  if (!raw) return fallback;
+  if (HTML_ERROR_RE.test(raw)) {
+    const statusMatch = raw.match(/\bHTTP\s+(\d{3})\b/i);
+    return statusMatch
+      ? `HTTP ${statusMatch[1]}: non-JSON error response`
+      : fallback;
+  }
+  const compact = raw.replace(/\s+/g, ' ');
+  return compact.length > 160 ? `${compact.slice(0, 157)}...` : compact;
 }
 
 export function humanizeRouteTag(rawTag: string, explicitDisplayName?: string): string {

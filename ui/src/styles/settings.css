@@ -77,11 +77,21 @@
   min-width: 0;
 }
 
+.tachyon-dynlist-has-ms-items-visible > .ty-dynlist__add-row {
+  display: none !important;
+}
+
+.tachyon-dynlist-has-ms-items-visible {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
 .tachyon-dns-speed-value {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 82px;
+  min-width: 90px;
   max-width: 104px;
   font-size: 12px;
   font-variant-numeric: tabular-nums;
@@ -299,6 +309,14 @@
   gap: 8px;
 }
 
+.tachyon-ui-quick-card .tachyon-mode-switcher {
+  margin-top: auto;
+  height: auto;
+  min-height: 30px;
+  width: fit-content;
+  max-width: 100%;
+}
+
 .tachyon-ui-quick-card__title {
   font-size: 13px;
   font-weight: 600;
@@ -429,4 +447,100 @@
   font-size: 10.5px;
   font-weight: 700;
   text-transform: uppercase;
+}
+
+/* Unified Updates panel (beta.8 3-block layout) */
+.tachyon_updates-page {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: 100%;
+  max-width: 100%;
+}
+
+.tachyon_updates-panel {
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface-glass);
+  box-shadow: var(--shadow-card);
+  overflow: visible;
+  min-width: 0;
+}
+
+.tachyon_updates-panel__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--border);
+}
+
+.tachyon_updates-summary-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--hover);
+  color: var(--text2);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.tachyon_updates-summary-pill.is-outdated {
+  border-color: var(--accent-ring);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.tachyon_updates-safe-banner {
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--warn-border);
+  background: var(--warn-soft);
+}
+
+.tachyon_updates-safe-settings {
+  padding: 12px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.tachyon_updates-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.tachyon_updates-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.45fr) minmax(140px, 1fr) auto;
+  align-items: center;
+  gap: 16px;
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--border);
+}
+
+.tachyon_updates-row:last-child {
+  border-bottom: none;
+}
+
+.tachyon_updates-edition-bar {
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface-glass);
+  box-shadow: var(--shadow-card);
+  padding: 12px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+@media (max-width: 760px) {
+  .tachyon_updates-row {
+    grid-template-columns: 1fr;
+    gap: 10px;
+  }
 }

@@ -418,6 +418,7 @@ describe('Settings 9 tabs (100% parity + widgets + Updates + Telegram)', () => {
   });
 
   it('renders DNS speed test ping pills (including new draft server), runs test, opens 12-domain results modal and domains config modal', async () => {
+    appStore.setState({ uiMode: 'advanced' });
     vi.spyOn(endpoints.devices, 'networkInterfaces').mockResolvedValue({
       interfaces: [{ name: 'br-lan' }, { name: 'wan' }],
     });
@@ -506,21 +507,23 @@ describe('Settings 9 tabs (100% parity + widgets + Updates + Telegram)', () => {
     expect(pills.length).toBe(3);
     expect(pills.every((p) => p.textContent?.trim() === '—')).toBe(true);
 
-    // Add a new unsaved draft server to dns_servers and verify it gets a pill too
+    // Add a new unsaved draft server to dns_servers via SearchableMultiSelect and verify it gets a pill too
     const dnsRow = root.querySelector('[data-field-key="dns_servers"]');
     expect(dnsRow).not.toBeNull();
-    const addInput = dnsRow!.querySelector(
-      '.ty-dynlist__add-row input',
-    ) as HTMLInputElement;
-    const addBtn = dnsRow!.querySelector(
-      '.ty-dynlist__add-btn',
+    const msTrigger = dnsRow!.querySelector(
+      '.tachyon-ms__trigger',
     ) as HTMLButtonElement;
+    expect(msTrigger).not.toBeNull();
     act(() => {
-      addInput.value = 'https://cloudflare-dns.com/dns-query';
-      addInput.dispatchEvent(new Event('input', { bubbles: true }));
+      msTrigger.click();
     });
+    await flushPromises();
+    const cfOpt = Array.from(dnsRow!.querySelectorAll('[role="option"]')).find((el) =>
+      el.textContent?.includes('cloudflare-dns.com (Cloudflare)'),
+    ) as HTMLElement | undefined;
+    expect(cfOpt).toBeDefined();
     act(() => {
-      addBtn.click();
+      cfOpt!.click();
     });
     await flushPromises();
 
@@ -1519,5 +1522,43 @@ describe('Settings 9 tabs (100% parity + widgets + Updates + Telegram)', () => {
     const nocBtn = root.querySelector('[data-dashboard-preset-btn="noc_analytics"]') as HTMLButtonElement;
     expect(nocBtn).not.toBeNull();
     expect(nocBtn.classList.contains('btn-primary')).toBe(true);
+  });
+
+  it('matches Wave 3 parity: pinned settings:navigation, 18 themes copy, Updates 3-block order, Telegram notify descs', async () => {
+    const { getVisibleNavItems } = await import('../../shell/navConfig');
+    const ordered = getVisibleNavItems('full', { edition: 'full', tg_bot: true }, {
+      tab_order: ['settings_dns', 'settings_network', 'updates', 'settings_advanced'],
+    });
+    const sysKeys = ordered.filter((i) => i.parentMenu === 'system').map((i) => i.key);
+    expect(sysKeys[0]).toBe('settings:navigation');
+
+    const navSchema = ALL_SETTINGS_SCHEMAS.navigation;
+    const themeField = navSchema.find((f) => f.uciKey === '_ui_theme_widget');
+    expect(themeField?.descRu).toContain('18 готовых тем');
+    expect(themeField?.descEn).toContain('18 built-in themes');
+
+    vi.spyOn(endpoints.updates, 'check').mockResolvedValue({
+      ok: true,
+      components: [{ id: 'tachyon', current_version: '2.0.5-beta.8', latest_version: '2.0.5-beta.8', status: 'latest' }],
+    });
+    vi.spyOn(endpoints.updates, 'safeUpdateStatus').mockResolvedValue({ ok: true, pending: false });
+    vi.spyOn(endpoints.updates, 'editionPreflight').mockResolvedValue({ ok: true });
+    const updRoot = mount(<UpdatesView navKey="updates" />);
+    await flushPromises(8);
+    const safePanel = updRoot.querySelector('#tachyon-safe-update-panel');
+    const compList = updRoot.querySelector('#tachyon_updates-components');
+    const editionBar = updRoot.querySelector('#tachyon_updates-edition-card');
+    expect(safePanel && compList && editionBar).toBeTruthy();
+    expect(Boolean(safePanel!.compareDocumentPosition(compList!) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+    expect(Boolean(compList!.compareDocumentPosition(editionBar!) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+    expect(updRoot.textContent).not.toContain('Обновить списки (.trs)');
+
+    vi.spyOn(endpoints.telegram, 'status').mockResolvedValue({ ok: true, running: false, configured: false });
+    draftStore.setField('telegram', 'enabled', true);
+    const tgRoot = mount(<TelegramView navKey="telegram" />);
+    await flushPromises();
+    expect(tgRoot.querySelector('.tachyon-tg-notify-section')).not.toBeNull();
+    expect(tgRoot.textContent).toContain('Уведомления');
+    expect(tgRoot.textContent).toContain('переключается на другой сервер');
   });
 });

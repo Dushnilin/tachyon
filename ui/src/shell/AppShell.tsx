@@ -1345,7 +1345,7 @@ export function AppShell({ onOpenWizard, children }: AppShellProps) {
           )}
 
           {showSubnavRow && (
-            <div class="tachyon-topbar tachyon-topbar--subnav">
+            <div class={`tachyon-topbar tachyon-topbar--subnav${dirtyCount > 0 ? ' is-sticky' : ''}`}>
               {sidebarPos === 'top' && subItems.length > 0 && (
                 <div class="tachyon-subnav" role="tablist">
                   {subItems.map((sub) => (

@@ -8,6 +8,7 @@ import {
   IconList,
   IconPlus,
   IconQrCode,
+  IconRocket,
   IconShield,
   IconTrash,
   IconUsers,
@@ -354,7 +355,7 @@ export default function ServersView(_props: ScreenProps) {
       routeMode === 'direct'
         ? tr('Напрямую', 'Direct')
         : routeMode === 'section'
-          ? sectionLabelMap.get(asString(srv.target_section_id)) ?? asString(srv.target_section_id, tr('Секция', 'Section'))
+          ? sectionLabelMap.get(asString(srv.routing_section)) ?? asString(srv.routing_section, tr('Секция', 'Section'))
           : tr('По правилам', 'Rules');
     const rt = runtimeStatsById.get(srvId) ?? { activeConns: 0, download: 0, upload: 0, error: '' };
     const listening = enabled && isRunning && !rt.error;
@@ -384,7 +385,7 @@ export default function ServersView(_props: ScreenProps) {
         <div class="tachyon-studio-card__head">
           <div class="tachyon-studio-card__identity">
             <span class="tachyon-studio-card__icon" style={{ position: 'relative' }}>
-              {proto === 'awg' ? <IconShield size={16} /> : <IconZap size={16} />}
+              {proto === 'awg' ? <IconShield size={16} /> : proto === 'hysteria2' || proto === 'tuic' ? <IconRocket size={16} /> : <IconZap size={16} />}
               <span
                 class={`tachyon-status-dot ${rt.error ? 'is-danger' : listening ? 'is-ok' : ''}`}
                 data-server-status-dot={rt.error ? 'error' : listening ? 'listening' : 'stopped'}

@@ -151,7 +151,7 @@ export function InboundWizardSteps({
         country: country.trim().toUpperCase(),
         open_firewall_port: openFirewall,
         routing_mode: routingMode,
-        target_section_id: routingMode === 'section' ? targetSection : '',
+        routing_section: routingMode === 'section' ? targetSection : '',
       };
       if (selectedProto.security === 'reality') {
         payload.reality_handshake_server = sni.trim() || 'www.microsoft.com';

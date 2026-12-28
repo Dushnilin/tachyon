@@ -29,9 +29,9 @@ export const NAVIGATION_SCHEMA: readonly SettingsFieldSpec[] = [
     labelRu: 'Цветовая тема интерфейса',
     labelEn: 'Interface Color Theme',
     descRu:
-      'Выбор одной из 12 готовых тем оформления или создание собственной палитры с импортом JSON.',
+      'Выбор одной из 18 готовых тем оформления или создание собственной палитры с импортом JSON.',
     descEn:
-      'Choose one of 12 built-in themes or build your own palette with JSON import.',
+      'Choose one of 18 built-in themes or build your own palette with JSON import.',
   },
   {
     uciKey: '_panel_auth_widget',

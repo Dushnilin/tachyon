@@ -61,7 +61,7 @@ export function RuleTracerCard({ draftCondition, compact = false }: RuleTracerCa
     if (cleanPort) {
       const parsedPort = Number(cleanPort);
       if (!Number.isInteger(parsedPort) || parsedPort < 1 || parsedPort > 65535) {
-        setError(tr('Порт должен быть целым числом от 1 до 65535.', 'Port 1-65535'));
+        setError(tr('Порт должен быть целым числом от 1 до 65535.', 'Port must be an integer between 1 and 65535.'));
         return;
       }
     }
@@ -113,11 +113,11 @@ export function RuleTracerCard({ draftCondition, compact = false }: RuleTracerCa
           <div class="tachyon-studio-panel__titles">
             {!compact && (
               <span class="tachyon-studio-kicker">
-                {tr('СИМУЛЯЦИЯ И ПОИСК ПРАВИЛ', 'SEARCH')}
+                {tr('СИМУЛЯЦИЯ И ПОИСК ПРАВИЛ', 'RULE SIMULATION & SEARCH')}
               </span>
             )}
             <h4 class="tachyon-studio-panel__title">
-              {tr('Двухрежимный трассировщик правил', 'Rule Tracer')}
+              {tr('Двухрежимный трассировщик правил', 'Dual-Mode Rule Tracer')}
             </h4>
           </div>
         </div>
@@ -131,11 +131,11 @@ export function RuleTracerCard({ draftCondition, compact = false }: RuleTracerCa
             options={[
               {
                 value: 'presence',
-                label: tr('1. Где присутствует аргумент?', '1. Find'),
+                label: tr('1. Где присутствует аргумент?', '1. Where is this argument present?'),
               },
               {
                 value: 'exact',
-                label: tr('2. Трассировка маршрута (точное совпадение)', '2. Trace'),
+                label: tr('2. Трассировка маршрута (точное совпадение)', '2. Trace route (exact match)'),
               },
             ]}
           />
@@ -160,7 +160,7 @@ export function RuleTracerCard({ draftCondition, compact = false }: RuleTracerCa
           class="ty-input"
           style={{ flex: '1 1 150px' }}
           value={sourceIp}
-          placeholder={tr('IP источника (192.168.1.50)', 'Src IP')}
+          placeholder={tr('IP источника (192.168.1.50)', 'Source IP (192.168.1.50)')}
           onInput={(e) => setSourceIp((e.currentTarget as HTMLInputElement).value)}
         />
         <input
@@ -168,7 +168,7 @@ export function RuleTracerCard({ draftCondition, compact = false }: RuleTracerCa
           class="ty-input"
           style={{ flex: '1 1 160px' }}
           value={sourceMac}
-          placeholder={tr('MAC (AA:BB:CC:11:22:33)', 'MAC')}
+          placeholder={tr('MAC (AA:BB:CC:11:22:33)', 'MAC (AA:BB:CC:11:22:33)')}
           onInput={(e) => setSourceMac((e.currentTarget as HTMLInputElement).value)}
         />
         <input
@@ -220,7 +220,7 @@ export function RuleTracerCard({ draftCondition, compact = false }: RuleTracerCa
               }}
             >
               <div style={{ fontSize: '12.5px' }}>
-                <strong>{tr('Итоговая секция:', 'Section:')}</strong>{' '}
+                <strong>{tr('Итоговая секция:', 'Winning section:')}</strong>{' '}
                 <span>
                   {winningSection && Object.keys(winningSection).length > 0
                     ? `${asString(winningSection.name || winningSection.id)} [${asString(winningSection.action)}]`
@@ -246,7 +246,7 @@ export function RuleTracerCard({ draftCondition, compact = false }: RuleTracerCa
                   {c.hits.length > 0 && <span class="ty-muted">{c.hits.join(', ')}</span>}
                   {c.exact_match === false && c.unmatched_leaves && c.unmatched_leaves.length > 0 && (
                     <span class="ty-muted">
-                      {tr('Требуются операнды:', 'Missing:')} {c.unmatched_leaves.join(', ')}
+                      {tr('Требуются операнды:', 'Missing operands:')} {c.unmatched_leaves.join(', ')}
                     </span>
                   )}
                 </div>

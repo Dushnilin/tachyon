@@ -79,12 +79,12 @@ export function UiQuickControlsWidget() {
             'Simple hides low-level options; Advanced exposes all controls.',
           )}
         </div>
-        <div class="ty-row" style={{ gap: '6px', flexWrap: 'wrap' }}>
+        <div class="tachyon-mode-switcher" style={{ marginTop: 'auto', flexWrap: 'wrap' }}>
           {(['simple', 'advanced'] as UiMode[]).map((mode) => (
             <button
               key={mode}
               type="button"
-              class={`btn btn-sm ${uiMode === mode ? 'btn-primary' : ''}`}
+              class={`tachyon-mode-switcher__btn${uiMode === mode ? ' is-active' : ''}`}
               onClick={() => void persist({ ui_mode: mode })}
             >
               {mode === 'simple'
@@ -105,24 +105,24 @@ export function UiQuickControlsWidget() {
             'Left sidebar (full or icon rail) or top horizontal navigation bar.',
           )}
         </div>
-        <div class="ty-row" style={{ gap: '6px', flexWrap: 'wrap' }}>
+        <div class="tachyon-mode-switcher" style={{ marginTop: 'auto', flexWrap: 'wrap' }}>
           <button
             type="button"
-            class={`btn btn-sm ${sidebarPos === 'left' && !sidebarCollapsed ? 'btn-primary' : ''}`}
+            class={`tachyon-mode-switcher__btn${sidebarPos === 'left' && !sidebarCollapsed ? ' is-active' : ''}`}
             onClick={() => void persist({ sidebar_pos: 'left', sidebar_collapsed: false })}
           >
             {tr('Слева (полное)', 'Left (full)')}
           </button>
           <button
             type="button"
-            class={`btn btn-sm ${sidebarPos === 'left' && sidebarCollapsed ? 'btn-primary' : ''}`}
+            class={`tachyon-mode-switcher__btn${sidebarPos === 'left' && sidebarCollapsed ? ' is-active' : ''}`}
             onClick={() => void persist({ sidebar_pos: 'left', sidebar_collapsed: true })}
           >
             {tr('Слева (значки)', 'Left (icons)')}
           </button>
           <button
             type="button"
-            class={`btn btn-sm ${sidebarPos === 'top' ? 'btn-primary' : ''}`}
+            class={`tachyon-mode-switcher__btn${sidebarPos === 'top' ? ' is-active' : ''}`}
             onClick={() => void persist({ sidebar_pos: 'top' })}
           >
             {tr('Сверху', 'Top')}
@@ -141,17 +141,17 @@ export function UiQuickControlsWidget() {
               'Expanded toolbar with all quick actions or compact collapsed view.',
             )}
           </div>
-          <div class="ty-row" style={{ gap: '6px', flexWrap: 'wrap' }}>
+          <div class="tachyon-mode-switcher" style={{ marginTop: 'auto', flexWrap: 'wrap' }}>
             <button
               type="button"
-              class={`btn btn-sm ${!topbarCollapsed ? 'btn-primary' : ''}`}
+              class={`tachyon-mode-switcher__btn${!topbarCollapsed ? ' is-active' : ''}`}
               onClick={() => void persist({ topbar_collapsed: false })}
             >
               {tr('Развёрнута', 'Expanded')}
             </button>
             <button
               type="button"
-              class={`btn btn-sm ${topbarCollapsed ? 'btn-primary' : ''}`}
+              class={`tachyon-mode-switcher__btn${topbarCollapsed ? ' is-active' : ''}`}
               onClick={() => void persist({ topbar_collapsed: true })}
             >
               {tr('Компактная', 'Compact')}
@@ -170,17 +170,17 @@ export function UiQuickControlsWidget() {
             'Centered 1360px container or full-bleed viewport width.',
           )}
         </div>
-        <div class="ty-row" style={{ gap: '6px', flexWrap: 'wrap' }}>
+        <div class="tachyon-mode-switcher" style={{ marginTop: 'auto', flexWrap: 'wrap' }}>
           <button
             type="button"
-            class={`btn btn-sm ${layoutWidth === 'compact' ? 'btn-primary' : ''}`}
+            class={`tachyon-mode-switcher__btn${layoutWidth === 'compact' ? ' is-active' : ''}`}
             onClick={() => void persist({ layout_width: 'compact' })}
           >
             {tr('Компактная (1360px)', 'Compact (1360px)')}
           </button>
           <button
             type="button"
-            class={`btn btn-sm ${layoutWidth === 'full' ? 'btn-primary' : ''}`}
+            class={`tachyon-mode-switcher__btn${layoutWidth === 'full' ? ' is-active' : ''}`}
             onClick={() => void persist({ layout_width: 'full' })}
           >
             {tr('Во всю ширину', 'Full width')}
@@ -650,19 +650,19 @@ const TAB_ITEMS: readonly TabOrderItemDef[] = [
   { id: 'guest_mode', flag: 'show_tab_guest_mode', group: 'clients', fullOnly: true, ru: 'Гостевой режим', en: 'Guest Mode' },
   /* @tachyon-full-only:end */
   { id: 'local_devices', flag: 'show_tab_local_devices', group: 'clients', ru: 'Устройства LAN', en: 'LAN Devices' },
-  { id: 'monitoring', flag: 'show_tab_monitoring', group: 'analytics', ru: 'Мониторинг', en: 'Monitoring' },
   { id: 'diagnostic', flag: 'show_tab_diagnostic', group: 'analytics', ru: 'Диагностика', en: 'Diagnostics' },
+  { id: 'monitoring', flag: 'show_tab_monitoring', group: 'analytics', ru: 'Мониторинг', en: 'Monitoring' },
   { id: 'settings:navigation', flag: 'show_tab_settings_navigation', group: 'system', fixed: true, ru: 'Дашборд и интерфейс', en: 'Dashboard & Interface' },
-  { id: 'updates', flag: 'show_tab_updates', group: 'system', ru: 'Компоненты и ядро', en: 'Components' },
-  /* @tachyon-full-only:start */
-  { id: 'telegram', flag: 'show_tab_telegram', group: 'system', fullOnly: true, ru: 'Telegram-бот', en: 'Telegram Bot' },
-  /* @tachyon-full-only:end */
   { id: 'settings_dns', flag: 'show_tab_settings_dns', group: 'system', ru: 'DNS и защита', en: 'DNS & Protection' },
   { id: 'settings_network', flag: 'show_tab_settings_network', group: 'system', ru: 'Сеть и TUN', en: 'Network & TUN' },
   { id: 'settings_services', flag: 'show_tab_settings_services', group: 'system', ru: 'Сервисы и порты', en: 'Services & Ports' },
-  { id: 'settings_advanced', flag: 'show_tab_settings_advanced', group: 'system', ru: 'Расширенные настройки', en: 'Advanced' },
-  { id: 'settings_ai', flag: 'show_tab_settings_ai', group: 'system', ru: 'ИИ и Watchdog', en: 'AI & Watchdog' },
+  { id: 'updates', flag: 'show_tab_updates', group: 'system', ru: 'Компоненты и ядро', en: 'Components' },
   { id: 'settings_updates', flag: 'show_tab_settings_updates', group: 'system', ru: 'Обновления списков', en: 'Lists & Presets' },
+  { id: 'settings_ai', flag: 'show_tab_settings_ai', group: 'system', ru: 'ИИ и Watchdog', en: 'AI & Watchdog' },
+  /* @tachyon-full-only:start */
+  { id: 'telegram', flag: 'show_tab_telegram', group: 'system', fullOnly: true, ru: 'Telegram-бот', en: 'Telegram Bot' },
+  /* @tachyon-full-only:end */
+  { id: 'settings_advanced', flag: 'show_tab_settings_advanced', group: 'system', ru: 'Расширенные настройки', en: 'Advanced' },
 ];
 
 const TAB_GROUPS: ReadonlyArray<{ id: TabOrderItemDef['group']; ru: string; en: string }> = [
@@ -679,11 +679,24 @@ export function TabsOrderWidget() {
   const visibleCatalog = TAB_ITEMS.filter((t) => !t.fullOnly || isFull);
   const rawOrder = draftStore.getField('settings', 'tab_order');
   const defaultOrder = visibleCatalog.map((t) => t.id);
+  const pinSystemFirst = (ids: string[]): string[] => {
+    const copy = [...ids];
+    const navIdx = copy.indexOf('settings:navigation');
+    if (navIdx < 0) return copy;
+    const firstSysIdx = copy.findIndex(
+      (id) => visibleCatalog.find((t) => t.id === id)?.group === 'system',
+    );
+    if (firstSysIdx >= 0 && navIdx > firstSysIdx) {
+      copy.splice(navIdx, 1);
+      copy.splice(firstSysIdx, 0, 'settings:navigation');
+    }
+    return copy;
+  };
   const order = Array.isArray(rawOrder)
-    ? [
+    ? pinSystemFirst([
         ...(rawOrder as string[]).filter((id) => visibleCatalog.some((t) => t.id === id)),
         ...defaultOrder.filter((id) => !(rawOrder as string[]).includes(id)),
-      ]
+      ])
     : defaultOrder;
 
   const moveWithinGroup = (group: TabOrderItemDef['group'], itemId: string, dir: -1 | 1) => {
@@ -692,12 +705,13 @@ export function TabsOrderWidget() {
     const targetLocal = localIdx + dir;
     if (localIdx < 0 || targetLocal < 0 || targetLocal >= groupIds.length) return;
     const swapId = groupIds[targetLocal];
+    if (visibleCatalog.find((t) => t.id === swapId)?.fixed) return;
     const idxA = order.indexOf(itemId);
     const idxB = order.indexOf(swapId);
     if (idxA < 0 || idxB < 0) return;
     const next = [...order];
     [next[idxA], next[idxB]] = [next[idxB], next[idxA]];
-    draftStore.setField('settings', 'tab_order', next);
+    draftStore.setField('settings', 'tab_order', pinSystemFirst(next));
   };
 
   const showAll = () => {
@@ -759,7 +773,7 @@ export function TabsOrderWidget() {
                       <button
                         type="button"
                         class="btn btn-sm"
-                        disabled={idx === 0}
+                        disabled={idx === 0 || Boolean(items[idx - 1]?.fixed)}
                         aria-label={tr('Выше', 'Move up')}
                         onClick={() => moveWithinGroup(grp.id, tab.id, -1)}
                       >

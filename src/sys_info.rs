@@ -58,6 +58,10 @@ pub struct HostSysInfo {
     pub memory_used_mb: u64,
     pub zram_total_bytes: u64,
     pub zram_used_bytes: u64,
+    #[serde(default)]
+    pub flash_total_bytes: u64,
+    #[serde(default)]
+    pub flash_used_bytes: u64,
     pub cpu_temp_c: f32,
     pub panel_rss_bytes: u64,
     pub host_uptime_secs: u64,
@@ -462,6 +466,8 @@ pub fn collect_host_info() -> HostSysInfo {
         memory_used_mb: 0,
         zram_total_bytes: 0,
         zram_used_bytes: 0,
+        flash_total_bytes: 0,
+        flash_used_bytes: 0,
         cpu_temp_c: 0.0,
         panel_rss_bytes: 0,
         host_uptime_secs: 0,
@@ -529,6 +535,9 @@ pub fn collect_host_info() -> HostSysInfo {
         {
             info.panel_rss_bytes = pages * 4096;
         }
+        let (flash_total, flash_used) = read_flash_usage_bytes();
+        info.flash_total_bytes = flash_total;
+        info.flash_used_bytes = flash_used;
     }
 
     #[cfg(not(target_os = "linux"))]
@@ -541,6 +550,28 @@ pub fn collect_host_info() -> HostSysInfo {
     }
 
     info
+}
+
+#[cfg(target_os = "linux")]
+fn read_flash_usage_bytes() -> (u64, u64) {
+    let target = if Path::new("/overlay").exists() {
+        c"/overlay"
+    } else {
+        c"/"
+    };
+    let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
+    let rc = unsafe { libc::statvfs(target.as_ptr(), &mut stat) };
+    if rc != 0 {
+        return (0, 0);
+    }
+    let frsize = if stat.f_frsize > 0 {
+        stat.f_frsize as u64
+    } else {
+        stat.f_bsize as u64
+    };
+    let total = (stat.f_blocks as u64).saturating_mul(frsize);
+    let free = (stat.f_bavail as u64).saturating_mul(frsize);
+    (total, total.saturating_sub(free))
 }
 
 fn format_keenetic_model(ver: &KeeneticVersionInfo) -> Option<String> {

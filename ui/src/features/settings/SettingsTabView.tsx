@@ -6,7 +6,6 @@ import { SchemaForm, type SchemaField } from '../../components/SchemaForm';
 import { tr, useLang } from '../../i18n';
 import { appStore, isFullFeatureAvailable, useAppSelector } from '../../store/appStore';
 import { draftStore, useDraft } from '../../store/draftStore';
-import { getVisibleNavItems, type NavKey } from '../../shell/navConfig';
 import type { ScreenProps } from '../../shell/screenRegistry';
 import '../../styles/settings.css';
 import {
@@ -16,6 +15,7 @@ import {
   type SettingsSchemaContext,
   type SettingsSubTab,
 } from './schemas';
+import { DNS_SERVER_CHOICES_BY_PROTOCOL } from './schemas/dns';
 import {
   DnsBenchmarkButton,
   DnsSpeedTestToolbar,
@@ -136,6 +136,7 @@ function DnsSpeedBindings({
   isFullAvailable,
   isKeenetic,
   failClosedSections,
+  uiMode,
   renderCustomWidget,
   onChange,
 }: {
@@ -147,6 +148,7 @@ function DnsSpeedBindings({
   isFullAvailable: boolean;
   isKeenetic: boolean;
   failClosedSections: string[];
+  uiMode: string;
   renderCustomWidget: (
     field: SchemaField,
     vals: Record<string, unknown>,
@@ -185,8 +187,8 @@ function DnsSpeedBindings({
       isKeenetic,
       failClosedSections,
       dnsType: protocol,
-      dnsSpeedEnabled: isDnsSpeedProtocolSupported(protocol),
-      dnsSpeedPill: dnsSpeed.renderPingPill,
+      dnsSpeedEnabled: uiMode === 'advanced' && isDnsSpeedProtocolSupported(protocol),
+      dnsSpeedPill: uiMode === 'advanced' ? dnsSpeed.renderPingPill : undefined,
     }),
     [
       sections,
@@ -196,6 +198,7 @@ function DnsSpeedBindings({
       isKeenetic,
       failClosedSections,
       protocol,
+      uiMode,
       dnsSpeed.renderPingPill,
     ],
   );
@@ -233,10 +236,8 @@ export default function SettingsTabView({ navKey }: ScreenProps) {
   const rawSections = useAppSelector((s) => s.store?.sections);
   const clashApiAddr = useAppSelector((s) => s.store?.settings?.clash_api_addr);
   const edition = useAppSelector((s) => s.edition);
-  const capabilities = useAppSelector((s) => s.capabilities);
   const appMeta = useAppSelector((s) => s.meta);
   const bootstrap = useAppSelector((s) => s.bootstrap);
-  const uiPrefs = useAppSelector((s) => s.uiPrefs);
   const [interfaces, setInterfaces] = useState<string[]>([]);
 
   useEffect(() => {
@@ -290,14 +291,7 @@ export default function SettingsTabView({ navKey }: ScreenProps) {
   );
 
   const isKeenetic = isKeeneticRuntime(appMeta, bootstrap);
-  const sidebarPos = String(uiPrefs?.sidebar_pos ?? 'top');
-  const settingsNavTabs = useMemo(
-    () =>
-      getVisibleNavItems(edition, capabilities).filter((item) =>
-        item.key.startsWith('settings:'),
-      ),
-    [edition, capabilities],
-  );
+  const uiMode = useAppSelector((s) => s.uiMode);
 
   const values = normalizeSettingsValues(draftStore.getScopeValues('settings'));
   const clashUiUrl = resolveClashUiUrl(
@@ -306,6 +300,25 @@ export default function SettingsTabView({ navKey }: ScreenProps) {
   const isFullAvailable = edition !== 'light' && isFullFeatureAvailable();
 
   const applyFieldChange = useCallback((key: string, val: unknown) => {
+    if (key === 'dns_type') {
+      const nextProto = String(val ?? '').trim().toLowerCase();
+      draftStore.setField('settings', key, val);
+      const nextChoices = DNS_SERVER_CHOICES_BY_PROTOCOL[nextProto];
+      if (nextChoices) {
+        const curServers = asStringArray(draftStore.getField('settings', 'dns_servers'));
+        const allKnownPresets = new Set(
+          Object.values(DNS_SERVER_CHOICES_BY_PROTOCOL).flatMap((m) => Object.keys(m)),
+        );
+        const matchesNew = curServers.some((s) => Object.prototype.hasOwnProperty.call(nextChoices, s));
+        const onlyOtherPresets =
+          curServers.length === 0 || curServers.every((s) => allKnownPresets.has(s));
+        if (!matchesNew && onlyOtherPresets) {
+          const firstDefault = Object.keys(nextChoices)[0];
+          if (firstDefault) draftStore.setField('settings', 'dns_servers', [firstDefault]);
+        }
+      }
+      return;
+    }
     if (key === 'disable_quic') {
       const baseSettings = appStore.getState().store?.settings;
       const baseQuic = baseSettings?.disable_quic;
@@ -459,30 +472,6 @@ export default function SettingsTabView({ navKey }: ScreenProps) {
 
   return (
     <section class="card ty-stack" data-settings-tab={subTab}>
-      {sidebarPos === 'left' && settingsNavTabs.length > 1 && (
-        <div
-          class="tachyon-subnav tachyon-settings-inline-tabs"
-          role="tablist"
-          aria-label={tr('Разделы настроек', 'Settings sections')}
-        >
-          {settingsNavTabs.map((item) => {
-            const isActive = item.key === (`settings:${subTab}` as NavKey);
-            return (
-              <button
-                key={item.key}
-                type="button"
-                role="tab"
-                aria-selected={isActive}
-                class={`tachyon-subnav__item${isActive ? ' is-active' : ''}`}
-                onClick={() => appStore.setState({ activeNav: item.key })}
-              >
-                {tr(item.labelRu, item.labelEn)}
-              </button>
-            );
-          })}
-        </div>
-      )}
-
       <div>
         <div class="card-title" style={{ marginBottom: '4px' }}>
           {tr(meta.titleRu, meta.titleEn)}
@@ -511,6 +500,7 @@ export default function SettingsTabView({ navKey }: ScreenProps) {
           isFullAvailable={isFullAvailable}
           isKeenetic={isKeenetic}
           failClosedSections={failClosedSections}
+          uiMode={uiMode}
           renderCustomWidget={renderCustomWidget}
           onChange={onChange}
         />

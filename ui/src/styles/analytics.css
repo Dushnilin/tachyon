@@ -78,7 +78,7 @@
 }
 
 .tachyon-health-card.is-ok {
-  border-color: var(--success-border);
+  border-color: var(--border);
 }
 
 .tachyon-health-card.is-warn {
@@ -103,20 +103,108 @@
   overflow-x: hidden;
 }
 
+.tachyon_monitoring-page {
+  --tachyon-monitoring-net-tcp-fg: #38bdf8;
+  --tachyon-monitoring-net-udp-fg: #34d399;
+  --tachyon-monitoring-net-quic-fg: #60a5fa;
+}
+
+[data-tachyon-theme-scheme='light'] .tachyon_monitoring-page,
+[data-theme='light'] .tachyon_monitoring-page {
+  --tachyon-monitoring-net-tcp-fg: #0369a1;
+  --tachyon-monitoring-net-udp-fg: #047857;
+  --tachyon-monitoring-net-quic-fg: #1d4ed8;
+}
+
+.tachyon_monitoring-page__tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 36px;
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--hover);
+  border: 1px solid var(--border);
+  box-sizing: border-box;
+  overflow-x: auto;
+  max-width: 100%;
+}
+
+.tachyon_monitoring-page__tab {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  padding: 0 10px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text2);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.tachyon_monitoring-page__tab:hover {
+  color: var(--text);
+  background: var(--elevated);
+}
+
+.tachyon_monitoring-page__tab--active {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent-text);
+  font-weight: 600;
+}
+
+.badge-proto--tcp {
+  background: rgba(56, 189, 248, 0.16);
+  border-color: rgba(56, 189, 248, 0.38);
+  color: var(--tachyon-monitoring-net-tcp-fg);
+}
+
+.badge-proto--udp {
+  background: rgba(52, 211, 153, 0.16);
+  border-color: rgba(52, 211, 153, 0.38);
+  color: var(--tachyon-monitoring-net-udp-fg);
+}
+
+.badge-proto--quic {
+  background: rgba(99, 102, 241, 0.18);
+  border-color: rgba(129, 140, 248, 0.42);
+  color: var(--tachyon-monitoring-net-quic-fg);
+}
+
 .tachyon_monitoring-page__route--proxy {
   color: var(--accent-text);
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-ring);
+  padding: 1px 6px;
+  border-radius: 4px;
 }
 
 .tachyon_monitoring-page__route--dpi {
   color: var(--warn);
+  background: var(--warn-soft);
+  border: 1px solid var(--warn-border);
+  padding: 1px 6px;
+  border-radius: 4px;
 }
 
 .tachyon_monitoring-page__route--direct {
   color: var(--success);
+  background: var(--success-soft);
+  border: 1px solid var(--success-border);
+  padding: 1px 6px;
+  border-radius: 4px;
 }
 
 .tachyon_monitoring-page__route--block {
   color: var(--danger);
+  background: var(--danger-soft);
+  border: 1px solid var(--danger-border);
+  padding: 1px 6px;
+  border-radius: 4px;
 }
 
 .tachyon-switch-history__list {
@@ -465,18 +553,54 @@
 
 .tachyon_diagnostic-sys-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
+  gap: 1px;
+  background: var(--border);
 }
 
 .tachyon_diagnostic-sys-row {
   padding: 9px 12px;
-  border-right: 1px solid var(--border);
-  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+  border: none;
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  justify-content: space-between;
+  gap: 5px;
   font-variant-numeric: tabular-nums;
+}
+
+.tachyon_diagnostic-page__body {
+  display: grid;
+  grid-template-columns: minmax(0, 1.08fr) minmax(0, 1fr);
+  gap: 10px;
+  align-items: start;
+  width: 100%;
+}
+
+.tachyon_diagnostic-action-group__grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.tachyon_diagnostic-action-group__grid > button.btn {
+  width: 100%;
+  min-width: 0;
+  justify-content: flex-start;
+  text-align: left;
+}
+
+@media (max-width: 1024px) {
+  .tachyon_diagnostic-page__body {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 640px) {
+  .tachyon_diagnostic-action-group__grid {
+    grid-template-columns: 1fr;
+  }
 }
 
 .tachyon_diagnostic-sys-row > b {
@@ -524,30 +648,42 @@
 /* 3-Card Core Telemetry Workbench (beta.8 parity) */
 .tachyon_diag-telemetry {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
-  gap: 12px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
   align-items: stretch;
+}
+
+@media (max-width: 1200px) {
+  .tachyon_diag-telemetry {
+    grid-template-columns: 1fr;
+  }
 }
 
 .tachyon_diag-telemetry__card {
   border: 1px solid var(--border);
-  border-radius: var(--r-card);
-  background: var(--surface-glass);
+  border-radius: 4px;
+  background: var(--surface);
   box-shadow: var(--shadow-card);
-  padding: 14px;
+  padding: 12px;
   display: flex;
   flex-direction: column;
   gap: 10px;
   min-width: 0;
+  overflow: hidden;
   font-variant-numeric: tabular-nums;
 }
 
+.tachyon_diag-telemetry__card-head,
 .tachyon_diag-telemetry__head {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 10px;
   flex-wrap: wrap;
+  margin: -12px -12px 2px -12px;
+  padding: 8px 12px;
+  background: var(--hover);
+  border-bottom: 1px solid var(--border);
 }
 
 .tachyon_diag-telemetry__title {
@@ -583,10 +719,14 @@
 
 .tachyon_diag-telemetry__rate-pill.is-down {
   color: var(--accent-text);
+  border-color: var(--accent-ring);
+  background: var(--accent-soft);
 }
 
 .tachyon_diag-telemetry__rate-pill.is-up {
   color: var(--success);
+  border-color: var(--success-border);
+  background: var(--success-soft);
 }
 
 .tachyon_diag-telemetry__spark {
@@ -769,7 +909,7 @@
 }
 
 .tachyon-check-card.is-ok {
-  border-color: var(--success-border);
+  border-color: var(--border);
 }
 
 .tachyon-check-card.is-warn {

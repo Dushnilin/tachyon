@@ -126,7 +126,7 @@ export function OperationsDock(props: OperationsDockProps) {
           </b>
           <span class="ty-muted" style={{ fontSize: '11px', fontFamily: 'var(--mono)' }}>DAEMON · INIT</span>
         </header>
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
+        <div class="tachyon_diagnostic-action-group__grid">
           <button type="button" class="btn btn-primary btn-sm" disabled={busyAction !== null} onClick={() => void runCoreAction('restart')}>
             <IconRefresh size={12} />
             {tr('Перезапустить', 'Restart')}
@@ -156,7 +156,7 @@ export function OperationsDock(props: OperationsDockProps) {
           </b>
           <span class="ty-muted" style={{ fontSize: '11px', fontFamily: 'var(--mono)' }}>PROBES · TRACE</span>
         </header>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '8px' }}>
+        <div class="tachyon_diagnostic-action-group__grid">
           <button type="button" class="btn btn-sm" onClick={props.onOpenServiceCheck}><IconActivity size={13} />{tr('Проверка сервисов', 'Service Check')}</button>
           <button type="button" class="btn btn-sm" onClick={props.onOpenLeakCheck}><IconShield size={13} />{tr('Проверка утечек IP/DNS', 'Leak Check')}</button>
           <button type="button" class="btn btn-sm" onClick={props.onOpenRouteExplain}><IconRoute size={13} />{tr('Трассировка маршрута', 'Route Explain')}</button>
@@ -177,7 +177,7 @@ export function OperationsDock(props: OperationsDockProps) {
           </b>
           <span class="ty-muted" style={{ fontSize: '11px', fontFamily: 'var(--mono)' }}>DOCTOR</span>
         </header>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '8px' }}>
+        <div class="tachyon_diagnostic-action-group__grid">
           {/* @tachyon-full-only:start */}
           {canAiDoctor && props.onOpenAiDoctor && (
             <button type="button" class="btn btn-primary btn-sm" onClick={props.onOpenAiDoctor}><IconSparkles size={13} />AI Doctor</button>
@@ -201,7 +201,7 @@ export function OperationsDock(props: OperationsDockProps) {
           </b>
           <span class="ty-muted" style={{ fontSize: '11px', fontFamily: 'var(--mono)' }}>CONFIG · EXPORT</span>
         </header>
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
+        <div class="tachyon_diagnostic-action-group__grid">
           <button type="button" class="btn btn-sm" onClick={props.onOpenViewLogs}><IconTerminal size={12} />{tr('Просмотр логов', 'View Logs')}</button>
           <button type="button" class="btn btn-sm" onClick={props.onOpenCoreConfig}>{tr('Конфиг ядра', 'Show Core Config')}</button>
           <button type="button" class="btn btn-sm" onClick={props.onOpenGlobalCheck}>{tr('Global Check', 'Global Check')}</button>

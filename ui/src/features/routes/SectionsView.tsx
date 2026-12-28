@@ -7,7 +7,7 @@ import { tr } from '../../i18n';
 import type { ScreenProps } from '../../shell/screenRegistry';
 import { appStore, useAppSelector } from '../../store/appStore';
 import { closeModal, openModal } from '../../store/modalStore';
-import { asNumber, asRecord, asString, prettyBytes } from '../dashboard/helpers';
+import { asBool, asNumber, asRecord, asString, prettyBytes } from '../dashboard/helpers';
 import '../../styles/routes.css';
 import { SectionModal } from './SectionModal';
 import {
@@ -136,13 +136,14 @@ export default function SectionsView(_props: ScreenProps) {
     persistStudioViewMode('sections', mode);
   };
 
-  const openEditor = (sec: JsonRecord | null) => {
+  const openEditor = (sec: JsonRecord | null, initialTab?: 'settings' | 'conditions' | 'servers' | 'manual') => {
     const modalId = openModal({
-      title: sec && entityId(sec) ? `${tr('Секция:', 'Sec:')} ${entityLabel(sec)}` : tr('Новая секция', 'New'),
+      title: sec && entityId(sec) ? `${tr('Секция:', 'Section:')} ${entityLabel(sec)}` : tr('Новая секция', 'New section'),
       size: 'xl',
       content: (
         <SectionModal
           initial={sec}
+          initialTab={initialTab}
           allSections={entities.sections}
           conditions={entities.conditions}
           sources={entities.sources}
@@ -152,6 +153,17 @@ export default function SectionsView(_props: ScreenProps) {
           onSaved={() => void refreshStoreSnapshot()}
         />
       ),
+    });
+  };
+
+  const openIconPicker = (sec: JsonRecord) => {
+    const sid = entityId(sec);
+    const label = entityLabel(sec);
+    void import('../dashboard/DashboardCustomizeModal').then((mod) => {
+      mod.openSectionIconPickerModal(
+        { id: sid, label },
+        () => void refreshStoreSnapshot(),
+      );
     });
   };
 
@@ -171,7 +183,7 @@ export default function SectionsView(_props: ScreenProps) {
     execRouteSave(endpoints.sections.reorder(toIndex !== undefined ? { id, to_index: toIndex } : { id, dir }));
 
   const handleDelete = (sec: JsonRecord) =>
-    deleteRouteEntity(tr('Удалить?', 'Delete?'), entityLabel(sec), () => endpoints.sections.delete(entityId(sec)), tr('Удалено', 'Deleted'));
+    deleteRouteEntity(tr('Удалить секцию?', 'Delete section?'), entityLabel(sec), () => endpoints.sections.delete(entityId(sec)), tr('Удалено', 'Deleted'));
 
   const renderSectionCard = (sec: JsonRecord) => {
     const sid = entityId(sec);
@@ -205,7 +217,7 @@ export default function SectionsView(_props: ScreenProps) {
       const sObj = srcMap.get(srcId);
       if (!sObj) continue;
       const st = normalizeSourceType(sObj.source_type);
-      if (st === 'subscription') protoSet.add(tr('Подписка', 'Sub'));
+      if (st === 'subscription') protoSet.add(tr('Подписка', 'Subscription'));
       else if (st === 'desync') protoSet.add('DESYNC');
       else protoSet.add(st.toUpperCase());
       for (const n of extractSourceNodes(sObj).slice(0, 6)) {
@@ -220,10 +232,9 @@ export default function SectionsView(_props: ScreenProps) {
       action === 'desync' &&
       firstProxyIdx >= 0 &&
       globalIdx > firstProxyIdx &&
-      (asString(sec.desync_proto, '').toLowerCase().includes('udp') ||
-        label.toLowerCase().includes('udp'));
+      (asBool(sec.desync_udp_fake, false) || label.toLowerCase().includes('udp'));
 
-    const iconHint = `${sid} ${label} ${serviceTags.join(' ')}`;
+    const iconHint = `${asString(sec.icon_domain)} ${asString(sec.icon)} ${sid} ${label} ${serviceTags.join(' ')}`;
 
     return (
       <article
@@ -257,7 +268,19 @@ export default function SectionsView(_props: ScreenProps) {
               total={entities.sections.length}
               onMove={(dir) => void handleMove(sid, dir)}
             />
-                <span class={`tachyon-studio-card__icon${actDisp.tone === 'block' ? ' tachyon-studio-card__icon--block' : ''}`}>{renderActionGlyph(sid.toLowerCase() === 'main' && actDisp.tone === 'proxy' ? 'main' : action, iconHint, 16)}</span>
+            <button
+              type="button"
+              class={`tachyon-studio-card__icon${actDisp.tone === 'block' ? ' tachyon-studio-card__icon--block' : ''}`}
+              title={asString(sec.icon_domain) || tr('Изменить иконку секции', 'Change section icon')}
+              aria-label={`${tr('Иконка', 'Icon')} ${label}`}
+              style={{ padding: 0, cursor: 'pointer' }}
+              onClick={(e) => {
+                e.stopPropagation();
+                openIconPicker(sec);
+              }}
+            >
+              {renderActionGlyph(sid.toLowerCase() === 'main' && actDisp.tone === 'proxy' ? 'main' : action, iconHint, 16)}
+            </button>
             <div class="tachyon-studio-card__title-wrap">
               <div class="tachyon-studio-card__title-row">
                 <span class="tachyon-studio-card__title">{label}</span>
@@ -292,13 +315,13 @@ export default function SectionsView(_props: ScreenProps) {
         {isUdpDesyncBelowProxy && (
           <div class="tachyon-studio-card__order-warn">
             <IconWarning size={13} />
-            <span>{tr('UDP Desync ниже прокси — поднимите выше.', 'Move up')}</span>
+            <span>{tr('UDP Desync ниже прокси — поднимите выше.', 'UDP Desync is below a proxy section — move it higher.')}</span>
           </div>
         )}
 
         <div class="tachyon-studio-card__pipeline">
           <div class="tachyon-studio-card__pipe-stage">
-            <span class="tachyon-studio-card__pipe-label">{tr('Условия', 'Rules')}</span>
+            <span class="tachyon-studio-card__pipe-label">{tr('Условия', 'Conditions')}</span>
             <div class="tachyon-studio-card__chips">
               {condRefs.length > 0 ? (
                 condRefs.map((cid) => {
@@ -325,7 +348,7 @@ export default function SectionsView(_props: ScreenProps) {
                   </span>
                 ))
               ) : (
-                <span class="tachyon-studio-chip tachyon-studio-chip--muted">{tr('Встроенные правила секции', 'Built-in')}</span>
+                <span class="tachyon-studio-chip tachyon-studio-chip--muted">{tr('Встроенные правила секции', 'Built-in section rules')}</span>
               )}
             </div>
           </div>
@@ -342,12 +365,12 @@ export default function SectionsView(_props: ScreenProps) {
               )}
               {(action === 'direct' || action === 'bypass') && (
                 <span class="tachyon-studio-chip tachyon-studio-chip--muted">
-                  {tr('Прямой выход (WAN)', 'WAN')}
+                  {tr('Прямой выход (WAN)', 'Direct WAN')}
                 </span>
               )}
               {(action === 'dns' || action === 'hosts') && (
                 <span class="tachyon-studio-chip tachyon-studio-chip--cond">
-                  {asString(sec.dns_server) || tr('Глобальный DNS', 'DNS')}
+                  {asString(sec.dns_server) || tr('Глобальный DNS', 'Global DNS')}
                 </span>
               )}
               {action === 'desync' && (
@@ -383,7 +406,7 @@ export default function SectionsView(_props: ScreenProps) {
                 );
               })}
               {!SIMPLE_ACTIONS.has(action) && srcRefs.length === 0 && balRefs.length === 0 && (
-                <span class="tachyon-studio-chip tachyon-studio-chip--muted">{tr('Не назначено', 'None')}</span>
+                <span class="tachyon-studio-chip tachyon-studio-chip--muted">{tr('Не назначено', 'Unassigned')}</span>
               )}
             </div>
           </div>
@@ -412,7 +435,7 @@ export default function SectionsView(_props: ScreenProps) {
           <button
             type="button"
             class="tachyon-studio-action-btn"
-            onClick={() => openEditor(sec)}
+            onClick={() => openEditor(sec, 'conditions')}
           >
             {tr('Правила', 'Rules')}
           </button>
@@ -441,9 +464,9 @@ export default function SectionsView(_props: ScreenProps) {
     <section class="tachyon-studio-deck" data-view-mode={viewMode}>
       <StudioDeckHeader
         kicker={tr('МАРШРУТИЗАЦИЯ', 'ROUTING')}
-        title={tr('Настройки секций маршрутизации', 'Sections')}
-        panelTitle={tr('Секции маршрутизации', 'Sections')}
-        subtitle={tr('Порядок, условия, узлы и Desync.', 'Order')}
+        title={tr('Настройки секций маршрутизации', 'Routing Sections')}
+        panelTitle={tr('Секции маршрутизации', 'Routing Sections')}
+        subtitle={tr('Порядок, условия, узлы и Desync.', 'Manage section priority, conditions, outbounds, and Desync profiles.')}
         activeCount={activeCount}
         totalCount={entities.sections.length}
         viewMode={viewMode}
@@ -454,22 +477,22 @@ export default function SectionsView(_props: ScreenProps) {
         selectedFilters={selectedFilters}
         onSelectedFiltersChange={setSelectedFilters}
         filterOptions={[
-          { value: 'enabled', label: tr('Активные', 'On') },
-          { value: 'disabled', label: tr('Выключенные', 'Off') },
+          { value: 'enabled', label: tr('Активные', 'Enabled') },
+          { value: 'disabled', label: tr('Выключенные', 'Disabled') },
           { value: 'proxy', label: tr('Прокси', 'Proxy') },
           { value: 'desync', label: 'Desync' },
           { value: 'direct', label: tr('Напрямую', 'Direct') },
           { value: 'block', label: tr('Блок', 'Block') },
           { value: 'dns', label: 'DNS' },
         ]}
-        addLabel={tr('Добавить секцию', 'Add')}
+        addLabel={tr('Добавить секцию', 'Add section')}
         onAdd={openQuickCreate}
       >
         <StudioDeckBody
           items={filtered}
           isActive={(s) => isEnabled(s)}
           bodyClass={bodyClass}
-          emptyText={tr('Нет секций.', 'Empty.')}
+          emptyText={tr('Нет секций.', 'No routing sections configured yet.')}
           forcedTrayOpen={selectedFilters.includes('disabled')}
           renderItem={(sec) => renderSectionCard(sec)}
         />

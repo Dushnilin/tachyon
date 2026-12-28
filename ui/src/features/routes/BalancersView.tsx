@@ -74,7 +74,7 @@ export default function BalancersView(_props: ScreenProps) {
 
   const openEditor = (bal: JsonRecord | null) => {
     const modalId = openModal({
-      title: bal ? `${tr('Балансировщик:', 'Bal:')} ${entityLabel(bal)}` : tr('Новый балансировщик', 'New'),
+      title: bal ? `${tr('Балансировщик:', 'Balancer:')} ${entityLabel(bal)}` : tr('Новый балансировщик', 'New balancer'),
       size: 'xl',
       content: (
         <BalancerModal
@@ -88,7 +88,7 @@ export default function BalancersView(_props: ScreenProps) {
 
   const openHistory = () => {
     openModal({
-      title: tr('История переключений', 'History'),
+      title: tr('История переключений', 'Switch history'),
       size: 'lg',
       content: <SwitchHistoryModal />,
     });
@@ -98,7 +98,7 @@ export default function BalancersView(_props: ScreenProps) {
     execRouteSave(endpoints.balancers.save({ ...bal, enabled: next }));
 
   const handleDelete = (bal: JsonRecord) =>
-    deleteRouteEntity(tr('Удалить?', 'Delete?'), entityLabel(bal), () => endpoints.balancers.delete(entityId(bal)), tr('Удалено', 'Deleted'));
+    deleteRouteEntity(tr('Удалить балансировщик?', 'Delete balancer?'), entityLabel(bal), () => endpoints.balancers.delete(entityId(bal)), tr('Удалено', 'Deleted'));
 
   const renderBalancerCard = (bal: JsonRecord, idx: number, listLen: number) => {
     const bid = entityId(bal);
@@ -107,11 +107,14 @@ export default function BalancersView(_props: ScreenProps) {
     const bmode = asString(bal.mode, btype === 'priority' ? 'priority' : 'least_test');
     const isPriority = btype === 'priority';
     const interval = asNumber(bal.check_interval, 180);
+    const jitter = asNumber(bal.check_interval_jitter, 0);
     const tolerance = asNumber(bal.tolerance, 50);
+    const pool = parseStringList(bal.balancer_pool);
     const topN = asNumber(bal.pool_top_n ?? bal.top_n, 0);
     const quotaMib = asNumber(bal.quota_mib ?? bal.traffic_limit_mib, 0);
+    const stickyHash = asString(bal.sticky_hash).trim();
     const interrupt = asBool(bal.interrupt_exist_connections, false);
-    const levels = parseStringList(bal.outbound_group_levels);
+    const levels = parseStringList(bal.priority_levels ?? bal.outbound_group_levels);
     const incCountries = parseStringList(bal.include_country_flags);
     const filterServers = parseStringList(bal.include_prefixes ?? bal.filter_keywords);
     const testingUrl = asString(bal.testing_url || parseStringList(bal.testing_urls)[0], 'https://www.gstatic.com/generate_204');
@@ -137,7 +140,7 @@ export default function BalancersView(_props: ScreenProps) {
                 </span>
               </div>
               <div class="tachyon-studio-card__sid">
-                {`${usedIn.length > 0 ? `${tr('Секции:', 'Sec:')} ${usedIn.join(', ')}` : tr('Не привязан к секциям', 'None')} • ${isPriority ? tr('Каскад уровней', 'Cascade') : testingUrl}`}
+                {`${usedIn.length > 0 ? `${tr('Секции:', 'Sections:')} ${usedIn.join(', ')}` : tr('Не привязан к секциям', 'Not linked to any section')} • ${isPriority ? tr('Каскад уровней', 'Priority cascade') : testingUrl}`}
               </div>
             </div>
           </div>
@@ -149,27 +152,32 @@ export default function BalancersView(_props: ScreenProps) {
 
         <div class="tachyon-studio-card__pipeline" style={{ fontVariantNumeric: 'tabular-nums' }}>
           <div class="tachyon-studio-card__pipe-stage">
-            <span class="tachyon-studio-card__pipe-label">{tr('Политика и фильтры', 'Policy')}</span>
+            <span class="tachyon-studio-card__pipe-label">{tr('Политика и фильтры', 'Policy & filters')}</span>
             <div class="tachyon-studio-card__chips">
               <span class="tachyon-studio-chip tachyon-studio-chip--cond">
-                {`${tr('Интервал:', 'Int:')} ${interval}s`}
+                {`${tr('Интервал:', 'Interval:')} ${interval}s${jitter > 0 ? ` ±${jitter}s` : ''}`}
               </span>
               {!isPriority && (
                 <span class="tachyon-studio-chip tachyon-studio-chip--cond">
-                  {`${tr('Допуск:', 'Tol:')} ±${tolerance} ms`}
+                  {`${tr('Допуск:', 'Tolerance:')} ±${tolerance} ms`}
                 </span>
               )}
-              {topN > 0 && (
-                <span class="tachyon-studio-chip tachyon-studio-chip--cond">{`${tr('Пул:', 'Pool:')} Top-${topN}`}</span>
+              {pool.length > 0 && (
+                <span class="tachyon-studio-chip tachyon-studio-chip--cond">{`${tr('Пул:', 'Pool:')} ${pool.length}`}</span>
               )}
-              {bmode === 'sticky' && (
-                <span class="tachyon-studio-chip tachyon-studio-chip--source">HRW</span>
+              {topN > 0 && (
+                <span class="tachyon-studio-chip tachyon-studio-chip--cond">{`${tr('Топ:', 'Top:')} ${topN}`}</span>
+              )}
+              {(bmode === 'sticky' || stickyHash) && (
+                <span class="tachyon-studio-chip tachyon-studio-chip--source">
+                  {stickyHash ? `HRW: ${stickyHash}` : 'HRW'}
+                </span>
               )}
               {quotaMib > 0 && (
-                <span class="tachyon-studio-chip tachyon-studio-chip--cond">{`${tr('Лимит:', 'Cap:')} ${quotaMib} MiB`}</span>
+                <span class="tachyon-studio-chip tachyon-studio-chip--cond">{`${tr('Лимит:', 'Quota:')} ${quotaMib} MiB`}</span>
               )}
               {interrupt && (
-                <span class="tachyon-studio-chip tachyon-studio-chip--cond">{tr('Сброс сессий при смене', 'Reset')}</span>
+                <span class="tachyon-studio-chip tachyon-studio-chip--cond">{tr('Сброс сессий при смене', 'Interrupt connections')}</span>
               )}
               {isPriority &&
                 levels.map((lvl, lIdx) => (
@@ -216,10 +224,10 @@ export default function BalancersView(_props: ScreenProps) {
   return (
     <section class="tachyon-studio-deck" data-view-mode={viewMode}>
       <StudioDeckHeader
-        kicker={tr('ВЫБОР УЗЛА И РЕЗЕРВИРОВАНИЕ', 'BAL')}
+        kicker={tr('ВЫБОР УЗЛА И РЕЗЕРВИРОВАНИЕ', 'NODE SELECTION & FAILOVER')}
         title={tr('Настройки балансировщиков', 'Balancers')}
         panelTitle={tr('Балансировщики', 'Balancers')}
-        subtitle={tr('URLTest, Priority и фильтры.', 'Pool')}
+        subtitle={tr('URLTest, Priority и фильтры.', 'URLTest, Priority cascade, and pool filtering.')}
         activeCount={activeCount}
         totalCount={entities.balancers.length}
         viewMode={viewMode}
@@ -233,12 +241,12 @@ export default function BalancersView(_props: ScreenProps) {
           { value: 'urltest', label: 'URLTest' },
           { value: 'priority', label: 'Priority' },
         ]}
-        addLabel={tr('Добавить балансировщик', 'Add')}
+        addLabel={tr('Добавить балансировщик', 'Add balancer')}
         onAdd={() => openEditor(null)}
         extraActions={
           <button type="button" class="tachyon-studio-btn tachyon-studio-btn--ghost" onClick={openHistory}>
             <IconHistory size={13} />
-            <span>{tr('История переключений', 'History')}</span>
+            <span>{tr('История переключений', 'Switch history')}</span>
           </button>
         }
       >
@@ -246,7 +254,7 @@ export default function BalancersView(_props: ScreenProps) {
           items={filtered}
           isActive={(b) => isEnabled(b)}
           bodyClass={bodyClass}
-          emptyText={tr('Нет балансировщиков.', 'Empty.')}
+          emptyText={tr('Нет балансировщиков.', 'No balancers configured yet.')}
           renderItem={renderBalancerCard}
         />
       </StudioDeckHeader>

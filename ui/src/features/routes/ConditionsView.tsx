@@ -91,7 +91,7 @@ export default function ConditionsView(_props: ScreenProps) {
 
   const openEditor = (cond: JsonRecord | null) => {
     const modalId = openModal({
-      title: cond ? `${tr('Условие:', 'Cond:')} ${entityLabel(cond)}` : tr('Новое условие', 'New'),
+      title: cond ? `${tr('Условие:', 'Condition:')} ${entityLabel(cond)}` : tr('Новое условие', 'New condition'),
       size: 'xl',
       content: (
         <ConditionModal
@@ -108,7 +108,7 @@ export default function ConditionsView(_props: ScreenProps) {
     execRouteSave(endpoints.conditions.save({ ...cond, enabled: next }));
 
   const handleDelete = (cond: JsonRecord) =>
-    deleteRouteEntity(tr('Удалить?', 'Delete?'), entityLabel(cond), () => endpoints.conditions.delete(entityId(cond)), tr('Удалено', 'Deleted'));
+    deleteRouteEntity(tr('Удалить условие?', 'Delete condition?'), entityLabel(cond), () => endpoints.conditions.delete(entityId(cond)), tr('Удалено', 'Deleted'));
 
   const renderConditionCard = (cond: JsonRecord, idx: number, listLen: number) => {
     const cid = entityId(cond);
@@ -122,13 +122,14 @@ export default function ConditionsView(_props: ScreenProps) {
     ].map(String);
     const rawSubnets = [
       ...(Array.isArray(cond.user_subnets) ? cond.user_subnets : []),
+      ...(Array.isArray(cond.ip_cidrs) ? cond.ip_cidrs : []),
       ...(Array.isArray(cond.ip_cidr) ? cond.ip_cidr : []),
     ].map(String);
     const domains = parseStringList(rawDomains);
     const subnets = parseStringList(rawSubnets);
-    const geoip = parseStringList(cond.geoip);
+    const geoip = parseStringList(cond.geoip_codes ?? cond.geoip);
     const ports = parseStringList(cond.ports ?? cond.port);
-    const inbounds = parseStringList(cond.inbound_refs ?? cond.inbound);
+    const inbounds = parseStringList(cond.source_inbounds ?? cond.inbound_refs ?? cond.inbound);
     const dupes = countDuplicates(rawDomains) + countDuplicates(rawSubnets);
     const usedIn = usageByCondition.get(cid) ?? [];
 
@@ -148,23 +149,23 @@ export default function ConditionsView(_props: ScreenProps) {
               <div class="tachyon-studio-card__title-row">
                 <span class="tachyon-studio-card__title">{entityLabel(cond)}</span>
                 <span class="tachyon-studio-badge tachyon-studio-badge--proto">
-                  {ctype === 'atomic' ? tr('АТОМАРНОЕ', 'ATOMIC') : tr('СОСТАВНОЕ', 'COMP')}
+                  {ctype === 'atomic' ? tr('АТОМАРНОЕ', 'ATOMIC') : tr('СОСТАВНОЕ', 'COMPOSITE')}
                 </span>
                 {isInvert && (
                   <span class="tachyon-studio-badge tachyon-studio-badge--block">
-                    {tr('NOT (ИНВЕРСИЯ)', 'NOT')}
+                    {tr('NOT (ИНВЕРСИЯ)', 'NOT (INVERTED)')}
                   </span>
                 )}
                 {dupes > 0 && (
                   <span class="tachyon-studio-badge tachyon-studio-badge--warning">
-                    {tr(`Дубли: ${dupes}`, `Dupes: ${dupes}`)}
+                    {tr(`Дубли: ${dupes}`, `Duplicates: ${dupes}`)}
                   </span>
                 )}
               </div>
               <div class="tachyon-studio-card__sid">
                 {usedIn.length > 0
-                  ? `${tr('Секции:', 'Sec:')} ${usedIn.join(', ')}`
-                  : tr('Не привязано к секциям', 'None')}
+                  ? `${tr('Секции:', 'Sections:')} ${usedIn.join(', ')}`
+                  : tr('Не привязано к секциям', 'Not linked to any section')}
               </div>
             </div>
           </div>
@@ -176,7 +177,7 @@ export default function ConditionsView(_props: ScreenProps) {
 
         <div class="tachyon-studio-card__pipeline">
           <div class="tachyon-studio-card__pipe-stage">
-              <span class="tachyon-studio-card__pipe-label">{tr('Сводка правила', 'Summary')}</span>
+              <span class="tachyon-studio-card__pipe-label">{tr('Сводка правила', 'Rule summary')}</span>
             <div class="tachyon-studio-card__chips">
               {lists.map((l) => (
                 <span key={l} class="tachyon-studio-chip tachyon-studio-chip--cond">
@@ -218,7 +219,7 @@ export default function ConditionsView(_props: ScreenProps) {
                 ports.length === 0 &&
                 inbounds.length === 0 && (
                   <span class="tachyon-studio-chip tachyon-studio-chip--muted">
-                    {asString(cond.expression) || tr('Настроенные критерии', 'Custom')}
+                    {asString(cond.expression) || tr('Настроенные критерии', 'Custom criteria')}
                   </span>
                 )}
             </div>
@@ -227,9 +228,9 @@ export default function ConditionsView(_props: ScreenProps) {
           <span class="tachyon-studio-card__pipe-arrow" aria-hidden="true">➔</span>
 
           <div class="tachyon-studio-card__pipe-stage">
-            <span class="tachyon-studio-card__pipe-label">{tr('Используется в секциях', 'Sections')}</span>
+            <span class="tachyon-studio-card__pipe-label">{tr('Используется в секциях', 'Used in sections')}</span>
             <div class="tachyon-studio-card__chips">
-              <StudioSectionChips names={usedIn} emptyLabel={tr('Не привязано', 'None')} />
+              <StudioSectionChips names={usedIn} emptyLabel={tr('Не привязано', 'Unassigned')} />
             </div>
           </div>
         </div>
@@ -247,10 +248,10 @@ export default function ConditionsView(_props: ScreenProps) {
   return (
     <section class="tachyon-studio-deck" data-view-mode={viewMode}>
       <StudioDeckHeader
-        kicker={tr('ПРАВИЛА ТРАФИКА', 'RULES')}
-        title={tr('Настройки условий и списков', 'Conditions')}
-        panelTitle={tr('Условия и списки', 'Conditions')}
-        subtitle={tr('Атомарные и составные правила .trs.', '.trs')}
+        kicker={tr('ПРАВИЛА ТРАФИКА', 'TRAFFIC RULES')}
+        title={tr('Настройки условий и списков', 'Traffic Conditions & Lists')}
+        panelTitle={tr('Условия и списки', 'Conditions & Lists')}
+        subtitle={tr('Атомарные и составные правила .trs.', 'Atomic and composite .trs routing rules.')}
         activeCount={activeCount}
         totalCount={entities.conditions.length}
         viewMode={viewMode}
@@ -262,16 +263,16 @@ export default function ConditionsView(_props: ScreenProps) {
         onSelectedFiltersChange={setSelectedFilters}
         filterOptions={[
           { value: 'atomic', label: tr('Атомарные', 'Atomic') },
-          { value: 'composite', label: tr('Составные', 'Comp') },
+          { value: 'composite', label: tr('Составные', 'Composite') },
         ]}
-        addLabel={tr('Добавить условие', 'Add')}
+        addLabel={tr('Добавить условие', 'Add condition')}
         onAdd={() => openEditor(null)}
       >
         <StudioDeckBody
           items={filtered}
           isActive={(c) => isEnabled(c)}
           bodyClass={bodyClass}
-          emptyText={tr('Нет условий.', 'Empty.')}
+          emptyText={tr('Нет условий.', 'No traffic conditions configured yet.')}
           renderItem={renderConditionCard}
         />
       </StudioDeckHeader>

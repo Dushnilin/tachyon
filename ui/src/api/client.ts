@@ -182,18 +182,32 @@ class ApiClient {
   }
 }
 
+const HTML_ERROR_RE = /<(?:!doctype|html|head|body)\b/i;
+
+function sanitizeErrorText(raw: string, status?: number): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return status ? `HTTP ${status}` : '';
+  if (HTML_ERROR_RE.test(trimmed)) {
+    return status
+      ? `HTTP ${status}: non-JSON error response`
+      : 'Non-JSON HTML error response';
+  }
+  const compact = trimmed.replace(/\s+/g, ' ');
+  return compact.length > 160 ? `${compact.slice(0, 157)}...` : compact;
+}
+
 function extractErrorMessage(payload: unknown, status: number): string {
   if (payload && typeof payload === 'object') {
     const record = payload as Record<string, unknown>;
     if (typeof record.error === 'string' && record.error.trim()) {
-      return record.error.trim();
+      return sanitizeErrorText(record.error, status);
     }
     if (typeof record.message === 'string' && record.message.trim()) {
-      return record.message.trim();
+      return sanitizeErrorText(record.message, status);
     }
   }
   if (typeof payload === 'string' && payload.trim()) {
-    return payload.trim();
+    return sanitizeErrorText(payload, status);
   }
   return `HTTP ${status}`;
 }

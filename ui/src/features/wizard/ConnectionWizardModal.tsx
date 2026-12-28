@@ -75,7 +75,7 @@ function LazyWarpAutoPanel(props: {
   if (failed) {
     return (
       <div class="badge badge-danger" style={{ whiteSpace: 'normal', padding: '8px 10px' }}>
-        {tr('Не удалось загрузить панель WARP Auto', 'WARP load err')}
+        {tr('Не удалось загрузить панель WARP Auto', 'Failed to load WARP Auto panel')}
       </div>
     );
   }
@@ -96,7 +96,7 @@ function openFuzzerLazily(): void {
     })
     .catch(() => {
       showToast(
-        tr('Не удалось открыть подбор стратегии', 'Fuzzer error'),
+        tr('Не удалось открыть подбор стратегии', 'Failed to open strategy fuzzer'),
         'error',
       );
     });
@@ -131,7 +131,7 @@ function LazyInboundWizardSteps(props: {
   if (failed) {
     return (
       <div class="badge badge-danger" style={{ padding: '10px' }}>
-        {tr('Не удалось загрузить мастер входящих серверов', 'Inbound err')}
+        {tr('Не удалось загрузить мастер входящих серверов', 'Failed to load inbound server wizard')}
       </div>
     );
   }
@@ -263,13 +263,13 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
       const resp = await endpoints.sources.warpRegister();
       if (!asBool(resp.ok, true)) {
         setStepError(
-          asString(resp.error, tr('Не удалось сгенерировать ключи WARP', 'WARP error')),
+          asString(resp.error, tr('Не удалось сгенерировать ключи WARP', 'Failed to generate WARP keys')),
         );
         return;
       }
       setDraft((prev) => applyGeneratedWarpToDraft(prev, resp));
       showToast(
-        tr('Ключи Cloudflare WARP сгенерированы', 'WARP ready'),
+        tr('Ключи Cloudflare WARP сгенерированы', 'Cloudflare WARP keys generated'),
         'success',
       );
     } catch (err) {
@@ -282,7 +282,7 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
   const handleDecodeFptn = async () => {
     const token = draft.fptnToken.trim();
     if (!token) {
-      setStepError(tr('Введите токен fptn://', 'fptn:// req'));
+      setStepError(tr('Введите токен fptn://', 'Enter an fptn:// access token'));
       return;
     }
     setFptnBusy(true);
@@ -291,7 +291,7 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
       const resp = await endpoints.sources.fptnDecode(token);
       if (!asBool(resp.ok, false)) {
         setStepError(
-          asString(resp.error, tr('Не удалось декодировать токен FPTN', 'FPTN error')),
+          asString(resp.error, tr('Не удалось декодировать токен FPTN', 'Failed to decode FPTN token')),
         );
         return;
       }
@@ -351,7 +351,7 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
       setPreviewResult(parsed);
       if (!parsed.ok) {
         setPreviewError(
-          parsed.error || tr('Не удалось распознать узлы', 'Parse error'),
+          parsed.error || tr('Не удалось распознать узлы', 'Failed to parse nodes'),
         );
       }
     } catch (err) {
@@ -368,7 +368,7 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
       return false;
     }
     if (draft.method === 'proxy_links' && !draft.proxyLinksText.trim()) {
-      setStepError(tr('Вставьте хотя бы одну прокси-ссылку', 'Link req'));
+      setStepError(tr('Вставьте хотя бы одну прокси-ссылку', 'Paste at least one proxy link'));
       return false;
     }
     if (draft.method === 'amnezia_config' && !draft.amneziaText.trim()) {
@@ -380,7 +380,7 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
       return false;
     }
     if (draft.method === 'fptn' && !draft.fptnToken.trim()) {
-      setStepError(tr('Введите токен доступа fptn://', 'fptn:// req'));
+      setStepError(tr('Введите токен доступа fptn://', 'Enter an fptn:// access token'));
       return false;
     }
     return true;
@@ -420,7 +420,7 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
       const res = await endpoints.wizard.apply(payload);
       if (res && res.ok === false) {
         setStepError(
-          asString(res.error, tr('Не удалось применить настройки', 'Apply error')),
+          asString(res.error, tr('Не удалось применить настройки', 'Failed to apply configuration')),
         );
         return;
       }
@@ -429,7 +429,7 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
         draftStore.initBaseline(nextBootstrap.store);
       }
       showToast(
-        tr('Подключение добавлено и применено', 'Applied'),
+        tr('Подключение добавлено и применено', 'Connection added and applied'),
         'success',
       );
       onApplied?.();
@@ -461,7 +461,7 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
       const measured = resolveMeasuredDnsPreset(resp);
       if (!measured) {
         setDnsBenchError(
-          tr('Не удалось подобрать доступный DNS-сервер', 'No DNS'),
+          tr('Не удалось подобрать доступный DNS-сервер', 'No reachable DNS server found'),
         );
         return;
       }
@@ -608,8 +608,8 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
       <div class="tachyon-wizard__header">
         <TachyonLogo size={28} />
         <div>
-          <h3 class="tachyon-wizard__title">{tr('Мастер подключений', 'Wizard')}</h3>
-          <p class="tachyon-wizard__subtitle">{tr('Быстрый профиль или пошаговая настройка.', 'Preset/steps')}</p>
+          <h3 class="tachyon-wizard__title">{tr('Мастер подключений', 'Connection Wizard')}</h3>
+          <p class="tachyon-wizard__subtitle">{tr('Быстрый профиль или пошаговая настройка.', 'Choose a quick profile or step-by-step setup.')}</p>
         </div>
       </div>
 
@@ -654,7 +654,7 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
                   <span>{tr('Быстрый выбор сценария', 'Quick presets')}</span>
                 </div>
                 <p class="tachyon-wizard__quick-hero-sub" style={{ margin: 0 }}>
-                  {tr('Выберите готовый профиль маршрутизации или вставьте подписку / ссылку ниже.', 'Preset or link')}
+                  {tr('Выберите готовый профиль маршрутизации или вставьте подписку / ссылку ниже.', 'Select a ready routing profile or paste a subscription / proxy link below.')}
                 </p>
               </div>
             </div>
@@ -704,7 +704,7 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
                 <label class="ty-wizard__label">
                   {quickPreset.requiresConnection
-                    ? tr('Ссылка на подписку или ключи прокси', 'Sub/links')
+                    ? tr('Ссылка на подписку или ключи прокси', 'Subscription URL or proxy links')
                     : tr('Подписка или ключи (необязательно для Desync)', 'Sub/links')}
                 </label>
                 <button
@@ -712,7 +712,7 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
                   class="btn btn-sm"
                   onClick={() => void handlePasteClipboard()}
                 >
-                  {tr('Вставить из буфера', 'Paste')}
+                  {tr('Вставить из буфера', 'Paste from clipboard')}
                 </button>
               </div>
               <textarea
@@ -756,7 +756,7 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
               >
                 {applyBusy
                   ? tr('Запуск...', 'Launching...')
-                  : tr('Подключить и запустить в 1 клик', 'Launch')}
+                  : tr('Подключить и запустить в 1 клик', 'Connect & launch in 1 click')}
               </button>
               <button type="button" class="btn" disabled={applyBusy} onClick={handleQuickStepThrough}>
                 {tr('Настроить детали по шагам (4 шага) →', 'Step by step →')}
@@ -765,7 +765,7 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
           </div>
 
           <div class="tachyon-wizard__manual-divider">
-            {tr('Или выберите ручную пошаговую настройку', 'Manual setup')}
+            {tr('Или выберите ручную пошаговую настройку', 'Or choose manual step-by-step setup')}
           </div>
 
           <div class="tachyon-wizard__cards-2col">
@@ -795,7 +795,7 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
         <div class="ty-wizard__body">
           <div class="ty-wizard__panel">
             <div class="ty-wizard__section-title">
-              {tr('Выберите тип подключения', 'Method')}
+              {tr('Выберите тип подключения', 'Choose connection method')}
             </div>
             <div class="tachyon-wizard__methods-grid">
               {methods.map((m) => (
@@ -883,7 +883,7 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
                       class="btn btn-sm"
                       onClick={() => patchDraft({ method: 'amnezia_premium' })}
                     >
-                      {tr('Это ключ Amnezia Premium?', 'Premium?')}
+                      {tr('Это ключ Amnezia Premium?', 'Is this an Amnezia Premium key?')}
                     </button>
                   </div>
                 </div>
@@ -931,7 +931,7 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
                     onClick={() => void handleGenerateWarp()}
                   >
                     {warpBusy
-                      ? tr('Регистрация ключей WARP...', 'WARP...')
+                      ? tr('Регистрация ключей WARP...', 'Registering WARP keys...')
                       : tr(
                           'Сгенерировать ключи Cloudflare WARP в 1 клик',
                           'Auto-generate Cloudflare WARP keys in 1 click',
@@ -1107,7 +1107,7 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
                     />
                   </label>
                   <label class="ty-wizard__field">
-                    <span class="ty-wizard__label">{tr('Режим фрагментации', 'Mode')}</span>
+                    <span class="ty-wizard__label">{tr('Режим фрагментации', 'Fragmentation mode')}</span>
                     <Select
                       value={draft.desyncMode}
                       options={getDesyncModes()}
@@ -1149,7 +1149,7 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
             {draft.method === 'custom_proto' && (
               <div class="ty-stack" style={{ gap: '10px' }}>
                 <label class="ty-wizard__field">
-                  <span class="ty-wizard__label">{tr('Протокол / интерфейс', 'Proto/if')}</span>
+                  <span class="ty-wizard__label">{tr('Протокол / интерфейс', 'Protocol / interface')}</span>
                   <Select
                     value={draft.customProto}
                     options={CUSTOM_PROTO_LIST.map((item) => ({
@@ -1314,7 +1314,7 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
         <div class="ty-wizard__body">
           <div class="ty-wizard__panel">
             <div class="ty-wizard__section-title">
-              {tr('Куда направить подключение', 'Target')}
+              {tr('Куда направить подключение', 'Where to route this connection')}
             </div>
 
             <div class="ty-wizard__pills">
@@ -1324,7 +1324,7 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
                   class={`btn btn-sm${draft.targetMode === 'existing' ? ' btn-primary' : ''}`}
                   onClick={() => patchDraft({ targetMode: 'existing' })}
                 >
-                  {tr('В существующую секцию', 'Existing')}
+                  {tr('В существующую секцию', 'Existing section')}
                 </button>
               )}
               <button
@@ -1359,14 +1359,14 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
                 <Switch
                   checked={draft.appendListsToExisting}
                   onChange={(next) => patchDraft({ appendListsToExisting: next })}
-                  label={tr('Добавить выбранные списки .trs в эту секцию', 'Append .trs')}
+                  label={tr('Добавить выбранные списки .trs в эту секцию', 'Append selected .trs lists to this section')}
                 />
               </div>
             )}
 
             {draft.targetMode === 'new' && (
               <label class="ty-wizard__field">
-                <span class="ty-wizard__label">{tr('Название новой секции', 'Name')}</span>
+                <span class="ty-wizard__label">{tr('Название новой секции', 'New section name')}</span>
                 <input
                   type="text"
                   class="ty-input"
@@ -1470,7 +1470,7 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
                     <Switch
                       checked={draft.enableDirectBypass}
                       onChange={(next) => patchDraft({ enableDirectBypass: next })}
-                      label={tr('Прямой маршрут для банков РФ и игр', 'RU direct')}
+                      label={tr('Прямой маршрут для банков РФ и игр', 'Direct route for RU banks and games')}
                     />
                     {draft.enableDirectBypass && (
                       <div class="ty-wizard__chip-grid" style={{ marginTop: '6px' }}>
@@ -1608,7 +1608,7 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
         <div class="ty-wizard__body">
           <div class="ty-wizard__panel">
             <div class="ty-wizard__section-title">
-              {tr('1. Основной DNS роутера', '1. DNS')}
+              {tr('1. Основной DNS роутера', '1. Primary router DNS')}
             </div>
             <div class="tachyon-wizard__dns-presets-grid">
               {WIZARD_GLOBAL_DNS_PRESETS.map((preset) => {
@@ -1617,7 +1617,7 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
                 let badge = preset.badge;
                 if (isAuto) {
                   if (dnsBenchBusy) {
-                    desc = tr('Замер задержки DNS-серверов...', 'Bench DNS...');
+                    desc = tr('Замер задержки DNS-серверов...', 'Benchmarking DNS servers...');
                     badge = '...';
                   } else if (dnsBenchError) {
                     desc = dnsBenchError;
@@ -1655,7 +1655,7 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
 
             {dnsBenchResult && (
               <div class="tachyon-wizard__dns-rec-card">
-                <div style={{ fontWeight: 600, fontSize: '12.5px' }}>{tr('Рекомендованная схема DNS по замеру', 'Recommended DNS')}</div>
+                <div style={{ fontWeight: 600, fontSize: '12.5px' }}>{tr('Рекомендованная схема DNS по замеру', 'Recommended DNS configuration')}</div>
                 <div class="tachyon-wizard__dns-rec-grid">
                   {([
                     [tr('Основной', 'Primary'), dnsBenchResult.servers[0] || dnsBenchResult.label, dnsBenchResult.latencyMs > 0 ? `${dnsBenchResult.latencyMs} ms` : dnsBenchResult.dnsType.toUpperCase(), true],
@@ -1701,7 +1701,7 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
                   />
                 </label>
                 <label class="ty-wizard__field">
-                  <span class="ty-wizard__label">{tr('Адрес DNS-сервера', 'DNS')}</span>
+                  <span class="ty-wizard__label">{tr('Адрес DNS-сервера', 'DNS server address')}</span>
                   <input
                     type="text"
                     class="ty-input"
@@ -1736,10 +1736,10 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
               <Select
                 value={draft.ipv6Mode}
                 options={[
-                  { value: 'auto', label: tr('Авто (по наличию WAN6)', 'Auto') },
-                  { value: 'off', label: tr('Выключен (только IPv4)', 'IPv4') },
-                  { value: 'dual_stack', label: tr('Dual-Stack (IPv4 + IPv6)', 'Dual') },
-                  { value: 'tunnel_over_v4', label: tr('Туннель IPv6 поверх IPv4', '6in4') },
+                  { value: 'auto', label: tr('Авто (по наличию WAN6)', 'Auto (detect WAN6)') },
+                  { value: 'off', label: tr('Выключен (только IPv4)', 'Disabled (IPv4 only)') },
+                  { value: 'dual_stack', label: tr('Dual-Stack (IPv4 + IPv6)', 'Dual-Stack (IPv4 + IPv6)') },
+                  { value: 'tunnel_over_v4', label: tr('Туннель IPv6 поверх IPv4', 'IPv6 tunnel over IPv4') },
                 ]}
                 onChange={(val) =>
                   patchDraft({
@@ -1752,7 +1752,7 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
 
           <div class="ty-wizard__panel">
             <div class="ty-wizard__section-title">
-              {tr('2. Сводка перед применением', '2. Summary')}
+              {tr('2. Сводка перед применением', '2. Summary before apply')}
             </div>
             <div class="ty-wizard__summary-grid">
               <div class="ty-wizard__summary-item">
@@ -1798,7 +1798,7 @@ export function ConnectionWizardContent({ modalId, onApplied }: ConnectionWizard
             {draft.targetMode !== 'pool_only' && trsUrlsPreview.length > 0 && (
               <div class="ty-wizard__field">
                 <span class="ty-wizard__label">
-                  {tr('Списки правил (.trs)', '.trs')} ({trsUrlsPreview.length})
+                  {tr('Списки правил (.trs)', 'Rule-set lists (.trs)')} ({trsUrlsPreview.length})
                 </span>
                 <pre class="ty-wizard__code-list">{trsUrlsPreview.join('\n')}</pre>
               </div>
@@ -1854,7 +1854,7 @@ export function openConnectionWizardModal(opts?: { onApplied?: () => void }): vo
   const modalId = 'connection-wizard';
   openModal({
     id: modalId,
-    title: tr('Мастер подключения', 'Wizard'),
+    title: tr('Мастер подключения', 'Connection Wizard'),
     size: 'xl',
     content: <ConnectionWizardContent modalId={modalId} onApplied={opts?.onApplied} />,
   });

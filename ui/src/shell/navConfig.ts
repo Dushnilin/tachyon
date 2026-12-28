@@ -275,32 +275,6 @@ export const NAV_ITEMS: readonly NavItemDef[] = [
     subtitleEn: 'Dashboard presets, 2-column widget layout and menu order',
     icon: 'layout',
   },
-  /* @tachyon-full-only:start */
-  {
-    key: 'telegram',
-    luciTab: 'telegram',
-    parentMenu: 'system',
-    simpleVisible: true,
-    fullOnly: true,
-    capability: 'tg_bot',
-    labelRu: 'Telegram-бот',
-    labelEn: 'Telegram Bot',
-    subtitleRu: 'Удалённое управление маршрутами и уведомления через Telegram',
-    subtitleEn: 'Remote route control and notifications via Telegram',
-    icon: 'external',
-  },
-  /* @tachyon-full-only:end */
-  {
-    key: 'updates',
-    luciTab: 'updates',
-    parentMenu: 'system',
-    simpleVisible: true,
-    labelRu: 'Компоненты и ядро',
-    labelEn: 'Components & Core',
-    subtitleRu: 'Управление ядром Tachyon Core, модулями и обновлениями системы',
-    subtitleEn: 'Manage Tachyon Core, components and updates',
-    icon: 'download',
-  },
   {
     key: 'settings:dns',
     luciTab: 'settings',
@@ -336,16 +310,26 @@ export const NAV_ITEMS: readonly NavItemDef[] = [
     icon: 'settings',
   },
   {
-    key: 'settings:advanced',
+    key: 'updates',
+    luciTab: 'updates',
+    parentMenu: 'system',
+    simpleVisible: true,
+    labelRu: 'Компоненты и ядро',
+    labelEn: 'Components & Core',
+    subtitleRu: 'Управление ядром Tachyon Core, модулями и обновлениями системы',
+    subtitleEn: 'Manage Tachyon Core, components and updates',
+    icon: 'download',
+  },
+  {
+    key: 'settings:updates',
     luciTab: 'settings',
     parentMenu: 'system',
     simpleVisible: true,
-    labelRu: 'Расширенные настройки',
-    labelEn: 'Advanced Settings',
-    subtitleRu:
-      'Параметры ядра, резервное копирование конфигурации и логирование',
-    subtitleEn: 'Core settings, configuration backup and logging',
-    icon: 'sliders',
+    labelRu: 'Обновления списков',
+    labelEn: 'Lists & Presets',
+    subtitleRu: 'Расписание обновления гео-баз, правил и компонентов',
+    subtitleEn: 'Geo-databases, rulesets and component update schedule',
+    icon: 'refresh',
   },
   {
     key: 'settings:ai',
@@ -358,16 +342,32 @@ export const NAV_ITEMS: readonly NavItemDef[] = [
     subtitleEn: 'Automated Watchdog recovery and AI diagnostics agent',
     icon: 'sparkles',
   },
+  /* @tachyon-full-only:start */
   {
-    key: 'settings:updates',
+    key: 'telegram',
+    luciTab: 'telegram',
+    parentMenu: 'system',
+    simpleVisible: true,
+    fullOnly: true,
+    capability: 'tg_bot',
+    labelRu: 'Telegram-бот',
+    labelEn: 'Telegram Bot',
+    subtitleRu: 'Удалённое управление маршрутами и уведомления через Telegram',
+    subtitleEn: 'Remote route control and notifications via Telegram',
+    icon: 'external',
+  },
+  /* @tachyon-full-only:end */
+  {
+    key: 'settings:advanced',
     luciTab: 'settings',
     parentMenu: 'system',
     simpleVisible: true,
-    labelRu: 'Обновления списков',
-    labelEn: 'Lists & Presets',
-    subtitleRu: 'Расписание обновления гео-баз, правил и компонентов',
-    subtitleEn: 'Geo-databases, rulesets and component update schedule',
-    icon: 'refresh',
+    labelRu: 'Расширенные настройки',
+    labelEn: 'Advanced Settings',
+    subtitleRu:
+      'Параметры ядра, резервное копирование конфигурации и логирование',
+    subtitleEn: 'Core settings, configuration backup and logging',
+    icon: 'sliders',
   },
 ];
 
@@ -460,14 +460,30 @@ export function getVisibleNavItems(
   if (!Array.isArray(rawOrder) || rawOrder.length === 0) return allowed;
   const orderList = rawOrder.map((v) => String(v ?? '').trim()).filter(Boolean);
   const rank = (item: NavItemDef): number => {
+    if (item.key === 'dashboard') return -1;
     const id = navKeyToTabId(item.key);
     const idx = orderList.indexOf(id);
     if (idx >= 0) return idx;
     const altIdx = orderList.indexOf(item.key);
     if (altIdx >= 0) return altIdx;
+    if (item.key === 'settings:navigation') {
+      const navAlias = orderList.indexOf('settings_navigation');
+      if (navAlias >= 0) return navAlias;
+      const legacyIdx = orderList.indexOf('settings');
+      if (legacyIdx >= 0) return legacyIdx;
+    }
     return orderList.length + NAV_ITEMS.indexOf(item);
   };
-  return [...allowed].sort((a, b) => rank(a) - rank(b));
+  const sorted = [...allowed].sort((a, b) => rank(a) - rank(b));
+  const settingsNavIdx = sorted.findIndex((i) => i.key === 'settings:navigation');
+  if (settingsNavIdx >= 0) {
+    const firstSysIdx = sorted.findIndex((i) => i.parentMenu === 'system');
+    if (firstSysIdx >= 0 && settingsNavIdx > firstSysIdx) {
+      const [pinned] = sorted.splice(settingsNavIdx, 1);
+      sorted.splice(firstSysIdx, 0, pinned);
+    }
+  }
+  return sorted;
 }
 
 export function getNavItem(key: string): NavItemDef | undefined {

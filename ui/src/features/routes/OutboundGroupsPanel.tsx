@@ -49,7 +49,7 @@ function GroupEditorModal({
   const handleSave = async () => {
     const cleanName = name.trim();
     if (!cleanName) {
-      setError(tr('Укажите название', 'Name req'));
+      setError(tr('Укажите название группы', 'Group name is required'));
       return;
     }
     setSaving(true);
@@ -72,10 +72,10 @@ function GroupEditorModal({
         include_name_regex: incRegex.trim(),
       });
       if (resp.ok === false) {
-        setError(asString(resp.error, tr('Ошибка сохранения', 'Err')));
+        setError(asString(resp.error, tr('Ошибка сохранения', 'Save failed')));
         return;
       }
-      showToast(tr('Группа сохранена', 'Saved'), 'success');
+      showToast(tr('Группа сохранена', 'Group saved'), 'success');
       onSaved();
       closeModal(modalId);
     } catch (err) {
@@ -91,10 +91,10 @@ function GroupEditorModal({
     ['backup_refs', backupRefs, setBackupRefs],
   ];
   const textFields: Array<[string, string, (v: string) => void, string]> = [
-    [tr('Страны (вкл)', 'Incl.'), incFlags, setIncFlags, 'NL,DE'],
-    [tr('Страны (искл)', 'Excl.'), excFlags, setExcFlags, 'RU,CN'],
-    [tr('Протоколы', 'Proto'), incProtos, setIncProtos, 'vless'],
-    [tr('Префиксы', 'Prefix'), incPrefixes, setIncPrefixes, 'VIP'],
+    [tr('Страны (вкл)', 'Include countries'), incFlags, setIncFlags, 'NL,DE'],
+    [tr('Страны (искл)', 'Exclude countries'), excFlags, setExcFlags, 'RU,CN'],
+    [tr('Протоколы', 'Protocols'), incProtos, setIncProtos, 'vless'],
+    [tr('Префиксы', 'Prefixes'), incPrefixes, setIncPrefixes, 'VIP'],
   ];
 
   return (
@@ -106,8 +106,8 @@ function GroupEditorModal({
           <input type="text" class="ty-input" data-group-name-input value={name} placeholder="EU Pool" onInput={(e) => setName((e.currentTarget as HTMLInputElement).value)} />
         </label>
         {([
-          [tr('Политика отказа', 'Fail'), failPolicy, setFailPolicy, ['last_alive', 'direct', 'block']],
-          [tr('Фильтр', 'Mode'), filterMode, setFilterMode, ['include', 'exclude', 'mixed']],
+          [tr('Политика отказа', 'Fail policy'), failPolicy, setFailPolicy, ['last_alive', 'direct', 'block']],
+          [tr('Фильтр', 'Filter mode'), filterMode, setFilterMode, ['include', 'exclude', 'mixed']],
         ] as const).map(([lbl, val, set, opts]) => (
           <label key={lbl} class="ty-stack" style={{ gap: '4px' }}>
             <span style={{ fontSize: '12px' }}>{lbl}</span>
@@ -167,17 +167,17 @@ export function OutboundGroupsPanel({
   const openEditor = (grp: JsonRecord | null) => {
     openModal({
       id: 'outbound-group-editor',
-      title: grp ? entityLabel(grp) : tr('Новая группа', 'New'),
+      title: grp ? entityLabel(grp) : tr('Новая группа', 'New group'),
       size: 'lg',
       content: <GroupEditorModal modalId="outbound-group-editor" initial={grp} sources={sources} onSaved={onChanged} />,
     });
   };
 
   const handleClone = (grp: JsonRecord) =>
-    void cloneRouteEntity(grp, 'grp', endpoints.groups.save, tr('Готово', 'Done')).then((ok) => ok && onChanged());
+    void cloneRouteEntity(grp, 'grp', endpoints.groups.save, tr('Группа клонирована', 'Group cloned')).then((ok) => ok && onChanged());
 
   const handleDelete = (grp: JsonRecord) =>
-    void deleteRouteEntity(tr('Удалить?', 'Delete?'), entityLabel(grp), () => endpoints.groups.delete(entityId(grp)), tr('Удалено', 'Deleted')).then((ok) => ok && onChanged());
+    void deleteRouteEntity(tr('Удалить группу?', 'Delete group?'), entityLabel(grp), () => endpoints.groups.delete(entityId(grp)), tr('Удалено', 'Deleted')).then((ok) => ok && onChanged());
 
   return (
     <div class="tachyon-studio-aux-stack">
@@ -187,7 +187,7 @@ export function OutboundGroupsPanel({
             <div class="tachyon-studio-toolbar__titles">
               <span class="tachyon-studio-kicker">SERVER FILTERING • LAYER 2</span>
               <h3 class="tachyon-studio-toolbar__title">
-                {tr('Уровень 2: Группы узлов', 'Groups')}
+                {tr('Уровень 2: Группы узлов', 'Layer 2: Outbound Groups')}
               </h3>
             </div>
             <div class="tachyon-studio-toolbar__actions">
@@ -198,7 +198,7 @@ export function OutboundGroupsPanel({
                 onClick={() => openEditor(null)}
               >
                 <IconPlus size={13} />
-                <span>{tr('+ Добавить группу', '+ Add')}</span>
+                <span>{tr('Добавить группу', 'Add group')}</span>
               </button>
             </div>
           </div>
@@ -207,7 +207,7 @@ export function OutboundGroupsPanel({
         {groups.length === 0 ? (
           <div class="tachyon-studio-panel">
             <div class="ty-muted" style={{ fontSize: '12.5px' }}>
-              {tr('Группы не настроены.', 'Empty')}
+              {tr('Группы не настроены.', 'No outbound groups configured.')}
             </div>
           </div>
         ) : (
@@ -220,7 +220,7 @@ export function OutboundGroupsPanel({
                 .filter((s) => parseStringList(s.outbound_source_refs).includes(gid))
                 .map((s) => entityLabel(s));
               const usedBals = balancers
-                .filter((b) => parseStringList(b.outbound_group_levels).join(' ').includes(gid))
+                .filter((b) => parseStringList(b.outbound_group_levels).includes(gid))
                 .map((b) => entityLabel(b));
               const isOpen = Boolean(expanded[gid]);
 
@@ -240,7 +240,7 @@ export function OutboundGroupsPanel({
                             {tr('Узлов:', 'Nodes:')} {matched.length}
                           </span>
                         </div>
-                        <div class="tachyon-studio-card__sid">{summaryParts.join(' • ') || tr('Все узлы', 'All')}</div>
+                        <div class="tachyon-studio-card__sid">{summaryParts.join(' • ') || tr('Все узлы', 'All nodes')}</div>
                       </div>
                     </div>
                     <div class="tachyon-studio-card__head-right">
@@ -261,7 +261,7 @@ export function OutboundGroupsPanel({
                   </div>
                   {isOpen && (
                     <div class="tachyon-studio-source-inspector">
-                      {matched.length === 0 ? <span class="ty-muted">{tr('Нет совпадений.', 'None')}</span> : (
+                      {matched.length === 0 ? <span class="ty-muted">{tr('Нет совпадений.', 'No matching nodes.')}</span> : (
                         <StudioNodeTable nodes={matched.map((n, i) => ({ ...n, origIdx: i + 1 }))} />
                       )}
                     </div>

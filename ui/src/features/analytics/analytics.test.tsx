@@ -1974,4 +1974,40 @@ describe('Analytics: DiagnosticView & MonitoringView', () => {
     });
     expect(pollCount).toBe(pollsAfterUnmount);
   });
+
+  it('sanitizes HTML error payloads, renders 8-cell DiagnosticView matrix using zram_total_bytes, and uses MonitoringView tab classes', async () => {
+    const { extractErrorMessage } = await import('./helpers');
+    const clean = extractErrorMessage('<!DOCTYPE HTML><html><body>502 Bad Gateway</body></html> HTTP 502', 'Fallback');
+    expect(clean).not.toContain('<!DOCTYPE');
+    expect(clean).toContain('502');
+
+    appStore.setState({
+      bootstrap: {
+        ok: true,
+        version: '2.0.5-beta.9',
+        system: {
+          mem_total_bytes: 512 * 1024 * 1024,
+          mem_used_bytes: 128 * 1024 * 1024,
+          flash_total_bytes: 128 * 1024 * 1024,
+          flash_used_bytes: 32 * 1024 * 1024,
+          zram_total_bytes: 256 * 1024 * 1024,
+          zram_used_bytes: 16 * 1024 * 1024,
+          load_avg: '0.10 / 0.20 / 0.30',
+          host_uptime_secs: 3600,
+        },
+      },
+    });
+    vi.stubGlobal('fetch', vi.fn(async () => jsonResponse({ ok: true })));
+    const diagRoot = mount(<DiagnosticView navKey="diagnostic" />);
+    await flushPromises(4);
+    expect(diagRoot.querySelectorAll('.tachyon_diagnostic-sys-row').length).toBe(8);
+    expect(diagRoot.textContent).toContain('Нагрузка и аптайм');
+    expect(diagRoot.textContent).toContain('256');
+    expect(diagRoot.textContent).toContain('128');
+
+    const monRoot = mount(<MonitoringView navKey="monitoring" />);
+    await flushPromises(2);
+    expect(monRoot.querySelector('.tachyon_monitoring-page__tabs')).not.toBeNull();
+    expect(monRoot.querySelector('.tachyon_monitoring-page__tab--active')).not.toBeNull();
+  });
 });

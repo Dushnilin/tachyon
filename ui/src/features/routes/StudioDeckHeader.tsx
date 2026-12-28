@@ -106,7 +106,7 @@ export function StudioDeckHeader({
             <div class="tachyon-studio-panel__header-left">
               <h4 class="tachyon-studio-panel__title">{panelTitle ?? title}</h4>
               <span class="tachyon-studio-toolbar__counter">
-                {activeCount} / {totalCount} {tr('активно', 'on')}
+                {activeCount} / {totalCount} {tr('активно', 'active')}
               </span>
             </div>
 

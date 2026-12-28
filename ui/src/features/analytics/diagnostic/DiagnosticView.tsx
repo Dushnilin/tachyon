@@ -99,8 +99,14 @@ export default function DiagnosticView(_props: ScreenProps) {
   const flashUsed = asNumber(system.flash_used_bytes, 0);
   const flashPct = flashTotal > 0 ? Math.min(100, Math.round((flashUsed / flashTotal) * 100)) : 0;
 
-  const swapTotal = asNumber(system.swap_total_bytes, 0) || asNumber(memObj.swap_total_kb, 0) * 1024;
-  const swapUsed = asNumber(system.swap_used_bytes, 0) || asNumber(memObj.swap_used_kb, 0) * 1024;
+  const swapTotal =
+    asNumber(system.zram_total_bytes ?? system.swap_total_bytes, 0) ||
+    asNumber(memObj.swap_total_kb, 0) * 1024;
+  const swapUsed =
+    asNumber(system.zram_used_bytes ?? system.swap_used_bytes, 0) ||
+    asNumber(memObj.swap_used_kb, 0) * 1024;
+  const hostUptime = asNumber(system.host_uptime_secs, 0) || uptime;
+  const loadAvg = asString(system.load_avg, '—');
 
   const rows: SysInfoRow[] = [
     {
@@ -147,6 +153,11 @@ export default function DiagnosticView(_props: ScreenProps) {
       value: flashTotal > 0 ? `${prettyBytes(flashUsed)} / ${prettyBytes(flashTotal)} (${flashPct}%)` : '—',
       progressPct: flashTotal > 0 ? flashPct : undefined,
       progressTone: flashPct > 85 ? 'danger' : flashPct > 70 ? 'warn' : 'accent',
+    },
+    {
+      key: tr('Нагрузка и аптайм', 'Load & Uptime'),
+      value: loadAvg,
+      subvalue: hostUptime > 0 ? `${tr('Аптайм', 'Uptime')}: ${formatUptime(hostUptime)}` : undefined,
     },
     {
       key: 'Swap / zram',
@@ -217,14 +228,7 @@ export default function DiagnosticView(_props: ScreenProps) {
 
       <CoreTelemetryWorkbench onMemoryUpdated={handleMemoryUpdated} />
 
-      <div
-        style={{
-          display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 360px), 1fr))',
-          gap: '12px',
-          alignItems: 'start',
-        }}
-      >
+      <div class="tachyon_diagnostic-page__body">
         <HealthChecksPanel onOpenDoctor={() => openDoctorReportModal()} />
         <OperationsDock
           onOpenDnsBenchmark={openDnsBenchmarkModal}

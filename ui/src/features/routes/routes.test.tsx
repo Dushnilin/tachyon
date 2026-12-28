@@ -983,4 +983,102 @@ describe('Task 7: Маршруты (StudioDeck, SectionModal, AmneziaPremium, Ru
       Boolean(groupsEl && proberEl && (groupsEl.compareDocumentPosition(proberEl) & Node.DOCUMENT_POSITION_FOLLOWING)),
     ).toBe(true);
   });
+
+  it('covers Wave 1 review fixes: URL Prober group contract, Outbounds view switch, Conditions/Balancers schema fields, Sections icon & Rules tab', async () => {
+    const probeSpy = vi.spyOn(endpoints.sources, 'probeUrl').mockResolvedValue({
+      ok: true,
+      reachable_count: 2,
+      total_count: 3,
+      results: [
+        { tag: 'nl-1', reachable: true, delay_ms: 42 },
+        { tag: 'de-1', reachable: false, error: 'timeout' },
+      ],
+    });
+    const outRoot = mount(<OutboundsView navKey="section:outbounds" />);
+    await flushPromises();
+    const sel = outRoot.querySelector('[data-url-prober] select') as HTMLSelectElement;
+    const opts = Array.from(sel.options).map((o) => o.value);
+    expect(opts).toContain('all');
+    expect(opts).toContain('src:src_sub_1');
+    expect(opts).toContain('bal:bal_fast');
+    act(() => {
+      sel.value = 'src:src_sub_1';
+      sel.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    act(() => {
+      (outRoot.querySelector('[data-probe-submit]') as HTMLButtonElement).click();
+    });
+    await flushPromises();
+    expect(probeSpy).toHaveBeenCalledWith({
+      url: 'https://www.gstatic.com/generate_204',
+      group: 'src:src_sub_1',
+    });
+    expect(outRoot.textContent).toContain('2 / 3');
+
+    const cardsBtn = Array.from(outRoot.querySelectorAll('.tachyon-studio-view-btn')).find((b) =>
+      b.textContent?.includes('Карточки'),
+    ) as HTMLButtonElement;
+    act(() => cardsBtn.click());
+    expect(outRoot.querySelector('.tachyon-studio-body--cards')).not.toBeNull();
+
+    appStore.setState({
+      store: {
+        ...(appStore.getState().store as Record<string, unknown>),
+        conditions: [
+          {
+            id: 'cond_ext',
+            label: 'Ext Cond',
+            enabled: true,
+            condition_type: 'atomic',
+            geoip_codes: ['RU'],
+            source_inbounds: ['in_vless'],
+            ip_cidrs: ['10.20.0.0/16'],
+          },
+        ],
+        balancers: [
+          {
+            id: 'bal_hrw',
+            label: 'Sticky Bal',
+            enabled: true,
+            balancer_type: 'urltest',
+            mode: 'sticky',
+            check_interval: 60,
+            check_interval_jitter: 15,
+            sticky_hash: 'src_ip',
+            balancer_pool: ['n1', 'n2'],
+          },
+        ],
+      },
+    });
+    const condRoot = mount(<ConditionsView navKey="section:conditions" />);
+    await flushPromises();
+    expect(condRoot.textContent).toContain('GeoIP: RU');
+    expect(condRoot.textContent).toContain('Inbound: in_vless');
+    expect(condRoot.textContent).toContain('10.20.0.0/16');
+
+    const balRoot = mount(<BalancersView navKey="section:balancers" />);
+    await flushPromises();
+    expect(balRoot.textContent).toContain('±15s');
+    expect(balRoot.textContent).toContain('HRW: src_ip');
+    expect(balRoot.textContent).toContain('Пул: 2');
+
+    const secRoot = mount(
+      <>
+        <SectionsView navKey="section:sections" />
+        <ModalHost />
+      </>,
+    );
+    await flushPromises();
+    const iconBtn = secRoot.querySelector('[data-section-card="sec_video"] button.tachyon-studio-card__icon') as HTMLButtonElement | null;
+    expect(iconBtn).not.toBeNull();
+    const rulesBtn = Array.from(secRoot.querySelectorAll('[data-section-card="sec_video"] button')).find(
+      (b) => b.textContent?.trim() === 'Правила',
+    ) as HTMLButtonElement;
+    act(() => rulesBtn.click());
+    await flushPromises();
+    const condTab = Array.from(secRoot.querySelectorAll('[role="dialog"] [role="tab"]')).find((b) =>
+      b.textContent?.includes('Условия'),
+    ) as HTMLButtonElement;
+    expect(condTab.getAttribute('aria-selected')).toBe('true');
+  });
 });

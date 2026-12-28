@@ -311,14 +311,72 @@ export function SchemaForm({
             />
           );
         } else if (field.type === 'multiselect') {
-          control = (
+          const itemList = asStringArray(rawVal);
+          const itemValidate = field.validate
+            ? (item: string) => field.validate!(item, values)
+            : undefined;
+          const choiceLabels = new Map(
+            (field.choices ?? []).map((c) => [c.value, c.label]),
+          );
+          const outsideRight = field.renderItemOutsideRight;
+          control = outsideRight ? (
+            <div
+              class={[
+                'ty-dynlist',
+                'tachyon-dynlist-has-ms-items-visible',
+                field.dynlistClassName,
+              ]
+                .filter(Boolean)
+                .join(' ')}
+            >
+              <SearchableMultiSelect
+                values={itemList}
+                choices={field.choices ?? []}
+                allowCustom={field.allowCustom}
+                showChips={false}
+                placeholder={field.placeholder}
+                disabled={field.disabled}
+                validateItem={itemValidate}
+                onChange={(next) => onChange(field.key, next)}
+              />
+              {itemList.map((val, idx) => (
+                <div key={`${val}-${idx}`} class="item ty-dynlist__item">
+                  <div class="ty-dynlist__item-main">
+                    <span class="ty-dynlist__label">{choiceLabels.get(val) ?? val}</span>
+                    <button
+                      type="button"
+                      class="ty-dynlist__remove"
+                      disabled={field.disabled}
+                      aria-label={tr('Удалить элемент', 'Remove item')}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        onChange(
+                          field.key,
+                          itemList.filter((_, i) => i !== idx),
+                        );
+                      }}
+                    >
+                      ×
+                    </button>
+                  </div>
+                  <span
+                    class="ty-dynlist__outside-right"
+                    onClick={(event) => event.stopPropagation()}
+                  >
+                    {outsideRight(val)}
+                  </span>
+                </div>
+              ))}
+            </div>
+          ) : (
             <SearchableMultiSelect
-              values={asStringArray(rawVal)}
+              values={itemList}
               choices={field.choices ?? []}
               allowCustom={field.allowCustom}
-              showChips={field.showChips}
+              showChips={field.showChips ?? true}
               placeholder={field.placeholder}
               disabled={field.disabled}
+              validateItem={itemValidate}
               onChange={(next) => onChange(field.key, next)}
             />
           );

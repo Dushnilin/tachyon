@@ -45,11 +45,11 @@ function DeviceMetaModal({
         note: note.trim(),
         static_lease: staticLease,
       });
-      showToast(tr('Параметры устройства сохранены', 'Saved'), 'success');
+      showToast(tr('Параметры устройства сохранены', 'Device settings saved'), 'success');
       onSaved();
       onClose();
     } catch (err) {
-      showToast(err instanceof Error ? err.message : tr('Ошибка сохранения', 'Error'), 'error');
+      showToast(err instanceof Error ? err.message : tr('Ошибка сохранения', 'Save failed'), 'error');
     } finally {
       setSaving(false);
     }
@@ -60,7 +60,7 @@ function DeviceMetaModal({
       {([
         ['ty-dev-custom-name', tr('Имя', 'Name'), <input id="ty-dev-custom-name" type="text" class="ty-input" value={customName} placeholder={device.hostname || device.ip} onInput={(e) => setCustomName((e.currentTarget as HTMLInputElement).value)} />],
         ['ty-dev-note', tr('Заметка', 'Note'), <textarea id="ty-dev-note" class="ty-textarea" rows={2} value={note} onInput={(e) => setNote((e.currentTarget as HTMLTextAreaElement).value)} />],
-        ['ty-dev-static-lease', tr('Статический DHCP', 'Static'), <Switch id="ty-dev-static-lease" checked={staticLease} onChange={setStaticLease} />],
+        ['ty-dev-static-lease', tr('Статический DHCP', 'Static DHCP lease'), <Switch id="ty-dev-static-lease" checked={staticLease} onChange={setStaticLease} />],
       ] as const).map(([id, lbl, ctrl]) => (
         <div key={id} class={`ty-form-row${id === 'ty-dev-static-lease' ? ' ty-form-row--switch' : ''}`}>
           <label class="ty-form-row__label" for={id}>{lbl}</label>
@@ -94,7 +94,7 @@ export function LocalDevicesView(_props: Partial<ScreenProps>) {
       const [netRes, qosRes] = await Promise.all([
         endpoints.devices.networkInterfaces().catch(() => null),
         endpoints.devices.qos().catch((err) => {
-          showToast(err instanceof Error ? err.message : tr('Ошибка QoS', 'QoS err'), 'error');
+          showToast(err instanceof Error ? err.message : tr('Ошибка QoS', 'Failed to load QoS'), 'error');
           return null;
         }),
       ]);
@@ -155,7 +155,7 @@ export function LocalDevicesView(_props: Partial<ScreenProps>) {
   const handleAssignSection = (ip: string, sectionId: string) =>
     runDevAction(
       () => endpoints.devices.assign({ ip, target_type: 'section', target_id: sectionId }),
-      tr('Маршрут обновлён', 'Updated'),
+      tr('Маршрут обновлён', 'Device route updated'),
       'store',
     );
 
@@ -172,7 +172,7 @@ export function LocalDevicesView(_props: Partial<ScreenProps>) {
           limit_down_bps: downMbps * 125_000,
           limit_up_bps: upMbps * 125_000,
         }),
-      tr('Лимит применён', 'Saved'),
+      tr('Лимит применён', 'Speed limit applied'),
       'store',
     );
   };
@@ -185,18 +185,18 @@ export function LocalDevicesView(_props: Partial<ScreenProps>) {
           profile,
           duration_minutes: durOverride ?? (profile === 'boost' ? Number(boostDurations[dev.ip] ?? 30) : 0),
         }),
-      tr('QoS обновлён', 'Saved'),
+      tr('QoS обновлён', 'QoS profile updated'),
       'data',
     );
 
   const handleWol = (dev: MergedLanDevice) =>
     dev.mac
-      ? runDevAction(() => endpoints.devices.wol({ mac: dev.mac, interface: 'br-lan' }), tr('WoL отправлен', 'Sent'), 'store')
-      : showToast(tr('Нет MAC', 'No MAC'), 'warn');
+      ? runDevAction(() => endpoints.devices.wol({ mac: dev.mac, interface: 'br-lan' }), tr('WoL отправлен', 'Wake-on-LAN packet sent'), 'store')
+      : showToast(tr('Нет MAC', 'MAC address is missing'), 'warn');
 
   const openEnrollModal = () => {
     const id = openModal({
-      title: tr('Подключить устройство (QR)', 'QR'),
+      title: tr('Подключить устройство (QR)', 'Connect device (QR)'),
       size: 'md',
       content: <DeviceEnrollModal onClose={() => closeModal(id)} />,
     });
@@ -226,7 +226,7 @@ export function LocalDevicesView(_props: Partial<ScreenProps>) {
       value={dev.assignedSectionId}
       onChange={(ev) => void handleAssignSection(dev.ip, (ev.currentTarget as HTMLSelectElement).value)}
     >
-      <option value="">{tr('По правилам', 'Auto')}</option>
+      <option value="">{tr('По правилам', 'By rules')}</option>
       {sections.map((sec) => {
         const sid = asString(sec.id) || asString(sec['.name']);
         const slabel = asString(sec.label) || asString(sec.name) || sid;
@@ -283,9 +283,9 @@ export function LocalDevicesView(_props: Partial<ScreenProps>) {
       <div class="tachyon-studio-toolbar">
         <div class="tachyon-studio-toolbar__top">
           <div class="tachyon-studio-toolbar__titles">
-            <span class="tachyon-studio-kicker">LAN</span>
-            <h3 class="tachyon-studio-toolbar__title">{tr('Локальные устройства', 'LAN')}</h3>
-            <p class="tachyon-studio-toolbar__subtitle">{tr('Маршруты, лимиты, QoS, WoL.', 'LAN rules')}</p>
+            <span class="tachyon-studio-kicker">LOCAL NETWORK</span>
+            <h3 class="tachyon-studio-toolbar__title">{tr('Локальные устройства', 'Local Devices')}</h3>
+            <p class="tachyon-studio-toolbar__subtitle">{tr('Маршруты, лимиты, QoS, WoL.', 'Device routing, speed limits, QoS profiles, and Wake-on-LAN.')}</p>
           </div>
           <div class="tachyon-studio-toolbar__actions">
             <button type="button" class="tachyon-studio-btn tachyon-studio-btn--ghost" disabled={loading} onClick={() => void loadData()}>
@@ -294,7 +294,7 @@ export function LocalDevicesView(_props: Partial<ScreenProps>) {
             </button>
             <button type="button" class="tachyon-studio-btn tachyon-studio-btn--primary" onClick={openEnrollModal}>
               <IconQrCode size={13} />
-              <span>{tr('Подключить устройство (QR)', 'QR')}</span>
+              <span>{tr('Подключить устройство (QR)', 'Connect device (QR)')}</span>
             </button>
           </div>
         </div>
@@ -304,7 +304,7 @@ export function LocalDevicesView(_props: Partial<ScreenProps>) {
         <div class="tachyon-studio-panel__header">
           <div class="tachyon-studio-panel__header-top">
             <div class="tachyon-studio-panel__header-left">
-              <h4 class="tachyon-studio-panel__title">{tr('Устройства LAN', 'Devices')}</h4>
+              <h4 class="tachyon-studio-panel__title">{tr('Устройства LAN', 'LAN Devices')}</h4>
               <span class="tachyon-studio-toolbar__counter">
                 {onlineCount} / {devices.length} {tr('в сети', 'online')}
               </span>
@@ -343,7 +343,7 @@ export function LocalDevicesView(_props: Partial<ScreenProps>) {
 
         {filteredDevices.length === 0 ? (
           <div class="ty-muted" style={{ textAlign: 'center', padding: '20px' }}>
-            {loading ? tr('Загрузка…', 'Loading…') : tr('Устройства не найдены', 'Empty')}
+            {loading ? tr('Загрузка…', 'Loading…') : tr('Устройства не найдены', 'No devices found')}
           </div>
         ) : viewMode === 'table' ? (
           <div class="tachyon-studio-server-table-wrap">
@@ -352,7 +352,7 @@ export function LocalDevicesView(_props: Partial<ScreenProps>) {
                 <tr>
                   <th>{tr('Устройство', 'Device')}</th>
                   <th>{tr('Секция', 'Section')}</th>
-                  <th>{tr('Лимит (Мбит/с)', 'Limit')}</th>
+                  <th>{tr('Лимит (Мбит/с)', 'Limit (Mbps)')}</th>
                   <th>QoS</th>
                   <th>{tr('Действия', 'Actions')}</th>
                 </tr>

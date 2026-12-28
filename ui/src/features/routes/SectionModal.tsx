@@ -25,6 +25,7 @@ import {
 
 export interface SectionModalProps {
   initial?: JsonRecord | null;
+  initialTab?: SectionTab;
   allSections: JsonRecord[];
   conditions: JsonRecord[];
   sources: JsonRecord[];
@@ -38,6 +39,7 @@ type SectionTab = 'settings' | 'conditions' | 'servers' | 'manual';
 
 export function SectionModal({
   initial,
+  initialTab,
   allSections,
   conditions,
   sources,
@@ -47,7 +49,7 @@ export function SectionModal({
   onSaved,
 }: SectionModalProps) {
   const isNew = !initial || !entityId(initial);
-  const [tab, setTab] = useState<SectionTab>('settings');
+  const [tab, setTab] = useState<SectionTab>(initialTab ?? 'settings');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 

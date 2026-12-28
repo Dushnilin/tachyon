@@ -52,12 +52,12 @@ function TrafficSparkline({ history }: { history: Array<[number, number]> }) {
       <svg class="tachyon_diag-telemetry__spark" viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none" aria-label="60s traffic chart">
         <defs>
           <linearGradient id="tyDownGrad" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stop-color="#0a84ff" stop-opacity="0.32" />
-            <stop offset="100%" stop-color="#0a84ff" stop-opacity="0" />
+            <stop offset="0%" stop-color="var(--accent)" stop-opacity="0.32" />
+            <stop offset="100%" stop-color="var(--accent)" stop-opacity="0" />
           </linearGradient>
           <linearGradient id="tyUpGrad" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stop-color="#30d158" stop-opacity="0.24" />
-            <stop offset="100%" stop-color="#30d158" stop-opacity="0" />
+            <stop offset="0%" stop-color="var(--success)" stop-opacity="0.24" />
+            <stop offset="100%" stop-color="var(--success)" stop-opacity="0" />
           </linearGradient>
         </defs>
         <line x1="0" y1={pad} x2={width} y2={pad} stroke="rgba(148,163,184,0.16)" stroke-dasharray="3 3" stroke-width="1" />
@@ -65,8 +65,8 @@ function TrafficSparkline({ history }: { history: Array<[number, number]> }) {
         <line x1="0" y1={height - pad} x2={width} y2={height - pad} stroke="rgba(148,163,184,0.2)" stroke-width="1" />
         <polygon points={`0,${height - pad} ${downPts} ${width},${height - pad}`} fill="url(#tyDownGrad)" />
         <polygon points={`0,${height - pad} ${upPts} ${width},${height - pad}`} fill="url(#tyUpGrad)" />
-        <polyline points={downPts} fill="none" stroke="#0a84ff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
-        <polyline points={upPts} fill="none" stroke="#30d158" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+        <polyline points={downPts} fill="none" stroke="var(--accent)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+        <polyline points={upPts} fill="none" stroke="var(--success)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
       </svg>
       <div class="tachyon_diag-telemetry__spark-meta">
         <span>{tr('-60с', '-60s')}</span>
@@ -190,8 +190,6 @@ export function CoreTelemetryWorkbench({
   const proxiedPct = splitSum > 0 ? Math.round((proxiedBytes / splitSum) * 100) : 50;
   const directPct = splitSum > 0 ? Math.max(0, 100 - proxiedPct) : 50;
 
-  const rssBytes = asNumber(memory.rss_bytes, 0);
-  const vmBytes = asNumber(memory.vm_bytes, 0);
   const sysAvailBytes = asNumber(memory.system_available_bytes, 0);
   const totalRamBytes = asNumber(memory.total_ram_mb, 0) * 1024 * 1024;
   const usedSysPct = totalRamBytes > 0 && sysAvailBytes > 0
@@ -229,15 +227,13 @@ export function CoreTelemetryWorkbench({
     <section class="tachyon_diag-telemetry" aria-label={tr('Телеметрия ядра', 'Core telemetry')}>
       {/* Card 1: Throughput & Traffic Split */}
       <article class="tachyon_diag-telemetry__card">
-        <header class="tachyon_diag-telemetry__head">
+        <header class="tachyon_diag-telemetry__card-head">
           <div>
             <h4 class="tachyon_diag-telemetry__title">
               <IconActivity size={14} />
               {tr('Поток и баланс трафика', 'Throughput & Traffic Split')}
             </h4>
-            <p class="tachyon_diag-telemetry__sub">
-              {error || tr('Телеметрия за 60 секунд и распределение маршрутов', 'Live 60s telemetry and route distribution')}
-            </p>
+            {error && <p class="tachyon_diag-telemetry__sub">{error}</p>}
           </div>
           <div class="tachyon_diag-telemetry__rates">
             <span class="tachyon_diag-telemetry__rate-pill is-down">↓ {formatRate(downBps)}</span>
@@ -276,15 +272,12 @@ export function CoreTelemetryWorkbench({
 
       {/* Card 2: Core Resources, DNS Caches & Outbounds */}
       <article class="tachyon_diag-telemetry__card">
-        <header class="tachyon_diag-telemetry__head">
+        <header class="tachyon_diag-telemetry__card-head">
           <div>
             <h4 class="tachyon_diag-telemetry__title">
               <IconCpu size={14} />
               {tr('Ресурсы, DNS-кэши и узлы', 'Core Resources, DNS & Outbounds')}
             </h4>
-            <p class="tachyon_diag-telemetry__sub">
-              Core RSS: {prettyBytes(rssBytes)} · VM: {prettyBytes(vmBytes)}
-            </p>
           </div>
           <span class={`badge ${underPressure ? 'badge-warn' : 'badge-ok'}`}>
             {underPressure ? pressureRaw : tr('Норма', 'Normal')}
@@ -350,15 +343,12 @@ export function CoreTelemetryWorkbench({
 
       {/* Card 3: Leak Guard, Failover & Flight Recorder */}
       <article class="tachyon_diag-telemetry__card">
-        <header class="tachyon_diag-telemetry__head">
+        <header class="tachyon_diag-telemetry__card-head">
           <div>
             <h4 class="tachyon_diag-telemetry__title">
               <IconShield size={14} />
               {tr('Защита контура и Flight', 'Leak Guard & Flight Recorder')}
             </h4>
-            <p class="tachyon_diag-telemetry__sub">
-              {tr('Контроль утечек, резерв и завершённые сессии', 'Leak guard, failover and session log')}
-            </p>
           </div>
           <span class={`badge ${anyBackup || ipv6LeakRisk || stunLeakRisk ? 'badge-warn' : 'badge-ok'}`}>
             {anyBackup ? tr('На резерве', 'On Backup') : tr('Защищено', 'Protected')}

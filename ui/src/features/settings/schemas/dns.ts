@@ -1,3 +1,4 @@
+import type { MultiSelectChoice } from '../../../components/SearchableMultiSelect';
 import { tr } from '../../../i18n';
 import {
   asText,
@@ -9,6 +10,10 @@ import {
   validateRange,
   type SettingsFieldSpec,
 } from './types';
+
+function choicesFromRecord(map: Record<string, string>): MultiSelectChoice[] {
+  return Object.entries(map).map(([value, label]) => ({ value, label }));
+}
 
 const BOOTSTRAP_DNS_CHOICES: Record<string, string> = {
   '1.1.1.1': '1.1.1.1 (Cloudflare DNS)',
@@ -30,7 +35,7 @@ const BOOTSTRAP_DNS_CHOICES: Record<string, string> = {
   '77.88.8.1': '77.88.8.1 (Yandex DNS)',
 };
 
-const DNS_SERVER_CHOICES_BY_PROTOCOL: Record<string, Record<string, string>> = {
+export const DNS_SERVER_CHOICES_BY_PROTOCOL: Record<string, Record<string, string>> = {
   udp: {
     '1.1.1.1': '1.1.1.1 (Cloudflare)',
     '1.0.0.1': '1.0.0.1 (Cloudflare Secondary)',
@@ -238,7 +243,8 @@ export const DNS_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: 'dns_server',
     storeKey: 'dns_servers',
-    type: 'dynlist',
+    type: 'multiselect',
+    allowCustom: true,
     labelRu: 'Основные DNS-серверы',
     labelEn: 'DNS Servers',
     descRu:
@@ -246,10 +252,10 @@ export const DNS_SCHEMA: readonly SettingsFieldSpec[] = [
     descEn:
       'Main DNS servers. If multiple servers are selected, a timeout switches to a backup.',
     placeholder: 'https://dns.google/dns-query',
-    dynamicDynlistChoices: (ctx) => {
+    dynamicChoices: (ctx) => {
       const proto = (ctx.dnsType || 'doh').toLowerCase();
-      return (
-        DNS_SERVER_CHOICES_BY_PROTOCOL[proto] ?? DNS_SERVER_CHOICES_BY_PROTOCOL.udp
+      return choicesFromRecord(
+        DNS_SERVER_CHOICES_BY_PROTOCOL[proto] ?? DNS_SERVER_CHOICES_BY_PROTOCOL.udp,
       );
     },
     dynlistClassName: (ctx) =>
@@ -259,7 +265,8 @@ export const DNS_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: 'bootstrap_dns_server',
     storeKey: 'bootstrap_dns_servers',
-    type: 'dynlist',
+    type: 'multiselect',
+    allowCustom: true,
     labelRu: 'Bootstrap DNS-серверы',
     labelEn: 'Bootstrap DNS Servers',
     descRu:
@@ -267,7 +274,11 @@ export const DNS_SCHEMA: readonly SettingsFieldSpec[] = [
     descEn:
       'DNS servers used to obtain IP addresses for upstream DNS and proxies. If multiple servers are selected, a timeout switches to a backup.',
     placeholder: '77.88.8.8',
-    dynlistChoices: BOOTSTRAP_DNS_CHOICES,
+    choices: Object.entries(BOOTSTRAP_DNS_CHOICES).map(([value, label]) => ({
+      value,
+      labelRu: label,
+      labelEn: label,
+    })),
     dynlistClassName: (ctx) =>
       ctx.dnsSpeedEnabled ? 'tachyon-dns-speed-enabled' : undefined,
     dynamicOutsideRight: (ctx) => ctx.dnsSpeedPill,
@@ -275,7 +286,8 @@ export const DNS_SCHEMA: readonly SettingsFieldSpec[] = [
   {
     uciKey: 'dns_fallback_server',
     storeKey: 'dns_fallback_servers',
-    type: 'dynlist',
+    type: 'multiselect',
+    allowCustom: true,
     labelRu: 'Резервные DNS-серверы (Fallback)',
     labelEn: 'Fallback DNS Servers',
     descRu:
@@ -283,7 +295,11 @@ export const DNS_SCHEMA: readonly SettingsFieldSpec[] = [
     descEn:
       'Plain-UDP DNS servers used as a last resort when all primary DNS fail (e.g. 1.1.1.1, 8.8.8.8).',
     placeholder: '1.1.1.1',
-    dynlistChoices: BOOTSTRAP_DNS_CHOICES,
+    choices: Object.entries(BOOTSTRAP_DNS_CHOICES).map(([value, label]) => ({
+      value,
+      labelRu: label,
+      labelEn: label,
+    })),
     dynlistClassName: () => 'tachyon-dns-speed-enabled',
     dynamicOutsideRight: (ctx) => ctx.dnsSpeedPill,
     validate: (value) => validateFallbackDnsValue(value),

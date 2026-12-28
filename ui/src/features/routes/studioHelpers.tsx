@@ -117,11 +117,11 @@ export function formatSubscriptionExpiryState(input: {
 }): { text: string; isWarning: boolean; updatedAtText?: string } {
   const exp = normSec(input.expire);
   const updatedAtText = formatLocalDateTimeWithTz(input.updatedAt);
-  if (String(input.updateError || '').trim()) return { text: tr('Не удалось обновить', 'Failed'), isWarning: true, updatedAtText };
-  if (exp === undefined) return { text: tr('Не передан провайдером', 'N/A'), isWarning: false, updatedAtText };
+  if (String(input.updateError || '').trim()) return { text: tr('Не удалось обновить', 'Refresh failed'), isWarning: true, updatedAtText };
+  if (exp === undefined) return { text: tr('Не передан провайдером', 'Not provided'), isWarning: false, updatedAtText };
   const expired = exp <= Math.floor(Date.now() / 1000);
   const fmt = formatLocalDateTimeWithTz(exp);
-  const lbl = expired ? tr('Истекла', 'Exp.') : tr('Истекает', 'Exp.');
+  const lbl = expired ? tr('Истекла', 'Expired') : tr('Истекает', 'Expires');
   return { text: fmt ? `${lbl}: ${fmt}` : lbl, isWarning: expired, updatedAtText };
 }
 
@@ -131,23 +131,23 @@ export const shortenUrl = (raw: string, head = 34, tail = 12) => {
 };
 
 const BALANCER_BADGES: Record<string, [string, string, string]> = {
-  stability: ['STABILITY', 'БЕЗ ДЖИТТЕРА', 'EWMA'],
-  sticky: ['STICKY', 'ПРИВЯЗКА СЕССИЙ', 'HRW'],
-  least_load: ['LEAST LOAD', 'ПО НАГРУЗКЕ', 'LOAD'],
-  weighted: ['WEIGHTED', 'ВЗВЕШЕННЫЙ 1/RTT²', 'WRR'],
-  passive: ['PASSIVE', 'АВТОКАРАНТИН', 'GUARD'],
-  hedged: ['HEDGED', 'ПАРАЛЛЕЛЬНЫЙ РЕЗЕРВ', 'HEDGED'],
-  throughput: ['THROUGHPUT', 'ПО СКОРОСТИ', 'BW'],
-  quota: ['QUOTA', 'ПО КВОТЕ ТРАФИКА', 'CAP'],
-  round_robin: ['ROUND-ROBIN', 'ПО КРУГУ', 'POOL'],
-  random: ['RANDOM', 'СЛУЧАЙНЫЙ ПУЛ', 'POOL'],
-  failover: ['FAILOVER', 'ДО ОТКАЗА', 'PIN'],
+  stability: ['STABILITY', 'БЕЗ ДЖИТТЕРА', 'EWMA + JITTER'],
+  sticky: ['STICKY', 'ПРИВЯЗКА СЕССИЙ', 'HRW AFFINITY'],
+  least_load: ['LEAST LOAD', 'ПО НАГРУЗКЕ', 'ACTIVE × RTT'],
+  weighted: ['WEIGHTED', 'ВЗВЕШЕННЫЙ 1/RTT²', 'SMOOTH WRR'],
+  passive: ['PASSIVE', 'АВТОКАРАНТИН', 'CIRCUIT BREAKER'],
+  hedged: ['HEDGED', 'ПАРАЛЛЕЛЬНЫЙ РЕЗЕРВ', 'HAPPY EYEBALLS'],
+  throughput: ['THROUGHPUT', 'ПО СКОРОСТИ', 'PEAK BANDWIDTH'],
+  quota: ['QUOTA', 'ПО КВОТЕ ТРАФИКА', 'TRAFFIC CAP'],
+  round_robin: ['ROUND-ROBIN', 'ПО КРУГУ', 'ROUND-ROBIN'],
+  random: ['RANDOM', 'СЛУЧАЙНЫЙ ПУЛ', 'RANDOM POOL'],
+  failover: ['FAILOVER', 'ДО ОТКАЗА', 'PIN UNTIL DOWN'],
 };
 
 export function formatBalancerModeBadge(btype: string, modeRaw?: string): string {
   if (btype === 'priority') return `PRIORITY • ${tr('КАСКАД', 'CASCADE')}`;
   const t = BALANCER_BADGES[String(modeRaw || 'least_test').trim().toLowerCase()];
-  return t ? `${t[0]} • ${tr(t[1], t[2])}` : `URLTEST • ${tr('АВТОВЫБОР', 'FAST')}`;
+  return t ? `${t[0]} • ${tr(t[1], t[2])}` : `URLTEST • ${tr('АВТОВЫБОР', 'FASTEST PING')}`;
 }
 
 export interface ParsedSourceNode {
@@ -205,7 +205,7 @@ export function formatSubTrafficSummary(src: JsonRecord): string | null {
   const tot = asNumber(info.total ?? src.sub_total, -1);
   if (up < 0 && dn < 0 && tot < 0) return null;
   const used = Math.max(0, up) + Math.max(0, dn);
-  return `${prettyBytes(used)} / ${tot <= 0 ? tr('Безлимит (∞)', '∞') : prettyBytes(tot)}`;
+  return `${prettyBytes(used)} / ${tot <= 0 ? tr('Безлимит (∞)', 'Unlimited (∞)') : prettyBytes(tot)}`;
 }
 
 export function matchGroupNodes(grp: JsonRecord, sources: JsonRecord[]): ParsedSourceNode[] {
@@ -248,14 +248,14 @@ export function summarizeOutboundGroup(grp: JsonRecord, sources: JsonRecord[]): 
   const srcIds = parseStringList(grp.source_refs);
   if (srcIds.length) {
     const names = srcIds.map((id) => entityLabel(sources.find((s) => entityId(s) === id) ?? { id }));
-    parts.push(`${tr('Ист.', 'Src')}: ${names.slice(0, 2).join(', ')}${names.length > 2 ? ` +${names.length - 2}` : ''}`);
+    parts.push(`${tr('Источники', 'Sources')}: ${names.slice(0, 2).join(', ')}${names.length > 2 ? ` +${names.length - 2}` : ''}`);
   }
   const pairs: Array<[string, string]> = [
-    [tr('Страны', 'Geo'), parseStringList(grp.include_country_flags).join(',')],
-    [tr('Искл.', 'Excl'), parseStringList(grp.exclude_country_flags).join(',')],
-    [tr('Прото', 'Proto'), parseStringList(grp.include_protocols).join(',')],
-    [tr('Префиксы', 'Pfx'), parseStringList(grp.include_prefixes).join(',')],
-    ['Rx', asString(grp.include_name_regex).trim()],
+    [tr('Страны', 'Countries'), parseStringList(grp.include_country_flags).join(',')],
+    [tr('Исключены', 'Excluded'), parseStringList(grp.exclude_country_flags).join(',')],
+    [tr('Протоколы', 'Protocols'), parseStringList(grp.include_protocols).join(',')],
+    [tr('Префиксы', 'Prefixes'), parseStringList(grp.include_prefixes).join(',')],
+    ['Regex', asString(grp.include_name_regex).trim()],
   ];
   for (const [k, v] of pairs) if (v) parts.push(`${k}: ${v}`);
   return parts;
@@ -310,7 +310,7 @@ export function StudioNodeTable({
             <th {...thProps('idx')}>#{arrow('idx')}</th>
             <th {...thProps('tag')}>{tr('Сервер', 'Server')}{arrow('tag')}</th>
             <th {...thProps('proto')}>{tr('Протокол', 'Protocol')}{arrow('proto')}</th>
-            {onCopy && <th>{tr('Ссылка', 'Link')}</th>}
+            {onCopy && <th>{tr('Ссылка прокси', 'Proxy Link')}</th>}
           </tr>
         </thead>
         <tbody>
@@ -329,7 +329,7 @@ export function StudioNodeTable({
                   <td>
                     {n.link ? (
                       <button type="button" class="tachyon-studio-action-btn" onClick={() => onCopy(k, n.link)}>
-                        {copiedKey === k ? tr('Скопировано!', 'Copied!') : tr('Копировать', 'Copy')}
+                        {copiedKey === k ? tr('Скопировано!', 'Copied!') : tr('Копировать ссылку', 'Copy link')}
                       </button>
                     ) : '—'}
                   </td>

@@ -127,7 +127,7 @@ export function ConnectionsTable({
                     )}
                   </td>
                   <td>
-                    <span class="badge badge-proto">{conn.network.toUpperCase()}</span>
+                    <span class={`badge badge-proto badge-proto--${conn.network.toLowerCase()}`}>{conn.network.toUpperCase()}</span>
                     {conn.source === 'conntrack' && (
                       <span class="badge badge-off" style={{ marginLeft: '4px' }}>CT</span>
                     )}

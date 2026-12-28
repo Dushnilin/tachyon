@@ -19,22 +19,112 @@ interface DiagCheck {
   message?: string;
 }
 
-const NOTIFY_KEYS: Array<{ key: string; ru: string; en: string }> = [
-  { key: 'notify_crash', ru: 'Сбой ядра', en: 'Core crash' },
-  { key: 'notify_restart', ru: 'Перезапуск ядра', en: 'Core restart' },
-  { key: 'notify_server_switch', ru: 'Переключение сервера', en: 'Server switch' },
-  { key: 'notify_subscription', ru: 'Обновление подписок', en: 'Subscription updates' },
-  { key: 'notify_dns_leak', ru: 'Утечка DNS', en: 'DNS leak alerts' },
-  { key: 'notify_cert', ru: 'Сертификаты TLS', en: 'TLS certificates' },
-  { key: 'notify_auto_update', ru: 'Автообновление', en: 'Auto-update' },
-  { key: 'notify_honeypot', ru: 'События Honeypot', en: 'Honeypot events' },
-  { key: 'notify_parental', ru: 'Родительский контроль', en: 'Parental control' },
-  { key: 'notify_smart_detect', ru: 'Smart Detect', en: 'Smart Detect' },
-  { key: 'notify_failover', ru: 'Отказоустойчивость секций', en: 'Section failover' },
-  { key: 'notify_wan', ru: 'Изменения WAN', en: 'WAN changes' },
-  { key: 'notify_update_available', ru: 'Доступные обновления', en: 'Available updates' },
-  { key: 'notify_route_alert', ru: 'Алерты маршрутизации', en: 'Route alerts' },
-  { key: 'notify_fleet', ru: 'Мультироутер (Fleet)', en: 'Fleet status' },
+const NOTIFY_KEYS: Array<{ key: string; ru: string; en: string; descRu: string; descEn: string }> = [
+  {
+    key: 'notify_crash',
+    ru: 'Сбой ядра',
+    en: 'Core crash',
+    descRu: 'Отправлять уведомление в Telegram, если Tachyon Core или правила nftables аварийно завершились и были восстановлены.',
+    descEn: 'Send a Telegram notification if Tachyon Core or nftables rules crash and get auto-restored.',
+  },
+  {
+    key: 'notify_restart',
+    ru: 'Перезапуск ядра',
+    en: 'Core restart',
+    descRu: 'Отправлять уведомление при перезапуске службы Tachyon сторожевым таймером watchdog.',
+    descEn: 'Send a Telegram notification if the Tachyon service is restarted by the watchdog.',
+  },
+  {
+    key: 'notify_server_switch',
+    ru: 'Переключение сервера',
+    en: 'Server switch',
+    descRu: 'Отправлять уведомление, когда группа URLTest переключается на другой сервер.',
+    descEn: 'Send a Telegram notification when a URLTest group switches to a new server.',
+  },
+  {
+    key: 'notify_subscription',
+    ru: 'Обновление подписок',
+    en: 'Subscription updates',
+    descRu: 'Отправлять уведомление при успешном обновлении прокси-подписок.',
+    descEn: 'Send a Telegram notification when proxy subscriptions are successfully updated.',
+  },
+  {
+    key: 'notify_dns_leak',
+    ru: 'Утечка DNS',
+    en: 'DNS leak alerts',
+    descRu: 'Отправлять уведомление при обнаружении потенциальной утечки DNS.',
+    descEn: 'Send a Telegram notification if a potential DNS leak is detected.',
+  },
+  {
+    key: 'notify_cert',
+    ru: 'Сертификаты TLS',
+    en: 'TLS certificates',
+    descRu: 'Отправлять уведомление, если срок действия SSL/TLS-сертификатов скоро истекает.',
+    descEn: 'Send a Telegram notification if SSL/TLS certificates are close to expiration.',
+  },
+  {
+    key: 'notify_auto_update',
+    ru: 'Автообновление',
+    en: 'Auto-update',
+    descRu: 'Отправлять уведомление после автоматического обновления компонентов.',
+    descEn: 'Send a Telegram notification when components are automatically updated.',
+  },
+  {
+    key: 'notify_honeypot',
+    ru: 'События Honeypot',
+    en: 'Honeypot events',
+    descRu: 'Отправлять уведомление при срабатывании ловушек и сканировании портов.',
+    descEn: 'Send a Telegram notification on honeypot triggers and port scan probes.',
+  },
+  {
+    key: 'notify_parental',
+    ru: 'Квоты и расписания',
+    en: 'Quotas & schedules',
+    descRu: 'Отправлять сообщения при превышении квот устройств, гостевого режима и срабатывании расписаний.',
+    descEn: 'Send Telegram notifications for device/guest quota events and schedule activity.',
+  },
+  {
+    key: 'notify_smart_detect',
+    ru: 'Smart Detect',
+    en: 'Smart Detect',
+    descRu: 'Отправлять сообщение при автоматическом добавлении домена через Smart Detect.',
+    descEn: 'Send a Telegram notification when Smart Detect automatically adds a domain.',
+  },
+  {
+    key: 'notify_failover',
+    ru: 'Отказоустойчивость секций',
+    en: 'Section failover',
+    descRu: 'Отправлять уведомление при срабатывании Failover или политики отказа Fail Policy.',
+    descEn: 'Send a Telegram notification when Failover or Fail Policy triggers.',
+  },
+  {
+    key: 'notify_wan',
+    ru: 'Изменения WAN',
+    en: 'WAN changes',
+    descRu: 'Отправлять сообщение при изменении состояния интерфейсов WAN, WAN Failover и попытках восстановления шлюза.',
+    descEn: 'Send a Telegram notification on WAN interface up/down events, WAN Failover, and gateway recovery.',
+  },
+  {
+    key: 'notify_update_available',
+    ru: 'Доступные обновления',
+    en: 'Available updates',
+    descRu: 'Отправлять сообщение в Telegram при обнаружении новых версий компонентов.',
+    descEn: 'Send a Telegram notification when component updates become available.',
+  },
+  {
+    key: 'notify_route_alert',
+    ru: 'Алерты маршрутизации',
+    en: 'Route alerts',
+    descRu: 'Отправлять уведомление о сбоях связи с API Telegram-бота.',
+    descEn: 'Send a Telegram notification on Bot API route connectivity alerts.',
+  },
+  {
+    key: 'notify_fleet',
+    ru: 'Мультироутер (Fleet)',
+    en: 'Fleet status',
+    descRu: 'Отправлять алерты о доступности и состоянии удалённых роутеров.',
+    descEn: 'Send Telegram notifications when managed fleet routers go offline or recover.',
+  },
 ];
 
 function isEnabledFlag(val: unknown): boolean {
@@ -315,13 +405,15 @@ export default function TelegramView(_props: ScreenProps) {
       depends: isBotEnabled,
       label: tr('Секрет Webhook (опционально)', 'Webhook Secret (optional)'),
     },
-    ...NOTIFY_KEYS.map((item): SchemaField => ({
-      key: item.key,
-      type: 'switch',
-      depends: isBotEnabled,
-      label: tr(item.ru, item.en),
-    })),
   ];
+
+  const notifyFields: SchemaField[] = NOTIFY_KEYS.map((item): SchemaField => ({
+    key: item.key,
+    type: 'switch',
+    depends: isBotEnabled,
+    label: tr(item.ru, item.en),
+    description: tr(item.descRu, item.descEn),
+  }));
 
   const handleFieldChange = (key: string, val: unknown) => {
     if (key === 'admin_ids' && Array.isArray(val)) {
@@ -415,6 +507,23 @@ export default function TelegramView(_props: ScreenProps) {
       )}
 
       <SchemaForm fields={fields} values={formValues} onChange={handleFieldChange} />
+
+      {isBotEnabled(formValues) && (
+        <div class="tachyon-tg-notify-section" style={{ borderTop: '1px solid var(--border)', paddingTop: '12px' }}>
+          <div style={{ marginBottom: '6px' }}>
+            <div class="card-title" style={{ marginBottom: '2px' }}>
+              {tr('Уведомления', 'Notifications')}
+            </div>
+            <p class="ty-muted" style={{ margin: 0, fontSize: '12px' }}>
+              {tr(
+                'Выберите события, о которых бот будет отправлять сообщения администраторам.',
+                'Choose which events trigger Telegram notifications to administrators.',
+              )}
+            </p>
+          </div>
+          <SchemaForm fields={notifyFields} values={formValues} onChange={handleFieldChange} />
+        </div>
+      )}
     </section>
   );
 }
