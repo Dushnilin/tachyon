@@ -7364,3 +7364,48 @@ fn test_should_flush_conntrack_on_mode_switch() {
         None, "tproxy"
     ));
 }
+
+#[test]
+fn test_core_flight_and_anomalies_query_paths_issue_109() {
+    let flight_default = CoreManager::build_core_flight_query_path(
+        true,
+        None,
+        None,
+        None,
+        None,
+        None,
+        40,
+        None,
+        &[],
+    );
+    assert_eq!(flight_default, "/tachyon/flight?only_failed=true&limit=40");
+
+    let flight_sd = CoreManager::build_core_flight_query_path(
+        false,
+        None,
+        None,
+        None,
+        None,
+        None,
+        256,
+        Some(false),
+        &["block", "reject"],
+    );
+    assert_eq!(
+        flight_sd,
+        "/tachyon/flight?only_failed=false&limit=256&include_blocked=false&exclude_outbound=block,reject"
+    );
+
+    assert_eq!(
+        CoreManager::build_core_anomalies_query_path(None, &[], None),
+        "/tachyon/anomalies"
+    );
+    assert_eq!(
+        CoreManager::build_core_anomalies_query_path(None, &[80, 443], Some("tcp")),
+        "/tachyon/anomalies?ports=80,443&network=tcp"
+    );
+    assert_eq!(
+        CoreManager::build_core_anomalies_query_path(Some(1), &[80, 443], Some("tcp")),
+        "/tachyon/anomalies?min_failures=1&ports=80,443&network=tcp"
+    );
+}

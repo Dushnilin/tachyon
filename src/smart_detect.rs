@@ -952,6 +952,55 @@ fn flight_rx_bytes(entry: &Value) -> Option<u64> {
         .and_then(Value::as_u64)
 }
 
+fn parse_destination_port(dest: &str) -> Option<u64> {
+    let trimmed = dest.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let port_part = if let Some(rest) = trimmed.strip_prefix('[') {
+        rest.rsplit_once("]:")?.1
+    } else {
+        let (_, right) = trimmed.rsplit_once(':')?;
+        if trimmed.matches(':').count() > 1 {
+            return None;
+        }
+        right
+    };
+    port_part.trim().parse::<u64>().ok().filter(|&p| p > 0)
+}
+
+fn is_web_tcp_candidate_endpoint(entry: &Value) -> bool {
+    if let Some(net) = entry
+        .get("network")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        && !net.eq_ignore_ascii_case("tcp")
+    {
+        return false;
+    }
+    let port = entry
+        .get("port")
+        .and_then(Value::as_u64)
+        .filter(|&p| p > 0)
+        .or_else(|| {
+            entry
+                .get("dst_port")
+                .and_then(Value::as_u64)
+                .filter(|&p| p > 0)
+        })
+        .or_else(|| {
+            entry
+                .get("destination")
+                .and_then(Value::as_str)
+                .and_then(parse_destination_port)
+        });
+    match port {
+        Some(p) => p == 80 || p == 443,
+        None => true,
+    }
+}
+
 /// Extract candidate hostnames that failed over the direct/unproxied path from
 /// `tachyon-core` `/tachyon/anomalies` and `/tachyon/flight`.
 ///
@@ -977,6 +1026,9 @@ pub fn extract_direct_failure_candidates(
         for e in entries {
             let outbound = e.get("outbound").and_then(Value::as_str).unwrap_or("");
             if !is_direct_outbound_tag(outbound) {
+                continue;
+            }
+            if !is_web_tcp_candidate_endpoint(e) {
                 continue;
             }
             let status = e.get("status").and_then(Value::as_str).unwrap_or("");
@@ -1038,6 +1090,9 @@ pub fn extract_direct_failure_candidates(
             if fails < min_anom_fails {
                 continue;
             }
+            if !is_web_tcp_candidate_endpoint(h) {
+                continue;
+            }
             let outbound = h
                 .get("last_outbound")
                 .and_then(Value::as_str)
@@ -1094,6 +1149,9 @@ fn extract_direct_healthy_hosts(flight_records: Option<&Value>) -> Vec<String> {
         for e in entries {
             let outbound = e.get("outbound").and_then(Value::as_str).unwrap_or("");
             if !is_direct_outbound_tag(outbound) {
+                continue;
+            }
+            if !is_web_tcp_candidate_endpoint(e) {
                 continue;
             }
             let status = e.get("status").and_then(Value::as_str).unwrap_or("");
@@ -1211,10 +1269,21 @@ async fn run_delay_batch_probe(
     Box::pin(core.clash_request("POST", "/tachyon/delay-batch", Some(&body))).await
 }
 
+fn is_restricted_probe_http_status(code: u64) -> bool {
+    matches!(code, 403 | 451 | 503)
+}
+
 fn delay_from_batch(resp: &Value, tag: &str) -> Option<u64> {
-    resp.get("results")
-        .and_then(|r| r.get(tag))
-        .and_then(|entry| entry.get("delay"))
+    let entry = resp.get("results")?.get(tag)?;
+    if entry
+        .get("http_status")
+        .and_then(Value::as_u64)
+        .is_some_and(is_restricted_probe_http_status)
+    {
+        return None;
+    }
+    entry
+        .get("delay")
         .and_then(Value::as_u64)
         .filter(|&ms| ms > 0)
 }
@@ -3061,13 +3130,33 @@ async fn run_smart_detect_tick_with_canary(
     let is_plus = smart_detect_mode.eq_ignore_ascii_case("plus");
     let (anomalies_res, flight_res) = if is_plus {
         tokio::join!(
-            Box::pin(core.clash_request("GET", "/tachyon/anomalies?min_failures=1", None)),
-            Box::pin(core.get_core_flight_filtered(false, None, PLUS_FLIGHT_FETCH_LIMIT)),
+            Box::pin(core.get_core_anomalies_filtered(Some(1), &[80, 443], Some("tcp"))),
+            Box::pin(core.get_core_flight_query_with_options(
+                false,
+                None,
+                None,
+                None,
+                None,
+                None,
+                PLUS_FLIGHT_FETCH_LIMIT,
+                Some(false),
+                &["block", "reject"],
+            )),
         )
     } else {
         tokio::join!(
-            Box::pin(core.get_core_anomalies()),
-            Box::pin(core.get_core_flight_filtered(true, None, 40)),
+            Box::pin(core.get_core_anomalies_filtered(None, &[80, 443], Some("tcp"))),
+            Box::pin(core.get_core_flight_query_with_options(
+                true,
+                None,
+                None,
+                None,
+                None,
+                None,
+                40,
+                Some(false),
+                &["block", "reject"],
+            )),
         )
     };
     let flight_ok = flight_res.ok();
@@ -6124,5 +6213,82 @@ mod tests {
             evaluate_route_check_ip_exclusion(&engine_direct, &data),
             None
         );
+    }
+
+    #[test]
+    fn extract_candidates_filters_anomaly_port_and_network_issue_109() {
+        let anomalies = json!({
+            "hosts": [
+                {"host": "fdroid-alt.example.org", "fail_count": 4, "last_outbound": "direct", "port": 81, "network": "tcp"},
+                {"host": "quic-fail.example.org", "fail_count": 4, "last_outbound": "direct", "port": 443, "network": "udp"},
+                {"host": "https-tcp.example.org", "fail_count": 3, "last_outbound": "direct", "port": 443, "network": "TCP"},
+                {"host": "http-80.example.org", "fail_count": 2, "last_outbound": "direct", "port": 80},
+                {"host": "legacy-zero-port.example.org", "fail_count": 2, "last_outbound": "direct", "port": 0, "network": ""},
+                {"host": "legacy-no-fields.example.org", "fail_count": 2, "last_outbound": "direct"}
+            ]
+        });
+        let flight = json!({
+            "records": [
+                {"host": "flight-alt-port.example.org", "outbound": "direct", "status": "error", "error_kind": "timeout", "dst_port": 81, "network": "tcp"},
+                {"host": "flight-udp.example.org", "outbound": "direct", "status": "error", "error_kind": "timeout", "dst_port": 443, "network": "udp"},
+                {"destination": "flight-dest-81.example.org:81", "outbound": "direct", "status": "error", "error_kind": "timeout"},
+                {"host": "flight-tcp-443.example.org", "outbound": "direct", "status": "error", "error_kind": "timeout", "dst_port": 443, "network": "tcp"},
+                {"destination": "flight-dest-443.example.org:443", "outbound": "direct", "status": "error", "error_kind": "timeout"},
+                {"host": "flight-legacy.example.org", "outbound": "direct", "status": "error", "error_kind": "timeout"}
+            ]
+        });
+
+        let cands = extract_direct_failure_candidates(Some(&anomalies), Some(&flight), "default");
+        assert_eq!(
+            cands,
+            vec![
+                "flight-tcp-443.example.org".to_string(),
+                "flight-dest-443.example.org".to_string(),
+                "flight-legacy.example.org".to_string(),
+                "https-tcp.example.org".to_string(),
+                "http-80.example.org".to_string(),
+                "legacy-zero-port.example.org".to_string(),
+                "legacy-no-fields.example.org".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn delay_from_batch_rejects_restricted_http_statuses_and_preserves_legacy_issue_109() {
+        let restricted = json!({
+            "results": {
+                "direct-403": {"delay": 15, "http_status": 403},
+                "direct-451": {"delay": 22, "http_status": 451},
+                "direct-503": {"delay": 30, "http_status": 503},
+                "ok-200": {"delay": 40, "http_status": 200},
+                "ok-204": {"delay": 41, "http_status": 204},
+                "ok-301": {"delay": 42, "http_status": 301},
+                "ok-302": {"delay": 43, "http_status": 302},
+                "ok-404": {"delay": 44, "http_status": 404},
+                "legacy": {"delay": 42},
+                "zero-delay": {"delay": 0, "http_status": 200}
+            }
+        });
+
+        assert_eq!(delay_from_batch(&restricted, "direct-403"), None);
+        assert_eq!(delay_from_batch(&restricted, "direct-451"), None);
+        assert_eq!(delay_from_batch(&restricted, "direct-503"), None);
+        assert_eq!(delay_from_batch(&restricted, "ok-200"), Some(40));
+        assert_eq!(delay_from_batch(&restricted, "ok-204"), Some(41));
+        assert_eq!(delay_from_batch(&restricted, "ok-301"), Some(42));
+        assert_eq!(delay_from_batch(&restricted, "ok-302"), Some(43));
+        assert_eq!(delay_from_batch(&restricted, "ok-404"), Some(44));
+        assert_eq!(delay_from_batch(&restricted, "legacy"), Some(42));
+        assert_eq!(delay_from_batch(&restricted, "zero-delay"), None);
+
+        // If both direct and proxy return 403, neither counts as reachable so no reroute happens.
+        let both_403 = json!({
+            "results": {
+                "direct": {"delay": 25, "http_status": 403},
+                "proxy": {"delay": 95, "http_status": 403}
+            }
+        });
+        assert_eq!(delay_from_batch(&both_403, "direct"), None);
+        assert_eq!(delay_from_batch(&both_403, "proxy"), None);
     }
 }

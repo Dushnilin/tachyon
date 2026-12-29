@@ -1260,10 +1260,41 @@ impl CoreManager {
         self.clash_request("GET", "/tachyon/health", None).await
     }
 
+    pub(crate) fn build_core_anomalies_query_path(
+        min_failures: Option<u32>,
+        ports: &[u16],
+        network: Option<&str>,
+    ) -> String {
+        let mut params: Vec<String> = Vec::new();
+        if let Some(min_f) = min_failures {
+            params.push(format!("min_failures={min_f}"));
+        }
+        if !ports.is_empty() {
+            let joined: Vec<String> = ports.iter().map(|p| p.to_string()).collect();
+            params.push(format!("ports={}", joined.join(",")));
+        }
+        if let Some(net) = network.map(str::trim).filter(|s| !s.is_empty()) {
+            params.push(format!("network={}", encode_query_component(net)));
+        }
+        if params.is_empty() {
+            "/tachyon/anomalies".to_string()
+        } else {
+            format!("/tachyon/anomalies?{}", params.join("&"))
+        }
+    }
+
     pub async fn get_core_anomalies(&self) -> anyhow::Result<Value> {
-        let raw = self
-            .clash_request("GET", "/tachyon/anomalies", None)
-            .await?;
+        self.get_core_anomalies_filtered(None, &[], None).await
+    }
+
+    pub async fn get_core_anomalies_filtered(
+        &self,
+        min_failures: Option<u32>,
+        ports: &[u16],
+        network: Option<&str>,
+    ) -> anyhow::Result<Value> {
+        let path = Self::build_core_anomalies_query_path(min_failures, ports, network);
+        let raw = self.clash_request("GET", &path, None).await?;
         let blocked_tags = {
             let d = self.state.data.read().await;
             collect_blocked_outbound_tags(&d)
@@ -1280,6 +1311,51 @@ impl CoreManager {
     pub async fn get_core_config_state(&self) -> anyhow::Result<Value> {
         self.clash_request("GET", "/tachyon/config-state", None)
             .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn build_core_flight_query_path(
+        only_failed: bool,
+        outbound: Option<&str>,
+        inbound: Option<&str>,
+        host: Option<&str>,
+        auth_user: Option<&str>,
+        since_ms: Option<u64>,
+        limit: usize,
+        include_blocked: Option<bool>,
+        exclude_outbound: &[&str],
+    ) -> String {
+        let mut path = format!("/tachyon/flight?only_failed={only_failed}&limit={limit}");
+        for (key, val) in [
+            ("outbound", outbound),
+            ("inbound", inbound),
+            ("host", host),
+            ("auth_user", auth_user),
+        ] {
+            if let Some(v) = val.map(str::trim).filter(|s| !s.is_empty()) {
+                path.push('&');
+                path.push_str(key);
+                path.push('=');
+                path.push_str(&encode_query_component(v));
+            }
+        }
+        if let Some(ts) = since_ms.filter(|&v| v > 0) {
+            path.push_str(&format!("&since_ms={ts}"));
+        }
+        if let Some(inc) = include_blocked {
+            path.push_str(&format!("&include_blocked={inc}"));
+        }
+        let clean_exclude: Vec<String> = exclude_outbound
+            .iter()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .map(encode_query_component)
+            .collect();
+        if !clean_exclude.is_empty() {
+            path.push_str("&exclude_outbound=");
+            path.push_str(&clean_exclude.join(","));
+        }
+        path
     }
 
     pub async fn get_core_flight_filtered(
@@ -1303,23 +1379,44 @@ impl CoreManager {
         since_ms: Option<u64>,
         limit: usize,
     ) -> anyhow::Result<Value> {
-        let mut path = format!("/tachyon/flight?only_failed={only_failed}&limit={limit}");
-        for (key, val) in [
-            ("outbound", outbound),
-            ("inbound", inbound),
-            ("host", host),
-            ("auth_user", auth_user),
-        ] {
-            if let Some(v) = val.map(str::trim).filter(|s| !s.is_empty()) {
-                path.push('&');
-                path.push_str(key);
-                path.push('=');
-                path.push_str(&encode_query_component(v));
-            }
-        }
-        if let Some(ts) = since_ms.filter(|&v| v > 0) {
-            path.push_str(&format!("&since_ms={ts}"));
-        }
+        self.get_core_flight_query_with_options(
+            only_failed,
+            outbound,
+            inbound,
+            host,
+            auth_user,
+            since_ms,
+            limit,
+            None,
+            &[],
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn get_core_flight_query_with_options(
+        &self,
+        only_failed: bool,
+        outbound: Option<&str>,
+        inbound: Option<&str>,
+        host: Option<&str>,
+        auth_user: Option<&str>,
+        since_ms: Option<u64>,
+        limit: usize,
+        include_blocked: Option<bool>,
+        exclude_outbound: &[&str],
+    ) -> anyhow::Result<Value> {
+        let path = Self::build_core_flight_query_path(
+            only_failed,
+            outbound,
+            inbound,
+            host,
+            auth_user,
+            since_ms,
+            limit,
+            include_blocked,
+            exclude_outbound,
+        );
         self.clash_request("GET", &path, None).await
     }
 
