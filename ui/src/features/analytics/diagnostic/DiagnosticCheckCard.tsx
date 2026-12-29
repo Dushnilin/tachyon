@@ -26,7 +26,8 @@ export function DiagnosticCheckCard({
   onQuickFix?: (fixId: string, label?: string, riskTier?: string) => void;
 }) {
   const isIdle = item.status === 'idle';
-  const hasItems = !isIdle && item.items.length > 0;
+  const isSkipped = item.status === 'skipped';
+  const hasItems = !isIdle && !isSkipped && item.items.length > 0;
   const mod = checkCardMod(item.status);
   const okCount = item.items.filter((i) => i.state === 'ok' || i.state === 'info').length;
   const warnCount = item.items.filter((i) => i.state === 'warn').length;

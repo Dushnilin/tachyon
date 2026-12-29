@@ -247,6 +247,38 @@ function buildDiagnosticsFetchMock(opts?: { fakeipOk?: boolean; speedtestRunning
         items: [{ id: 'bb-1', reason: 'startup', created_at: 1700000000 }],
       });
     }
+    if (url.startsWith('/api/diagnostics/dns-available')) {
+      return jsonResponse({
+        dns_type: 'doh',
+        dns_server: 'cloudflare-dns.com/dns-query',
+        dns_status: 1,
+        dns_server_count: 2,
+        dns_server_index: 0,
+        bootstrap_dns_server: '1.1.1.1',
+        bootstrap_dns_status: 1,
+        bootstrap_dns_server_count: 2,
+        bootstrap_dns_server_index: 0,
+        dns_on_router: 1,
+        dhcp_config_status: 1,
+        dont_touch_dhcp: 0,
+        dns_path_classification: 'ok',
+        fakeip_collision: false,
+      });
+    }
+    if (url.startsWith('/api/diagnostics/core-check')) {
+      return jsonResponse({
+        tachyon_core_installed: 1,
+        tachyon_core_version_ok: 1,
+        tachyon_core_service_exist: 1,
+        tachyon_core_autostart_disabled: 1,
+        tachyon_core_process_running: 1,
+        tachyon_core_ports_listening: 1,
+        tachyon_core_version: '0.7.8-beta.11',
+        tachyon_core_bin_path: '/usr/bin/tachyon-core',
+        tachyon_core_init_path: '/etc/init.d/tachyon-core',
+        tachyon_core_listen_ports: '53, 1602, 9090',
+      });
+    }
     if (url.startsWith('/api/diagnostics/dns-check') && method === 'POST') {
       return jsonResponse({
         ok: true,
@@ -1022,7 +1054,12 @@ function buildDiagnosticsFetchMock(opts?: { fakeipOk?: boolean; speedtestRunning
     }
     if (url.startsWith('/api/core/config')) {
       const isRaw = url.includes('masked=0');
-      return jsonResponse({ ok: true, masked: !isRaw, config: { secret: isRaw ? 'plain-key' : '***' } });
+      return jsonResponse({
+        ok: true,
+        masked: !isRaw,
+        format: 'yaml',
+        config: `schema: tachyon/v1\napi:\n  secret: ${isRaw ? 'plain-key' : '"***"'}\n`,
+      });
     }
     if (url.startsWith('/api/diagnostics/global-check')) {
       const isRaw = url.includes('masked=0');
@@ -1034,9 +1071,18 @@ function buildDiagnosticsFetchMock(opts?: { fakeipOk?: boolean; speedtestRunning
         table_exist: 1,
         table_name: 'inet TachyonTable',
         rules_mangle_exist: 1,
+        rules_mangle_counters: 1,
         mangle_rules_count: 12,
+        mangle_packets: 420,
+        rules_mangle_output_exist: 1,
+        rules_mangle_output_counters: 1,
+        mangle_output_rules_count: 4,
+        mangle_output_packets: 80,
         rules_proxy_exist: 1,
+        rules_proxy_counters: 1,
         proxy_rules_count: 8,
+        proxy_packets: 310,
+        rules_other_mark_exist: 0,
       });
     }
     if (url.startsWith('/api/diagnostics/inbounds-check')) {
@@ -1322,7 +1368,7 @@ describe('Analytics: DiagnosticView & MonitoringView', () => {
       expect(inboundsCard).toBeDefined();
       expect(inboundsCard?.className).toContain('tachyon_diagnostic_alert--warning');
       expect(inboundsCard?.textContent).toContain('VLESS Home');
-      expect(inboundsCard?.textContent).toContain('firewall closed');
+      expect(inboundsCard?.textContent).toContain('Порт в firewall для WAN');
       // Nftables checks must treat integer 1 from Rust as truthy (success)
       const nftCard = Array.from(host.querySelectorAll('.tachyon_diagnostic_alert')).find((el) =>
         el.textContent?.includes('Nftables проверки'),
@@ -2505,12 +2551,80 @@ describe('Analytics: DiagnosticView & MonitoringView', () => {
     expect(dnsText.indexOf('Топ заблокированных доменов')).toBeGreaterThan(-1);
     expect(dnsText.indexOf('Топ заблокированных доменов')).toBeLessThan(dnsText.indexOf('Клиенты (кликните'));
 
-    vi.spyOn(endpoints.dns, 'dnsCheck').mockImplementation(() => new Promise(() => {}));
+    vi.spyOn(endpoints.diagnostics, 'dnsAvailable').mockImplementation(() => new Promise(() => {}));
     const hcRoot = mount(<HealthChecksPanel />);
     act(() => clickButton(hcRoot, /Запустить диагностику/i));
     const runBtn = hcRoot.querySelector('.tachyon_diagnostic-run-btn') as HTMLButtonElement;
     expect(runBtn.textContent).toContain('Запустить диагностику');
     expect(runBtn.textContent).not.toContain('Проверяем, пожалуйста подождите');
+    closeAllModals();
+  });
+
+  it('resolves desync connection_type, sel-<id> proxy chains, skipped nft, and YAML core config', async () => {
+    appStore.setState({
+      bootstrap: {
+        version: '2.0.5-beta.9',
+        system: { firewall_backend: 'nftables', tachyon_core_version: '0.7.8-beta.11' },
+        live: { core_pid: 24655, core_memory_mb: 34.3 },
+      } as never,
+      store: {
+        settings: { proxy_mode: 'ebpf' },
+        sections: [
+          { id: 'ByPass', label: 'ByPass', enabled: true, action: 'bypass', connection_type: 'direct' },
+          { id: 'block', label: 'block', enabled: true, action: 'block', connection_type: 'block' },
+          { id: 'DesyncYT', label: 'Youtube', enabled: true, action: 'connection', connection_type: 'desync' },
+          { id: 'Discord', label: 'Discord', enabled: true, action: 'connection', connection_type: 'desync' },
+          { id: 'Main', label: 'Main', enabled: true, action: 'connection', connection_type: 'proxy' },
+        ],
+      } as never,
+    });
+    vi.spyOn(endpoints.diagnostics, 'dnsAvailable').mockResolvedValue({
+      dns_type: 'doh', dns_server: 'cloudflare-dns.com/dns-query', dns_status: 1, dns_server_count: 2, dns_server_index: 0,
+      bootstrap_dns_server: '1.1.1.1', bootstrap_dns_status: 1, bootstrap_dns_server_count: 2, bootstrap_dns_server_index: 0,
+      dns_on_router: 1, dhcp_config_status: 1, dont_touch_dhcp: 0, dns_path_classification: 'ok', fakeip_collision: false,
+    });
+    vi.spyOn(endpoints.diagnostics, 'coreCheck').mockResolvedValue({
+      tachyon_core_installed: 1, tachyon_core_version_ok: 1, tachyon_core_service_exist: 1,
+      tachyon_core_autostart_disabled: 1, tachyon_core_process_running: 1, tachyon_core_ports_listening: 1,
+      tachyon_core_version: '0.7.8-beta.11', tachyon_core_bin_path: '/usr/bin/tachyon-core',
+      tachyon_core_init_path: '/etc/init.d/tachyon-core', tachyon_core_listen_ports: '53, 1602, 9090',
+    });
+    vi.spyOn(endpoints.diagnostics, 'inboundsCheck').mockResolvedValue({ enabled_count: 0, items: [] });
+    vi.spyOn(endpoints.diagnostics, 'nftCheck').mockResolvedValue({ not_applicable: 1, table_exist: 1 });
+    vi.spyOn(endpoints.runtime, 'sectionState').mockResolvedValue({
+      ok: true,
+      section_cache: { Main: { outboundMetadata: { names: { 'de-game': 'Clouds DE' } } } },
+    } as never);
+    vi.spyOn(endpoints.core, 'telemetrySnapshot').mockResolvedValue({
+      proxies: {
+        'sel-Main': { type: 'Selector', now: 'de-game', history: [{ delay: 138 }] },
+        'de-game': { type: 'VLESS', history: [{ delay: 132 }] },
+      },
+    });
+    const delaySpy = vi.spyOn(endpoints.core, 'nodeDelay').mockResolvedValue({ ok: true, delay_ms: 132 });
+    vi.spyOn(endpoints.dns, 'fakeipCheck').mockResolvedValue({ fakeip: true, fakeip_enabled: true, fakeip_v4: true, IP: '170.101.109.134', IPv4: '170.101.109.134', IPv6: 'fc00::2' });
+    vi.spyOn(endpoints.diagnostics, 'ipCheck').mockResolvedValue({ fakeip: false, IP: '176.115.148.39', IPv4: '176.115.148.39' });
+    vi.spyOn(endpoints.diagnostics, 'selfHealStatus').mockResolvedValue({ active_backoffs: [] });
+    vi.spyOn(endpoints.diagnostics, 'doctor').mockResolvedValue({ findings: [] });
+
+    const root = mount(<HealthChecksPanel />);
+    act(() => clickButton(root, /Запустить диагностику/i));
+    await flushPromises(16);
+
+    expect(delaySpy).toHaveBeenCalledWith({ tag: 'de-game' });
+    const outCard = Array.from(root.querySelectorAll('.tachyon_diagnostic_alert')).find((el) =>
+      el.textContent?.includes('Outbounds проверки'),
+    ) as HTMLElement | undefined;
+    expect(outCard).toBeDefined();
+    act(() => outCard!.click());
+    await flushPromises(4);
+    const text = root.textContent ?? '';
+    expect(text).toContain('5/5 OK');
+    expect(text).toContain('6/6 OK');
+    expect(text).toContain('Активно (Десинхронизация)');
+    expect(text).toContain('[Clouds DE] 132ms');
+    expect(text).not.toContain('Нет ответа');
+    expect(text).toContain('Неприменимо для текущего движка');
     closeAllModals();
   });
 });

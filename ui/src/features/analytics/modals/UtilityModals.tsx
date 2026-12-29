@@ -23,7 +23,6 @@ import {
   getDiagnosticsModalOptions,
   setDiagnosticsModalOptions,
   subscribeDiagnosticsModal,
-  type DiagnosticCheckCardModel,
   type DiagnosticsModalOptions,
 } from '../diagnostic/diagnosticsModalState';
 
@@ -84,10 +83,12 @@ function DiagnosticsModalContent({ modalId }: { modalId: string }) {
   const checks = snap?.checks ?? [];
   const running = Boolean(snap?.running);
   const totalCount = checks.length;
+  const applicableTotal = checks.filter((c) => c.status !== 'skipped').length;
+  const summaryTotal = applicableTotal > 0 ? applicableTotal : totalCount;
   const completedCount =
     snap?.completedCount !== undefined
-      ? snap.completedCount
-      : checks.filter((c) => c.status !== 'idle').length;
+      ? Math.min(snap.completedCount, summaryTotal)
+      : checks.filter((c) => c.status !== 'idle' && c.status !== 'skipped').length;
   const passed = checks.filter((c) => c.status === 'ok').length;
   const warns = checks.filter((c) => c.status === 'warn').length;
   const errs = checks.filter((c) => c.status === 'error').length;
@@ -96,17 +97,12 @@ function DiagnosticsModalContent({ modalId }: { modalId: string }) {
     (acc, c) => acc + c.items.filter((i) => i.state === 'ok' || i.state === 'info').length,
     0,
   );
-  const progressPct = totalCount > 0 ? Math.round((completedCount / Math.max(1, totalCount)) * 100) : 0;
+  const progressPct = summaryTotal > 0 ? Math.round((completedCount / Math.max(1, summaryTotal)) * 100) : 0;
 
   const bannerState = running ? 'running' : errs > 0 ? 'error' : warns > 0 ? 'warn' : 'ok';
-  const ordered = running
-    ? checks
-    : [...checks].sort((a, b) => {
-        const rank = (s: DiagnosticCheckCardModel['status']) => (s === 'error' ? 0 : s === 'warn' ? 1 : s === 'idle' ? 2 : 3);
-        return rank(a.status) - rank(b.status);
-      });
+  const ordered = checks;
 
-  const collapsible = checks.filter((c) => c.items.length > 0 && c.status !== 'idle');
+  const collapsible = checks.filter((c) => c.items.length > 0 && c.status !== 'idle' && c.status !== 'skipped');
   const allExpanded = collapsible.length > 0 && collapsible.every((c) => Boolean(expanded[c.id]));
 
   const toggleAll = () => {
@@ -150,12 +146,12 @@ function DiagnosticsModalContent({ modalId }: { modalId: string }) {
             {running ? <IconClock size={18} /> : errs > 0 ? <IconClose size={18} /> : warns > 0 ? <IconWarning size={18} /> : <IconCheck size={18} />}
             <span>
               {running
-                ? `${tr('Выполняется диагностика подсистем', 'Running subsystem diagnostics')}: ${completedCount} / ${totalCount}`
+                ? `${tr('Выполняется диагностика подсистем', 'Running subsystem diagnostics')}: ${completedCount} / ${summaryTotal}`
                 : errs > 0
-                  ? tr('Обнаружены ошибки', 'Errors detected')
+                  ? `${tr('Обнаружены ошибки в подсистемах', 'Subsystem errors detected')} (${errs})`
                   : warns > 0
-                    ? tr('Есть предупреждения', 'Warnings detected')
-                    : tr('Все проверки пройдены', 'All checks passed')}
+                    ? `${tr('Диагностика завершена с предупреждениями', 'Diagnostics finished with warnings')} (${warns})`
+                    : `${tr('Все подсистемы работают исправно', 'All subsystems are healthy')} (${passed} / ${summaryTotal})`}
             </span>
           </b>
           <span class="tachyon_diagnostic-summary-banner__subtitle">{subtitle}</span>
@@ -328,7 +324,7 @@ export const openCoreConfigModal = () =>
   openTextModal(
     'diag-core-config',
     tr('Конфигурация Tachyon Core', 'Tachyon Core Configuration'),
-    'tachyon-core-config.txt',
+    'tachyon.yaml',
     async (isMasked = true) => {
       const res = asRecord(await endpoints.core.config(isMasked));
       const cfg = res.config ?? res;

@@ -56,8 +56,9 @@ export default defineConfig(({ mode }) => {
       __TACHYON_RU_DICT_EMPTY__: JSON.stringify(false),
     },
     build: {
-      target: 'es2020',
+      target: 'es2022',
       sourcemap: false,
+      modulePreload: { polyfill: false },
       cssCodeSplit: edition === 'full',
       emptyOutDir: true,
       chunkSizeWarningLimit: 4500,

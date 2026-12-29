@@ -3923,7 +3923,35 @@ fn test_wave_p1_parity_rest_routes_full_and_light() {
                 assert_eq!(cfg_st, 200, "{cfg_val}");
                 assert_eq!(cfg_val["ok"], true);
                 assert_eq!(cfg_val["masked"], true);
-                assert!(cfg_val.get("config").is_some(), "{cfg_val}");
+                assert_eq!(cfg_val["format"], "yaml");
+                let cfg_text = cfg_val["config"].as_str().unwrap_or("");
+                assert!(
+                    !cfg_text.is_empty() && !cfg_text.trim_start().starts_with('{'),
+                    "default /api/core/config must return YAML text: {cfg_val}"
+                );
+
+                let (cfg_json_st, cfg_json_val) =
+                    call_status("GET", "/api/core/config", "masked=1&format=json", b"").await;
+                assert_eq!(cfg_json_st, 200, "{cfg_json_val}");
+                assert_eq!(cfg_json_val["format"], "json");
+                assert!(cfg_json_val["config"].is_object(), "{cfg_json_val}");
+
+                let (cc_st, cc_val) =
+                    call_status("GET", "/api/diagnostics/core-check", "", b"").await;
+                assert_eq!(cc_st, 200, "{cc_val}");
+                assert!(
+                    cc_val.get("tachyon_core_installed").is_some(),
+                    "core-check must return tachyon_core_* fields: {cc_val}"
+                );
+
+                let (dns_st, dns_val) =
+                    call_status("GET", "/api/diagnostics/dns-available", "", b"").await;
+                assert_eq!(dns_st, 200, "{dns_val}");
+                assert!(
+                    dns_val.get("dns_status").is_some()
+                        && dns_val.get("bootstrap_dns_status").is_some(),
+                    "dns-available must return dns_* fields: {dns_val}"
+                );
 
                 let (svc_st, svc_val) =
                     call_status("POST", "/api/diagnostics/service-check/targets", "", b"{}").await;

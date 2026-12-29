@@ -438,7 +438,12 @@ pub(super) async fn dispatch_parity_api(
         }
         ("GET", "/api/core/config") => {
             let masked = parse_bool_query(query, "masked", true);
-            let mut args = vec!["show_tachyon_core_config".to_string(), "json".to_string()];
+            let want_json = extract_single_query_param(query, "format")
+                .is_some_and(|v| v.trim().eq_ignore_ascii_case("json"));
+            let mut args = vec!["show_tachyon_core_config".to_string()];
+            if want_json {
+                args.push("json".to_string());
+            }
             if !masked {
                 args.push("raw".to_string());
             }
@@ -457,13 +462,32 @@ pub(super) async fn dispatch_parity_api(
                     &json!({ "ok": false, "success": false, "error": msg }),
                 )
                 .await?;
-            } else {
+            } else if want_json {
                 let config =
                     serde_json::from_str::<Value>(trimmed).unwrap_or_else(|_| json!(trimmed));
                 send_json(
                     stream,
                     200,
-                    &json!({ "ok": true, "success": true, "masked": masked, "config": config }),
+                    &json!({
+                        "ok": true,
+                        "success": true,
+                        "masked": masked,
+                        "format": "json",
+                        "config": config
+                    }),
+                )
+                .await?;
+            } else {
+                send_json(
+                    stream,
+                    200,
+                    &json!({
+                        "ok": true,
+                        "success": true,
+                        "masked": masked,
+                        "format": "yaml",
+                        "config": trimmed
+                    }),
                 )
                 .await?;
             }
@@ -489,6 +513,14 @@ pub(super) async fn dispatch_parity_api(
                 }),
             )
             .await?;
+        }
+        ("GET", "/api/diagnostics/dns-available") => {
+            let args = vec!["check_dns_available".to_string()];
+            Box::pin(dispatch_ubus_cli_json(stream, state, core, &args)).await?;
+        }
+        ("GET", "/api/diagnostics/core-check") => {
+            let args = vec!["check_tachyon_core".to_string()];
+            Box::pin(dispatch_ubus_cli_json(stream, state, core, &args)).await?;
         }
         ("GET", "/api/diagnostics/nft-check") => {
             let args = vec!["check_nft".to_string()];

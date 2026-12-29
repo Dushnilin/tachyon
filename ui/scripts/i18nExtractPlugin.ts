@@ -146,10 +146,13 @@ function collectImportedTrNames(sf: ts.SourceFile): Set<string> {
   return localNames;
 }
 
+const RU_TOKEN_RE = /(['"])__TY_RU_(\d+)__\1/g;
+
 export function extractTrCallsInSource(
   code: string,
   fileName: string,
   state: I18nExtractState,
+  usePlaceholder = false,
 ): ExtractResult {
   const scriptKind = fileName.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
   const sf = ts.createSourceFile(fileName, code, ts.ScriptTarget.Latest, false, scriptKind);
@@ -195,7 +198,7 @@ export function extractTrCallsInSource(
         replacements.push({
           start: arg0.getStart(sf),
           end: arg0.getEnd(),
-          text: String(idx),
+          text: usePlaceholder ? `"__TY_RU_${idx}__"` : String(idx),
         });
       }
     }
@@ -251,13 +254,34 @@ export function tachyonI18nExtractPlugin(): Plugin {
       if (cleanId === `${srcPrefix}i18n/index.ts`) return null;
       if (!code.includes('tr')) return null;
 
-      const result = extractTrCallsInSource(code, cleanId, state);
+      const result = extractTrCallsInSource(code, cleanId, state, true);
       if (!result.changed) return null;
       return { code: result.code, map: null };
     },
-    generateBundle() {
+    generateBundle(_options, bundle) {
       if (process.env.VITEST) return;
-      const json = JSON.stringify(state.ruStrings);
+      const chunks = Object.values(bundle)
+        .filter((item): item is Extract<typeof item, { type: 'chunk' }> => item.type === 'chunk')
+        .sort((a, b) => (a.fileName < b.fileName ? -1 : a.fileName > b.fileName ? 1 : 0));
+      const oldToNew = new Map<number, number>();
+      const compactStrings: string[] = [];
+      for (const item of chunks) {
+        item.code = item.code.replace(RU_TOKEN_RE, (full, _q, rawId) => {
+          const oldId = Number(rawId);
+          if (!(oldId >= 0 && oldId < state.ruStrings.length)) return full;
+          let next = oldToNew.get(oldId);
+          if (next === undefined) {
+            next = compactStrings.length;
+            oldToNew.set(oldId, next);
+            compactStrings.push(state.ruStrings[oldId]);
+          }
+          return String(next);
+        });
+        if (item.code.includes('__TY_RU_')) {
+          throw new Error(`Unresolved i18n placeholder left in ${item.fileName}`);
+        }
+      }
+      const json = JSON.stringify(compactStrings);
       this.emitFile({
         type: 'asset',
         fileName: 'i18n/ru.json',
@@ -265,7 +289,7 @@ export function tachyonI18nExtractPlugin(): Plugin {
       });
       const rawKb = (Buffer.byteLength(json, 'utf8') / 1024).toFixed(2);
       console.log(
-        `Extracted ${state.ruStrings.length} unique RU strings (${state.callCount} calls) -> i18n/ru.json (${rawKb} KB raw)`,
+        `Extracted ${compactStrings.length} unique RU strings (${state.callCount} calls, tree-shaken from ${state.ruStrings.length}) -> i18n/ru.json (${rawKb} KB raw)`,
       );
     },
   };

@@ -1,7 +1,7 @@
 export interface DiagnosticCheckCardModel {
   id: string;
   label: string;
-  status: 'ok' | 'warn' | 'error' | 'idle';
+  status: 'ok' | 'warn' | 'error' | 'skipped' | 'idle';
   detail: string;
   quickFix?: {
     id: string;

@@ -295,13 +295,6 @@ export const SS_METHOD_OPTIONS: readonly SelectOption[] = [
   { value: 'chacha20-ietf-poly1305', label: 'chacha20-ietf-poly1305' },
 ];
 
-export const QOS_PROFILE_OPTIONS: readonly SelectOption[] = [
-  { value: 'normal', label: 'Обычный' },
-  { value: 'gaming', label: 'Игры (низкая задержка)' },
-  { value: 'bulk', label: 'Фон / Загрузки' },
-  { value: 'boost', label: 'Буст (приоритет)' },
-];
-
 export function getQosProfileOptions(): SelectOption[] {
   return [
     { value: 'normal', label: tr('Обычный', 'Normal') },

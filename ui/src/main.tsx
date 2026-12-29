@@ -2,6 +2,7 @@ import { render } from 'preact';
 import './styles/tokens.css';
 import './styles/components.css';
 import './styles/shell.css';
+import './styles/dashboard.css';
 import { apiClient } from './api/client';
 import { endpoints } from './api/endpoints';
 import type { Lang } from './api/types';

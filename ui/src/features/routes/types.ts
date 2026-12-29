@@ -152,34 +152,6 @@ export function sectionActionValue(record: JsonRecord): string {
   ).toLowerCase();
 }
 
-export function sectionActionBadge(action: string): {
-  label: string;
-  variant: 'proxy' | 'dpi' | 'bypass' | 'dns' | 'block';
-} {
-  switch (action) {
-    case 'desync':
-      return { label: 'Desync', variant: 'dpi' };
-    case 'direct':
-    case 'bypass':
-      return { label: tr('Напрямую', 'Direct'), variant: 'bypass' };
-    case 'block':
-      return { label: tr('Блокировка', 'Block'), variant: 'block' };
-    case 'dns':
-    case 'hosts':
-      return { label: action === 'hosts' ? 'Hosts' : 'DNS', variant: 'dns' };
-    case 'awg':
-      return { label: 'AmneziaWG', variant: 'proxy' };
-    case 'warp':
-      return { label: 'WARP', variant: 'proxy' };
-    case 'fptn':
-      return { label: 'FPTN', variant: 'proxy' };
-    case 'tailscale':
-      return { label: 'Tailscale', variant: 'proxy' };
-    default:
-      return { label: tr('Прокси', 'Proxy'), variant: 'proxy' };
-  }
-}
-
 export function normalizeSourceType(raw: unknown): string {
   const st = asString(raw, 'subscription').toLowerCase();
   if (st === 'custom_json' || st === 'json') return 'outbound_json';
@@ -261,31 +233,6 @@ export function sourceTypeLabel(raw: unknown): string {
   const normalized = normalizeSourceType(raw);
   const found = getSourceTypeChoices().find((item) => item.value === normalized);
   return found ? found.label : normalized.toUpperCase();
-}
-
-export function sectionSourceSummary(source: JsonRecord): string {
-  const st = normalizeSourceType(source.source_type);
-  if (st === 'subscription') {
-    const urls = parseStringList(source.subscription_urls);
-    const cached = Array.isArray(source.cached_nodes) ? source.cached_nodes.length : 0;
-    return urls.length > 0
-      ? `${urls[0]}${urls.length > 1 ? ` +${urls.length - 1}` : ''} (${cached})`
-      : `${cached} ${tr('узлов', 'nodes')}`;
-  }
-  if (st === 'proxy_links') {
-    const links = parseStringList(source.proxy_links);
-    return `${links.length} ${tr('ссылок', 'links')}`;
-  }
-  if (st === 'amnezia_premium') {
-    const countries = parseStringList(source.amnezia_premium_countries);
-    const proto = asString(source.amnezia_premium_protocol, 'auto').toUpperCase();
-    return `${proto} · ${countries.length ? countries.join(', ') : tr('1 страна по умолч.', '1 default country')}`;
-  }
-  const host = asString(source.server) || asString(source.wg_endpoint) || asString(source.interface_name);
-  const port = asNumber(source.server_port, 0);
-  if (host) return port > 0 ? `${host}:${port}` : host;
-  const cached = Array.isArray(source.cached_nodes) ? source.cached_nodes.length : 0;
-  return cached > 0 ? `${cached} ${tr('узлов', 'nodes')}` : sourceTypeLabel(st);
 }
 
 export interface AmneziaLocation {

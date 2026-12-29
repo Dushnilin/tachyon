@@ -263,6 +263,8 @@ export const endpoints = {
       apiClient.get<JsonRecord>(`/api/diagnostics/global-check${qs({ masked: masked ? 1 : 0 })}`),
     nftCheck: () => apiClient.get<JsonRecord>('/api/diagnostics/nft-check'),
     inboundsCheck: () => apiClient.get<JsonRecord>('/api/diagnostics/inbounds-check'),
+    dnsAvailable: () => apiClient.get<JsonRecord>('/api/diagnostics/dns-available'),
+    coreCheck: () => apiClient.get<JsonRecord>('/api/diagnostics/core-check'),
     proxyCheck: () => apiClient.get<JsonRecord>('/api/diagnostics/proxy-check'),
     stabilityReport: () => apiClient.get<JsonRecord>('/api/diagnostics/stability-report'),
     stabilityStatus: () => apiClient.get<JsonRecord>('/api/diagnostics/stability-status'),
