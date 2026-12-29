@@ -19271,4 +19271,106 @@ proxies:
         );
         assert_eq!(outs, vec!["block"]);
     }
+
+    #[test]
+    fn test_issue_907_selective_fakeip_block_and_bypass_client_rules_emit_source_dns_in() {
+        let mut store = RouterStoreData::empty_base();
+        store.settings.proxy_mode = "tproxy".to_string();
+        store.settings.selective_tproxy = true;
+        store.settings.fakeip_enabled = true;
+        store.settings.dns_intercept_all = false;
+        store.settings.dns_intercept_all_mode = "auto".to_string();
+        store.conditions.push(crate::store::TrafficCondition {
+            id: "cond_ps5".to_string(),
+            enabled: true,
+            client_ips: vec!["192.168.1.200/32".to_string()],
+            user_domains: vec!["ps5.update.playstation.net".to_string()],
+            ..Default::default()
+        });
+        store.sections.push(RoutingSection {
+            id: "sec_block_ps5".to_string(),
+            enabled: true,
+            action: "block".to_string(),
+            connection_type: "block".to_string(),
+            condition_refs: vec!["cond_ps5".to_string()],
+            ..Default::default()
+        });
+
+        let cfg = compile_core_config(&store).expect("compile core config for block client");
+        let inbounds = cfg["inbounds"].as_array().expect("inbounds");
+        assert!(
+            inbounds
+                .iter()
+                .any(|i| i["tag"] == "source-dns-in" && i["listen_port"] == 1603),
+            "selective FakeIP block section with client_ips must emit source-dns-in: {inbounds:?}"
+        );
+        let route_rules = cfg["route"]["rules"].as_array().expect("route rules");
+        assert!(
+            route_rules.iter().any(|r| {
+                r["action"] == "hijack-dns"
+                    && r["inbound"]
+                        .as_array()
+                        .is_some_and(|arr| arr.iter().any(|v| v == "source-dns-in"))
+            }),
+            "hijack-dns must include source-dns-in: {route_rules:?}"
+        );
+        let dns_rules = cfg["dns"]["rules"].as_array().expect("dns rules");
+        assert!(
+            dns_rules.iter().any(|r| {
+                r["server"] == "dns-fakeip"
+                    && r["source_ip_cidr"]
+                        .as_array()
+                        .is_some_and(|arr| arr.iter().any(|v| v == "192.168.1.200/32"))
+            }),
+            "selective FakeIP DNS rule must preserve client source_ip_cidr: {dns_rules:?}"
+        );
+
+        // Client-scoped bypass section under FakeIP must also emit source-dns-in so BypassRealIp matches.
+        let mut bypass_store = RouterStoreData::empty_base();
+        bypass_store.settings.proxy_mode = "tproxy".to_string();
+        bypass_store.settings.selective_tproxy = false;
+        bypass_store.settings.fakeip_enabled = true;
+        bypass_store.sections.push(RoutingSection {
+            id: "sec_bypass_client".to_string(),
+            enabled: true,
+            action: "bypass".to_string(),
+            connection_type: "direct".to_string(),
+            source_ip_cidr: vec!["192.168.1.88/32".to_string()],
+            ..Default::default()
+        });
+        let bypass_cfg =
+            compile_core_config(&bypass_store).expect("compile core config for bypass");
+        assert!(
+            bypass_cfg["inbounds"]
+                .as_array()
+                .expect("inbounds")
+                .iter()
+                .any(|i| i["tag"] == "source-dns-in"),
+            "client-scoped bypass section under FakeIP must emit source-dns-in"
+        );
+
+        // Domain-only block section without client scope must not emit source-dns-in.
+        let mut adblock_store = RouterStoreData::empty_base();
+        adblock_store.settings.proxy_mode = "tproxy".to_string();
+        adblock_store.settings.selective_tproxy = true;
+        adblock_store.settings.fakeip_enabled = true;
+        adblock_store.sections.push(RoutingSection {
+            id: "sec_adblock".to_string(),
+            enabled: true,
+            action: "block".to_string(),
+            connection_type: "block".to_string(),
+            user_domains: vec!["ads.example.com".to_string()],
+            ..Default::default()
+        });
+        let adblock_cfg =
+            compile_core_config(&adblock_store).expect("compile core config for adblock");
+        assert!(
+            !adblock_cfg["inbounds"]
+                .as_array()
+                .expect("inbounds")
+                .iter()
+                .any(|i| i["tag"] == "source-dns-in"),
+            "domain-only block section must not emit source-dns-in"
+        );
+    }
 }

@@ -1324,15 +1324,14 @@ pub(crate) fn collect_selective_tproxy_targets_with_ipv6(
     let mut seen_conds: std::collections::HashSet<&str> = std::collections::HashSet::new();
 
     for sec in store.sections.iter().filter(|s| s.enabled) {
+        if sec.source_scope_failed_closed() {
+            continue;
+        }
         let act = sec.action.trim().to_ascii_lowercase();
         let ctype = sec.connection_type.trim().to_ascii_lowercase();
-        if matches!(
-            act.as_str(),
-            "direct" | "bypass" | "hosts" | "block" | "reject" | "dns"
-        ) || matches!(
-            ctype.as_str(),
-            "direct" | "bypass" | "hosts" | "block" | "reject" | "dns"
-        ) {
+        if matches!(act.as_str(), "direct" | "bypass" | "hosts" | "dns")
+            || matches!(ctype.as_str(), "direct" | "bypass" | "hosts" | "dns")
+        {
             continue;
         }
         for tok in &sec.user_subnets {
@@ -1392,23 +1391,21 @@ pub(crate) fn collect_selective_tproxy_targets_with_ipv6(
             }
         }
         let sec_macs = sec.effective_source_macs();
-        if !sec.source_scope_failed_closed() {
-            for tok in sec
-                .fully_routed_ips
-                .iter()
-                .chain(sec.source_ip_cidr.iter())
-                .chain(sec_macs.iter())
-            {
-                push_selective_ip_unique(
-                    &mut out.src_v4,
-                    &mut out.src_v6,
-                    Some(&mut out.src_macs),
-                    &mut seen_src_v4,
-                    &mut seen_src_v6,
-                    &mut seen_src_macs,
-                    tok,
-                );
-            }
+        for tok in sec
+            .fully_routed_ips
+            .iter()
+            .chain(sec.source_ip_cidr.iter())
+            .chain(sec_macs.iter())
+        {
+            push_selective_ip_unique(
+                &mut out.src_v4,
+                &mut out.src_v6,
+                Some(&mut out.src_macs),
+                &mut seen_src_v4,
+                &mut seen_src_v6,
+                &mut seen_src_macs,
+                tok,
+            );
         }
         for cref in &sec.condition_refs {
             stack_conds.push(cref.as_str());
@@ -11926,22 +11923,22 @@ fn collect_ebpf_src_targets(store: &RouterStoreData) -> (Vec<String>, Vec<String
     let mut seen_conds: std::collections::HashSet<&str> = std::collections::HashSet::new();
 
     for sec in store.sections.iter().filter(|s| s.enabled) {
-        let act = sec.action.trim().to_ascii_lowercase();
-        let ctype = sec.connection_type.trim().to_ascii_lowercase();
-        if matches!(
-            act.as_str(),
-            "direct" | "bypass" | "hosts" | "block" | "reject" | "dns"
-        ) || matches!(
-            ctype.as_str(),
-            "direct" | "bypass" | "hosts" | "block" | "reject" | "dns"
-        ) {
+        if sec.source_scope_failed_closed() {
             continue;
         }
+        let act = sec.action.trim().to_ascii_lowercase();
+        let ctype = sec.connection_type.trim().to_ascii_lowercase();
+        if matches!(act.as_str(), "direct" | "bypass" | "hosts" | "dns")
+            || matches!(ctype.as_str(), "direct" | "bypass" | "hosts" | "dns")
+        {
+            continue;
+        }
+        let sec_macs = sec.effective_source_macs();
         for tok in sec
             .fully_routed_ips
             .iter()
             .chain(sec.source_ip_cidr.iter())
-            .chain(sec.source_macs.iter())
+            .chain(sec_macs.iter())
         {
             push_selective_ip_unique(
                 &mut src_v4,
@@ -11965,7 +11962,7 @@ fn collect_ebpf_src_targets(store: &RouterStoreData) -> (Vec<String>, Vec<String
         let Some(cond) = cond_map.get(cid) else {
             continue;
         };
-        if !cond.enabled {
+        if !cond.enabled || cond.source_scope_failed_closed() {
             continue;
         }
         let cond_ports = normalize_nft_port_tokens(&cond.ports);
@@ -11975,11 +11972,12 @@ fn collect_ebpf_src_targets(store: &RouterStoreData) -> (Vec<String>, Vec<String
             _ => "",
         };
         if cond_ports.is_empty() && cond_l4.is_empty() {
+            let cond_macs = cond.effective_source_macs();
             for tok in cond
                 .client_ips
                 .iter()
                 .chain(cond.fully_routed_ips.iter())
-                .chain(cond.source_macs.iter())
+                .chain(cond_macs.iter())
             {
                 push_selective_ip_unique(
                     &mut src_v4,
@@ -12197,7 +12195,11 @@ pub(crate) fn build_ebpf_policy_json_with_tables(
             });
         }
     };
-    if eff_dns_intercept || !store.settings.dont_touch_dhcp {
+    if eff_dns_intercept
+        || !store.settings.dont_touch_dhcp
+        || has_source_aware_dns(store, ipv6_active)
+        || crate::config_gen::has_excluded_dns_bypass(store)
+    {
         ensure_direct_port(&mut dscp_rules, 53);
     }
     if eff_dns_intercept || store.settings.block_doh {
@@ -17976,5 +17978,121 @@ firewall.cfg03.network='wan'
         let nft_sample = "        ip saddr 192.168.1.50 ip daddr { 198.51.100.1 } udp dport 3478 counter packets 42 bytes 3612 return comment \"tachyon-webrtc-stun-exc:ts_pc\"\n";
         let counters = parse_webrtc_stun_exception_counters(nft_sample);
         assert_eq!(counters.get("ts_pc"), Some(&(42, 3612)));
+    }
+
+    #[test]
+    fn test_issue_907_block_section_client_ip_and_subnets_intercepted_in_selective_tproxy_ebpf_and_source_dns()
+     {
+        let mut store = RouterStoreData::empty_base();
+        store.settings.proxy_mode = "tproxy".to_string();
+        store.settings.selective_tproxy = true;
+        store.settings.fakeip_enabled = true;
+        store.settings.dns_intercept_all = false;
+        store.settings.dns_intercept_all_mode = "auto".to_string();
+        store.conditions.push(crate::store::TrafficCondition {
+            id: "cond_ps5_block".to_string(),
+            enabled: true,
+            client_ips: vec!["192.168.1.200/32".to_string()],
+            user_domains: vec!["ps5.update.playstation.net".to_string()],
+            ..Default::default()
+        });
+        store.sections.push(crate::store::RoutingSection {
+            id: "sec_block_ps5".to_string(),
+            enabled: true,
+            action: "block".to_string(),
+            connection_type: "block".to_string(),
+            condition_refs: vec!["cond_ps5_block".to_string()],
+            ..Default::default()
+        });
+        store.sections.push(crate::store::RoutingSection {
+            id: "sec_block_subnet".to_string(),
+            enabled: true,
+            action: "block".to_string(),
+            connection_type: "block".to_string(),
+            user_subnets: vec!["203.0.113.0/24".to_string()],
+            ..Default::default()
+        });
+
+        assert!(
+            selective_tproxy_active(&store),
+            "per-client/subnet block sections must preserve selective_tproxy for the rest of LAN"
+        );
+        let targets = collect_selective_tproxy_targets_with_ipv6(&store, false);
+        assert!(
+            targets.src_v4.iter().any(|s| s == "192.168.1.200/32"),
+            "block condition client IP must enter selective src_v4: {:?}",
+            targets.src_v4
+        );
+        assert!(
+            targets.dst_v4.iter().any(|s| s == "203.0.113.0/24"),
+            "block user_subnets must enter selective dst_v4: {:?}",
+            targets.dst_v4
+        );
+
+        let nft = compile_nftables_ruleset_with_wan6(&store, false, &[]);
+        assert!(
+            nft.contains("ip saddr { 192.168.1.200/32 } meta l4proto { tcp, udp } tproxy ip to 127.0.0.1:1602"),
+            "selective TProxy must intercept blocked client IP: {nft}"
+        );
+        assert!(
+            nft.contains(
+                "ip daddr { 203.0.113.0/24 } meta l4proto { tcp, udp } tproxy ip to 127.0.0.1:1602"
+            ),
+            "selective TProxy must intercept blocked destination subnet: {nft}"
+        );
+        assert!(
+            nft.contains("ip saddr { 192.168.1.200/32 } tcp dport 53 redirect to :1603 comment \"tachyon-source-dns-intercept\""),
+            "client-scoped FakeIP block section must redirect TCP DNS to source-dns-in: {nft}"
+        );
+        assert!(
+            nft.contains("ip saddr { 192.168.1.200/32 } udp dport 53 redirect to :1603 comment \"tachyon-source-dns-intercept\""),
+            "client-scoped FakeIP block section must redirect UDP DNS to source-dns-in: {nft}"
+        );
+
+        store.settings.proxy_mode = "ebpf".to_string();
+        store.settings.dont_touch_dhcp = true;
+        let ebpf_policy = build_ebpf_policy_json(&store, false);
+        let clients = ebpf_policy["clients"]
+            .as_array()
+            .expect("ebpf policy clients");
+        assert!(
+            clients
+                .iter()
+                .any(|c| c["cidr"] == "192.168.1.200/32" && c["action"] == "proxy"),
+            "eBPF policy must intercept blocked client IP: {ebpf_policy}"
+        );
+        let dscp = ebpf_policy["dscp_rules"]
+            .as_array()
+            .expect("ebpf policy dscp_rules");
+        assert!(
+            dscp.iter()
+                .any(|r| r["port"] == 53 && r["action"] == "direct"),
+            "eBPF policy must keep port 53 direct when source-dns-in is active: {ebpf_policy}"
+        );
+
+        // Domain-only block section (e.g. AdBlock) must stay FakeIP-only without extra src/dst rules.
+        let mut adblock_store = RouterStoreData::empty_base();
+        adblock_store.settings.proxy_mode = "tproxy".to_string();
+        adblock_store.settings.selective_tproxy = true;
+        adblock_store.settings.fakeip_enabled = true;
+        adblock_store.settings.dns_intercept_all = false;
+        adblock_store.settings.dns_intercept_all_mode = "auto".to_string();
+        adblock_store.sections.push(crate::store::RoutingSection {
+            id: "sec_adblock".to_string(),
+            enabled: true,
+            action: "block".to_string(),
+            connection_type: "block".to_string(),
+            user_domains: vec!["ads.example.com".to_string()],
+            ..Default::default()
+        });
+        assert!(selective_tproxy_active(&adblock_store));
+        let ad_targets = collect_selective_tproxy_targets_with_ipv6(&adblock_store, false);
+        assert!(ad_targets.src_v4.is_empty());
+        assert!(ad_targets.dst_v4.is_empty());
+        let ad_nft = compile_nftables_ruleset_with_wan6(&adblock_store, false, &[]);
+        assert!(
+            !ad_nft.contains("tachyon-source-dns-intercept"),
+            "domain-only block section must not emit source-dns redirect: {ad_nft}"
+        );
     }
 }

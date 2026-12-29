@@ -9738,7 +9738,7 @@ fn compile_core_config_with_rt_dir(
                     "ya.ru": ["213.180.193.56"]
                 }
             }));
-            dns_rules_vec.push(json!({
+            let mut safe_rule = json!({
                 "source_ip_cidr": safe_search_ips,
                 "domain": [
                     "www.google.com",
@@ -9753,7 +9753,11 @@ fn compile_core_config_with_rt_dir(
                     "ya.ru"
                 ],
                 "server": "dns-safesearch"
-            }));
+            });
+            if has_source_dns && ipv6_active {
+                expand_source_cidrs_with_v4_mapped(&mut safe_rule);
+            }
+            dns_rules_vec.push(safe_rule);
         }
         let wan_dns = if section_dns_plans.is_empty() {
             Vec::new()
@@ -13762,13 +13766,15 @@ fn collect_condition_client_targets_recursive(
     let Some(cond) = cond_map.get(cond_id.trim()).copied() else {
         return;
     };
-    if !cond.enabled {
+    if !cond.enabled || cond.source_scope_failed_closed() {
         return;
     }
+    let cond_macs = cond.effective_source_macs();
     for tok in cond
         .client_ips
         .iter()
-        .chain(cond.source_macs.iter())
+        .chain(cond.fully_routed_ips.iter())
+        .chain(cond_macs.iter())
         .chain(cond.exclude_client_ips.iter())
     {
         let trimmed = tok.trim();
@@ -13790,23 +13796,62 @@ pub(crate) fn collect_source_aware_dns_cidrs(
         .iter()
         .map(|c| (c.id.as_str(), c))
         .collect();
+    let selective_fakeip =
+        store.settings.fakeip_enabled && crate::net_stack::selective_tproxy_active(store);
     let mut raw_targets: Vec<String> = Vec::new();
+    #[cfg(feature = "parental")]
+    for prof in store.profiles.iter().filter(|p| p.enabled && p.safe_search) {
+        for tok in &prof.device_ips {
+            let trimmed = tok.trim();
+            if !trimmed.is_empty() {
+                raw_targets.push(trimmed.to_string());
+            }
+        }
+    }
     for sec in store.sections.iter().filter(|s| s.enabled) {
-        let is_dns_sec = sec.action == "dns" || sec.connection_type == "dns";
-        let active_custom_dns = is_dns_sec && (sec.dns_use_wan || !sec.dns_servers.is_empty());
-        let active_routed_dns = !is_dns_sec
-            && !matches!(sec.action.as_str(), "hosts" | "block")
-            && !matches!(sec.connection_type.as_str(), "hosts" | "block")
-            && sec.routed_dns_enabled
-            && (sec.routed_dns_use_global || !resolve_routed_dns_servers(sec).is_empty());
-        if !active_custom_dns && !active_routed_dns {
+        if sec.source_scope_failed_closed() {
             continue;
         }
+        let act = sec.action.trim().to_ascii_lowercase();
+        let ctype = sec.connection_type.trim().to_ascii_lowercase();
+        let is_dns_sec = act == "dns" || ctype == "dns";
+        let is_hosts_sec = act == "hosts" || ctype == "hosts";
+        let is_block_sec = matches!(act.as_str(), "block" | "reject")
+            || matches!(ctype.as_str(), "block" | "reject");
+        let active_custom_dns = is_dns_sec && (sec.dns_use_wan || !sec.dns_servers.is_empty());
+        let active_routed_dns = !is_dns_sec
+            && !is_hosts_sec
+            && !is_block_sec
+            && sec.routed_dns_enabled
+            && (sec.routed_dns_use_global || !resolve_routed_dns_servers(sec).is_empty());
+        let active_selective_fakeip_dns = selective_fakeip
+            && !is_dns_sec
+            && !is_hosts_sec
+            && !sec.disable_fakeip
+            && !sec.routed_dns_enabled
+            && !is_section_bypass_or_direct(sec);
+        let active_bypass_realip_dns = store.settings.fakeip_enabled
+            && !is_dns_sec
+            && !is_hosts_sec
+            && (is_section_bypass_or_direct(sec)
+                || sec.disable_fakeip
+                || sec
+                    .mode_overrides
+                    .iter()
+                    .any(|ov| ov.behavior.trim().eq_ignore_ascii_case("direct")));
+        if !active_custom_dns
+            && !active_routed_dns
+            && !active_selective_fakeip_dns
+            && !active_bypass_realip_dns
+        {
+            continue;
+        }
+        let sec_macs = sec.effective_source_macs();
         for tok in sec
             .fully_routed_ips
             .iter()
             .chain(sec.source_ip_cidr.iter())
-            .chain(sec.source_macs.iter())
+            .chain(sec_macs.iter())
             .chain(sec.excluded_ips.iter())
         {
             let trimmed = tok.trim();
