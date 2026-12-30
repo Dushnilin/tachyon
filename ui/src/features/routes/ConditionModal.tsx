@@ -11,8 +11,11 @@ import { tr } from '../../i18n';
 import { appStore } from '../../store/appStore';
 import { showToast } from '../../store/toastStore';
 import { asBool, asNumber, asString } from '../dashboard/helpers';
+import { getFieldDesc } from './fieldDescs';
 import {
+  DSCP_CHOICES,
   GEOIP_COUNTRY_CHOICES,
+  PORT_PRESET_MAP,
   entityId,
   entityLabel,
   getClashModeChoices,
@@ -189,7 +192,6 @@ export function ConditionModal({
     ['domain_ip_lists', tr('Текстовые списки доменов и IP (.lst / .txt)', 'Text domain and IP lists (.lst / .txt)'), 'https://.../list.txt'],
     ['remote_domain_lists', tr('Удалённые списки доменов (.trs / URL)', 'Remote domain lists (.trs / URL)'), 'https://.../list.trs'],
     ['remote_subnet_lists', tr('Удалённые списки подсетей', 'Remote subnet lists'), 'https://.../subnets.txt'],
-    ['user_subnets', tr('IP-адреса и подсети назначения (CIDR)', 'Destination IPs and subnets (CIDR)'), '1.1.1.0/24'],
   ];
 
   const storeSnap = appStore.getState().store;
@@ -234,7 +236,7 @@ export function ConditionModal({
   };
 
   const rowLst = (k: string, lbl: string, ph?: string, choices?: Record<string, string>) => (
-    <FormRow key={k} label={lbl} dataField={k}>
+    <FormRow key={k} label={lbl} desc={getFieldDesc(k)} dataField={k}>
       <DynamicList values={parseStringList(draft[k])} choices={choices} placeholder={ph} onChange={(next) => patch({ [k]: next })} />
     </FormRow>
   );
@@ -266,15 +268,17 @@ export function ConditionModal({
         <div class="ty-schema-form">
           <SwitchRow
             label={tr('Включить', 'Enable')}
+            desc={getFieldDesc('enabled')}
             checked={asBool(draft.enabled, true)}
             onChange={(next) => patch({ enabled: next })}
           />
           <SwitchRow
             label={tr('Инвертировать условие (НЕ / NOT)', 'Invert condition (NOT)')}
+            desc={getFieldDesc('invert')}
             checked={asBool(draft.invert, false)}
             onChange={(next) => patch({ invert: next })}
           />
-          <FormRow label={tr('Название условия', 'Condition name')}>
+          <FormRow label={tr('Название условия', 'Condition name')} desc={getFieldDesc('name')}>
             <input
               type="text"
               class="ty-input"
@@ -284,7 +288,7 @@ export function ConditionModal({
               onInput={(e) => patch({ name: (e.currentTarget as HTMLInputElement).value })}
             />
           </FormRow>
-          <FormRow label={tr('Тип условия', 'Condition type')}>
+          <FormRow label={tr('Тип условия', 'Condition type')} desc={getFieldDesc('condition_type')}>
             <Select
               value={ctype}
               onChange={(val) => patch({ condition_type: val })}
@@ -299,7 +303,7 @@ export function ConditionModal({
           </FormRow>
           {isComposite && (
             <>
-              <FormRow label={tr('Входящие условия', 'Member conditions')}>
+              <FormRow label={tr('Входящие условия', 'Member conditions')} desc={getFieldDesc('children')}>
                 <SearchableMultiSelect
                   values={parseStringList(draft.children)}
                   choices={memberChoices}
@@ -307,7 +311,7 @@ export function ConditionModal({
                   onChange={(next) => patch({ children: next })}
                 />
               </FormRow>
-              <FormRow label={tr('Расширенное булево выражение', 'Extended boolean expression')}>
+              <FormRow label={tr('Расширенное булево выражение', 'Extended boolean expression')} desc={getFieldDesc('condition_expression')}>
                 <input
                   type="text"
                   class="ty-input mono"
@@ -323,7 +327,7 @@ export function ConditionModal({
 
       {tab === 'domains' && (
         <div class="ty-schema-form">
-          <FormRow label={tr('Списки сервисов сообщества', 'Community service lists')}>
+          <FormRow label={tr('Списки сервисов сообщества', 'Community service lists')} desc={getFieldDesc('community_lists')}>
             <CommunityListPicker
               values={parseStringList(draft.community_lists)}
               onChange={(next) => patch({ community_lists: next })}
@@ -331,10 +335,11 @@ export function ConditionModal({
           </FormRow>
           <SwitchRow
             label={tr('Маршрутизировать подсети из списков сообщества', 'Route subnets from community lists')}
+            desc={getFieldDesc('community_subnets')}
             checked={asBool(draft.community_subnets, true)}
             onChange={(next) => patch({ community_subnets: next })}
           />
-          <FormRow label={tr('Домены и суффиксы', 'Domains and suffixes')}>
+          <FormRow label={tr('Домены и суффиксы', 'Domains and suffixes')} desc={getFieldDesc('domains')}>
             <div class="ty-stack" style={{ gap: '4px' }}>
               <div class="ty-row" style={{ justifyContent: 'flex-end' }}>
                 <button type="button" class="btn btn-sm" data-cond-dedupe-domains onClick={dedupeDomains}>
@@ -350,7 +355,7 @@ export function ConditionModal({
               />
             </div>
           </FormRow>
-          <FormRow label={tr('Автоопределённые домены', 'Auto-detected domains')}>
+          <FormRow label={tr('Автоопределённые домены', 'Auto-detected domains')} desc={getFieldDesc('user_domains')}>
             <textarea
               class="ty-input mono"
               rows={2}
@@ -359,7 +364,7 @@ export function ConditionModal({
               onInput={(e) => patch({ user_domains: parseLineList((e.currentTarget as HTMLTextAreaElement).value) })}
             />
           </FormRow>
-          <FormRow label={tr('Исключённые домены', 'Excluded domains')}>
+          <FormRow label={tr('Исключённые домены', 'Excluded domains')} desc={getFieldDesc('exclude_domains')}>
             <textarea
               class="ty-input"
               rows={2}
@@ -368,19 +373,23 @@ export function ConditionModal({
             />
           </FormRow>
           {listFields.map(([key, label, ph]) => rowLst(key, label, ph))}
+          <FormRow label={tr('IP-адреса и подсети назначения (CIDR)', 'Destination IPs and subnets (CIDR)')} desc={getFieldDesc('user_subnets')}>
+            <textarea class="ty-textarea mono" rows={3} data-field="user_subnets" value={parseStringList(draft.user_subnets).join('\n')} placeholder="1.1.1.0/24" onInput={(e) => patch({ user_subnets: parseLineList((e.currentTarget as HTMLTextAreaElement).value) })} />
+          </FormRow>
           <SwitchRow
             label={tr('Встроенный Rule-Set (type: inline)', 'Inline Rule-Set (type: inline)')}
+            desc={getFieldDesc('use_inline_ruleset')}
             checked={asBool(draft.use_inline_ruleset, false)}
             onChange={(next) => patch({ use_inline_ruleset: next })}
           />
-          <FormRow label={tr('Режим GeoIP', 'GeoIP mode')}>
+          <FormRow label={tr('Режим GeoIP', 'GeoIP mode')} desc={getFieldDesc('geoip_mode')}>
             <Select
               value={asString(draft.geoip_mode, 'include')}
               onChange={(val) => patch({ geoip_mode: val })}
               options={getGeoipModeOptions()}
             />
           </FormRow>
-          <FormRow label={tr('Коды GeoIP', 'GeoIP codes')} dataField="geoip_codes">
+          <FormRow label={tr('Коды GeoIP', 'GeoIP codes')} desc={getFieldDesc('geoip_codes')} dataField="geoip_codes">
             <SearchableMultiSelect
               values={parseStringList(draft.geoip_codes)}
               choices={GEOIP_COUNTRY_CHOICES}
@@ -408,14 +417,27 @@ export function ConditionModal({
               ]}
             />
           </FormRow>
-          {netListFields.map(([key, label, ph, useLan]) => rowLst(key, label, ph, useLan ? lanChoices : undefined))}
+          {netListFields.map(([key, label, ph, useLan]) =>
+            rowLst(
+              key,
+              label,
+              ph,
+              useLan
+                ? lanChoices
+                : key === 'dscp'
+                  ? DSCP_CHOICES
+                  : key.includes('port')
+                    ? PORT_PRESET_MAP
+                    : undefined,
+            ),
+          )}
           {([
             ['source_inbounds', tr('Входящие серверы', 'Inbound servers'), inboundChoices, true],
             ['clash_modes', tr('Режимы Clash API', 'Clash API modes'), clashChoices, true],
             ['protocol', tr('Типы трафика', 'Traffic types'), trafficChoices, false],
             ['excluded_protocol', tr('Исключённые типы трафика', 'Excluded traffic types'), trafficChoices, false],
           ] as const).map(([k, lbl, ch, custom]) => (
-            <FormRow key={k} label={lbl} dataField={k}>
+            <FormRow key={k} label={lbl} desc={getFieldDesc(k)} dataField={k}>
               <SearchableMultiSelect
                 values={parseStringList(draft[k])}
                 choices={ch}
@@ -427,7 +449,7 @@ export function ConditionModal({
           ))}
           {showKeenetic && rowLst('source_policies', tr('Политики Keenetic', 'Keenetic policies'), 'Policy0')}
           {textNetFields.map(([key, label, ph]) => (
-            <FormRow key={key} label={label}>
+            <FormRow key={key} label={label} desc={getFieldDesc(key)}>
               <input
                 type="text"
                 class="ty-input mono"
@@ -438,7 +460,7 @@ export function ConditionModal({
               />
             </FormRow>
           ))}
-          <FormRow label={tr('Переопределить целевой порт', 'Override destination port')}>
+          <FormRow label={tr('Переопределить целевой порт', 'Override destination port')} desc={getFieldDesc('override_port')}>
             <input
               type="number"
               min={0}

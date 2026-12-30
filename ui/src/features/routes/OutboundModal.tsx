@@ -1,4 +1,4 @@
-import { useState } from 'preact/hooks';
+import { useMemo, useState } from 'preact/hooks';
 import { endpoints } from '../../api/endpoints';
 import type { JsonRecord } from '../../api/types';
 import { DynamicList } from '../../components/DynamicList';
@@ -8,25 +8,45 @@ import { ModalActions } from '../../components/Modal';
 import { SearchableMultiSelect } from '../../components/SearchableMultiSelect';
 import { Select } from '../../components/Select';
 import { tr } from '../../i18n';
+import { appStore } from '../../store/appStore';
 import { showToast } from '../../store/toastStore';
 import { asBool, asNumber, asString } from '../dashboard/helpers';
 import { AmneziaPremiumPanel } from './AmneziaPremiumPanel';
 import { DesyncFields } from './DesyncFields';
+import { getFieldDesc } from './fieldDescs';
 /* @tachyon-full-only:start */
 import { WarpAutoWizardPanel } from '../wizard/WarpAutoWizardPanel';
 import { createInitialWizardDraft } from '../wizard/wizardSteps';
 /* @tachyon-full-only:end */
 import {
   PROTOCOL_FILTER_CHOICES,
+  TEWFAI_TRANSPORT_CHOICES,
+  WARP_AUTO_SERVICE_CHOICES,
   entityId,
+  entityLabel,
   getSourceTypeChoices,
+  getUtlsFingerprintOptions,
   makeId,
   mapPairs,
   normalizeKeepSocket,
   normalizeSourceType,
   parseLineList,
   parseStringList,
+  useNetworkInterfaces,
 } from './types';
+
+const UA_PRESETS = 'tachyon-core Happ/4.4.0 Throne/1.4.6 v2rayNG/2.3.15 v2rayN/7.12 ClashMeta sing-box HiddifyNext'.split(' ');
+const PREFIX_PRESETS: Array<[string, string, string]> = [
+  ['Auto', '', ''],
+  ['Blue', '#dbeafe', '#1e40af'],
+  ['Green', '#dcfce7', '#166534'],
+  ['Amber', '#fef3c7', '#92400e'],
+  ['Red', '#fee2e2', '#991b1b'],
+  ['Purple', '#f3e8ff', '#6b21a8'],
+  ['Cyan', '#cffafe', '#155e75'],
+  ['Pink', '#fce7f3', '#9d174d'],
+  ['Dark', '#1e293b', '#f8fafc'],
+];
 
 export interface OutboundModalProps {
   initial?: JsonRecord | null;
@@ -92,8 +112,8 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
       wg_reserved: asString(base.wg_reserved ?? base.awg_reserved, ''),
       awg_keepalive: asString(base.awg_keepalive, '25'),
       awg_version: asString(base.awg_version, '2.0'),
-      node_prefix_bg: asString(base.node_prefix_bg, '#2563eb'),
-      node_prefix_color: asString(base.node_prefix_color, '#ffffff'),
+      node_prefix_bg: asString(base.node_prefix_bg, ''),
+      node_prefix_color: asString(base.node_prefix_color, ''),
       domain_resolver_dns_type: asString(base.domain_resolver_dns_type, 'udp'),
       openvpn_proto: asString(base.openvpn_proto, 'udp'),
       openconnect_protocol: asString(base.openconnect_protocol, 'anyconnect'),
@@ -139,11 +159,47 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
   const patch = (partial: JsonRecord) => setDraft((prev) => ({ ...prev, ...partial }));
   const sourceType = normalizeSourceType(draft.source_type);
   const isSub = sourceType === 'subscription';
-  const showTlsOpts = isSub || sourceType === 'proxy_links' || DIRECT_PROTOCOLS.has(sourceType);
+  const showTlsOpts = isSub || sourceType === 'proxy_links';
   const awgVersion = asString(draft.awg_version, '2.0');
+  const selfId = entityId(draft);
+  const storeSnap = appStore.getState().store;
+  const mergedSubChoices = useMemo(() => {
+    const raw = (Array.isArray(storeSnap?.sources) ? storeSnap.sources : []).filter(
+      (s): s is JsonRecord => Boolean(s) && typeof s === 'object',
+    );
+    return raw
+      .filter((s) => entityId(s) !== selfId && normalizeSourceType(s.source_type) === 'subscription')
+      .map((s) => ({ value: entityId(s), label: entityLabel(s) }));
+  }, [storeSnap, selfId]);
+  const allStoreSections = useMemo(
+    () =>
+      (Array.isArray(storeSnap?.sections) ? storeSnap.sections : [])
+        .filter((s): s is JsonRecord => Boolean(s) && typeof s === 'object')
+        .filter((s) => Boolean(entityId(s))),
+    [storeSnap],
+  );
+  const sectionOpts = useMemo(
+    () => [{ value: '', label: '—' }, ...allStoreSections.map((s) => ({ value: entityId(s), label: entityLabel(s) }))],
+    [allStoreSections],
+  );
+  const detourSectionOpts = useMemo(
+    () => [
+      { value: '', label: '—' },
+      ...allStoreSections
+        .filter((s) => !parseStringList(s.outbound_source_refs).includes(selfId))
+        .map((s) => ({ value: entityId(s), label: entityLabel(s) })),
+    ],
+    [allStoreSections, selfId],
+  );
+  const netIfaces = useNetworkInterfaces();
+  const ifaceOptsFor = (cur: string) => {
+    const trimmed = cur.trim();
+    if (!trimmed || netIfaces.options.some((o) => o.value === trimmed)) return netIfaces.options;
+    return [...netIfaces.options, { value: trimmed, label: trimmed }];
+  };
 
   const rowTxt = (k: string, lbl: string, ph?: string, cls = '', type = 'text', df?: string) => (
-    <FormRow key={k} label={lbl}>
+    <FormRow key={k} label={lbl} desc={getFieldDesc(k)}>
       <input
         type={type}
         class={`ty-input${cls ? ` ${cls}` : ''}`}
@@ -156,7 +212,7 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
     </FormRow>
   );
   const rowNum = (k: string, lbl: string, max?: number, df?: string) => (
-    <FormRow key={k} label={lbl}>
+    <FormRow key={k} label={lbl} desc={getFieldDesc(k)}>
       <input
         type="number"
         min={0}
@@ -171,13 +227,13 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
       />
     </FormRow>
   );
-  const rowLst = (k: string, lbl: string, ph?: string) => (
-    <FormRow key={k} label={lbl} dataField={k}>
-      <DynamicList values={parseStringList(draft[k])} placeholder={ph} onChange={(next) => patch({ [k]: next })} />
+  const rowLst = (k: string, lbl: string, ph?: string, choices?: Record<string, string>) => (
+    <FormRow key={k} label={lbl} desc={getFieldDesc(k)} dataField={k}>
+      <DynamicList values={parseStringList(draft[k])} choices={choices} placeholder={ph} onChange={(next) => patch({ [k]: next })} />
     </FormRow>
   );
   const rowArea = (k: string, lbl: string, rows = 3, ph?: string) => (
-    <FormRow key={k} label={lbl}>
+    <FormRow key={k} label={lbl} desc={getFieldDesc(k)}>
       <textarea
         class="ty-input mono"
         rows={rows}
@@ -188,10 +244,10 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
     </FormRow>
   );
   const rowSw = (k: string, lbl: string, def = false) => (
-    <SwitchRow key={k} label={lbl} checked={asBool(draft[k], def)} onChange={(n) => patch({ [k]: n })} />
+    <SwitchRow key={k} label={lbl} desc={getFieldDesc(k)} checked={asBool(draft[k], def)} onChange={(n) => patch({ [k]: n })} />
   );
   const rowSel = (k: string, lbl: string, options: Array<{ value: string; label: string }>, def = '') => (
-    <FormRow key={k} label={lbl}>
+    <FormRow key={k} label={lbl} desc={getFieldDesc(k)}>
       <Select value={asString(draft[k], def)} onChange={(v) => patch({ [k]: v })} options={options} />
     </FormRow>
   );
@@ -292,7 +348,7 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
         amnezia_premium_countries: parseStringList(draft.amnezia_premium_countries).slice(0, 3),
       };
       for (const k of CLAMP_16_KEYS) payload[k] = clamp(draft[k], 65535);
-      for (const k of ['desync_ttl', 'desync_repeats', 'desync_udp_repeats', 'desync_udp_fake_ttl'] as const) {
+      for (const k of ['desync_ttl', 'desync_repeats', 'desync_udp_repeats', 'desync_udp_fake_ttl', 'snell_version', 'shadowtls_version'] as const) {
         payload[k] = clamp(draft[k], 255);
       }
       for (const dropped of DROPPED_KEYS) delete payload[dropped];
@@ -347,12 +403,31 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
         <div class="ty-schema-form" data-outbound-advanced-tab>
           {isSub && (
             <>
-              {rowLst('merged_subscription_ids', tr('Объединяемые подписки', 'Merged subs'))}
+              <FormRow label={tr('Объединяемые подписки', 'Merged subs')} desc={getFieldDesc('merged_subscription_ids')} dataField="merged_subscription_ids">
+                <SearchableMultiSelect
+                  values={parseStringList(draft.merged_subscription_ids)}
+                  choices={mergedSubChoices}
+                  showChips
+                  placeholder={tr('Выберите подписки…', 'Select subscriptions…')}
+                  onChange={(next) => patch({ merged_subscription_ids: next })}
+                />
+              </FormRow>
               {rowSw('subscription_update_enabled', tr('Автообновление подписки', 'Auto-update sub'), true)}
-              {rowTxt('subscription_update_jitter', tr('Разброс обновления', 'Update jitter'), '15m', 'mono')}
+              {asBool(draft.subscription_update_enabled, true) &&
+                rowSel('subscription_update_jitter', tr('Разброс обновления', 'Update jitter'), [
+                  { value: '', label: tr('Отключено', 'Disabled') },
+                  { value: '15%', label: '±15%' },
+                  { value: '25%', label: '±25%' },
+                  { value: '40%', label: '±40%' },
+                ])}
               {rowSw('auto_user_agent', tr('Автоматический User-Agent', 'Auto User-Agent'), true)}
-              {!asBool(draft.auto_user_agent, true) && rowTxt('user_agent', 'User-Agent', 'sing-box')}
-              <FormRow label={tr('Свой HWID (x-hwid)', 'Custom HWID (x-hwid)')}>
+              {!asBool(draft.auto_user_agent, true) && (
+                <FormRow label="User-Agent" desc={getFieldDesc('user_agent')}>
+                  <input type="text" class="ty-input" list="ty-ua-presets" placeholder="tachyon-core" value={asString(draft.user_agent)} onInput={(e) => patch({ user_agent: (e.currentTarget as HTMLInputElement).value })} />
+                  <datalist id="ty-ua-presets">{UA_PRESETS.map((u) => <option key={u} value={u} />)}</datalist>
+                </FormRow>
+              )}
+              <FormRow label={tr('Свой HWID (x-hwid)', 'Custom HWID (x-hwid)')} desc={getFieldDesc('hwid')}>
                 <div class="ty-row" style={{ gap: '6px' }}>
                   <input type="text" class="ty-input mono" style={{ flex: 1 }} value={asString(draft.hwid)} onInput={(e) => patch({ hwid: (e.currentTarget as HTMLInputElement).value })} />
                   <button type="button" class="btn btn-sm" onClick={() => patch({ hwid: `tachyon-${Math.random().toString(16).slice(2, 10)}` })}>
@@ -374,49 +449,50 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
                 </>
               )}
               {rowSw('include_urltest_groups', tr('Группы URLTest из подписки', 'Import URLTest groups'))}
-              {rowSw('hide_urltest_group_outbounds', tr('Скрыть узлы групп URLTest', 'Hide URLTest nodes'))}
+              {asBool(draft.include_urltest_groups, false) && (
+                <>
+                  {rowSw('hide_urltest_group_outbounds', tr('Скрыть узлы групп URLTest', 'Hide URLTest nodes'))}
+                  {rowTxt('urltest_idle_timeout', tr('Таймаут простоя URLTest', 'URLTest idle timeout'), '30m', 'mono')}
+                </>
+              )}
               {rowSw('show_dashboard_metadata', tr('Метаданные на дашборде', 'Dashboard metadata'), true)}
               {rowSw('download_via_proxy_enabled', tr('Загружать через секцию', 'Download via section'))}
               {asBool(draft.download_via_proxy_enabled, false) &&
-                rowTxt('download_via_proxy_section', tr('Секция загрузки', 'Download section'), undefined, 'mono')}
-              {rowTxt('urltest_idle_timeout', tr('Таймаут простоя URLTest', 'URLTest idle timeout'), '30m', 'mono')}
+                rowSel('download_via_proxy_section', tr('Секция загрузки', 'Download section'), sectionOpts)}
               {rowLst('subscription_filter_include_keywords', tr('Ключевые слова (вкл)', 'Include keywords'))}
               {rowLst('subscription_filter_exclude_keywords', tr('Ключевые слова (искл)', 'Exclude keywords'))}
             </>
           )}
-          {asBool(draft.prefix_nodes, false) && (
-            <>
-              <FormRow label={tr('Цвет фона префикса узлов', 'Node prefix background color')}>
-                <input type="color" value={asString(draft.node_prefix_bg, '#2563eb')} onInput={(e) => patch({ node_prefix_bg: (e.currentTarget as HTMLInputElement).value })} />
-              </FormRow>
-              <FormRow label={tr('Цвет текста префикса узлов', 'Node prefix text color')}>
-                <input type="color" value={asString(draft.node_prefix_color, '#ffffff')} onInput={(e) => patch({ node_prefix_color: (e.currentTarget as HTMLInputElement).value })} />
-              </FormRow>
-            </>
-          )}
           {showTlsOpts && (
             <>
-              {rowTxt('tls_fingerprint', tr('Отпечаток TLS (uTLS)', 'uTLS fingerprint'), 'chrome', 'mono')}
-              {rowTxt('tls_fragment_mode', tr('Фрагментация TLS', 'TLS fragment'), undefined, 'mono')}
-              {rowTxt('tcp_fragment_length', tr('Длина фрагмента TCP', 'TCP frag len'), undefined, 'mono')}
-              {rowTxt('tcp_fragment_delay', tr('Задержка фрагмента TCP', 'TCP frag delay'), undefined, 'mono')}
+              {rowSel('tls_fingerprint', tr('Отпечаток TLS (uTLS)', 'uTLS fingerprint'), getUtlsFingerprintOptions())}
+              {rowSel('tls_fragment_mode', tr('Фрагментация TLS', 'TLS fragment'), [
+                { value: '', label: tr('По умолчанию', 'Default') },
+                ...mapPairs('tls_record:TLS Record (tls.record_fragment);tls_fragment:TLS Handshake (tls.fragment);tcp_fragment:TCP Segment (tcp_fragment)'),
+              ])}
+              {asString(draft.tls_fragment_mode) === 'tcp_fragment' && (
+                <>
+                  {rowTxt('tcp_fragment_length', tr('Длина фрагмента TCP', 'TCP frag len'), '20-60', 'mono')}
+                  {rowTxt('tcp_fragment_delay', tr('Задержка фрагмента TCP', 'TCP frag delay'), '0-2ms', 'mono')}
+                </>
+              )}
               {rowSw('tls_insecure', tr('Пропускать проверку TLS', 'Allow insecure TLS'))}
             </>
           )}
-          {([
+          {isSub && ([
             ['include_protocols', tr('Включить протоколы', 'Include protocols')],
             ['exclude_protocols', tr('Исключить протоколы', 'Exclude protocols')],
           ] as const).map(([k, lbl]) => (
-            <FormRow key={k} label={lbl} dataField={k}>
+            <FormRow key={k} label={lbl} desc={getFieldDesc(k)} dataField={k}>
               <SearchableMultiSelect values={parseStringList(draft[k])} choices={PROTOCOL_FILTER_CHOICES} allowCustom showChips onChange={(next) => patch({ [k]: next })} />
             </FormRow>
           ))}
-          {rowLst('server_interfaces', tr('Интерфейсы', 'Interfaces'), 'wg0 / awg0 / tun0')}
-          {rowTxt('bind_interface', tr('Исходящий интерфейс', 'Bind interface'), undefined, 'mono')}
-          {rowSw('hide_detour_outbounds', tr('Скрыть каскадные узлы', 'Hide cascade nodes'))}
+          {showTlsOpts && rowLst('server_interfaces', tr('Интерфейсы', 'Interfaces'), 'ServerName=eth1', netIfaces.choices)}
+          {rowSel('bind_interface', tr('Исходящий интерфейс', 'Bind interface'), ifaceOptsFor(asString(draft.bind_interface)))}
+          {isSub && rowSw('hide_detour_outbounds', tr('Скрыть каскадные узлы', 'Hide cascade nodes'))}
           {rowSw('outbound_detour_enabled', tr('Каскадное подключение', 'Cascade connection'))}
           {asBool(draft.outbound_detour_enabled, false) &&
-            rowTxt('outbound_detour_section', tr('Подключаться через', 'Connect via'), undefined, 'mono')}
+            rowSel('outbound_detour_section', tr('Подключаться через', 'Connect via'), detourSectionOpts)}
           <FormRow label={tr('Проверка узлов', 'Node benchmark')}>
             <button
               type="button"
@@ -443,7 +519,7 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
           {rowSw('enabled', tr('Включить', 'Enable'), true)}
           {rowSw('hidden', tr('Скрыть на дашборде', 'Hide on Dashboard'))}
           {rowTxt('name', tr('Название источника', 'Source name'), tr('Например: Основная подписка', 'e.g. Primary subscription'), '', 'text', 'name')}
-          <FormRow label={tr('Тип источника', 'Source type')}>
+          <FormRow label={tr('Тип источника', 'Source type')} desc={getFieldDesc('source_type')}>
             <select
               class="ty-select"
               data-field="source_type"
@@ -455,8 +531,36 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
               ))}
             </select>
           </FormRow>
-          {rowSw('prefix_nodes', tr('Добавлять префикс к узлам', 'Prefix node names'))}
-          {asBool(draft.prefix_nodes, false) && rowTxt('node_prefix', tr('Префикс узлов', 'Node prefix'), '[EU]')}
+          {(isSub || sourceType === 'amnezia_premium') && (
+            <>
+              {rowSw('prefix_nodes', tr('Добавлять префикс к узлам', 'Prefix node names'))}
+              {asBool(draft.prefix_nodes, false) && (
+                <>
+                  {rowTxt('node_prefix', tr('Префикс узлов', 'Node prefix'), '[EU]')}
+                  {([
+                    ['node_prefix_bg', tr('Цвет фона префикса узлов', 'Node prefix background color'), '#dbeafe'],
+                    ['node_prefix_color', tr('Цвет текста префикса узлов', 'Node prefix text color'), '#1e40af'],
+                  ] as const).map(([k, lbl, ph]) => (
+                    <FormRow key={k} label={lbl} desc={getFieldDesc(k)}>
+                      <div class="ty-row" style={{ gap: '6px' }}>
+                        <input type="color" value={/^#[0-9a-f]{6}$/i.test(asString(draft[k])) ? asString(draft[k]) : ph} onInput={(e) => patch({ [k]: (e.currentTarget as HTMLInputElement).value })} />
+                        <input type="text" class="ty-input mono" style={{ flex: 1 }} placeholder={ph} value={asString(draft[k])} onInput={(e) => patch({ [k]: (e.currentTarget as HTMLInputElement).value })} />
+                      </div>
+                    </FormRow>
+                  ))}
+                  <FormRow label={tr('Пресеты цветов', 'Color presets')}>
+                    <div class="ty-row" style={{ gap: '5px', flexWrap: 'wrap' }}>
+                      {PREFIX_PRESETS.map(([lbl, bg, col]) => (
+                        <button key={lbl} type="button" class="btn btn-sm" style={bg ? { background: bg, color: col, borderColor: col } : undefined} onClick={() => patch({ node_prefix_bg: bg, node_prefix_color: col })}>
+                          {lbl}
+                        </button>
+                      ))}
+                    </div>
+                  </FormRow>
+                </>
+              )}
+            </>
+          )}
 
           {sourceType === 'subscription' && (
             <>
@@ -605,8 +709,7 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
             <>
               {rowSel('warp_auto_protocol', tr('Протокол WARP Auto', 'WARP Auto protocol'), [
                 { value: 'auto', label: tr('Авто', 'Auto') },
-                { value: 'awg', label: 'AmneziaWG' },
-                { value: 'masque', label: 'MASQUE' },
+                ...mapPairs('awg20:AmneziaWG 2.0;awg31:AmneziaWG 3.1;masque:MASQUE;masque-h2:MASQUE H2;wg:WireGuard;awg:AmneziaWG'),
               ], 'auto')}
               {rowNum('warp_auto_count', tr('Количество слотов', 'Slot count'), 10)}
               <FormRow label={tr('Интервал проверки (мин)', 'Check interval (min)')} desc={tr('0 — вручную, либо 15–10080 мин', '0 = manual, or 15–10080 min')}>
@@ -631,7 +734,9 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
                 { value: 'and', label: tr('Все сервисы', 'All services') },
                 { value: 'any', label: tr('Любой сервис', 'Any service') },
               ], 'and')}
-              {rowLst('warp_auto_services', tr('Проверяемые сервисы', 'Checked services'), 'youtube, discord, telegram')}
+              <FormRow label={tr('Проверяемые сервисы', 'Checked services')} desc={getFieldDesc('warp_auto_services')} dataField="warp_auto_services">
+                <SearchableMultiSelect values={parseStringList(draft.warp_auto_services)} choices={WARP_AUTO_SERVICE_CHOICES} allowCustom showChips onChange={(next) => patch({ warp_auto_services: next })} />
+              </FormRow>
               {rowTxt('warp_auto_check_custom_url', tr('URL проверки', 'Probe URL'), 'https://www.gstatic.com/generate_204')}
               {([
                 ['warp_auto_check_youtube', 'YouTube'],
@@ -640,8 +745,8 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
                 ['warp_auto_replace_degraded', tr('Заменять слабые слоты', 'Replace degraded')],
                 ['warp_auto_conservative', tr('Консервативный режим', 'Conservative mode')],
               ] as const).map(([k, l]) => rowSw(k, l))}
-              {rowTxt('warp_auto_resource_tier', tr('Профиль ресурсов', 'Resource tier'), undefined, 'mono')}
-              {rowTxt('warp_auto_scanner', tr('Сканер', 'Scanner'), undefined, 'mono')}
+              {rowSel('warp_auto_resource_tier', tr('Профиль ресурсов', 'Resource tier'), [{ value: '', label: tr('Авто', 'Auto') }, ...mapPairs('low:Low;standard:Standard;high:High')])}
+              {rowSel('warp_auto_scanner', tr('Сканер', 'Scanner'), mapPairs('auto:Auto;built_in:Built-in'), 'auto')}
               {rowNum('warp_auto_min_data_kb', tr('Мин. данные (КБ)', 'Min data (KB)'))}
               {rowTxt('warp_auto_sni', 'SNI', undefined, 'mono')}
               {([
@@ -679,8 +784,7 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
               {rowTxt('fptn_sni', 'FPTN SNI')}
               {rowSel('fptn_bypass_method', tr('Метод транспорта FPTN', 'FPTN transport method'), [
                 { value: 'obfuscation', label: tr('Обфускация', 'Obfuscation') },
-                { value: 'sni_reality', label: 'SNI Reality' },
-                { value: 'none', label: 'Direct TLS' },
+                ...mapPairs('split:Split;plain:Plain;auto-sni:Auto SNI;reality:Reality;sni_reality:SNI Reality;none:Direct TLS'),
               ], 'obfuscation')}
               {rowTxt('fptn_preferred_server', tr('Предпочитаемый сервер FPTN', 'Preferred FPTN server'), undefined, 'mono')}
               {fptnServers.length > 0 && (
@@ -733,29 +837,29 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
               )}
               {sourceType === 'snell' && (
                 <>
-                  {rowNum('snell_version', tr('Версия', 'Version'), 9)}
-                  {rowTxt('snell_obfs', tr('Обфускация', 'Obfuscation'), undefined, 'mono')}
+                  {rowSel('snell_version', tr('Версия', 'Version'), mapPairs('4;5;6'), '4')}
+                  {rowSel('snell_obfs', tr('Обфускация', 'Obfuscation'), [{ value: '', label: tr('Отключено', 'Disabled') }, ...mapPairs('http:HTTP;tls:TLS')])}
                   {rowTxt('snell_obfs_host', 'Host', undefined, 'mono')}
                   {rowSw('snell_uot', 'UDP over TCP (UoT)')}
                 </>
               )}
               {sourceType === 'mieru' && (
                 <>
-                  {rowTxt('mieru_transport', tr('Транспорт', 'Transport'), undefined, 'mono')}
-                  {rowTxt('mieru_multiplexing', tr('Мультиплексирование', 'Multiplexing'), undefined, 'mono')}
-                  {rowTxt('mieru_handshake_mode', tr('Режим рукопожатия', 'Handshake mode'), undefined, 'mono')}
+                  {rowSel('mieru_transport', tr('Транспорт', 'Transport'), mapPairs('TCP;UDP'), 'TCP')}
+                  {rowSel('mieru_multiplexing', tr('Мультиплексирование', 'Multiplexing'), [{ value: '', label: tr('По умолчанию', 'Default') }, ...mapPairs('MULTIPLEXING_OFF;MULTIPLEXING_LOW;MULTIPLEXING_MIDDLE;MULTIPLEXING_HIGH')])}
+                  {rowSel('mieru_handshake_mode', tr('Режим рукопожатия', 'Handshake mode'), [{ value: '', label: tr('По умолчанию', 'Default') }, ...mapPairs('HANDSHAKE_STANDARD;HANDSHAKE_NO_WAIT')])}
                 </>
               )}
               {sourceType === 'naive' && (
                 <>
                   {rowSw('naive_quic', 'QUIC / HTTP/3')}
                   {rowSw('naive_udp_over_tcp', 'UDP over TCP')}
-                  {rowTxt('naive_quic_congestion_control', tr('Контроль перегрузки', 'Congestion control'), undefined, 'mono')}
-                  {rowTxt('naive_extra_headers', tr('Заголовки HTTP', 'HTTP headers'), undefined, 'mono')}
+                  {asBool(draft.naive_quic, false) && rowSel('naive_quic_congestion_control', tr('Контроль перегрузки', 'Congestion control'), [{ value: '', label: tr('По умолчанию', 'Default') }, ...mapPairs('bbr;bbr2;cubic;reno')])}
+                  {rowArea('naive_extra_headers', tr('Заголовки HTTP', 'HTTP headers'), 2)}
                   {rowNum('naive_insecure_concurrency', tr('Потоки', 'Concurrency'), undefined, 'naive_insecure_concurrency')}
                 </>
               )}
-              {sourceType === 'shadowtls' && rowNum('shadowtls_version', tr('Версия', 'Version'), 9)}
+              {sourceType === 'shadowtls' && rowSel('shadowtls_version', tr('Версия', 'Version'), mapPairs('3;2;1'), '3')}
               {sourceType === 'trusttunnel' && (
                 <>
                   {rowSw('trusttunnel_quic', 'QUIC')}
@@ -764,9 +868,11 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
               )}
               {sourceType === 'tewfai' && (
                 <>
-                  {rowTxt('tewfai_transport', tr('Транспорт', 'Transport'), undefined, 'mono')}
-                  {rowTxt('tewfai_inner_cipher', tr('Внутренний шифр', 'Inner cipher'), undefined, 'mono')}
-                  {rowTxt('tewfai_morph_profile', tr('Профиль маскирования', 'Morph profile'), undefined, 'mono')}
+                  <FormRow label={tr('Транспорт', 'Transport')} desc={getFieldDesc('tewfai_transport')} dataField="tewfai_transport">
+                    <SearchableMultiSelect values={parseStringList(draft.tewfai_transport)} choices={TEWFAI_TRANSPORT_CHOICES} allowCustom showChips onChange={(next) => patch({ tewfai_transport: next })} />
+                  </FormRow>
+                  {rowSel('tewfai_inner_cipher', tr('Внутренний шифр', 'Inner cipher'), [{ value: '', label: tr('Авто', 'Auto') }, ...mapPairs('aes-256-gcm;none')])}
+                  {rowSel('tewfai_morph_profile', tr('Профиль маскирования', 'Morph profile'), [{ value: '', label: tr('По умолчанию', 'Default') }, ...mapPairs('auto;browsing;video;webrtc;bulk')])}
                   {rowSw('tewfai_desync_enabled', 'Desync')}
                 </>
               )}
@@ -777,7 +883,7 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
             <>
               {rowTxt('server', tr('Сервер', 'Server'), undefined, '', 'text', 'server')}
               {rowNum('server_port', tr('Порт', 'Port'), 65535)}
-              {rowSel('openconnect_protocol', tr('Протокол OpenConnect', 'OpenConnect protocol'), mapPairs('anyconnect:AnyConnect;gp:GlobalProtect;nc:Juniper NC;pulse:Pulse Secure;f5:F5;fortinet:Fortinet'), 'anyconnect')}
+              {rowSel('openconnect_protocol', tr('Протокол OpenConnect', 'OpenConnect protocol'), mapPairs('anyconnect:AnyConnect;gp:GlobalProtect;globalprotect:GlobalProtect (full);nc:Juniper NC;pulse:Pulse Secure;f5:F5;fortinet:Fortinet;array:Array'), 'anyconnect')}
               {rowTxt('openconnect_authgroup', tr('Группа авторизации', 'Auth group'), undefined, '', 'text', 'openconnect_authgroup')}
               {rowTxt('username', tr('Логин', 'Username'))}
               {rowTxt('password', tr('Пароль', 'Password'), undefined, '', 'password')}
@@ -792,11 +898,9 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
               {rowTxt('csqtt_server', tr('Сервер', 'Server'), undefined, '', 'text', 'csqtt_server')}
               {rowNum('csqtt_server_port', tr('Порт', 'Port'), 65535)}
               {rowTxt('csqtt_password', tr('Пароль', 'Password'), undefined, '', 'password')}
-              {([
-                ['csqtt_mode', tr('Режим', 'Mode')],
-                ['csqtt_obfs', tr('Обфускация', 'Obfuscation')],
-                ['csqtt_uri', 'URI'],
-              ] as const).map(([k, l]) => rowTxt(k, l))}
+              {rowSel('csqtt_mode', tr('Режим', 'Mode'), mapPairs('csqtt;csqtt_v1;wg;raw'), 'csqtt')}
+              {rowSel('csqtt_obfs', tr('Обфускация', 'Obfuscation'), mapPairs('audio;video;unified'), 'audio')}
+              {rowTxt('csqtt_uri', 'URI')}
               {rowNum('csqtt_workers', tr('Потоки', 'Workers'))}
               {rowNum('csqtt_mtu', 'MTU')}
               {([
@@ -807,7 +911,7 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
               {rowLst('csqtt_hashes', tr('Хеши сессий', 'Session hashes'))}
               {rowTxt('csqtt_turn_server', tr('Сервер TURN', 'TURN server'), undefined, 'mono')}
               {rowSel('csqtt_turn_transport', tr('Транспорт TURN', 'TURN transport'), [{ value: '', label: tr('Авто / Нет', 'Auto / None') }, ...mapPairs('auto;tcp;udp;tcp_tls;tls')])}
-              {rowSel('csqtt_vk_auth_mode', tr('Режим авторизации VK', 'VK auth mode'), [{ value: '', label: tr('По умолчанию', 'Default') }, ...mapPairs('vkcalls;legacy;cookie')])}
+              {rowSel('csqtt_vk_auth_mode', tr('Режим авторизации VK', 'VK auth mode'), [{ value: '', label: tr('По умолчанию', 'Default') }, ...mapPairs('vkcalls;legacy;cookie;oneme;max;yandex;telemost')])}
               {([
                 ['csqtt_turn_username', tr('Логин TURN', 'TURN username'), 'text'],
                 ['csqtt_turn_password', tr('Пароль TURN', 'TURN password'), 'password'],
@@ -828,9 +932,12 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
               {rowTxt('server', tr('Сервер', 'Server'), undefined, '', 'text', 'server')}
               {rowNum('server_port', tr('Порт', 'Port'), 65535)}
               {rowTxt('password', tr('Секретный ключ', 'Secret'))}
-              {rowTxt('mtproto_transport', tr('Транспорт MTProto', 'MTProto transport'))}
+              {rowSel('mtproto_transport', tr('Транспорт MTProto', 'MTProto transport'), mapPairs('intermediate;padded_intermediate;abridged;full'), 'intermediate')}
               {rowTxt('mtproto_ws_path', tr('Путь WebSocket', 'WebSocket path'), undefined, 'mono', 'text', 'mtproto_ws_path')}
-              {rowTxt('mtproto_ws_fallback', tr('Резервный адрес WebSocket', 'WebSocket fallback'))}
+              {rowSel('mtproto_ws_fallback', tr('Резервный адрес WebSocket', 'WebSocket fallback'), [
+                { value: 'direct', label: tr('Прямой TCP (direct)', 'Direct TCP (direct)') },
+                { value: 'reject', label: tr('Отклонять (reject)', 'Reject (reject)') },
+              ], 'direct')}
               {rowTxt('mtproto_ws_dc_ips', tr('IP-адреса дата-центров', 'Datacenter IPs'))}
               {rowSw('mtproto_telegram_ws', tr('Режим Telegram WebSocket Proxy', 'Telegram WebSocket Proxy mode'))}
             </>
@@ -845,10 +952,10 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
               {rowNum('server_port', tr('Порт', 'Port'), 65535)}
               {rowTxt('username', tr('Логин', 'Username'), undefined, 'mono')}
               {rowTxt('password', tr('Пароль', 'Password'), undefined, 'mono', 'password')}
-              {rowTxt('openvpn_proto', tr('Протокол OpenVPN', 'OpenVPN protocol'), 'udp', 'mono')}
+              {rowSel('openvpn_proto', tr('Протокол OpenVPN', 'OpenVPN protocol'), mapPairs('udp:UDP;tcp:TCP'), 'udp')}
               {rowTxt('openvpn_cipher', tr('Алгоритм шифрования', 'Cipher algorithm'), undefined, 'mono')}
               {rowTxt('openvpn_auth', tr('Алгоритм HMAC', 'HMAC auth algorithm'), undefined, 'mono')}
-              {rowTxt('openvpn_key_direction', tr('Направление ключа TLS', 'TLS key direction'), undefined, 'mono')}
+              {rowSel('openvpn_key_direction', tr('Направление ключа TLS', 'TLS key direction'), [{ value: '', label: tr('Авто', 'Auto') }, ...mapPairs('0;1')])}
               {rowNum('openvpn_mtu', 'MTU', 65535)}
               {([
                 ['openvpn_ca', 'CA (PEM)', 3],
@@ -886,11 +993,11 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
                   }
                 })}
               </FormRow>
+              {rowTxt('masque_uri', 'URI', undefined, 'mono')}
+              {rowTxt('masque_sni', 'SNI', undefined, 'mono')}
+              {rowSel('masque_profile', tr('Профиль', 'Profile'), mapPairs('cloudflare:Cloudflare;standard:Standard'), 'cloudflare')}
+              {rowSel('masque_vhttp_mode', tr('Режим HTTP/3', 'HTTP/3 mode'), mapPairs('auto:Auto;h3:HTTP/3;h2:HTTP/2'), 'auto')}
               {([
-                ['masque_uri', 'URI'],
-                ['masque_sni', 'SNI'],
-                ['masque_profile', tr('Профиль', 'Profile')],
-                ['masque_vhttp_mode', tr('Режим HTTP/3', 'HTTP/3 mode')],
                 ['masque_private_key', tr('Приватный ключ', 'Private key')],
                 ['masque_public_key', tr('Публичный ключ', 'Public key')],
                 ['masque_local_address', 'IPv4'],
@@ -937,7 +1044,10 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
 
           {sourceType === 'interface' && (
             <>
-              {rowTxt('interface_name', tr('Имя интерфейса', 'Interface name'), 'wg0 / tun0')}
+              <FormRow label={tr('Имя интерфейса', 'Interface name')} desc={getFieldDesc('interface_name')}>
+                <input type="text" class="ty-input mono" list="ty-net-ifaces" placeholder="wg0 / tun0" value={asString(draft.interface_name)} onInput={(e) => patch({ interface_name: (e.currentTarget as HTMLInputElement).value })} />
+                <datalist id="ty-net-ifaces">{netIfaces.ifaces.map((it) => <option key={it.name} value={it.name}>{it.label}</option>)}</datalist>
+              </FormRow>
               {rowSw('domain_resolver_enabled', tr('Собственный DNS-резолвер для интерфейса', 'Custom domain resolver for interface'))}
               {asBool(draft.domain_resolver_enabled, false) && (
                 <>

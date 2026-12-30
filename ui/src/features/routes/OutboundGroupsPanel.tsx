@@ -1,6 +1,7 @@
 import { useState } from 'preact/hooks';
 import { endpoints } from '../../api/endpoints';
 import type { JsonRecord } from '../../api/types';
+import { DynamicList } from '../../components/DynamicList';
 import { FormRow, SwitchRow } from '../../components/FormRow';
 import { IconPlus } from '../../components/Icons';
 import { ModalActions } from '../../components/Modal';
@@ -11,6 +12,7 @@ import { tr } from '../../i18n';
 import { closeModal, openModal } from '../../store/modalStore';
 import { showToast } from '../../store/toastStore';
 import { asString } from '../dashboard/helpers';
+import { getFieldDesc } from './fieldDescs';
 import {
   StudioCardActions,
   StudioNodeTable,
@@ -22,7 +24,18 @@ import {
   summarizeOutboundGroup,
   useSavedOrder,
 } from './studioHelpers';
-import { entityId, entityLabel, isEnabled, makeId, parseStringList } from './types';
+import {
+  COMMON_COUNTRY_CHOICES,
+  PORT_FILTER_CHOICES,
+  PROTOCOL_FILTER_CHOICES,
+  SECURITY_FILTER_CHOICES,
+  TRANSPORT_FILTER_CHOICES,
+  entityId,
+  entityLabel,
+  isEnabled,
+  makeId,
+  parseStringList,
+} from './types';
 
 function GroupEditorModal({
   modalId,
@@ -39,34 +52,25 @@ function GroupEditorModal({
 }) {
   const isNew = !initial;
   const gid = initial ? entityId(initial) : '';
-  const [name, setName] = useState(asString(initial?.name));
-  const [enabled, setEnabled] = useState(initial ? isEnabled(initial) : true);
-  const [failPolicy, setFailPolicy] = useState(asString(initial?.fail_policy, 'last_alive'));
-  const [filterMode, setFilterMode] = useState(asString(initial?.filter_mode, 'include'));
-  const [detectCountry, setDetectCountry] = useState(
-    asString(
-      initial?.detect_server_country_mode || (initial?.detect_server_country === false ? 'disabled' : 'auto'),
-    ),
-  );
-  const [sourceRefs, setSourceRefs] = useState<string[]>(() => parseStringList(initial?.source_refs));
-  const [primaryRefs, setPrimaryRefs] = useState<string[]>(() => parseStringList(initial?.primary_refs));
-  const [backupRefs, setBackupRefs] = useState<string[]>(() => parseStringList(initial?.backup_refs));
-  const [incServers, setIncServers] = useState<string[]>(() => parseStringList(initial?.include_servers));
-  const [excServers, setExcServers] = useState<string[]>(() => parseStringList(initial?.exclude_servers));
-  const [incFlags, setIncFlags] = useState(() => parseStringList(initial?.include_country_flags).join(', '));
-  const [excFlags, setExcFlags] = useState(() => parseStringList(initial?.exclude_country_flags).join(', '));
-  const [incProtos, setIncProtos] = useState(() => parseStringList(initial?.include_protocols).join(', '));
-  const [excProtos, setExcProtos] = useState(() => parseStringList(initial?.exclude_protocols).join(', '));
-  const [incTransports, setIncTransports] = useState(() => parseStringList(initial?.include_transports).join(', '));
-  const [excTransports, setExcTransports] = useState(() => parseStringList(initial?.exclude_transports).join(', '));
-  const [incSecurity, setIncSecurity] = useState(() => parseStringList(initial?.include_security_types).join(', '));
-  const [excSecurity, setExcSecurity] = useState(() => parseStringList(initial?.exclude_security_types).join(', '));
-  const [incPorts, setIncPorts] = useState(() => parseStringList(initial?.include_ports).join(', '));
-  const [excPorts, setExcPorts] = useState(() => parseStringList(initial?.exclude_ports).join(', '));
-  const [incPrefixes, setIncPrefixes] = useState(() => parseStringList(initial?.include_prefixes).join(', '));
-  const [excPrefixes, setExcPrefixes] = useState(() => parseStringList(initial?.exclude_prefixes).join(', '));
-  const [incRegex, setIncRegex] = useState(() => asString(initial?.include_name_regex));
-  const [excRegex, setExcRegex] = useState(() => asString(initial?.exclude_name_regex));
+  const [draft, setDraft] = useState<JsonRecord>(() => {
+    const out: JsonRecord = { ...(initial ?? {}) };
+    for (const k of 'source_refs primary_refs backup_refs include_servers exclude_servers include_country_flags exclude_country_flags include_protocols exclude_protocols include_transports exclude_transports include_security_types exclude_security_types include_ports exclude_ports include_prefixes exclude_prefixes'.split(' ')) {
+      out[k] = parseStringList(initial?.[k]);
+    }
+    return {
+      ...out,
+      name: asString(initial?.name),
+      enabled: initial ? isEnabled(initial) : true,
+      fail_policy: asString(initial?.fail_policy, 'last_alive'),
+      filter_mode: asString(initial?.filter_mode, 'include'),
+      detect_country: asString(
+        initial?.detect_server_country_mode || (initial?.detect_server_country === false ? 'disabled' : 'auto'),
+      ),
+      include_name_regex: asString(initial?.include_name_regex),
+      exclude_name_regex: asString(initial?.exclude_name_regex),
+    };
+  });
+  const patch = (delta: JsonRecord) => setDraft((prev) => ({ ...prev, ...delta }));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
@@ -89,7 +93,7 @@ function GroupEditorModal({
     : [];
 
   const handleSave = async () => {
-    const cleanName = name.trim();
+    const cleanName = asString(draft.name).trim();
     if (!cleanName) {
       setError(tr('Укажите название группы', 'Group name is required'));
       return;
@@ -97,35 +101,18 @@ function GroupEditorModal({
     setSaving(true);
     setError('');
     try {
-      const resp = await endpoints.groups.save({
-        ...(initial ?? {}),
+      const dc = asString(draft.detect_country, 'auto');
+      const payload: JsonRecord = {
+        ...draft,
         id: isNew ? makeId('grp') : entityId(initial),
-        enabled,
         name: cleanName,
-        fail_policy: failPolicy,
-        filter_mode: filterMode,
-        detect_server_country: detectCountry !== 'disabled',
-        detect_server_country_mode: detectCountry === 'disabled' ? '' : detectCountry,
-        source_refs: sourceRefs,
-        primary_refs: primaryRefs,
-        backup_refs: backupRefs,
-        include_servers: incServers,
-        exclude_servers: excServers,
-        include_country_flags: parseStringList(incFlags),
-        exclude_country_flags: parseStringList(excFlags),
-        include_protocols: parseStringList(incProtos),
-        exclude_protocols: parseStringList(excProtos),
-        include_transports: parseStringList(incTransports),
-        exclude_transports: parseStringList(excTransports),
-        include_security_types: parseStringList(incSecurity),
-        exclude_security_types: parseStringList(excSecurity),
-        include_ports: parseStringList(incPorts),
-        exclude_ports: parseStringList(excPorts),
-        include_prefixes: parseStringList(incPrefixes),
-        exclude_prefixes: parseStringList(excPrefixes),
-        include_name_regex: incRegex.trim(),
-        exclude_name_regex: excRegex.trim(),
-      });
+        detect_server_country: dc !== 'disabled',
+        detect_server_country_mode: dc === 'disabled' ? '' : dc,
+        include_name_regex: asString(draft.include_name_regex).trim(),
+        exclude_name_regex: asString(draft.exclude_name_regex).trim(),
+      };
+      delete payload.detect_country;
+      const resp = await endpoints.groups.save(payload);
       if (resp.ok === false) {
         setError(asString(resp.error, tr('Ошибка сохранения', 'Save failed')));
         return;
@@ -140,24 +127,25 @@ function GroupEditorModal({
     }
   };
 
-  const refPickers: Array<[string, string[], (v: string[]) => void]> = [
-    [tr('Ссылки на источники пула', 'Pool source references'), sourceRefs, setSourceRefs],
-    [tr('Основные источники', 'Primary sources'), primaryRefs, setPrimaryRefs],
-    [tr('Резервные источники', 'Backup sources'), backupRefs, setBackupRefs],
-  ];
-  const textFields: Array<[string, string, (v: string) => void, string]> = [
-    [tr('Включить флаги стран (ISO)', 'Include country flags (ISO)'), incFlags, setIncFlags, 'NL,DE'],
-    [tr('Исключить флаги стран (ISO)', 'Exclude country flags (ISO)'), excFlags, setExcFlags, 'RU,CN'],
-    [tr('Включить протоколы', 'Include protocols'), incProtos, setIncProtos, 'vless'],
-    [tr('Исключить протоколы', 'Exclude protocols'), excProtos, setExcProtos, 'ss'],
-    [tr('Включить транспорты', 'Include transports'), incTransports, setIncTransports, 'ws,grpc'],
-    [tr('Исключить транспорты', 'Exclude transports'), excTransports, setExcTransports, 'tcp'],
-    [tr('Включить типы защиты', 'Include security types'), incSecurity, setIncSecurity, 'reality,tls'],
-    [tr('Исключить типы защиты', 'Exclude security types'), excSecurity, setExcSecurity, 'none'],
-    [tr('Включить порты', 'Include ports'), incPorts, setIncPorts, '443,8443'],
-    [tr('Исключить порты', 'Exclude ports'), excPorts, setExcPorts, '80'],
-    [tr('Включить префиксы подписок', 'Include subscription prefixes'), incPrefixes, setIncPrefixes, 'VIP'],
-    [tr('Исключить префиксы подписок', 'Exclude subscription prefixes'), excPrefixes, setExcPrefixes, 'TEST'],
+  const fm = asString(draft.filter_mode, 'include');
+  const showInc = fm === 'include' || fm === 'mixed';
+  const showExc = fm === 'exclude' || fm === 'mixed';
+  const multiFields: Array<[string, string, Array<{ value: string; label: string; badge?: string }>, boolean, boolean]> = [
+    ['source_refs', tr('Ссылки на источники пула', 'Pool source references'), srcChoices, false, true],
+    ['primary_refs', tr('Основные источники', 'Primary sources'), srcChoices, false, true],
+    ['backup_refs', tr('Резервные источники', 'Backup sources'), srcChoices, false, true],
+    ['include_servers', tr('Включить серверы', 'Include servers'), poolNodeChoices, true, showInc],
+    ['exclude_servers', tr('Исключить серверы', 'Exclude servers'), poolNodeChoices, true, showExc],
+    ['include_country_flags', tr('Включить флаги стран (ISO)', 'Include country flags (ISO)'), COMMON_COUNTRY_CHOICES, true, showInc],
+    ['exclude_country_flags', tr('Исключить флаги стран (ISO)', 'Exclude country flags (ISO)'), COMMON_COUNTRY_CHOICES, true, showExc],
+    ['include_protocols', tr('Включить протоколы', 'Include protocols'), PROTOCOL_FILTER_CHOICES, true, showInc],
+    ['exclude_protocols', tr('Исключить протоколы', 'Exclude protocols'), PROTOCOL_FILTER_CHOICES, true, showExc],
+    ['include_transports', tr('Включить транспорты', 'Include transports'), TRANSPORT_FILTER_CHOICES, true, showInc],
+    ['exclude_transports', tr('Исключить транспорты', 'Exclude transports'), TRANSPORT_FILTER_CHOICES, true, showExc],
+    ['include_security_types', tr('Включить типы защиты', 'Include security types'), SECURITY_FILTER_CHOICES, true, showInc],
+    ['exclude_security_types', tr('Исключить типы защиты', 'Exclude security types'), SECURITY_FILTER_CHOICES, true, showExc],
+    ['include_ports', tr('Включить порты', 'Include ports'), PORT_FILTER_CHOICES, true, showInc],
+    ['exclude_ports', tr('Исключить порты', 'Exclude ports'), PORT_FILTER_CHOICES, true, showExc],
   ];
 
   return (
@@ -172,21 +160,21 @@ function GroupEditorModal({
         </div>
       )}
       <div class="ty-schema-form">
-        <SwitchRow label={tr('Включить', 'Enable')} checked={enabled} onChange={setEnabled} />
-        <FormRow label={tr('Отображаемое имя', 'Display name')}>
+        <SwitchRow label={tr('Включить', 'Enable')} desc={getFieldDesc('enabled')} checked={Boolean(draft.enabled)} onChange={(v) => patch({ enabled: v })} />
+        <FormRow label={tr('Отображаемое имя', 'Display name')} desc={getFieldDesc('name')}>
           <input
             type="text"
             class="ty-input"
             data-group-name-input
-            value={name}
+            value={asString(draft.name)}
             placeholder="EU Pool"
-            onInput={(e) => setName((e.currentTarget as HTMLInputElement).value)}
+            onInput={(e) => patch({ name: (e.currentTarget as HTMLInputElement).value })}
           />
         </FormRow>
-        <FormRow label={tr('Политика отказа', 'Fail policy')}>
+        <FormRow label={tr('Политика отказа', 'Fail policy')} desc={getFieldDesc('fail_policy')}>
           <Select
-            value={failPolicy}
-            onChange={setFailPolicy}
+            value={asString(draft.fail_policy, 'last_alive')}
+            onChange={(v) => patch({ fail_policy: v })}
             options={[
               { value: 'last_alive', label: tr('Последний рабочий', 'Last alive') },
               { value: 'direct', label: tr('Напрямую', 'Direct') },
@@ -194,10 +182,10 @@ function GroupEditorModal({
             ]}
           />
         </FormRow>
-        <FormRow label={tr('Режим фильтрации', 'Filter mode')}>
+        <FormRow label={tr('Режим фильтрации', 'Filter mode')} desc={getFieldDesc('section_filter_mode')}>
           <Select
-            value={filterMode}
-            onChange={setFilterMode}
+            value={fm}
+            onChange={(v) => patch({ filter_mode: v })}
             options={[
               { value: 'disabled', label: tr('Отключено', 'Disabled') },
               { value: 'include', label: tr('Включить', 'Include') },
@@ -208,8 +196,8 @@ function GroupEditorModal({
         </FormRow>
         <FormRow label={tr('Определять страну сервера', 'Detect server country')}>
           <Select
-            value={detectCountry}
-            onChange={setDetectCountry}
+            value={asString(draft.detect_country, 'auto')}
+            onChange={(v) => patch({ detect_country: v })}
             options={[
               { value: 'auto', label: tr('Автоматически', 'Auto') },
               { value: 'prefix', label: tr('По префиксу', 'By prefix') },
@@ -218,28 +206,31 @@ function GroupEditorModal({
             ]}
           />
         </FormRow>
-        {refPickers.map(([lbl, vals, set]) => (
-          <FormRow key={lbl} label={lbl}>
-            <SearchableMultiSelect values={vals} choices={srcChoices} showChips onChange={set} />
+        {multiFields.filter(([, , , , show]) => show).map(([k, lbl, choices, custom]) => (
+          <FormRow key={k} label={lbl} desc={getFieldDesc(k)} dataField={k}>
+            <SearchableMultiSelect values={parseStringList(draft[k])} choices={choices} allowCustom={custom} showChips onChange={(next) => patch({ [k]: next })} />
           </FormRow>
         ))}
-        <FormRow label={tr('Включить серверы', 'Include servers')}>
-          <SearchableMultiSelect values={incServers} choices={poolNodeChoices} allowCustom showChips onChange={setIncServers} />
-        </FormRow>
-        <FormRow label={tr('Исключить серверы', 'Exclude servers')}>
-          <SearchableMultiSelect values={excServers} choices={poolNodeChoices} allowCustom showChips onChange={setExcServers} />
-        </FormRow>
-        {textFields.map(([lbl, val, set, ph]) => (
-          <FormRow key={lbl} label={lbl}>
-            <input type="text" class="ty-input" placeholder={ph} value={val} onInput={(e) => set((e.currentTarget as HTMLInputElement).value)} />
-          </FormRow>
-        ))}
-        <FormRow label={tr('Включить по регулярному выражению (Regex)', 'Include by regular expression (Regex)')}>
-          <input type="text" class="ty-input mono" placeholder="(DE|NL).*10G" value={incRegex} onInput={(e) => setIncRegex((e.currentTarget as HTMLInputElement).value)} />
-        </FormRow>
-        <FormRow label={tr('Исключить по регулярному выражению (Regex)', 'Exclude by regular expression (Regex)')}>
-          <input type="text" class="ty-input mono" placeholder="(slow|test)" value={excRegex} onInput={(e) => setExcRegex((e.currentTarget as HTMLInputElement).value)} />
-        </FormRow>
+        {showInc && (
+          <>
+            <FormRow label={tr('Включить префиксы подписок', 'Include subscription prefixes')} desc={getFieldDesc('include_prefixes')} dataField="include_prefixes">
+              <DynamicList values={parseStringList(draft.include_prefixes)} placeholder="VIP" onChange={(next) => patch({ include_prefixes: next })} />
+            </FormRow>
+            <FormRow label={tr('Включить по регулярному выражению (Regex)', 'Include by regular expression (Regex)')} desc={getFieldDesc('include_name_regex')}>
+              <input type="text" class="ty-input mono" placeholder="(DE|NL).*10G" value={asString(draft.include_name_regex)} onInput={(e) => patch({ include_name_regex: (e.currentTarget as HTMLInputElement).value })} />
+            </FormRow>
+          </>
+        )}
+        {showExc && (
+          <>
+            <FormRow label={tr('Исключить префиксы подписок', 'Exclude subscription prefixes')} desc={getFieldDesc('exclude_prefixes')} dataField="exclude_prefixes">
+              <DynamicList values={parseStringList(draft.exclude_prefixes)} placeholder="TEST" onChange={(next) => patch({ exclude_prefixes: next })} />
+            </FormRow>
+            <FormRow label={tr('Исключить по регулярному выражению (Regex)', 'Exclude by regular expression (Regex)')} desc={getFieldDesc('exclude_name_regex')}>
+              <input type="text" class="ty-input mono" placeholder="(slow|test)" value={asString(draft.exclude_name_regex)} onInput={(e) => patch({ exclude_name_regex: (e.currentTarget as HTMLInputElement).value })} />
+            </FormRow>
+          </>
+        )}
       </div>
       <ModalActions>
         <button type="button" class="btn" onClick={() => closeModal(modalId)}>{tr('Отмена', 'Cancel')}</button>

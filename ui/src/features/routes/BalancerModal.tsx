@@ -8,10 +8,14 @@ import { SearchableMultiSelect } from '../../components/SearchableMultiSelect';
 import { Select } from '../../components/Select';
 import { Switch } from '../../components/Switch';
 import { tr } from '../../i18n';
+import { appStore } from '../../store/appStore';
 import { showToast } from '../../store/toastStore';
 import { asBool, asNumber, asString } from '../dashboard/helpers';
+import { getFieldDesc } from './fieldDescs';
 import {
   COMMON_COUNTRY_CHOICES,
+  HEALTH_URL_MAP,
+  HEALTH_URL_PRESETS,
   PORT_FILTER_CHOICES,
   PROTOCOL_FILTER_CHOICES,
   SECURITY_FILTER_CHOICES,
@@ -147,6 +151,18 @@ export function BalancerModal({ initial, allSections, onClose, onSaved }: Balanc
 
   const groupLevels = parseStringList(draft.outbound_group_levels);
   const tiers = normalizePriorityTiers(draft.priority_levels);
+  const storeSnap = appStore.getState().store;
+  const poolChoices = useMemo(() => {
+    const src = (Array.isArray(storeSnap?.sources) ? storeSnap.sources : [])
+      .filter((s): s is JsonRecord => Boolean(s) && typeof s === 'object')
+      .filter((s) => Boolean(entityId(s)))
+      .map((s) => ({ value: entityId(s), label: entityLabel(s), badge: asString(s.source_type) }));
+    const grp = (Array.isArray(storeSnap?.outbound_groups) ? storeSnap.outbound_groups : [])
+      .filter((g): g is JsonRecord => Boolean(g) && typeof g === 'object')
+      .filter((g) => Boolean(entityId(g)))
+      .map((g) => ({ value: `group:${entityId(g)}`, label: entityLabel(g), badge: tr('группа', 'group') }));
+    return [...grp, ...src];
+  }, [storeSnap]);
 
   const handleSave = async () => {
     const name = asString(draft.name).trim();
@@ -205,6 +221,14 @@ export function BalancerModal({ initial, allSections, onClose, onSaved }: Balanc
   const moveTier = (idx: number, dir: -1 | 1) => {
     patch({ priority_levels: swapItems(tiers, idx, dir) });
   };
+  const rowTxt = (k: string, lbl: string, ph?: string, cls = 'mono', df?: string) => (
+    <FormRow key={k} label={lbl} desc={getFieldDesc(k)}>
+      <input type="text" class={`ty-input${cls ? ` ${cls}` : ''}`} data-field={df ?? k} value={asString(draft[k])} placeholder={ph} onInput={(e) => patch({ [k]: (e.currentTarget as HTMLInputElement).value })} />
+    </FormRow>
+  );
+  const rowSw = (k: string, lbl: string, def = false) => (
+    <SwitchRow key={k} label={lbl} desc={getFieldDesc(k)} checked={asBool(draft[k], def)} onChange={(next) => patch({ [k]: next })} />
+  );
 
   return (
     <div class="ty-stack">
@@ -217,10 +241,11 @@ export function BalancerModal({ initial, allSections, onClose, onSaved }: Balanc
       <div class="ty-schema-form">
         <SwitchRow
           label={tr('Включить', 'Enable')}
+          desc={getFieldDesc('enabled')}
           checked={asBool(draft.enabled, true)}
           onChange={(next) => patch({ enabled: next })}
         />
-        <FormRow label={tr('Название балансировщика', 'Balancer name')}>
+        <FormRow label={tr('Название балансировщика', 'Balancer name')} desc={getFieldDesc('name')}>
           <input
             type="text"
             class="ty-input"
@@ -229,7 +254,7 @@ export function BalancerModal({ initial, allSections, onClose, onSaved }: Balanc
             onInput={(e) => patch({ name: (e.currentTarget as HTMLInputElement).value })}
           />
         </FormRow>
-        <FormRow label={tr('Тип балансировщика', 'Balancer type')}>
+        <FormRow label={tr('Тип балансировщика', 'Balancer type')} desc={getFieldDesc('balancer_type')}>
           <Select
             value={btype}
             onChange={(val) =>
@@ -252,13 +277,13 @@ export function BalancerModal({ initial, allSections, onClose, onSaved }: Balanc
         </FormRow>
 
         {!isPriority && (
-          <FormRow label={tr('Режим выбора URLTest', 'URLTest selection mode')}>
+          <FormRow label={tr('Режим выбора URLTest', 'URLTest selection mode')} desc={getFieldDesc('mode')}>
             <Select value={mode} onChange={(val) => patch({ mode: val })} options={getBalancerModes()} />
           </FormRow>
         )}
 
         {!isPriority && mode === 'sticky' && (
-          <FormRow label={tr('Ключ привязки (Sticky Hash)', 'Sticky Hash key')}>
+          <FormRow label={tr('Ключ привязки (Sticky Hash)', 'Sticky Hash key')} desc={getFieldDesc('sticky_hash')}>
             <Select
               value={asString(draft.sticky_hash)}
               onChange={(val) => patch({ sticky_hash: val })}
@@ -275,7 +300,7 @@ export function BalancerModal({ initial, allSections, onClose, onSaved }: Balanc
         )}
 
         {!isPriority && mode === 'quota' && (
-          <FormRow label={tr('Квота трафика на узел (МиБ)', 'Traffic quota per node (MiB)')}>
+          <FormRow label={tr('Квота трафика на узел (МиБ)', 'Traffic quota per node (MiB)')} desc={getFieldDesc('quota_mib')}>
             <input
               type="number"
               min={0}
@@ -288,24 +313,27 @@ export function BalancerModal({ initial, allSections, onClose, onSaved }: Balanc
           </FormRow>
         )}
 
-        <FormRow label={tr('URL проверки доступности', 'Availability check URL')}>
+        <FormRow label={tr('URL проверки доступности', 'Availability check URL')} desc={getFieldDesc('testing_url')}>
           <input
             type="text"
             class="ty-input"
+            list="ty-bal-health-urls"
             value={asString(draft.testing_url)}
             onInput={(e) => patch({ testing_url: (e.currentTarget as HTMLInputElement).value })}
           />
+          <datalist id="ty-bal-health-urls">{HEALTH_URL_PRESETS.map((u) => <option key={u} value={u} />)}</datalist>
         </FormRow>
-        <FormRow label={tr('Дополнительные URL проверки доступности (Multi-URL)', 'Additional check URLs (Multi-URL)')}>
+        <FormRow label={tr('Дополнительные URL проверки доступности (Multi-URL)', 'Additional check URLs (Multi-URL)')} desc={getFieldDesc('testing_urls')}>
           <div data-field="testing_urls">
             <DynamicList
               values={parseStringList(draft.testing_urls)}
+              choices={HEALTH_URL_MAP}
               placeholder="https://cp.cloudflare.com/generate_204"
               onChange={(next) => patch({ testing_urls: next })}
             />
           </div>
         </FormRow>
-        <FormRow label={tr('Стратегия оценки Multi-URL', 'Multi-URL evaluation strategy')}>
+        <FormRow label={tr('Стратегия оценки Multi-URL', 'Multi-URL evaluation strategy')} desc={getFieldDesc('multi_url_strategy')}>
           <div data-field="multi_url_strategy">
             <Select
               value={asString(draft.multi_url_strategy)}
@@ -326,16 +354,17 @@ export function BalancerModal({ initial, allSections, onClose, onSaved }: Balanc
             />
           </div>
         </FormRow>
-        <FormRow label={tr('Дополнительные URL проверки здоровья', 'Additional health check URLs')}>
+        <FormRow label={tr('Дополнительные URL проверки здоровья', 'Additional health check URLs')} desc={getFieldDesc('health_urls')}>
           <div data-field="health_urls">
             <DynamicList
               values={parseStringList(draft.health_urls)}
+              choices={HEALTH_URL_MAP}
               placeholder="https://www.gstatic.com/generate_204"
               onChange={(next) => patch({ health_urls: next })}
             />
           </div>
         </FormRow>
-        <FormRow label={tr('Ожидаемые HTTP-коды ответа по URL', 'Expected HTTP status codes by URL')}>
+        <FormRow label={tr('Ожидаемые HTTP-коды ответа по URL', 'Expected HTTP status codes by URL')} desc={getFieldDesc('expected_status_by_url')}>
           <textarea
             class="ty-textarea mono"
             rows={2}
@@ -361,7 +390,7 @@ export function BalancerModal({ initial, allSections, onClose, onSaved }: Balanc
             }}
           />
         </FormRow>
-        <FormRow label={tr('Интервал проверки', 'Check interval')}>
+        <FormRow label={tr('Интервал проверки', 'Check interval')} desc={getFieldDesc('check_interval')}>
           <input
             type="number"
             min={5}
@@ -371,7 +400,7 @@ export function BalancerModal({ initial, allSections, onClose, onSaved }: Balanc
             onInput={(e) => patch({ check_interval: Number((e.currentTarget as HTMLInputElement).value) || 180 })}
           />
         </FormRow>
-        <FormRow label={tr('Случайный разброс интервала проверки (Jitter)', 'Check interval jitter (seconds)')}>
+        <FormRow label={tr('Случайный разброс интервала проверки (Jitter)', 'Check interval jitter (seconds)')} desc={getFieldDesc('check_interval_jitter')}>
           <input
             type="number"
             min={0}
@@ -386,97 +415,25 @@ export function BalancerModal({ initial, allSections, onClose, onSaved }: Balanc
 
         {!isPriority ? (
           <>
-            <FormRow label={tr('Интервал активной проверки', 'Active check interval')}>
-              <input
-                type="text"
-                class="ty-input mono"
-                data-field="urltest_active_check_interval"
-                value={asString(draft.urltest_active_check_interval)}
-                placeholder={tr('Отключено (например: 10s)', 'Disabled (e.g. 10s)')}
-                onInput={(e) => patch({ urltest_active_check_interval: (e.currentTarget as HTMLInputElement).value })}
-              />
+            {rowTxt('urltest_active_check_interval', tr('Интервал активной проверки', 'Active check interval'), tr('Отключено (например: 10s)', 'Disabled (e.g. 10s)'))}
+            <FormRow label={tr('Допуск задержки (мс)', 'Tolerance (ms)')} desc={getFieldDesc('tolerance')}>
+              <input type="number" min={0} class="ty-input ty-tabnum" data-field="tolerance" value={asNumber(draft.tolerance, 50)} onInput={(e) => patch({ tolerance: Number((e.currentTarget as HTMLInputElement).value) || 0 })} />
             </FormRow>
-            <FormRow label={tr('Допуск задержки (мс)', 'Tolerance (ms)')}>
-              <input
-                type="number"
-                min={0}
-                class="ty-input ty-tabnum"
-                data-field="tolerance"
-                value={asNumber(draft.tolerance, 50)}
-                onInput={(e) => patch({ tolerance: Number((e.currentTarget as HTMLInputElement).value) || 0 })}
-              />
-            </FormRow>
-            <FormRow label={tr('Таймаут простоя', 'Idle timeout')}>
-              <input
-                type="text"
-                class="ty-input mono"
-                data-field="idle_timeout"
-                value={asString(draft.idle_timeout)}
-                placeholder="30m"
-                onInput={(e) => patch({ idle_timeout: (e.currentTarget as HTMLInputElement).value })}
-              />
-            </FormRow>
-            <FormRow label={tr('Активный пул узлов', 'Active node pool')}>
+            {rowTxt('idle_timeout', tr('Таймаут простоя', 'Idle timeout'), '30m')}
+            <FormRow label={tr('Активный пул узлов', 'Active node pool')} desc={getFieldDesc('balancer_pool')}>
               <div data-field="balancer_pool">
-                <DynamicList
-                  values={parseStringList(draft.balancer_pool)}
-                  placeholder="src_main"
-                  onChange={(next) => patch({ balancer_pool: next })}
-                />
+                <SearchableMultiSelect values={parseStringList(draft.balancer_pool)} choices={poolChoices} allowCustom showChips placeholder={tr('Выберите источники или группы…', 'Select sources or groups…')} onChange={(next) => patch({ balancer_pool: next })} />
               </div>
             </FormRow>
           </>
         ) : (
           <>
-            <FormRow label={tr('Интервал активной проверки', 'Active check interval')}>
-              <input
-                type="text"
-                class="ty-input mono"
-                data-field="active_check_interval"
-                value={asString(draft.active_check_interval)}
-                placeholder="60s"
-                onInput={(e) => patch({ active_check_interval: (e.currentTarget as HTMLInputElement).value })}
-              />
-            </FormRow>
-            <FormRow label={tr('Таймаут проверки', 'Check timeout')}>
-              <input
-                type="text"
-                class="ty-input mono"
-                value={asString(draft.check_timeout)}
-                placeholder="5s"
-                onInput={(e) => patch({ check_timeout: (e.currentTarget as HTMLInputElement).value })}
-              />
-            </FormRow>
-            <FormRow label={tr('Интервал проверки восстановления', 'Recovery check interval')}>
-              <input
-                type="text"
-                class="ty-input mono"
-                data-field="recovery_check_interval"
-                value={asString(draft.recovery_check_interval)}
-                placeholder="30s"
-                onInput={(e) => patch({ recovery_check_interval: (e.currentTarget as HTMLInputElement).value })}
-              />
-            </FormRow>
-            <SwitchRow
-              label={tr('Выбирать самый быстрый узел', 'Pick fastest node')}
-              checked={asBool(draft.pick_fastest, false)}
-              onChange={(next) => patch({ pick_fastest: next })}
-            />
-            <SwitchRow
-              label={tr('Выбирать самый быстрый сервер внутри активной ступени', 'Pick fastest server in active tier')}
-              checked={asBool(draft.switch_to_faster_same_priority, false)}
-              onChange={(next) => patch({ switch_to_faster_same_priority: next })}
-            />
-            <FormRow label={tr('Интервал поиска более быстрого сервера', 'Fastest server check interval')}>
-              <input
-                type="text"
-                class="ty-input mono"
-                data-field="fastest_check_interval"
-                value={asString(draft.fastest_check_interval)}
-                placeholder="30s"
-                onInput={(e) => patch({ fastest_check_interval: (e.currentTarget as HTMLInputElement).value })}
-              />
-            </FormRow>
+            {rowTxt('active_check_interval', tr('Интервал активной проверки', 'Active check interval'), '60s')}
+            {rowTxt('check_timeout', tr('Таймаут проверки', 'Check timeout'), '5s')}
+            {rowTxt('recovery_check_interval', tr('Интервал проверки восстановления', 'Recovery check interval'), '30s')}
+            {rowSw('pick_fastest', tr('Выбирать самый быстрый узел', 'Pick fastest node'))}
+            {rowSw('switch_to_faster_same_priority', tr('Выбирать самый быстрый сервер внутри активной ступени', 'Pick fastest server in active tier'))}
+            {rowTxt('fastest_check_interval', tr('Интервал поиска более быстрого сервера', 'Fastest server check interval'), '30s')}
             <FormRow label={tr('Общие уровни приоритета (группы / источники / серверы)', 'Shared priority tiers (groups / sources / servers)')}>
               <div class="ty-stack" style={{ gap: '6px' }} data-field="outbound_group_levels">
                 {groupLevels.map((lvl, idx) => (
@@ -513,10 +470,12 @@ export function BalancerModal({ initial, allSections, onClose, onSaved }: Balanc
                   <input
                     type="text"
                     class="ty-input mono"
+                    list="ty-bal-lvl-choices"
                     value={newGroupLevel}
                     placeholder="src_primary"
                     onInput={(e) => setNewGroupLevel((e.currentTarget as HTMLInputElement).value)}
                   />
+                  <datalist id="ty-bal-lvl-choices">{poolChoices.map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}</datalist>
                   <button
                     type="button"
                     class="btn btn-sm"
@@ -695,12 +654,8 @@ export function BalancerModal({ initial, allSections, onClose, onSaved }: Balanc
           </>
         )}
 
-        <SwitchRow
-          label={tr('Пассивная детекция сбоев', 'Passive failure detection')}
-          checked={asBool(draft.passive_check, true)}
-          onChange={(next) => patch({ passive_check: next })}
-        />
-        <FormRow label={tr('Раннее переключение при серии сбоев', 'Early switch on consecutive failures')}>
+        {rowSw('passive_check', tr('Пассивная детекция сбоев', 'Passive failure detection'), true)}
+        <FormRow label={tr('Раннее переключение при серии сбоев', 'Early switch on consecutive failures')} desc={getFieldDesc('early_abort')}>
           <Select
             value={draft.early_abort === true ? '1' : draft.early_abort === false ? '0' : ''}
             onChange={(val) => patch({ early_abort: val === '1' ? true : val === '0' ? false : null })}
@@ -711,32 +666,11 @@ export function BalancerModal({ initial, allSections, onClose, onSaved }: Balanc
             ]}
           />
         </FormRow>
-        <FormRow label={tr('Порог ошибок для раннего переключения', 'Error threshold for early switch')}>
-          <input
-            type="number"
-            min={0}
-            class="ty-input ty-tabnum"
-            data-field="early_abort_threshold"
-            value={asNumber(draft.early_abort_threshold, 0) || ''}
-            placeholder="0"
-            onInput={(e) => patch({ early_abort_threshold: Number((e.currentTarget as HTMLInputElement).value) || 0 })}
-          />
+        <FormRow label={tr('Порог ошибок для раннего переключения', 'Error threshold for early switch')} desc={getFieldDesc('early_abort_threshold')}>
+          <input type="number" min={0} class="ty-input ty-tabnum" data-field="early_abort_threshold" value={asNumber(draft.early_abort_threshold, 0) || ''} placeholder="0" onInput={(e) => patch({ early_abort_threshold: Number((e.currentTarget as HTMLInputElement).value) || 0 })} />
         </FormRow>
-        <FormRow label={tr('Длительность карантина узла', 'Node quarantine duration')}>
-          <input
-            type="text"
-            class="ty-input mono"
-            data-field="early_abort_quarantine"
-            value={asString(draft.early_abort_quarantine)}
-            placeholder="5m"
-            onInput={(e) => patch({ early_abort_quarantine: (e.currentTarget as HTMLInputElement).value })}
-          />
-        </FormRow>
-        <SwitchRow
-          label={tr('Разрывать текущие соединения при переключении', 'Interrupt existing connections on switch')}
-          checked={asBool(draft.interrupt_exist_connections, false)}
-          onChange={(next) => patch({ interrupt_exist_connections: next })}
-        />
+        {rowTxt('early_abort_quarantine', tr('Длительность карантина узла', 'Node quarantine duration'), '5m')}
+        {rowSw('interrupt_exist_connections', tr('Разрывать текущие соединения при переключении', 'Interrupt existing connections on switch'))}
         <FormRow label={tr('Режим фильтров', 'Filter mode')}>
           <Select
             value={asString(draft.filter_mode, 'disabled') || 'disabled'}
@@ -759,7 +693,7 @@ export function BalancerModal({ initial, allSections, onClose, onSaved }: Balanc
               {filterPickers
                 .filter(([key]) => (key.startsWith('include_') ? showInc : showExc))
                 .map(([key, label, choices, allowCustom]) => (
-                  <FormRow key={key} label={label}>
+                  <FormRow key={key} label={label} desc={getFieldDesc(key)}>
                     <SearchableMultiSelect
                       values={parseStringList(draft[key])}
                       choices={choices}

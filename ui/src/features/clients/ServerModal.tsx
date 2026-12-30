@@ -4,12 +4,23 @@ import type { JsonRecord } from '../../api/types';
 import { FormRow, SwitchRow } from '../../components/FormRow';
 import { IconEye, IconRefresh, IconZap } from '../../components/Icons';
 import { ModalActions } from '../../components/Modal';
+import { SearchableMultiSelect } from '../../components/SearchableMultiSelect';
 import { Select } from '../../components/Select';
 import { Switch } from '../../components/Switch';
 import { tr } from '../../i18n';
 import { showToast } from '../../store/toastStore';
 import { asBool, asNumber, asString } from '../dashboard/helpers';
-import { entityId, entityLabel, makeId, parseStringList } from '../routes/types';
+import { getFieldDesc } from '../routes/fieldDescs';
+import {
+  COMMON_COUNTRY_CHOICES,
+  TLS_ALPN_CHOICES,
+  entityId,
+  entityLabel,
+  getUtlsFingerprintOptions,
+  makeId,
+  mapPairs,
+  parseStringList,
+} from '../routes/types';
 import {
   REDACTED_SENTINEL,
   SERVER_PROTOCOL_OPTIONS,
@@ -132,7 +143,7 @@ export function ServerModal({ initial, sections, onClose, onSaved }: ServerModal
   };
 
   const sTxt = (k: string, lbl: string, opts?: { ph?: string; attr?: string; def?: string; mono?: boolean; id?: string }) => (
-    <FormRow key={k} label={lbl} htmlFor={opts?.id}>
+    <FormRow key={k} label={lbl} desc={getFieldDesc(k)} htmlFor={opts?.id}>
       <input
         id={opts?.id}
         type="text"
@@ -145,8 +156,16 @@ export function ServerModal({ initial, sections, onClose, onSaved }: ServerModal
     </FormRow>
   );
 
+  const sSel = (k: string, lbl: string, options: Array<{ value: string; label: string }>, def = '', attr?: string) => (
+    <FormRow key={k} label={lbl} desc={getFieldDesc(k)}>
+      <div {...(attr ? { [attr]: 'true' } : {})}>
+        <Select value={asString(draft[k], def)} options={options} onChange={(next) => patch({ [k]: next })} />
+      </div>
+    </FormRow>
+  );
+
   const sNum = (k: string, lbl: string, opts?: { min?: number; max?: number; def?: number; attr?: string; id?: string }) => (
-    <FormRow key={k} label={lbl} htmlFor={opts?.id}>
+    <FormRow key={k} label={lbl} desc={getFieldDesc(k)} htmlFor={opts?.id}>
       <input
         id={opts?.id}
         type="number"
@@ -161,7 +180,7 @@ export function ServerModal({ initial, sections, onClose, onSaved }: ServerModal
   );
 
   const sLst = (k: string, lbl: string, ph?: string, attr?: string) => (
-    <FormRow key={k} label={lbl}>
+    <FormRow key={k} label={lbl} desc={getFieldDesc(k)}>
       <input
         type="text"
         class="ty-input mono"
@@ -174,7 +193,7 @@ export function ServerModal({ initial, sections, onClose, onSaved }: ServerModal
   );
 
   const sKeygenRow = (k: string, lbl: string, kind: string, secret = false, attr?: string) => (
-    <FormRow key={k} label={lbl}>
+    <FormRow key={k} label={lbl} desc={getFieldDesc(k)}>
       <div class="ty-row" style={{ gap: '6px' }}>
         <div style={{ flex: 1 }}>
           {secret ? (
@@ -196,19 +215,25 @@ export function ServerModal({ initial, sections, onClose, onSaved }: ServerModal
     </FormRow>
   );
 
-  const sSw = (k: string, lbl: string, def = false, id?: string, attr?: string) => (
-    <div key={k} class="ty-form-row ty-form-row--switch">
-      {id ? <label class="ty-form-row__label" for={id}>{lbl}</label> : <div class="ty-form-row__label">{lbl}</div>}
-      <div class="ty-form-row__control">
-        <Switch
-          id={id}
-          checked={asBool(draft[k], def)}
-          {...(attr ? { [attr]: 'true' } : {})}
-          onChange={(next) => patch({ [k]: next })}
-        />
+  const sSw = (k: string, lbl: string, def = false, id?: string, attr?: string) => {
+    const desc = getFieldDesc(k);
+    return (
+      <div key={k} class="ty-form-row ty-form-row--switch">
+        <div>
+          {id ? <label class="ty-form-row__label" for={id}>{lbl}</label> : <div class="ty-form-row__label">{lbl}</div>}
+          {desc && <div class="ty-form-row__desc">{desc}</div>}
+        </div>
+        <div class="ty-form-row__control">
+          <Switch
+            id={id}
+            checked={asBool(draft[k], def)}
+            {...(attr ? { [attr]: 'true' } : {})}
+            onChange={(next) => patch({ [k]: next })}
+          />
+        </div>
       </div>
-    </div>
-  );
+    );
+  };
 
   const handleAutoConfigure = async () => {
     setBusyKeygen(true);
@@ -335,7 +360,9 @@ export function ServerModal({ initial, sections, onClose, onSaved }: ServerModal
       {sTxt('tls_server_name', 'SNI', { ph: 'vpn.example.com', attr: 'data-server-tls-sni' })}
       {sTxt('tls_certificate_path', tr('Сертификат (.crt / .pem)', 'Certificate path'), { ph: '/etc/tachyon/server-certs/server.crt' })}
       {sTxt('tls_key_path', tr('Приватный ключ (.key)', 'Key path'), { ph: '/etc/tachyon/server-certs/server.key' })}
-      {sLst('tls_alpn', 'ALPN', 'h3, h2, http/1.1')}
+      <FormRow label="ALPN" desc={getFieldDesc('tls_alpn')}>
+        <SearchableMultiSelect values={parseStringList(draft.tls_alpn)} choices={TLS_ALPN_CHOICES} allowCustom showChips onChange={(next) => patch({ tls_alpn: next })} />
+      </FormRow>
     </div>
   );
 
@@ -365,7 +392,10 @@ export function ServerModal({ initial, sections, onClose, onSaved }: ServerModal
           }}
         />
       </FormRow>
-      {sTxt('country', tr('Страна (ISO)', 'Country (ISO)'), { ph: 'DE', id: 'ty-srv-country' })}
+      <FormRow label={tr('Страна (ISO)', 'Country (ISO)')} desc={getFieldDesc('country')} htmlFor="ty-srv-country">
+        <input id="ty-srv-country" type="text" class="ty-input mono" list="ty-srv-countries" placeholder="DE" value={asString(draft.country)} onInput={(ev) => patch({ country: (ev.currentTarget as HTMLInputElement).value })} />
+        <datalist id="ty-srv-countries">{COMMON_COUNTRY_CHOICES.map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}</datalist>
+      </FormRow>
       {sTxt('listen', tr('Адрес прослушивания', 'Listen address'), { def: '0.0.0.0', id: 'ty-srv-listen' })}
       {sNum('listen_port', tr('Порт', 'Port'), { min: 1, max: 65535, def: 443, id: 'ty-srv-port' })}
       {sTxt('listen_port_range', tr('Диапазон портов', 'Port range'), { ph: '20000:20050', id: 'ty-srv-port-range' })}
@@ -425,8 +455,8 @@ export function ServerModal({ initial, sections, onClose, onSaved }: ServerModal
           {proto === 'vmess' && sNum('vmess_alter_id', tr('Идентификатор Alter ID', 'Alter ID'), { attr: 'data-server-vmess-alter-id' })}
           {proto === 'vless' && (
             <>
-              {sTxt('vless_flow', tr('Управление потоком (Flow)', 'Flow'), { ph: 'xtls-rprx-vision' })}
-              {sTxt('client_fingerprint', tr('Отпечаток TLS (Fingerprint)', 'Fingerprint'), { def: 'chrome', ph: 'chrome' })}
+              {sSel('vless_flow', tr('Управление потоком (Flow)', 'Flow'), [{ value: '', label: tr('Нет', 'None') }, { value: 'xtls-rprx-vision', label: 'xtls-rprx-vision' }], 'xtls-rprx-vision')}
+              {sSel('client_fingerprint', tr('Отпечаток TLS (Fingerprint)', 'Fingerprint'), getUtlsFingerprintOptions(), 'chrome')}
             </>
           )}
           {(transport === 'ws' || transport === 'http' || transport === 'httpupgrade' || transport === 'xhttp' || transport === 'grpc') && (
@@ -509,7 +539,7 @@ export function ServerModal({ initial, sections, onClose, onSaved }: ServerModal
             <Select value={asString(draft.method, '2022-blake3-aes-128-gcm')} options={[...SS_METHOD_OPTIONS]} onChange={(next) => patch({ method: next })} />
           </FormRow>
           {sKeygenRow('password', tr('Ключ / пароль', 'Key / password'), 'ss2022', true)}
-          {sTxt('plugin', tr('Плагин', 'Plugin'), { ph: 'obfs-local / v2ray-plugin', attr: 'data-server-plugin' })}
+          {sSel('plugin', tr('Плагин', 'Plugin'), [{ value: '', label: tr('Нет', 'None') }, ...mapPairs('obfs-local;v2ray-plugin')], '', 'data-server-plugin')}
           {sTxt('plugin_opts', tr('Параметры плагина', 'Plugin options'), { ph: 'obfs=http;obfs-host=...' })}
         </div>
       )}
@@ -623,11 +653,11 @@ export function ServerModal({ initial, sections, onClose, onSaved }: ServerModal
         <div class="ty-device-card">
           <strong>TewFai</strong>
           {sTxt('tewfai_uuid', 'UUID TewFai')}
-          <FormRow label={tr('Пароль TewFai', 'TewFai Password')}>{renderSecretInput('tewfai_password')}</FormRow>
-          {sTxt('tewfai_inbound_transport', tr('Транспорт', 'Transport'))}
-          {sTxt('tewfai_inner_cipher', tr('Внутренний шифр', 'Inner cipher'))}
-          {sTxt('tewfai_shaper_profile', tr('Профиль шейпера', 'Shaper profile'))}
-          {sTxt('tewfai_morph_profile', tr('Профиль маскирования', 'Morph profile'))}
+          <FormRow label={tr('Пароль TewFai', 'TewFai Password')} desc={getFieldDesc('tewfai_password')}>{renderSecretInput('tewfai_password')}</FormRow>
+          {sSel('tewfai_inbound_transport', tr('Транспорт', 'Transport'), mapPairs('tcp:TCP;quic:QUIC'), 'tcp')}
+          {sSel('tewfai_inner_cipher', tr('Внутренний шифр', 'Inner cipher'), mapPairs('aes-256-gcm;none'), 'aes-256-gcm')}
+          {sSel('tewfai_shaper_profile', tr('Профиль шейпера', 'Shaper profile'), mapPairs('adaptive;fixed;off'), 'adaptive')}
+          {sSel('tewfai_morph_profile', tr('Профиль маскирования', 'Morph profile'), mapPairs('auto;browsing;video;webrtc;bulk'), 'auto')}
           {sNum('tewfai_mtu', 'MTU')}
           {sNum('tewfai_max_streams', tr('Макс. потоков', 'Max streams'))}
           {sSw('tewfai_pqc_enabled', 'PQC')}
@@ -640,8 +670,8 @@ export function ServerModal({ initial, sections, onClose, onSaved }: ServerModal
       {proto === 'wdtt' && (
         <div class="ty-device-card" data-server-wdtt-block="true">
           <strong>CSQTT / WDTT v3</strong>
-          {sTxt('wdtt_mode', tr('Режим', 'Mode'), { def: 'csqtt', attr: 'data-server-wdtt-mode' })}
-          {sTxt('wdtt_obfs', tr('Обфускация', 'Obfuscation'), { def: 'audio' })}
+          {sSel('wdtt_mode', tr('Режим', 'Mode'), mapPairs('csqtt;csqtt_v1;wg;raw;all'), 'csqtt', 'data-server-wdtt-mode')}
+          {sSel('wdtt_obfs', tr('Обфускация', 'Obfuscation'), mapPairs('audio;video;unified'), 'audio')}
           {sNum('wdtt_raw_port', tr('RAW-порт', 'Raw port'))}
           {sNum('wdtt_mtu', 'MTU', { def: 1350 })}
           {sTxt('wdtt_network', tr('Подсеть туннеля', 'Network'), { def: '10.66.0.1/16' })}
@@ -667,7 +697,7 @@ export function ServerModal({ initial, sections, onClose, onSaved }: ServerModal
         <div class="ty-stack" style={{ gap: '8px' }}>
           <div class="ty-device-card">
             <strong>OpenConnect</strong>
-            {sTxt('openconnect_flavor', tr('Тип (Flavor)', 'Flavor'))}
+            {sSel('openconnect_flavor', tr('Тип (Flavor)', 'Flavor'), mapPairs('anyconnect:AnyConnect;gp:GlobalProtect;globalprotect:GlobalProtect (full);nc:Juniper NC;pulse:Pulse Secure;f5:F5;fortinet:Fortinet;array:Array'), 'anyconnect')}
             {sTxt('openconnect_address', tr('Адрес туннеля', 'Address'))}
             {sTxt('openconnect_urlpath', tr('Путь URL', 'URL path'))}
             {sTxt('openconnect_user_agent', 'User-Agent')}
@@ -756,8 +786,8 @@ export function ServerModal({ initial, sections, onClose, onSaved }: ServerModal
           {sTxt('mtproto_faketls', tr('Домен маскировки FakeTLS', 'FakeTLS domain'))}
           {sTxt('mtproto_adtag', 'AdTag')}
           {sNum('mtproto_concurrency', tr('Параллельные соединения', 'Concurrency'))}
-          <FormRow label={tr('Предпочитаемый стек IP', 'Prefer IP')}>
-            <Select value={asString(draft.mtproto_prefer_ip, '')} options={[{ value: '', label: tr('Авто', 'Auto') }, { value: 'ipv4', label: 'IPv4' }, { value: 'ipv6', label: 'IPv6' }]} onChange={(next) => patch({ mtproto_prefer_ip: next })} />
+          <FormRow label={tr('Предпочитаемый стек IP', 'Prefer IP')} desc={getFieldDesc('mtproto_prefer_ip')}>
+            <Select value={asString(draft.mtproto_prefer_ip, '')} options={[{ value: '', label: tr('Авто', 'Auto') }, ...mapPairs('prefer-ipv4:Prefer IPv4;prefer-ipv6:Prefer IPv6;only-ipv4:Only IPv4;only-ipv6:Only IPv6')]} onChange={(next) => patch({ mtproto_prefer_ip: next })} />
           </FormRow>
           {sTxt('mtproto_domain_fronting_ip', 'Domain fronting IP')}
           {sNum('mtproto_domain_fronting_port', tr('Порт DF', 'DF Port'), { max: 65535 })}

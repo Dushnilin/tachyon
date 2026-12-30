@@ -5,6 +5,7 @@ import { Select } from '../../components/Select';
 import { tr } from '../../i18n';
 import { asBool, asNumber, asString } from '../dashboard/helpers';
 import { ClientHelloPreview } from './ClientHelloPreview';
+import { getFieldDesc } from './fieldDescs';
 /* @tachyon-full-only:start */
 import { openStrategyFuzzerModal } from '../analytics/diagnostic/StrategyFuzzerModal';
 /* @tachyon-full-only:end */
@@ -22,6 +23,7 @@ const DESYNC_FOOLING_RE = /^(auto|custom|fake_split|fake_disorder|multi_disorder
 const DESYNC_TUNE_RE = /^(auto|custom|fake_split|fake_disorder|multi_disorder)$/;
 const DESYNC_SPLIT_RE = /^(auto|custom|fake_split|fake_disorder|multi_disorder|multi_split|tlsrec|disorder|split|oob)$/;
 const DESYNC_UDP_RE = /^(auto|custom|discord)$/;
+const SPLIT_POS_PRESETS = 'midsld sni sniext+1 host+1 midsld-2 midsld+2 endhost-1 extlen 1 2 1,midsld 1,sniext+1'.split(' ');
 
 export interface DesyncFieldsProps {
   draft: JsonRecord;
@@ -46,7 +48,7 @@ export function DesyncFields({
   const sniListId = `ty-fake-sni-${ttlKey}`;
 
   const rowTxt = (k: string, lbl: string, ph?: string, cls = '', df?: string, val?: string) => (
-    <FormRow key={k} label={lbl}>
+    <FormRow key={k} label={lbl} desc={getFieldDesc(k)}>
       <input
         type="text"
         class={`ty-input${cls ? ` ${cls}` : ''}`}
@@ -58,7 +60,7 @@ export function DesyncFields({
     </FormRow>
   );
   const rowNum = (k: string, lbl: string, max: number, ph?: string, df?: string) => (
-    <FormRow key={k} label={lbl}>
+    <FormRow key={k} label={lbl} desc={getFieldDesc(k)}>
       <input
         type="number"
         min={0}
@@ -72,7 +74,7 @@ export function DesyncFields({
     </FormRow>
   );
   const rowSw = (k: string, lbl: string, def = false) => (
-    <SwitchRow key={k} label={lbl} checked={asBool(draft[k], def)} onChange={(next) => patch({ [k]: next })} />
+    <SwitchRow key={k} label={lbl} desc={getFieldDesc(k)} checked={asBool(draft[k], def)} onChange={(next) => patch({ [k]: next })} />
   );
 
   const numRows: Array<[string, string, string, number, boolean]> = [
@@ -91,23 +93,28 @@ export function DesyncFields({
           <strong>{linkedSourceNames.join(', ')}</strong>
         </div>
       )}
-      <FormRow label={tr('Пресет Desync', 'Desync preset')}>
+      <FormRow label={tr('Пресет Desync', 'Desync preset')} desc={getFieldDesc('desync_preset')}>
         <Select value={preset} onChange={(val) => patch({ desync_preset: val })} options={getDesyncPresets()} />
       </FormRow>
       {isCustom && (
-        <FormRow label={tr('Режим Desync', 'Desync mode')}>
+        <FormRow label={tr('Режим Desync', 'Desync mode')} desc={getFieldDesc('desync_mode')}>
           <Select value={asString(draft.desync_mode, 'fake_split')} onChange={(val) => patch({ desync_mode: val })} options={getDesyncModes()} />
         </FormRow>
       )}
       {DESYNC_FOOLING_RE.test(preset) && (
-        <FormRow label={tr('Модификация подставного пакета (Fooling)', 'Fake packet fooling')}>
+        <FormRow label={tr('Модификация подставного пакета (Fooling)', 'Fake packet fooling')} desc={getFieldDesc('desync_fooling')}>
           <Select value={asString(draft.desync_fooling)} onChange={(val) => patch({ desync_fooling: val })} options={getDesyncFoolingOptions()} />
         </FormRow>
       )}
       {DESYNC_TUNE_RE.test(preset) && rowSw('desync_auto_tune', tr('Адаптивное автообучение (Adaptive 3.0)', 'Adaptive 3.0 auto-learning'), true)}
-      {DESYNC_SPLIT_RE.test(preset) && rowTxt('desync_split_pos', tr('Позиция разделения', 'Split position'), 'midsld', '', 'desync_split_pos', asString(draft.desync_split_pos, 'midsld'))}
+      {DESYNC_SPLIT_RE.test(preset) && (
+        <FormRow label={tr('Позиция разделения', 'Split position')} desc={getFieldDesc('desync_split_pos')}>
+          <input type="text" class="ty-input" list={`${sniListId}-sp`} data-field="desync_split_pos" value={asString(draft.desync_split_pos, 'midsld')} placeholder="midsld" onInput={(e) => patch({ desync_split_pos: (e.currentTarget as HTMLInputElement).value })} />
+          <datalist id={`${sniListId}-sp`}>{SPLIT_POS_PRESETS.map((p) => <option key={p} value={p} />)}</datalist>
+        </FormRow>
+      )}
       {DESYNC_FAKE_RE.test(preset) && (
-        <FormRow label={tr('SNI подставного пакета', 'Fake packet SNI')}>
+        <FormRow label={tr('SNI подставного пакета', 'Fake packet SNI')} desc={getFieldDesc('desync_fake_sni')}>
           <input type="text" class="ty-input" list={sniListId} value={asString(draft.desync_fake_sni)} placeholder="ya.ru" onInput={(e) => patch({ desync_fake_sni: (e.currentTarget as HTMLInputElement).value })} />
           <datalist id={sniListId}>
             {FAKE_SNI_SUGGESTIONS.map((sni) => <option key={sni} value={sni} />)}
@@ -115,13 +122,13 @@ export function DesyncFields({
         </FormRow>
       )}
       {isCustom && (
-        <FormRow label={tr('Пул SNI для ротации', 'SNI rotation pool')}>
+        <FormRow label={tr('Пул SNI для ротации', 'SNI rotation pool')} desc={getFieldDesc('desync_sni_pool')}>
           <DynamicList values={parseStringList(draft.desync_sni_pool)} placeholder="ya.ru" onChange={(next) => patch({ desync_sni_pool: next })} />
         </FormRow>
       )}
       {numRows.filter(([, , , , show]) => show).map(([k, label, ph, max]) => rowNum(k, label, max, ph, k))}
       {isCustom && (
-        <FormRow label={tr('Масштаб окна TCP (wscale)', 'TCP window scale (wscale)')}>
+        <FormRow label={tr('Масштаб окна TCP (wscale)', 'TCP window scale (wscale)')} desc={getFieldDesc('desync_wscale')}>
           <input
             type="number"
             min={0}
@@ -163,7 +170,7 @@ export function DesyncFields({
           {rowTxt('desync_udp_out_range', tr('Диапазон исходящих UDP-пакетов', 'Outbound UDP packet range'), 'a1-4', 'mono')}
         </>
       )}
-      <FormRow label={tr('Удерживать UDP-сокет', 'Keep UDP socket')}>
+      <FormRow label={tr('Удерживать UDP-сокет', 'Keep UDP socket')} desc={getFieldDesc('desync_udp_keep_socket')}>
         <Select
           value={normalizeKeepSocket(draft.desync_udp_keep_socket)}
           onChange={(val) => patch({ desync_udp_keep_socket: val })}

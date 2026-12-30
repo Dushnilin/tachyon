@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'preact/hooks';
 import type { JsonRecord, StoreSnapshot, UiPrefs } from '../../api/types';
 import { endpoints } from '../../api/endpoints';
 import { appStore } from '../../store/appStore';
@@ -404,6 +405,109 @@ export const SECURITY_FILTER_CHOICES = 'none tls reality'.split(' ').map((s) => 
 export const PORT_FILTER_CHOICES = '443 80 8443 2053 2083 2087 2096 8080'
   .split(' ')
   .map((p) => ({ value: p, label: p }));
+
+export const HEALTH_URL_PRESETS = [
+  'https://www.gstatic.com/generate_204',
+  'https://cp.cloudflare.com/generate_204',
+  'https://www.google.com/generate_204',
+  'https://connectivitycheck.gstatic.com/generate_204',
+  'https://detectportal.firefox.com/success.txt',
+  'https://1.1.1.1/cdn-cgi/trace',
+];
+
+export const HEALTH_URL_MAP: Record<string, string> = Object.fromEntries(
+  HEALTH_URL_PRESETS.map((u) => [u, u.replace('https://', '')]),
+);
+
+export const DSCP_CHOICES: Record<string, string> = {
+  '46': '46 — EF (Voice / Gaming)',
+  '34': '34 — AF41 (Video)',
+  '26': '26 — AF31 (Streaming)',
+  '18': '18 — AF21 (Low-latency)',
+  '10': '10 — AF11 (Bulk)',
+  '8': '8 — CS1 (Background)',
+  '0': '0 — Best Effort',
+};
+
+export const PORT_PRESET_MAP: Record<string, string> = {
+  '443': '443 (HTTPS / QUIC)',
+  '80': '80 (HTTP)',
+  '53': '53 (DNS)',
+  '8443': '8443 (Alt HTTPS)',
+  '3478': '3478 (STUN / TURN)',
+  '27015-27050': '27015-27050 (Steam / CS2)',
+  '50000-50100': '50000-50100 (Discord Voice)',
+};
+
+export const WARP_AUTO_SERVICE_CHOICES = mapPairs(
+  'youtube:YouTube;discord:Discord;telegram:Telegram;instagram:Instagram;twitter:X / Twitter;openai:ChatGPT / OpenAI;spotify:Spotify;twitch:Twitch;rutracker:RuTracker;netflix:Netflix;cloudflare:Cloudflare;github:GitHub',
+);
+
+export const TEWFAI_TRANSPORT_CHOICES = mapPairs('tcp;quic;h3_datagram;h3_stream;h2;ws;raw_tls');
+
+export const TLS_ALPN_CHOICES = mapPairs('h3;h2;http/1.1');
+
+export const getUtlsFingerprintOptions = () => [
+  { value: '', label: tr('По умолчанию', 'Default') },
+  ...mapPairs('chrome:Chrome;firefox:Firefox;safari:Safari;ios:iOS;edge:Edge;android:Android;random:Random;randomized:Randomized'),
+];
+
+let cachedIfaceList: Array<{ name: string; label: string }> | null = null;
+
+export function useNetworkInterfaces() {
+  const [ifaces, setIfaces] = useState<Array<{ name: string; label: string }>>(
+    () => cachedIfaceList ?? [],
+  );
+
+  useEffect(() => {
+    if (cachedIfaceList) return;
+    const fn = endpoints.devices?.networkInterfaces;
+    if (typeof fn !== 'function') return;
+    let active = true;
+    void fn()
+      .then((resp) => {
+        if (!active || !resp) return;
+        const raw = Array.isArray(resp.interfaces) ? resp.interfaces : [];
+        const seen = new Set<string>(['lo', 'loopback']);
+        const parsed: Array<{ name: string; label: string }> = [];
+        for (const item of raw) {
+          if (typeof item === 'string') {
+            const n = item.trim();
+            if (n && !seen.has(n)) {
+              seen.add(n);
+              parsed.push({ name: n, label: n });
+            }
+          } else if (item && typeof item === 'object') {
+            const r = asRecord(item);
+            const dev = asString(r.device || r.ifname || r.name).trim();
+            const logical = asString(r.name || r.interface).trim();
+            const val = dev && !dev.startsWith('@') ? dev : logical;
+            if (val && !seen.has(val)) {
+              seen.add(val);
+              parsed.push({
+                name: val,
+                label: logical && dev && logical !== dev ? `${val} (${logical})` : val,
+              });
+            }
+          }
+        }
+        cachedIfaceList = parsed;
+        setIfaces(parsed);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const choices: Record<string, string> = {};
+  for (const it of ifaces) choices[it.name] = it.label;
+  const options = [
+    { value: '', label: tr('Авто (по умолчанию)', 'Automatic (default)') },
+    ...ifaces.map((it) => ({ value: it.name, label: it.label })),
+  ];
+  return { ifaces, choices, options };
+}
 
 export function formatUnixTime(unix: number): string {
   if (!Number.isFinite(unix) || unix <= 0) return '—';
