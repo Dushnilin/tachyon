@@ -534,29 +534,27 @@ pub fn plan_self_heal_actions(
         let _ = scheduled;
     }
 
-    // L4 (FullAuto only): bounded config-changing DNS remediation
-    if mode == SelfHealMode::FullAuto {
-        if obs.dns_bootstrap_broken {
-            push_fix_if_allowed(
-                &mut out,
-                budget,
-                obs.now,
-                "fix_bootstrap_dns",
-                "L4",
-                "Bootstrap DNS недоступен или попал в петлю FakeIP: автоподбор",
-                true,
-            );
-        } else if obs.dns_upstream_error_burst {
-            push_fix_if_allowed(
-                &mut out,
-                budget,
-                obs.now,
-                "switch_to_doh",
-                "L4",
-                "Устойчивые ошибки DNS-апстримов: переключение на DoH",
-                true,
-            );
-        }
+    // L4 (FullAuto only): bounded bootstrap DNS repair; never silently overwrite user DNS with DoH.
+    if mode == SelfHealMode::FullAuto && obs.dns_bootstrap_broken {
+        push_fix_if_allowed(
+            &mut out,
+            budget,
+            obs.now,
+            "fix_bootstrap_dns",
+            "L4",
+            "Bootstrap DNS недоступен или попал в петлю FakeIP: автоподбор",
+            true,
+        );
+    } else if obs.core_alive && obs.dns_upstream_error_burst && !obs.dns_bootstrap_broken {
+        push_fix_if_allowed(
+            &mut out,
+            budget,
+            obs.now,
+            "flush_core_dns",
+            "L1",
+            "Устойчивые ошибки DNS-апстримов: сброс кэша DNS без изменения настроек",
+            false,
+        );
     }
 
     out
@@ -714,5 +712,85 @@ mod tests {
             exit[0].action,
             SelfHealAction::ProbeExitEmergencyBypass
         ));
+    }
+
+    #[test]
+    fn full_auto_upstream_dns_errors_never_plan_switch_to_doh() {
+        let mut budget = SelfHealBudget::default();
+        let mut obs = healthy_obs(1000);
+        obs.mode = Some(SelfHealMode::FullAuto);
+        obs.dns_bootstrap_broken = false;
+        obs.dns_upstream_error_burst = true;
+        let decisions = plan_self_heal_actions(&obs, &mut budget);
+        assert!(!decisions.iter().any(|d| matches!(
+            &d.action,
+            SelfHealAction::Fix { fix_id, .. } if fix_id == "switch_to_doh"
+        )));
+        assert_eq!(decisions.len(), 1);
+        assert!(!decisions[0].writes_flash);
+        assert!(matches!(
+            &decisions[0].action,
+            SelfHealAction::Fix { fix_id, level, .. }
+            if fix_id == "flush_core_dns" && *level == "L1"
+        ));
+    }
+
+    #[test]
+    fn full_auto_bootstrap_dns_broken_respects_flash_write_budget() {
+        let mut budget = SelfHealBudget::default();
+        let mut obs = healthy_obs(1000);
+        obs.mode = Some(SelfHealMode::FullAuto);
+        obs.dns_bootstrap_broken = true;
+
+        let d1 = plan_self_heal_actions(&obs, &mut budget);
+        assert!(matches!(
+            d1.first().map(|d| &d.action),
+            Some(SelfHealAction::Fix { fix_id, level, .. })
+            if fix_id == "fix_bootstrap_dns" && *level == "L4"
+        ));
+        assert!(d1[0].writes_flash);
+        budget.record_outcome("sh:fix_bootstrap_dns", 1000, false);
+
+        obs.now = 1031;
+        let d2 = plan_self_heal_actions(&obs, &mut budget);
+        assert!(matches!(
+            d2.first().map(|d| &d.action),
+            Some(SelfHealAction::Fix { fix_id, .. }) if fix_id == "fix_bootstrap_dns"
+        ));
+        budget.record_outcome("sh:fix_bootstrap_dns", 1031, false);
+
+        // After 2 flash writes in 1h (MAX_FLASH_WRITES_1H), even past backoff it must stop.
+        obs.now = 1200;
+        assert!(plan_self_heal_actions(&obs, &mut budget).is_empty());
+        assert!(budget.can_run("sh:flush_core_dns", 1200, false));
+    }
+
+    #[test]
+    fn record_outcome_false_escalates_full_backoff_ladder_and_true_resets() {
+        let mut budget = SelfHealBudget::default();
+        let key = "sh:flush_core_dns";
+        let mut now = 1000i64;
+        for (idx, &expected_wait) in BACKOFF_LADDER_SECS.iter().enumerate() {
+            budget.record_attempt(key, now, false);
+            budget.record_outcome(key, now, false);
+            let b = budget.backoffs.get(key).expect("backoff entry exists");
+            assert_eq!(b.consecutive_failures, (idx + 1) as u32);
+            assert_eq!(b.next_allowed_ts, now + expected_wait);
+            assert!(!budget.can_run(key, now + expected_wait - 1, false));
+            assert!(budget.can_run(key, now + expected_wait, false));
+            now += expected_wait;
+        }
+        // Further failure stays capped at 900s.
+        budget.record_attempt(key, now, false);
+        budget.record_outcome(key, now, false);
+        let capped = budget.backoffs.get(key).expect("backoff entry exists");
+        assert_eq!(capped.consecutive_failures, 5);
+        assert_eq!(capped.next_allowed_ts, now + 900);
+
+        // Only true outcome resets failure count and returns to base cooldown.
+        budget.record_outcome(key, now + 900, true);
+        let reset = budget.backoffs.get(key).expect("backoff entry exists");
+        assert_eq!(reset.consecutive_failures, 0);
+        assert_eq!(reset.next_allowed_ts, now + 900 + BACKOFF_LADDER_SECS[0]);
     }
 }

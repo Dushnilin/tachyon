@@ -24,6 +24,7 @@ pub const MAX_BLACKBOX_FILES: usize = 5;
 const MIN_CORE_BINARY_BYTES: u64 = 64 * 1024;
 const CIRCUIT_BREAKER_WINDOW_SECS: i64 = 600;
 const CIRCUIT_BREAKER_MAX_RESTARTS: usize = 4;
+const BOOTSTRAP_DNS_PROBE_TTL_SECS: i64 = 120;
 
 /// Hysteresis filter preventing transient packet drops from triggering state flips.
 #[derive(Debug, Clone)]
@@ -96,6 +97,8 @@ pub struct WatchdogState {
     #[cfg_attr(not(feature = "monitoring-full"), allow(dead_code))]
     pub last_proxy_health_ts: i64,
     pub last_dns_continuous_ts: i64,
+    pub last_bootstrap_probe_ts: i64,
+    pub cached_dns_bootstrap_broken: bool,
     pub prev_wan_healthy: bool,
     pub last_firewall_reload_ts: i64,
     pub reconnect_timestamps_1h: Vec<i64>,
@@ -177,6 +180,8 @@ impl Default for WatchdogState {
             proxy_health_fail_streak: 0,
             last_proxy_health_ts: 0,
             last_dns_continuous_ts: 0,
+            last_bootstrap_probe_ts: 0,
+            cached_dns_bootstrap_broken: false,
             prev_wan_healthy: true,
             last_firewall_reload_ts: 0,
             reconnect_timestamps_1h: Vec::new(),
@@ -1179,8 +1184,36 @@ pub async fn run_watchdog_tick(core: &Arc<CoreManager>, core_alive: bool, _tick_
         return;
     }
 
-    let escalated = run_watchdog_escalations_boxed(core, core_alive, now, &mut pre).await;
-    run_self_heal_tick_boxed(core, core_alive, now, &pre).await;
+    let self_heal_mode = {
+        let d = core.state.data.read().await;
+        crate::self_heal::SelfHealMode::parse(&d.settings.self_heal_mode)
+    };
+    let escalated = if should_run_non_overlapping_watchdog_recovery(self_heal_mode) {
+        run_watchdog_escalations_boxed(core, core_alive, now, &mut pre, self_heal_mode).await
+    } else {
+        if !pre.wan_healthy {
+            let should_log = core
+                .watchdog
+                .lock()
+                .await
+                .cooldown_ready("wan_down_log", now, 60);
+            if should_log {
+                core.state.live.write().await.push_event(
+                    "warn",
+                    "watchdog",
+                    "WAN unreachable: suppressing core/DNS restart escalations",
+                );
+            }
+        }
+        #[cfg(feature = "monitoring-full")]
+        {
+            let _ = Box::pin(crate::temp_overrides::process_watchdog_sweep(core, now)).await;
+        }
+        false
+    };
+    if !escalated {
+        run_self_heal_tick_boxed(core, core_alive, now, &pre).await;
+    }
 
     #[cfg(feature = "monitoring-full")]
     if core_alive && pre.wan_healthy && !escalated {
@@ -1188,6 +1221,229 @@ pub async fn run_watchdog_tick(core: &Arc<CoreManager>, core_alive: bool, _tick_
     }
     #[cfg(not(feature = "monitoring-full"))]
     let _ = escalated;
+}
+
+/// Whether `run_watchdog_escalations_boxed` may run non-overlapping recovery actions
+/// (crashed-core start, LKG/binary rollback, notrack purge, config drift reload,
+/// memory trim, iptables reconcile) in the current `SelfHealMode`.
+pub(crate) fn should_run_non_overlapping_watchdog_recovery(
+    mode: crate::self_heal::SelfHealMode,
+) -> bool {
+    !matches!(mode, crate::self_heal::SelfHealMode::Observe)
+}
+
+/// Whether legacy `wd.action_cooldowns` DNS flush/core-restart escalations may run.
+/// Skipped whenever `self_heal` is active (`SafeAuto`/`FullAuto`) or in `Observe` so
+/// watchdog and `self_heal` never fire conflicting restarts/flushes in the same tick.
+pub(crate) fn should_run_legacy_watchdog_escalations(
+    self_heal_active: bool,
+    mode: crate::self_heal::SelfHealMode,
+) -> bool {
+    !self_heal_active && mode != crate::self_heal::SelfHealMode::Observe
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WatchdogDnsAction {
+    Flush,
+    L3Restart,
+    L4Rollback,
+    Wait,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn plan_watchdog_dns_action(
+    self_heal_active: bool,
+    mode: crate::self_heal::SelfHealMode,
+    now: i64,
+    last_flush: i64,
+    dns_fail_streak: u32,
+    lkg_observing: bool,
+    reload_in_progress: bool,
+    has_lkg: bool,
+) -> WatchdogDnsAction {
+    if mode == crate::self_heal::SelfHealMode::Observe || dns_fail_streak == 0 {
+        return WatchdogDnsAction::Wait;
+    }
+    if should_run_legacy_watchdog_escalations(self_heal_active, mode) {
+        return match plan_dns_escalation(
+            now,
+            last_flush,
+            dns_fail_streak,
+            lkg_observing,
+            reload_in_progress,
+            has_lkg,
+        ) {
+            DnsEscalationStep::Flush => WatchdogDnsAction::Flush,
+            DnsEscalationStep::L3Restart => WatchdogDnsAction::L3Restart,
+            DnsEscalationStep::L4Rollback => WatchdogDnsAction::L4Rollback,
+            DnsEscalationStep::Wait => WatchdogDnsAction::Wait,
+        };
+    }
+    let since_flush = now.saturating_sub(last_flush);
+    if lkg_observing && !reload_in_progress && has_lkg && dns_fail_streak >= 6 && since_flush >= 45
+    {
+        WatchdogDnsAction::L4Rollback
+    } else {
+        WatchdogDnsAction::Wait
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct BootstrapProbeOutcome {
+    pub reachable: bool,
+    pub fakeip_loop: bool,
+}
+
+pub(crate) fn classify_bootstrap_probe_results(
+    bootstrap_servers: &[String],
+    entries: &[BootstrapProbeOutcome],
+) -> bool {
+    let has_non_empty = bootstrap_servers.iter().any(|s| !s.trim().is_empty());
+    if !has_non_empty || entries.is_empty() {
+        return false;
+    }
+    entries.iter().all(|e| !e.reachable || e.fakeip_loop)
+}
+
+#[cfg(not(feature = "monitoring-full"))]
+fn parse_bootstrap_probe_addr_light(raw: &str) -> Option<(SocketAddr, bool)> {
+    let s = raw.trim();
+    if s.is_empty() {
+        return None;
+    }
+    if let Ok(ip) = s.parse::<IpAddr>() {
+        return Some((SocketAddr::new(ip, 53), false));
+    }
+    if let Ok(addr) = s.parse::<SocketAddr>() {
+        return Some((addr, false));
+    }
+    let (rest, default_port, use_tcp) = if let Some(r) = s.strip_prefix("https://") {
+        (r, 443u16, true)
+    } else if let Some(r) = s.strip_prefix("tls://") {
+        (r, 853u16, true)
+    } else if let Some(r) = s.strip_prefix("tcp://") {
+        (r, 53u16, true)
+    } else {
+        let r = s.strip_prefix("udp://")?;
+        (r, 53u16, false)
+    };
+    let host_port = rest.split('/').next().unwrap_or(rest).trim();
+    if let Ok(addr) = host_port.parse::<SocketAddr>() {
+        return Some((addr, use_tcp));
+    }
+    let host = host_port
+        .strip_prefix('[')
+        .and_then(|v| v.strip_suffix(']'))
+        .unwrap_or(host_port);
+    host.parse::<IpAddr>()
+        .ok()
+        .map(|ip| (SocketAddr::new(ip, default_port), use_tcp))
+}
+
+#[cfg(not(feature = "monitoring-full"))]
+async fn probe_bootstrap_servers_light(servers: &[String]) -> Vec<BootstrapProbeOutcome> {
+    let mut outcomes = Vec::new();
+    for raw in servers.iter().filter(|s| !s.trim().is_empty()).take(3) {
+        let Some((addr, use_tcp)) = parse_bootstrap_probe_addr_light(raw) else {
+            // Hostname-based bootstrap URLs cannot be proven broken in light without full DoH/DoT probing.
+            outcomes.push(BootstrapProbeOutcome {
+                reachable: true,
+                fakeip_loop: false,
+            });
+            continue;
+        };
+        let reachable = if use_tcp {
+            tokio::time::timeout(Duration::from_millis(1200), TcpStream::connect(addr))
+                .await
+                .is_ok_and(|res| res.is_ok())
+        } else {
+            probe_local_dns_health(addr, "connectivitycheck.gstatic.com")
+                .await
+                .0
+        };
+        outcomes.push(BootstrapProbeOutcome {
+            reachable,
+            fakeip_loop: false,
+        });
+    }
+    outcomes
+}
+
+pub(crate) fn should_refresh_bootstrap_probe(
+    wan_healthy: bool,
+    dns_healthy: bool,
+    dns_upstream_errors: u64,
+    last_probe_ts: i64,
+    now: i64,
+) -> bool {
+    if !wan_healthy || (dns_healthy && dns_upstream_errors < 3) {
+        return false;
+    }
+    last_probe_ts == 0 || now.saturating_sub(last_probe_ts) >= BOOTSTRAP_DNS_PROBE_TTL_SECS
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn cached_bootstrap_dns_broken_with<F, Fut>(
+    core: &CoreManager,
+    now: i64,
+    wan_healthy: bool,
+    dns_healthy: bool,
+    dns_upstream_errors: u64,
+    bootstrap_servers: &[String],
+    fakeip_cidr: &str,
+    probe_fn: F,
+) -> bool
+where
+    F: FnOnce(Vec<String>, String) -> Fut,
+    Fut: std::future::Future<Output = Vec<BootstrapProbeOutcome>>,
+{
+    if !wan_healthy {
+        return false;
+    }
+    if dns_healthy && dns_upstream_errors < 3 {
+        let mut wd = core.watchdog.lock().await;
+        wd.cached_dns_bootstrap_broken = false;
+        return false;
+    }
+    if bootstrap_servers.iter().all(|s| s.trim().is_empty()) {
+        let mut wd = core.watchdog.lock().await;
+        wd.cached_dns_bootstrap_broken = false;
+        return false;
+    }
+    let cached = {
+        let mut wd = core.watchdog.lock().await;
+        if should_refresh_bootstrap_probe(
+            wan_healthy,
+            dns_healthy,
+            dns_upstream_errors,
+            wd.last_bootstrap_probe_ts,
+            now,
+        ) {
+            wd.last_bootstrap_probe_ts = now;
+            None
+        } else {
+            Some(wd.cached_dns_bootstrap_broken)
+        }
+    };
+    if let Some(hit) = cached {
+        return hit;
+    }
+    let entries = probe_fn(bootstrap_servers.to_vec(), fakeip_cidr.to_string()).await;
+    let broken = classify_bootstrap_probe_results(bootstrap_servers, &entries);
+    core.watchdog.lock().await.cached_dns_bootstrap_broken = broken;
+    broken
+}
+
+fn format_self_heal_outcome(
+    res: &anyhow::Result<crate::diagnostics::VerifiedFixResult>,
+) -> (bool, &'static str, String) {
+    match res {
+        Ok(r) if r.ok && r.status == "resolved" => (true, "RESOLVED", String::new()),
+        Ok(r) if r.status == "unresolved" => (false, "UNRESOLVED", format!(" — {}", r.message)),
+        Ok(r) if r.status == "rolled_back" => (false, "ROLLED_BACK", format!(" — {}", r.message)),
+        Ok(r) => (false, "FAIL", format!(" — {}", r.message)),
+        Err(e) => (false, "ERROR", format!(" — {e}")),
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1971,6 +2227,8 @@ fn run_self_heal_tick_boxed<'a>(
             dont_touch_dhcp,
             stream_enabled,
             fakeip_enabled,
+            bootstrap_dns_servers,
+            fakeip_inet4_range,
         ) = {
             let d = core.state.data.read().await;
             let has_fc = d.sections.iter().any(crate::store::is_fail_closed_section);
@@ -2006,6 +2264,8 @@ fn run_self_heal_tick_boxed<'a>(
                 d.settings.dont_touch_dhcp,
                 d.settings.stream_enabled,
                 d.settings.fakeip_enabled,
+                d.settings.bootstrap_dns_servers.clone(),
+                d.settings.fakeip_inet4_range.clone(),
             )
         };
         if !enable_watchdog || pre.manual_stop {
@@ -2246,6 +2506,40 @@ fn run_self_heal_tick_boxed<'a>(
         #[cfg(not(feature = "warp-auto"))]
         let warp_zero_healthy_sources: Vec<String> = Vec::new();
 
+        let fakeip_probe_cidr = if fakeip_enabled {
+            fakeip_inet4_range.as_str()
+        } else {
+            ""
+        };
+        let dns_bootstrap_broken = cached_bootstrap_dns_broken_with(
+            core,
+            now,
+            pre.wan_healthy,
+            pre.dns_healthy,
+            dns_up_err,
+            &bootstrap_dns_servers,
+            fakeip_probe_cidr,
+            |servers, cidr| async move {
+                #[cfg(feature = "monitoring-full")]
+                {
+                    crate::dns_doctor::probe_bootstrap_servers(&servers, &cidr)
+                        .await
+                        .into_iter()
+                        .map(|e| BootstrapProbeOutcome {
+                            reachable: e.reachable,
+                            fakeip_loop: e.fakeip_loop,
+                        })
+                        .collect()
+                }
+                #[cfg(not(feature = "monitoring-full"))]
+                {
+                    let _ = cidr;
+                    probe_bootstrap_servers_light(&servers).await
+                }
+            },
+        )
+        .await;
+
         let obs = crate::self_heal::SelfHealObservation {
             now,
             mode: Some(mode),
@@ -2272,7 +2566,7 @@ fn run_self_heal_tick_boxed<'a>(
             empty_sub_count,
             warp_zero_healthy_sources,
             stream_down,
-            dns_bootstrap_broken: false,
+            dns_bootstrap_broken,
             dns_upstream_error_burst: !pre.dns_healthy && dns_up_err >= 5,
             proxy_health_failed,
             lkg_rollback_exhausted: wd_state == "lkg_rollback_failed",
@@ -2406,11 +2700,18 @@ fn run_self_heal_tick_boxed<'a>(
                         "auto",
                     ))
                     .await;
-                    let ok = res.as_ref().is_ok_and(|r| r.ok);
+                    let (ok, status_label, detail_suffix) = format_self_heal_outcome(&res);
                     let key = format!("sh:{effective_fix}");
+                    let planned_key = format!("sh:{fix_id}");
                     {
                         let mut wd = core.watchdog.lock().await;
                         wd.self_heal.record_outcome(&key, now, ok);
+                        if planned_key != key {
+                            wd.self_heal.record_outcome(&planned_key, now, ok);
+                        }
+                        if effective_fix == "flush_core_dns" {
+                            wd.last_dns_flush_ts = now;
+                        }
                     }
                     let mut live = core.state.live.write().await;
                     live.watchdog_last_action = format!("{level}:{effective_fix}");
@@ -2419,8 +2720,7 @@ fn run_self_heal_tick_boxed<'a>(
                         if ok { "info" } else { "warn" },
                         "self_heal",
                         &format!(
-                            "[{level}] {effective_fix} ({reason}): {}",
-                            if ok { "OK" } else { "FAIL" }
+                            "[{level}] {effective_fix} ({reason}): {status_label}{detail_suffix}"
                         ),
                     );
                 }
@@ -2447,6 +2747,7 @@ fn run_watchdog_escalations_boxed<'a>(
     core_alive: bool,
     now: i64,
     pre: &'a mut WatchdogPreL0,
+    self_heal_mode: crate::self_heal::SelfHealMode,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + 'a>> {
     Box::pin(async move {
         // Escalation suppression: never restart core/DNS when WAN is down
@@ -2716,7 +3017,14 @@ fn run_watchdog_escalations_boxed<'a>(
             if !dns_healthy {
                 let last_flush = core.watchdog.lock().await.last_dns_flush_ts;
                 let has_lkg = core.state.lkg_path.exists();
-                match plan_dns_escalation(
+                let self_heal_active = matches!(
+                    self_heal_mode,
+                    crate::self_heal::SelfHealMode::SafeAuto
+                        | crate::self_heal::SelfHealMode::FullAuto
+                );
+                match plan_watchdog_dns_action(
+                    self_heal_active,
+                    self_heal_mode,
                     now,
                     last_flush,
                     pre.dns_fail_streak,
@@ -2724,7 +3032,7 @@ fn run_watchdog_escalations_boxed<'a>(
                     reload_in_progress,
                     has_lkg,
                 ) {
-                    DnsEscalationStep::Flush => {
+                    WatchdogDnsAction::Flush => {
                         let allow =
                             core.watchdog
                                 .lock()
@@ -2746,7 +3054,7 @@ fn run_watchdog_escalations_boxed<'a>(
                             }
                         }
                     }
-                    DnsEscalationStep::L4Rollback => {
+                    WatchdogDnsAction::L4Rollback => {
                         let allow = core.watchdog.lock().await.cooldown_ready(
                             "l4_dns_lkg_rollback",
                             now,
@@ -2774,7 +3082,7 @@ fn run_watchdog_escalations_boxed<'a>(
                             }
                         }
                     }
-                    DnsEscalationStep::L3Restart => {
+                    WatchdogDnsAction::L3Restart => {
                         let allow = core.watchdog.lock().await.cooldown_ready(
                             "l3_dns_core_restart",
                             now,
@@ -2819,7 +3127,7 @@ fn run_watchdog_escalations_boxed<'a>(
                             }
                         }
                     }
-                    DnsEscalationStep::Wait => {}
+                    WatchdogDnsAction::Wait => {}
                 }
             }
         }
@@ -6573,5 +6881,276 @@ default dev pppoe-wan scope link
             srv.abort();
             let _ = std::fs::remove_dir_all(&dir);
         });
+    }
+
+    #[test]
+    fn single_scheduler_skips_legacy_dns_escalations_when_self_heal_active_or_observe() {
+        use crate::self_heal::SelfHealMode;
+
+        assert!(!should_run_non_overlapping_watchdog_recovery(
+            SelfHealMode::Observe
+        ));
+        assert!(should_run_non_overlapping_watchdog_recovery(
+            SelfHealMode::SafeAuto
+        ));
+        assert!(should_run_non_overlapping_watchdog_recovery(
+            SelfHealMode::FullAuto
+        ));
+
+        assert!(!should_run_legacy_watchdog_escalations(
+            true,
+            SelfHealMode::SafeAuto
+        ));
+        assert!(!should_run_legacy_watchdog_escalations(
+            true,
+            SelfHealMode::FullAuto
+        ));
+        assert!(!should_run_legacy_watchdog_escalations(
+            false,
+            SelfHealMode::Observe
+        ));
+        assert!(should_run_legacy_watchdog_escalations(
+            false,
+            SelfHealMode::SafeAuto
+        ));
+
+        // Observe performs no DNS action at all, even during LKG observation failure.
+        assert_eq!(
+            plan_watchdog_dns_action(
+                false,
+                SelfHealMode::Observe,
+                500,
+                100,
+                10,
+                true,
+                false,
+                true
+            ),
+            WatchdogDnsAction::Wait
+        );
+        // Active self_heal suppresses legacy Flush and L3Restart so it never double-acts.
+        assert_eq!(
+            plan_watchdog_dns_action(
+                true,
+                SelfHealMode::SafeAuto,
+                500,
+                100,
+                5,
+                false,
+                false,
+                true
+            ),
+            WatchdogDnsAction::Wait
+        );
+        assert_eq!(
+            plan_watchdog_dns_action(
+                true,
+                SelfHealMode::FullAuto,
+                140,
+                100,
+                5,
+                false,
+                false,
+                true
+            ),
+            WatchdogDnsAction::Wait
+        );
+        // Non-overlapping LKG rollback stays available even when since_flush > 90s.
+        assert_eq!(
+            plan_watchdog_dns_action(true, SelfHealMode::FullAuto, 500, 100, 6, true, false, true),
+            WatchdogDnsAction::L4Rollback
+        );
+    }
+
+    #[test]
+    fn format_self_heal_outcome_treats_unresolved_as_failure() {
+        let unresolved = crate::diagnostics::VerifiedFixResult {
+            ok: false,
+            fix_id: "flush_core_dns".into(),
+            risk_tier: "safe".into(),
+            dry_run: false,
+            message: "DNS still failing".into(),
+            before_healthy: false,
+            after_healthy: false,
+            before_findings: 1,
+            after_findings: 1,
+            rolled_back: false,
+            cooldown_blocked: false,
+            duration_ms: 100,
+            target_resolved: false,
+            cooldown_remaining_secs: 0,
+            new_critical_findings: 0,
+            label: "Flush DNS".into(),
+            trigger: "auto".into(),
+            status: "unresolved".into(),
+            preview: None,
+        };
+        let (ok, label, detail) = format_self_heal_outcome(&Ok(unresolved));
+        assert!(!ok);
+        assert_eq!(label, "UNRESOLVED");
+        assert!(detail.contains("DNS still failing"));
+
+        // Defensive guard: even if ok were somehow true, non-resolved status is rejected.
+        let inconsistent = crate::diagnostics::VerifiedFixResult {
+            ok: true,
+            status: "unresolved".into(),
+            ..Default::default()
+        };
+        let (ok2, label2, _) = format_self_heal_outcome(&Ok(inconsistent));
+        assert!(!ok2);
+        assert_eq!(label2, "UNRESOLVED");
+
+        let resolved = crate::diagnostics::VerifiedFixResult {
+            ok: true,
+            status: "resolved".into(),
+            ..Default::default()
+        };
+        let (ok3, label3, _) = format_self_heal_outcome(&Ok(resolved));
+        assert!(ok3);
+        assert_eq!(label3, "RESOLVED");
+    }
+
+    #[tokio::test]
+    async fn cached_bootstrap_dns_broken_respects_ttl_and_classification() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let dir = std::env::temp_dir().join(format!(
+            "tachyon_wd_bs_probe_{}_{:08x}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let state = AppState::load_or_create(dir.join("store.json")).expect("load state");
+        let core = CoreManager::new(Arc::clone(&state));
+        let servers = vec!["77.88.8.8".to_string(), "1.1.1.1".to_string()];
+        let calls = Arc::new(AtomicUsize::new(0));
+
+        // Healthy DNS with <3 upstream errors never probes.
+        let c0 = Arc::clone(&calls);
+        assert!(
+            !cached_bootstrap_dns_broken_with(&core, 1000, true, true, 2, &servers, "", |_, _| {
+                c0.fetch_add(1, Ordering::AcqRel);
+                async { Vec::new() }
+            })
+            .await
+        );
+        assert_eq!(calls.load(Ordering::Acquire), 0);
+
+        // WAN down suppresses probe even when DNS is unhealthy.
+        let c1 = Arc::clone(&calls);
+        assert!(
+            !cached_bootstrap_dns_broken_with(
+                &core,
+                1000,
+                false,
+                false,
+                9,
+                &servers,
+                "",
+                |_, _| {
+                    c1.fetch_add(1, Ordering::AcqRel);
+                    async { Vec::new() }
+                }
+            )
+            .await
+        );
+        assert_eq!(calls.load(Ordering::Acquire), 0);
+
+        // Empty bootstrap list returns false without probing.
+        let c_empty = Arc::clone(&calls);
+        assert!(
+            !cached_bootstrap_dns_broken_with(&core, 1000, true, false, 5, &[], "", |_, _| {
+                c_empty.fetch_add(1, Ordering::AcqRel);
+                async { Vec::new() }
+            })
+            .await
+        );
+        assert_eq!(calls.load(Ordering::Acquire), 0);
+
+        // First unhealthy tick probes: unreachable + fakeip_loop => broken == true.
+        let c2 = Arc::clone(&calls);
+        let broken1 =
+            cached_bootstrap_dns_broken_with(&core, 1000, true, false, 5, &servers, "", |_, _| {
+                c2.fetch_add(1, Ordering::AcqRel);
+                async {
+                    vec![
+                        BootstrapProbeOutcome {
+                            reachable: false,
+                            fakeip_loop: false,
+                        },
+                        BootstrapProbeOutcome {
+                            reachable: true,
+                            fakeip_loop: true,
+                        },
+                    ]
+                }
+            })
+            .await;
+        assert!(broken1);
+        assert_eq!(calls.load(Ordering::Acquire), 1);
+
+        // Within 120s TTL: returns cached true without re-probing.
+        let c3 = Arc::clone(&calls);
+        let broken_cached =
+            cached_bootstrap_dns_broken_with(&core, 1119, true, false, 5, &servers, "", |_, _| {
+                c3.fetch_add(1, Ordering::AcqRel);
+                async { Vec::new() }
+            })
+            .await;
+        assert!(broken_cached);
+        assert_eq!(calls.load(Ordering::Acquire), 1);
+
+        // At 120s TTL boundary: re-probes; one healthy server => false.
+        let c4 = Arc::clone(&calls);
+        let broken2 =
+            cached_bootstrap_dns_broken_with(&core, 1120, true, false, 5, &servers, "", |_, _| {
+                c4.fetch_add(1, Ordering::AcqRel);
+                async {
+                    vec![
+                        BootstrapProbeOutcome {
+                            reachable: false,
+                            fakeip_loop: false,
+                        },
+                        BootstrapProbeOutcome {
+                            reachable: true,
+                            fakeip_loop: false,
+                        },
+                    ]
+                }
+            })
+            .await;
+        assert!(!broken2);
+        assert_eq!(calls.load(Ordering::Acquire), 2);
+
+        // Healthy recovery clears a previously cached broken flag.
+        core.watchdog.lock().await.cached_dns_bootstrap_broken = true;
+        let c5 = Arc::clone(&calls);
+        assert!(
+            !cached_bootstrap_dns_broken_with(&core, 1130, true, true, 0, &servers, "", |_, _| {
+                c5.fetch_add(1, Ordering::AcqRel);
+                async { Vec::new() }
+            })
+            .await
+        );
+        assert!(!core.watchdog.lock().await.cached_dns_bootstrap_broken);
+        assert_eq!(calls.load(Ordering::Acquire), 2);
+
+        // Upstream error burst (>= 3) triggers probe even while dns_healthy is still true.
+        let c6 = Arc::clone(&calls);
+        let broken3 =
+            cached_bootstrap_dns_broken_with(&core, 1240, true, true, 3, &servers, "", |_, _| {
+                c6.fetch_add(1, Ordering::AcqRel);
+                async {
+                    vec![BootstrapProbeOutcome {
+                        reachable: false,
+                        fakeip_loop: false,
+                    }]
+                }
+            })
+            .await;
+        assert!(broken3);
+        assert_eq!(calls.load(Ordering::Acquire), 3);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
