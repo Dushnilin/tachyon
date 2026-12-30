@@ -70,6 +70,7 @@ pub(super) fn build_doctor_store_snapshot(store: &RouterStoreData) -> (RouterSto
         rulesets_dir: store.settings.rulesets_dir.clone(),
         lite_mode: store.settings.lite_mode,
         stream_enabled: store.settings.stream_enabled,
+        stream_port: store.settings.stream_port,
         fakeip_enabled: store.settings.fakeip_enabled,
         enable_watchdog: store.settings.enable_watchdog,
         dont_touch_dhcp: store.settings.dont_touch_dhcp,
@@ -4502,7 +4503,7 @@ pub(super) fn doctor_check_runtime_and_rulesets(
     #[cfg(feature = "stream")]
     if !cfg!(test)
         && d.settings.stream_enabled
-        && !crate::stream_mgr::is_stream_running()
+        && !crate::stream_mgr::is_stream_reachable(d.settings.stream_port)
         && crate::sys_info::count_running_processes_by_name("tachyon-stream") == 0
     {
         push_finding(

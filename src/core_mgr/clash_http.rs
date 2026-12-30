@@ -169,7 +169,9 @@ pub(super) fn build_subscription_refresh_snapshot(
         .iter()
         .filter(|src| {
             matches!(src.source_type.as_str(), "subscription" | "amnezia_premium")
-                && target_ids.as_ref().is_none_or(|ids| ids.contains(&src.id))
+                && target_ids
+                    .as_ref()
+                    .map_or(src.enabled, |ids| ids.contains(&src.id))
         })
         .map(snapshot_subscription_source_for_refresh)
         .collect();
@@ -191,7 +193,7 @@ pub(super) fn build_subscription_refresh_snapshot(
         if !visited.insert(dep_id.clone()) {
             continue;
         }
-        if let Some(dep_src) = sources_by_id.get(dep_id.as_str()) {
+        if let Some(dep_src) = sources_by_id.get(dep_id.as_str()).filter(|s| s.enabled) {
             pending_dependency_ids.extend(dep_src.merged_subscription_ids.iter().cloned());
             merged_sources.insert(
                 dep_src.id.clone(),

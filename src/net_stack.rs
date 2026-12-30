@@ -9769,6 +9769,18 @@ async fn apply_network_stack_inner(
                 run_dnsmasq_init("reload").await;
             }
             sync_odhcpd_lan_ipv6(store, ipv6_state).await;
+        } else {
+            let mut removed_hook = false;
+            for dir in collect_dnsmasq_conf_dirs_in(Path::new("/tmp")) {
+                let conf_path = dir.join("tachyon.conf");
+                if conf_path.exists() && std::fs::remove_file(&conf_path).is_ok() {
+                    removed_hook = true;
+                }
+            }
+            let restored_uci = restore_dnsmasq_uci().await;
+            if removed_hook || restored_uci {
+                run_dnsmasq_init("restart").await;
+            }
         }
 
         #[cfg(unix)]
@@ -9777,9 +9789,15 @@ async fn apply_network_stack_inner(
             && !std::path::Path::new("/www/yacd").exists()
         {
             let _ = std::os::unix::fs::symlink("/etc/tachyon-core/ui", "/www/yacd");
+        } else if !store.settings.enable_yacd
+            && std::fs::symlink_metadata("/www/yacd").is_ok_and(|m| m.file_type().is_symlink())
+        {
+            let _ = std::fs::remove_file("/www/yacd");
         }
 
         sync_openwrt_firewall_rules_and_guard(store).await;
+        #[cfg(feature = "server-inbounds")]
+        let _ = crate::sub_wan::sync_openwrt_sub_wan_uhttpd(store).await;
         Ok(())
     }
     .await;
@@ -14662,6 +14680,7 @@ config host
     #[test]
     fn test_build_dnsmasq_dropin_config() {
         let mut store = RouterStoreData::default();
+        store.settings.hosts_enabled = true;
         store.settings.static_hosts = vec![
             "192.168.1.50 nas.example.com".to_string(),
             "||home.local^$dnsrewrite=192.168.1.60".to_string(),
@@ -14671,6 +14690,11 @@ config host
         assert!(conf.contains("server=127.0.0.42#53"));
         assert!(conf.contains("address=/nas.example.com/192.168.1.50"));
         assert!(conf.contains("address=/home.local/192.168.1.60"));
+
+        store.settings.hosts_enabled = false;
+        let conf_off = build_dnsmasq_dropin_config(&store);
+        assert!(!conf_off.contains("nas.example.com"));
+        assert!(!conf_off.contains("home.local"));
     }
 
     #[test]

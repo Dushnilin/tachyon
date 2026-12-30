@@ -1396,7 +1396,22 @@ pub fn compute_restart_impact(prev: &RouterStoreData, next: &RouterStoreData) ->
             .trim()
             .eq_ignore_ascii_case(b.dns_intercept_all_mode.trim())
         || a.entware_dns_port != b.entware_dns_port
-        || a.core_overlay_path.trim() != b.core_overlay_path.trim();
+        || a.direct_bypass_enabled != b.direct_bypass_enabled
+        || a.enable_yacd != b.enable_yacd
+        || a.core_overlay_path.trim() != b.core_overlay_path.trim()
+        || prev
+            .sections
+            .iter()
+            .filter(|s| s.enabled && s.mixed_proxy_enabled)
+            .map(|s| (s.id.as_str(), s.mixed_proxy_port))
+            .collect::<Vec<_>>()
+            != next
+                .sections
+                .iter()
+                .filter(|s| s.enabled && s.mixed_proxy_enabled)
+                .map(|s| (s.id.as_str(), s.mixed_proxy_port))
+                .collect::<Vec<_>>()
+        || serde_json::to_vec(&prev.servers).ok() != serde_json::to_vec(&next.servers).ok();
     if cold_field_changed {
         "cold_restart"
     } else {

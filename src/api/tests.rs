@@ -3117,6 +3117,42 @@ mod p5_api_contract_tests {
                     let not_mod_text = String::from_utf8_lossy(&not_mod);
                     assert!(not_mod_text.starts_with("HTTP/1.1 304 Not Modified"), "{not_mod_text}");
                     assert!(not_mod_text.contains("Vary: Accept-Encoding\r\n"), "{not_mod_text}");
+                    assert!(
+                        not_mod_text
+                            .contains("Cache-Control: public, max-age=31536000, immutable\r\n"),
+                        "{not_mod_text}"
+                    );
+
+                    let idx_gz_resp = send_raw_bytes(
+                        addr,
+                        "GET /index.html HTTP/1.1\r\nHost: 127.0.0.1\r\nAccept-Encoding: gzip\r\nConnection: close\r\n\r\n",
+                    )
+                    .await;
+                    let idx_gz_text = String::from_utf8_lossy(&idx_gz_resp);
+                    assert!(idx_gz_text.starts_with("HTTP/1.1 200 OK"), "{idx_gz_text}");
+                    let idx_etag = idx_gz_text
+                        .lines()
+                        .find_map(|l| l.strip_prefix("ETag: ").or_else(|| l.strip_prefix("ETag:")))
+                        .unwrap()
+                        .trim()
+                        .trim_end_matches('\r')
+                        .to_string();
+                    let idx_not_mod = send_raw_bytes(
+                        addr,
+                        &format!(
+                            "GET /index.html HTTP/1.1\r\nHost: 127.0.0.1\r\nAccept-Encoding: gzip\r\nIf-None-Match: {idx_etag}\r\nConnection: close\r\n\r\n"
+                        ),
+                    )
+                    .await;
+                    let idx_not_mod_text = String::from_utf8_lossy(&idx_not_mod);
+                    assert!(
+                        idx_not_mod_text.starts_with("HTTP/1.1 304 Not Modified"),
+                        "{idx_not_mod_text}"
+                    );
+                    assert!(
+                        idx_not_mod_text.contains("Cache-Control: no-cache\r\n"),
+                        "{idx_not_mod_text}"
+                    );
 
                     let plain_resp = send_raw_bytes(
                         addr,

@@ -217,6 +217,7 @@ fn subscription_refresh_snapshot_keeps_only_fetch_inputs_and_merge_dependencies(
         },
         crate::store::OutboundSource {
             id: "dep-a".to_string(),
+            enabled: true,
             source_type: "proxy_links".to_string(),
             merged_subscription_ids: vec!["dep-b".to_string()],
             cached_nodes: vec![cached_node.clone()],
@@ -224,6 +225,7 @@ fn subscription_refresh_snapshot_keeps_only_fetch_inputs_and_merge_dependencies(
         },
         crate::store::OutboundSource {
             id: "dep-b".to_string(),
+            enabled: true,
             source_type: "proxy_links".to_string(),
             cached_nodes: vec![cached_node.clone()],
             ..Default::default()
@@ -258,6 +260,46 @@ fn subscription_refresh_snapshot_keeps_only_fetch_inputs_and_merge_dependencies(
         snapshot.sources[0].as_ref(),
         &edited
     ));
+}
+
+#[test]
+fn test_refresh_all_and_merged_sources_skip_disabled() {
+    let mut store = crate::store::RouterStoreData::default();
+    store.outbound_sources = vec![
+        crate::store::OutboundSource {
+            id: "sub-on".into(),
+            enabled: true,
+            source_type: "subscription".into(),
+            merged_subscription_ids: vec!["dep-on".into(), "dep-off".into()],
+            ..Default::default()
+        },
+        crate::store::OutboundSource {
+            id: "sub-off".into(),
+            enabled: false,
+            source_type: "subscription".into(),
+            ..Default::default()
+        },
+        crate::store::OutboundSource {
+            id: "dep-on".into(),
+            enabled: true,
+            source_type: "subscription".into(),
+            ..Default::default()
+        },
+        crate::store::OutboundSource {
+            id: "dep-off".into(),
+            enabled: false,
+            source_type: "subscription".into(),
+            ..Default::default()
+        },
+    ];
+    let snap = build_subscription_refresh_snapshot(&store, "");
+    let ids: Vec<&str> = snap.sources.iter().map(|s| s.id.as_str()).collect();
+    assert!(ids.contains(&"sub-on"));
+    assert!(ids.contains(&"dep-on"));
+    assert!(!ids.contains(&"sub-off"));
+    assert!(!ids.contains(&"dep-off"));
+    assert!(snap.merged_sources.contains_key("dep-on"));
+    assert!(!snap.merged_sources.contains_key("dep-off"));
 }
 
 #[tokio::test]

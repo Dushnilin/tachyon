@@ -508,15 +508,15 @@ pub(super) async fn handle_conn(
         }
         if path == "/favicon.svg" || path == "/favicon.ico" {
             let etag = "\"tachyon-favicon-v1\"";
-            let inm = parse_header(&head_str, "if-none-match");
-            if inm == Some(etag) {
-                return send_not_modified(&mut stream, etag).await;
-            }
             let cache_ctrl = if query.contains("v=") {
                 "public, max-age=31536000, immutable"
             } else {
                 "public, max-age=86400"
             };
+            let inm = parse_header(&head_str, "if-none-match");
+            if inm == Some(etag) {
+                return send_not_modified(&mut stream, etag, cache_ctrl).await;
+            }
             return send_cached_bytes_opt(
                 &mut stream,
                 "image/svg+xml; charset=utf-8",
@@ -592,7 +592,8 @@ pub(super) async fn handle_conn(
                         let etag = format!("\"yacd-{size}-{mtime}\"");
                         let inm = parse_header(&head_str, "if-none-match");
                         if inm == Some(etag.as_str()) {
-                            return send_not_modified(&mut stream, &etag).await;
+                            return send_not_modified(&mut stream, &etag, "public, max-age=300")
+                                .await;
                         }
                         return stream_static_file(
                             &mut stream,
@@ -630,15 +631,15 @@ pub(super) async fn handle_conn(
             #[cfg(not(test))]
             let resolved = ui_static::resolve_ui_asset(rel, accept_gzip);
             if let Some(asset) = resolved {
-                let inm = parse_header(&head_str, "if-none-match");
-                if inm == Some(asset.etag.as_str()) {
-                    return send_not_modified(&mut stream, &asset.etag).await;
-                }
                 let cache_ctrl = if asset.is_immutable {
                     "public, max-age=31536000, immutable"
                 } else {
                     "no-cache"
                 };
+                let inm = parse_header(&head_str, "if-none-match");
+                if inm == Some(asset.etag.as_str()) {
+                    return send_not_modified(&mut stream, &asset.etag, cache_ctrl).await;
+                }
                 if asset.needs_decompress {
                     return stream_decompressed_gzip_asset(
                         &mut stream,

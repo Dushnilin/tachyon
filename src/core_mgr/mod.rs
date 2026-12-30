@@ -3662,7 +3662,10 @@ impl CoreManager {
             u8::from(store.settings.smart_queue),
             u8::from(store.settings.dont_touch_dhcp),
             u8::from(store.settings.enable_yacd),
+            u8::from(store.settings.server_subscription_enabled),
+            u8::from(store.settings.server_sub_wan_enabled),
         ]);
+        hasher.update(store.settings.server_sub_wan_port.to_le_bytes());
         hasher.update(store.settings.tcp_profile.as_bytes());
         hasher.update(store.settings.sqm_interface.as_bytes());
         hasher.update(store.settings.sqm_upload_kbps.to_le_bytes());
@@ -4086,11 +4089,33 @@ impl CoreManager {
     #[inline(never)]
     fn apply_or_reload_inner_boxed(
         &self,
+        force_rulesets: bool,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = anyhow::Result<()>> + Send + '_>> {
-        Box::pin(self.apply_or_reload_inner())
+        Box::pin(self.apply_or_reload_inner(force_rulesets))
     }
 
-    async fn apply_or_reload_inner(&self) -> anyhow::Result<()> {
+    async fn reload_core_rule_providers(&self) {
+        if self
+            .clash_request("PUT", "/providers/rules", Some("{}"))
+            .await
+            .is_ok()
+        {
+            return;
+        }
+        let Ok(listing) = self.clash_request("GET", "/providers/rules", None).await else {
+            return;
+        };
+        let Some(providers) = listing.get("providers").and_then(Value::as_object) else {
+            return;
+        };
+        for name in providers.keys() {
+            let encoded = name.replace('%', "%25").replace('/', "%2F");
+            let path = format!("/providers/rules/{encoded}");
+            let _ = self.clash_request("PUT", &path, None).await;
+        }
+    }
+
+    async fn apply_or_reload_inner(&self, force_rulesets: bool) -> anyhow::Result<()> {
         let reload_guard = self.reload_lock.lock().await;
         let (is_running, core_pid) = {
             let live = self.state.live.read().await;
@@ -4191,16 +4216,8 @@ impl CoreManager {
         } else {
             self.state.live.write().await.nft_table_active = true;
             #[cfg(feature = "server-inbounds")]
-            if store_snapshot
-                .servers
-                .iter()
-                .any(|s| s.enabled && s.open_firewall_port)
-                || store_snapshot.settings.server_sub_wan_enabled
             {
                 net_stack::sync_openwrt_firewall_rules(&store_snapshot).await;
-            }
-            #[cfg(feature = "server-inbounds")]
-            if store_snapshot.settings.server_sub_wan_enabled {
                 let _ = crate::sub_wan::sync_openwrt_sub_wan_uhttpd(&store_snapshot).await;
             }
         }
@@ -4245,7 +4262,7 @@ impl CoreManager {
         match boxed_fut(|| self.plan_core_reload(&body)).await {
             Ok(plan) => {
                 let plan_mode = plan.get("mode").and_then(Value::as_str).unwrap_or("");
-                if plan_mode == "noop" {
+                if plan_mode == "noop" && !force_rulesets {
                     self.record_watchdog_applied_config(
                         &store_snapshot,
                         &prepared_cfg,
@@ -4281,7 +4298,8 @@ impl CoreManager {
             Err(_) => {}
         }
         if let Err(e) =
-            boxed_fut(|| self.clash_request("PUT", "/configs?force=true", Some(&body))).await
+            boxed_fut(|| self.clash_request("PUT", "/configs?force=true&recheck=1", Some(&body)))
+                .await
         {
             self.state.live.write().await.push_event(
                 "warn",
@@ -4291,6 +4309,10 @@ impl CoreManager {
             // Release reload_lock before falling back to start() to avoid self-deadlock.
             drop(reload_guard);
             return self.start_boxed().await;
+        }
+        if force_rulesets {
+            boxed_fut(|| self.reload_core_rule_providers()).await;
+            let _ = boxed_fut(|| self.flush_core_dns("all")).await;
         }
         if store_snapshot.settings.proxy_mode == "ebpf" {
             let wan6 = crate::store::probe_wan6_runtime_state();
@@ -4344,11 +4366,17 @@ impl CoreManager {
         Ok(())
     }
 
+    /// Hot-reload `tachyon-core` even when YAML bytes are unchanged, forcing rule providers
+    /// and DNS cache to refresh after ruleset/hosts/AdGuard files change on disk.
+    pub async fn apply_or_reload_force_rulesets(&self) -> anyhow::Result<()> {
+        self.apply_or_reload_inner_boxed(true).await
+    }
+
     /// Hot-reload `tachyon-core` via `PUT /configs` on Clash API, or restart if not running.
     /// Automatically rolls back to the last working config if validation/startup fails during an observation window.
     pub async fn apply_or_reload(&self) -> anyhow::Result<()> {
         let was_running = { self.state.live.read().await.core_running };
-        let res = self.apply_or_reload_inner_boxed().await;
+        let res = self.apply_or_reload_inner_boxed(false).await;
         if let Err(ref err) = res {
             let err_text = err.to_string();
             let missing_binary = err_text.contains("tachyon-core binary not found");
@@ -4485,7 +4513,7 @@ impl CoreManager {
         };
 
         if !self.is_manually_stopped() {
-            Box::pin(self.apply_or_reload_inner()).await?;
+            Box::pin(self.apply_or_reload_inner(false)).await?;
         }
 
         #[cfg(feature = "config-history")]

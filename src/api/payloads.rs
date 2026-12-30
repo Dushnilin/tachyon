@@ -313,6 +313,10 @@ pub(super) fn apply_settings_save_payload(
         crate::store::to_json_value_via_compact(current).map_err(|e| e.to_string())?;
     let sent_ipv6_mode = src.contains_key("ipv6_mode");
     let sent_enable_ipv6 = src.contains_key("enable_ipv6");
+    let sent_dns_intercept_flag = src.contains_key("dns_intercept_all");
+    let sent_dns_intercept_mode = src.contains_key("dns_intercept_all_mode");
+    let sent_webrtc_flag = src.contains_key("webrtc_leak_protect");
+    let sent_webrtc_mode = src.contains_key("webrtc_leak_protect_mode");
     if let Some(dst) = cur_json.as_object_mut() {
         const BLOCKED_SETTINGS_KEYS: &[&str] = &[
             "admin_pass_hash",
@@ -454,6 +458,37 @@ pub(super) fn apply_settings_save_payload(
     } else if sent_ipv6_mode {
         updated.enable_ipv6 = updated.ipv6_mode == "dual_stack";
     }
+    let sync_auto_bool_pair =
+        |flag: &mut bool, mode: &mut String, sent_flag: bool, sent_mode: bool| {
+            if sent_mode {
+                *mode = crate::store::normalize_auto_mode(mode);
+                *flag = match mode.as_str() {
+                    "1" => true,
+                    "0" => false,
+                    _ => false,
+                };
+            } else if sent_flag {
+                *mode = if *flag {
+                    "1".to_string()
+                } else {
+                    "0".to_string()
+                };
+            } else {
+                *mode = crate::store::normalize_auto_mode(mode);
+            }
+        };
+    sync_auto_bool_pair(
+        &mut updated.dns_intercept_all,
+        &mut updated.dns_intercept_all_mode,
+        sent_dns_intercept_flag,
+        sent_dns_intercept_mode,
+    );
+    sync_auto_bool_pair(
+        &mut updated.webrtc_leak_protect,
+        &mut updated.webrtc_leak_protect_mode,
+        sent_webrtc_flag,
+        sent_webrtc_mode,
+    );
     updated.dns_strategy = crate::store::normalize_dns_strategy(&updated.dns_strategy);
     updated.self_heal_mode =
         crate::store::normalize_self_heal_mode(&updated.self_heal_mode).to_string();
@@ -960,6 +995,11 @@ pub(super) fn rollback_config_history_boxed<'a>(
         };
 
         let prev_active_id = { state.live.read().await.active_revision_id.clone() };
+        #[cfg(feature = "stream")]
+        let (prev_stream_enabled, next_stream_enabled) = {
+            let prev = state.data.read().await.settings.stream_enabled;
+            (prev, restored.settings.stream_enabled)
+        };
         if let Err(e) = transaction::commit_transaction_boxed_in_history_dir(
             state, restored, "rollback", hist_dir,
         )
@@ -978,6 +1018,10 @@ pub(super) fn rollback_config_history_boxed<'a>(
         {
             let committed = state.data.read().await;
             sync_uci_snapshot_after_rollback(&committed);
+        }
+        #[cfg(feature = "stream")]
+        if next_stream_enabled != prev_stream_enabled {
+            crate::stream_mgr::sync_stream_enabled_state(state, next_stream_enabled).await;
         }
         let reload_ok = if core.is_manually_stopped() {
             true

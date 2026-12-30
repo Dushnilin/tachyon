@@ -2316,7 +2316,7 @@ pub(crate) fn build_all_source_outbounds(
                         if !seen_ids.insert(cur_id.to_string()) {
                             continue;
                         }
-                        let Some(dep_src) = src_map.get(cur_id) else {
+                        let Some(dep_src) = src_map.get(cur_id).filter(|s| s.enabled) else {
                             continue;
                         };
                         for child_id in &dep_src.merged_subscription_ids {

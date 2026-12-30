@@ -2715,6 +2715,7 @@ fn fix_dnsmasq_dropin_writes_static_hosts_and_removes_on_adguard_mode() {
     std::fs::create_dir_all(&dir).unwrap();
 
     let mut store = RouterStoreData::default();
+    store.settings.hosts_enabled = true;
     store.settings.static_hosts = vec!["192.168.1.1 router.lan".to_string()];
 
     apply_fix_dnsmasq_dropins(&store, std::slice::from_ref(&dir), false);

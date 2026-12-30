@@ -5150,8 +5150,20 @@ async fn maybe_tick_section_fail_policy(core: &CoreManager, core_alive: bool, no
 }
 
 async fn maybe_tick_wan_failover(core: &CoreManager, can_reload_core: bool, now: i64) {
-    let enabled = core.state.data.read().await.settings.wan_failover_enabled;
-    if !enabled {
+    let settings = core.state.data.read().await.settings.clone();
+    if !settings.wan_failover_enabled {
+        let path = wan_failover_state_path();
+        if let Ok(raw) = std::fs::read_to_string(&path)
+            && let Ok(mut st) = crate::store::from_json_str_via_value::<WanFailoverState>(&raw)
+            && (st.enabled || st.active_wan == "backup")
+        {
+            let primary = normalized_wan_iface_name(&settings.wan_failover_primary, "wan");
+            st.enabled = false;
+            st.active_wan = "primary".to_string();
+            st.active_interface = primary.clone();
+            st.primary_interface = primary;
+            save_wan_failover_state(&st);
+        }
         return;
     }
     let ready = core

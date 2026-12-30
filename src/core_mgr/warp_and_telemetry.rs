@@ -1414,119 +1414,69 @@ impl CoreManager {
                 json!({ "ok": true, "component": component, "action": action, "updated_subscriptions": cnt, "message": format!("Обновлено подписок: {cnt}") })
             }
             ("lists" | "rulesets", _) => {
-                let (
-                    rulesets_dir,
-                    github_mirror,
-                    list_names,
-                    subnet_services,
-                    remote_plain_urls,
-                    remote_subnet_urls,
-                    proxy_opt,
-                    low_ram,
-                ) = {
-                    let d = self.state.data.read().await;
-                    let (names, subnets) = crate::updater::collect_community_sync_targets(&d);
-                    let plain_urls = crate::updater::collect_remote_plain_list_urls(&d);
-                    let subnet_urls = crate::updater::collect_remote_subnet_ruleset_urls(&d);
-                    let px = Self::resolve_lists_download_proxy_url(&self.state, &d);
-                    let low_ram = {
-                        #[cfg(target_os = "linux")]
-                        {
-                            std::fs::read_to_string("/proc/meminfo")
-                                .ok()
-                                .and_then(|raw| {
-                                    raw.lines()
-                                        .find_map(|l| l.strip_prefix("MemTotal:"))
-                                        .and_then(|rest| rest.split_whitespace().next())
-                                        .and_then(|tok| tok.parse::<u64>().ok())
-                                })
-                                .is_some_and(|kb| kb > 0 && kb <= 256 * 1024)
-                        }
-                        #[cfg(not(target_os = "linux"))]
-                        {
-                            false
-                        }
-                    };
-                    (
-                        crate::diagnostics::effective_rulesets_dir(&d.settings),
-                        d.settings.github_mirror.clone(),
-                        names,
-                        subnets,
-                        plain_urls,
-                        subnet_urls,
-                        px,
-                        low_ram,
-                    )
-                };
-                let mut dead_hosts = std::collections::HashSet::new();
-                let mut validators = crate::updater::read_list_validators();
-                let catalog = Box::pin(crate::updater::fetch_tachyon_lists_catalog(
+                let report = Box::pin(crate::updater::perform_list_update_and_record(
                     self,
-                    &github_mirror,
-                    proxy_opt.as_deref(),
-                    &mut dead_hosts,
+                    "rust-list",
                 ))
                 .await;
-                let trs_outcome = Box::pin(crate::updater::sync_community_trs_lists_with_catalog(
-                    self,
-                    &rulesets_dir,
-                    &github_mirror,
-                    proxy_opt.as_deref(),
-                    &list_names,
-                    low_ram,
-                    &mut dead_hosts,
-                    &mut validators,
-                    catalog.as_ref(),
-                ))
-                .await;
-                let mut any_changed = trs_outcome.any_changed;
-                let sub_outcome = Box::pin(crate::updater::sync_community_subnet_lists(
-                    self,
-                    &rulesets_dir,
-                    &github_mirror,
-                    proxy_opt.as_deref(),
-                    &subnet_services,
-                    &mut dead_hosts,
-                    &mut validators,
-                ))
-                .await;
-                let plain_outcome = Box::pin(crate::updater::sync_remote_plain_lists(
-                    self,
-                    &rulesets_dir,
-                    &github_mirror,
-                    proxy_opt.as_deref(),
-                    &remote_plain_urls,
-                    &mut dead_hosts,
-                    &mut validators,
-                ))
-                .await;
-                let subnet_ruleset_outcome = Box::pin(crate::updater::sync_remote_subnet_rulesets(
-                    self,
-                    &rulesets_dir,
-                    &github_mirror,
-                    proxy_opt.as_deref(),
-                    &remote_subnet_urls,
-                    &mut dead_hosts,
-                    &mut validators,
-                    catalog.as_ref(),
-                ))
-                .await;
-                crate::updater::write_list_validators(&validators);
-                if sub_outcome.any_changed
-                    || plain_outcome.any_changed
-                    || subnet_ruleset_outcome.any_changed
-                {
-                    any_changed = true;
-                }
-                if any_changed {
-                    let _ = self.apply_or_reload_boxed().await;
-                }
-                let info = boxed_fut(|| self.check_updates()).await;
-                let cnt = info
-                    .get("lists_installed_count")
+                let ok = report.get("ok").and_then(Value::as_bool).unwrap_or(false);
+                let r = report.get("result");
+                let cnt = r
+                    .and_then(|v| v.get("lists_count"))
                     .and_then(Value::as_u64)
                     .unwrap_or(0);
-                json!({ "ok": true, "component": component, "action": action, "lists_count": cnt, "message": format!("Синхронизировано наборов правил (.trs/.srs): {cnt}") })
+                let downloaded = r
+                    .and_then(|v| v.get("downloaded_count"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let not_modified = r
+                    .and_then(|v| v.get("not_modified"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let unchanged = r
+                    .and_then(|v| v.get("unchanged"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let cached = r
+                    .and_then(|v| v.get("cached_count"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let failed = r
+                    .and_then(|v| v.get("failed_count"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let changed = r
+                    .and_then(|v| v.get("changed"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let last_error = r
+                    .and_then(|v| v.get("last_error"))
+                    .cloned()
+                    .unwrap_or(Value::Null);
+                let msg = r
+                    .and_then(|v| v.get("message"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("Списки проверены")
+                    .to_string();
+                let updated_at = r
+                    .and_then(|v| v.get("updated_at"))
+                    .and_then(Value::as_i64)
+                    .unwrap_or_else(crate::store::unix_now_secs);
+                json!({
+                    "ok": ok,
+                    "component": component,
+                    "action": action,
+                    "lists_count": cnt,
+                    "downloaded_count": downloaded,
+                    "not_modified": not_modified,
+                    "unchanged": unchanged,
+                    "cached_count": cached,
+                    "failed_count": failed,
+                    "changed": changed,
+                    "last_error": last_error,
+                    "updated_at": updated_at,
+                    "message": msg
+                })
             }
             ("torrserver_direct", "toggle" | "restart" | "update" | "start" | "stop") => {
                 let mut candidate = self.state.data.read().await.clone();

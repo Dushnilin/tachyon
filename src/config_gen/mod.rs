@@ -78,7 +78,7 @@ pub use rulesets::{
 };
 #[allow(unused_imports)]
 pub(crate) use rulesets::{
-    custom_ruleset_tag, find_local_initial_ruleset_path, parse_inline_ruleset_spec,
+    custom_ruleset_tag, find_local_initial_ruleset_path, parse_inline_ruleset_spec, ruleset_url_ext,
 };
 #[cfg(feature = "server-inbounds")]
 #[allow(unused_imports)]
@@ -7008,7 +7008,7 @@ fn compile_core_config_with_rt_dir(
             }
             let mut raw_device_targets: Vec<String> = sched.device_ips.clone();
             for pref in &sched.profile_refs {
-                if let Some(p) = store.profiles.iter().find(|p| &p.id == pref) {
+                if let Some(p) = store.profiles.iter().find(|p| p.enabled && &p.id == pref) {
                     for target in &p.device_ips {
                         if !raw_device_targets.contains(target) {
                             raw_device_targets.push(target.clone());
@@ -7819,6 +7819,12 @@ fn compile_core_config_with_rt_dir(
         }
         let sec_expr_trimmed = sec.condition_expression.trim();
         let sec_op_lower = sec.condition_operator.trim().to_ascii_lowercase();
+        let has_cond_refs = sec.condition_refs.iter().any(|cid| !cid.trim().is_empty());
+        let has_disabled_or_missing_cond_ref = sec
+            .condition_refs
+            .iter()
+            .filter(|cid| !cid.trim().is_empty())
+            .any(|cid| cond_map.get(cid.trim()).is_none_or(|c| !c.enabled));
         let active_cond_count = sec
             .condition_refs
             .iter()
@@ -7827,7 +7833,7 @@ fn compile_core_config_with_rt_dir(
         let has_custom_cond_expr = !sec_expr_trimmed.is_empty();
         let is_not_cond_operator = !has_custom_cond_expr && sec_op_lower == "not";
         let combine_and_conditions =
-            !has_custom_cond_expr && sec_op_lower == "and" && active_cond_count >= 2;
+            !has_custom_cond_expr && sec_op_lower == "and" && has_cond_refs;
         let is_standalone_or_conditions =
             !has_custom_cond_expr && !is_not_cond_operator && !combine_and_conditions;
 
@@ -7934,78 +7940,88 @@ fn compile_core_config_with_rt_dir(
                 }
             }
         } else if combine_and_conditions {
-            let mut and_branches = Vec::new();
-            let mut active_cnt = 0usize;
-            for cref in &sec.condition_refs {
-                let Some(cond) = cond_map.get(cref.as_str()).copied() else {
-                    continue;
-                };
-                if !cond.enabled {
-                    continue;
-                }
-                active_cnt += 1;
-                let mut cond_eff = cond.clone();
-                if cond_eff.geoip_mode.trim().is_empty() && !cond_eff.geoip_codes.is_empty() {
-                    cond_eff.geoip_mode = "include".to_string();
-                }
-                let mut sub_rules = build_condition_rules(
-                    &cond_eff,
-                    &cond_map,
-                    &target_outbound_tag,
-                    &store.settings.rulesets_dir,
-                    &store.settings.github_mirror,
-                    &mut rule_sets,
-                    &mut seen_rule_sets,
-                    ipv6_active,
-                    false,
-                    resolve_dns_server,
-                    is_section_bypass_or_direct(sec),
-                    &mut outbounds,
-                );
-                for r in &mut sub_rules {
-                    if let Some(m) = r.as_object_mut() {
-                        m.remove("outbound");
+            if !has_disabled_or_missing_cond_ref {
+                let mut and_branches = Vec::new();
+                for cref in &sec.condition_refs {
+                    let trimmed_ref = cref.trim();
+                    if trimmed_ref.is_empty() {
+                        continue;
+                    }
+                    let Some(cond) = cond_map.get(trimmed_ref).copied() else {
+                        break;
+                    };
+                    if !cond.enabled {
+                        break;
+                    }
+                    let mut cond_eff = cond.clone();
+                    if cond_eff.geoip_mode.trim().is_empty() && !cond_eff.geoip_codes.is_empty() {
+                        cond_eff.geoip_mode = "include".to_string();
+                    }
+                    let mut sub_rules = build_condition_rules(
+                        &cond_eff,
+                        &cond_map,
+                        &target_outbound_tag,
+                        &store.settings.rulesets_dir,
+                        &store.settings.github_mirror,
+                        &mut rule_sets,
+                        &mut seen_rule_sets,
+                        ipv6_active,
+                        false,
+                        resolve_dns_server,
+                        is_section_bypass_or_direct(sec),
+                        &mut outbounds,
+                    );
+                    for r in &mut sub_rules {
+                        if let Some(m) = r.as_object_mut() {
+                            m.remove("outbound");
+                        }
+                    }
+                    if sub_rules.len() == 1 {
+                        and_branches.push(sub_rules.remove(0));
+                    } else if !sub_rules.is_empty() {
+                        and_branches.push(json!({
+                            "type": "logical",
+                            "mode": "or",
+                            "rules": sub_rules
+                        }));
                     }
                 }
-                if sub_rules.len() == 1 {
-                    and_branches.push(sub_rules.remove(0));
-                } else if !sub_rules.is_empty() {
-                    and_branches.push(json!({
-                        "type": "logical",
-                        "mode": "or",
-                        "rules": sub_rules
-                    }));
-                }
-            }
-            if active_cnt >= 2 && and_branches.len() == active_cnt {
-                let combined = json!({
-                    "type": "logical",
-                    "mode": "and",
-                    "rules": and_branches,
-                    "outbound": target_outbound_tag
-                });
-                let wrapped = wrap_rule_with_inverted_subrules(
-                    combined,
-                    &sec_exc_dom_and_src_subs,
-                    &sec_exc_route_only_subs,
-                );
-                if !section_emitted_rules.contains(&wrapped) {
-                    maybe_emit_ip_pre_resolve(
-                        &mut rules,
-                        &wrapped,
-                        &sec.source_macs,
-                        &rule_sets,
-                        store.settings.fakeip_enabled,
-                        pre_resolve_ip,
-                        &target_outbound_tag,
-                        has_following_catchall,
-                        resolve_dns_server,
-                        &mut emitted_ip_resolve_keys,
+                if active_cond_count >= 1 && and_branches.len() == active_cond_count {
+                    let mut combined = if and_branches.len() == 1 {
+                        and_branches.remove(0)
+                    } else {
+                        json!({
+                            "type": "logical",
+                            "mode": "and",
+                            "rules": and_branches,
+                        })
+                    };
+                    if let Some(obj) = combined.as_object_mut() {
+                        obj.set_val("outbound", json!(target_outbound_tag));
+                    }
+                    let wrapped = wrap_rule_with_inverted_subrules(
+                        combined,
+                        &sec_exc_dom_and_src_subs,
+                        &sec_exc_route_only_subs,
                     );
-                    emit_tunneled_quic_reject(&mut rules, &wrapped);
-                    section_emitted_rules.push(wrapped.clone());
-                    rules.push(wrapped);
-                    section_matched_any = true;
+                    if !section_emitted_rules.contains(&wrapped) {
+                        maybe_emit_ip_pre_resolve(
+                            &mut rules,
+                            &wrapped,
+                            &sec.source_macs,
+                            &rule_sets,
+                            store.settings.fakeip_enabled,
+                            pre_resolve_ip,
+                            &target_outbound_tag,
+                            has_following_catchall,
+                            resolve_dns_server,
+                            &mut emitted_ip_resolve_keys,
+                        );
+                        emit_tunneled_quic_reject(&mut rules, &wrapped);
+                        section_emitted_rules.push(wrapped.clone());
+                        rules.push(wrapped);
+                        section_matched_any = true;
+                    }
                 }
             }
         } else {
@@ -8210,7 +8226,8 @@ fn compile_core_config_with_rt_dir(
             || !eff_geoip_codes.is_empty()
             || !eff_geosite_codes.is_empty();
         if has_uncovered_inline_targets
-            || (!has_active_cond_ref
+            || (!has_cond_refs
+                && !has_active_cond_ref
                 && (!sec.ports.is_empty()
                     || !sec.source_ip_cidr.is_empty()
                     || !sec.source_macs.is_empty()
@@ -10423,6 +10440,27 @@ fn compile_core_config_with_rt_dir(
     let bind_default_iface = !store.settings.mwan3_compat
         && store.settings.enable_output_network_interface
         && !out_iface.is_empty();
+    let eff_update_interval = rulesets::effective_ruleset_update_interval(
+        store.settings.list_update_enabled,
+        &store.settings.update_interval,
+    );
+    for rs in &mut rule_sets {
+        if let Some(obj) = rs.as_object_mut()
+            && obj.get("type").and_then(Value::as_str) == Some("remote")
+        {
+            match eff_update_interval.as_deref() {
+                None => {
+                    obj.remove("update_interval");
+                }
+                Some(interval)
+                    if obj.get("update_interval").and_then(Value::as_str) == Some("6h") =>
+                {
+                    obj.insert("update_interval".into(), json!(interval));
+                }
+                _ => {}
+            }
+        }
+    }
     let mut route_obj = json!({
         "rules": rules,
         "rule_set": rule_sets,
@@ -10787,7 +10825,6 @@ fn emit_custom_dns_plan(
             ctx.section_outbound_tags
                 .get(target)
                 .map(String::as_str)
-                .or((!target.is_empty()).then_some(target))
                 .filter(|d| !d.is_empty() && *d != "direct")
         } else {
             None
@@ -11625,9 +11662,11 @@ pub(crate) fn collect_inline_static_hosts_map(
         }
     };
 
-    for entry in &store.settings.static_hosts {
-        for line in entry.lines() {
-            parse_line(line);
+    if store.settings.hosts_enabled {
+        for entry in &store.settings.static_hosts {
+            for line in entry.lines() {
+                parse_line(line);
+            }
         }
     }
     for sec in store.sections.iter().filter(|s| s.enabled) {
@@ -12157,34 +12196,112 @@ fn collect_section_aaaa_noerror_dns_rules(
     }
 
     let inject_ru_domains = is_section_bypass_or_direct(sec);
-    for cref in &sec.condition_refs {
-        if let Some(cond) = cond_map.get(cref.as_str()).copied() {
-            collect_condition_aaaa_dns_rules(
-                cond,
-                cond_map,
-                rulesets_dir,
-                github_mirror,
-                rule_sets,
-                seen_rule_sets,
-                enable_ipv6,
-                inject_ru_domains,
-                0,
-                out,
-            );
+    let sec_op_lower = sec.condition_operator.trim().to_ascii_lowercase();
+    let has_cond_refs = sec.condition_refs.iter().any(|c| !c.trim().is_empty());
+    let has_disabled_or_missing_cond_ref = sec
+        .condition_refs
+        .iter()
+        .filter(|c| !c.trim().is_empty())
+        .any(|c| cond_map.get(c.trim()).is_none_or(|cond| !cond.enabled));
+    if has_cond_refs && sec_op_lower == "and" {
+        if !has_disabled_or_missing_cond_ref {
+            let mut and_branches = Vec::new();
+            let mut expected = 0usize;
+            for cref in &sec.condition_refs {
+                let trimmed = cref.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                let Some(cond) = cond_map.get(trimmed).copied() else {
+                    break;
+                };
+                if !cond.enabled {
+                    break;
+                }
+                expected += 1;
+                let mut cond_out = Vec::new();
+                collect_condition_aaaa_dns_rules(
+                    cond,
+                    cond_map,
+                    rulesets_dir,
+                    github_mirror,
+                    rule_sets,
+                    seen_rule_sets,
+                    enable_ipv6,
+                    inject_ru_domains,
+                    0,
+                    &mut cond_out,
+                );
+                let stripped: Vec<Value> = cond_out
+                    .into_iter()
+                    .filter_map(|mut m| {
+                        let obj = m.as_object_mut()?;
+                        obj.remove("query_type");
+                        obj.remove("action");
+                        obj.remove("rcode");
+                        (!obj.is_empty()).then_some(m)
+                    })
+                    .collect();
+                if stripped.len() == 1 {
+                    and_branches.push(stripped.into_iter().next().unwrap());
+                } else if !stripped.is_empty() {
+                    and_branches.push(json!({
+                        "type": "logical",
+                        "mode": "or",
+                        "rules": stripped,
+                    }));
+                }
+            }
+            if expected >= 1 && and_branches.len() == expected {
+                if and_branches.len() == 1 {
+                    let mut single = and_branches.remove(0);
+                    if let Some(obj) = single.as_object_mut() {
+                        obj.insert("query_type".into(), json!(["AAAA"]));
+                        obj.insert("action".into(), json!("predefined"));
+                        obj.insert("rcode".into(), json!("NOERROR"));
+                    }
+                    out.push(single);
+                } else {
+                    out.push(json!({
+                        "type": "logical",
+                        "mode": "and",
+                        "rules": and_branches,
+                        "query_type": ["AAAA"],
+                        "action": "predefined",
+                        "rcode": "NOERROR"
+                    }));
+                }
+            }
+        }
+    } else {
+        for cref in &sec.condition_refs {
+            if let Some(cond) = cond_map.get(cref.trim()).copied() {
+                collect_condition_aaaa_dns_rules(
+                    cond,
+                    cond_map,
+                    rulesets_dir,
+                    github_mirror,
+                    rule_sets,
+                    seen_rule_sets,
+                    enable_ipv6,
+                    inject_ru_domains,
+                    0,
+                    out,
+                );
+            }
         }
     }
 
-    if !sec.community_lists.is_empty()
+    let has_inline_dns_targets = !sec.community_lists.is_empty()
         || !sec.rule_set_urls.is_empty()
         || !sec.rule_set_with_subnets.is_empty()
         || !sec.domain_ip_lists.is_empty()
         || !sec.domains.is_empty()
         || !sec.user_domains.is_empty()
         || !sec.geoip_codes.is_empty()
-        || !sec.geosite_codes.is_empty()
-        || !sec.source_ip_cidr.is_empty()
-        || !sec.source_macs.is_empty()
-    {
+        || !sec.geosite_codes.is_empty();
+    let has_inline_dns_scope = !sec.source_ip_cidr.is_empty() || !sec.source_macs.is_empty();
+    if has_inline_dns_targets || (!has_cond_refs && has_inline_dns_scope) {
         let sec_eff_geoip_mode = if sec.geoip_mode.trim().is_empty() {
             if is_section_bypass_or_direct(sec)
                 || sec.action == "block"
@@ -16868,7 +16985,9 @@ pub(crate) fn build_all_section_balancer_caches_with_prepared(
                             })
                         })
                         .collect();
-                    if !fb.is_empty() && !ordered.iter().any(|t| t == fb) {
+                    let fb_disabled = !fb.eq_ignore_ascii_case("direct")
+                        && store.sections.iter().any(|s| s.id == fb && !s.enabled);
+                    if !fb.is_empty() && !fb_disabled && !ordered.iter().any(|t| t == fb) {
                         ordered.push(fb.to_string());
                         let fb_disp = if fb.eq_ignore_ascii_case("direct") {
                             "Direct".to_string()
@@ -18000,6 +18119,7 @@ fn build_condition_rule(
         let mut sub_rules = Vec::new();
         let mut enabled_child_count = 0usize;
         let mut missing_child = false;
+        let mut disabled_child = false;
         for child_id in &cond.children {
             let trimmed_id = child_id.trim();
             if trimmed_id.is_empty() {
@@ -18037,10 +18157,15 @@ fn build_condition_rule(
                     );
                     sub_rules.push(wrapped_child);
                 }
+            } else {
+                disabled_child = true;
             }
         }
-        if (matches!(ctype.as_str(), "all" | "and" | "composite" | "not") || effective_negation)
-            && (sub_rules.len() < enabled_child_count || missing_child)
+        let is_all_composite = matches!(ctype.as_str(), "all" | "and" | "composite");
+        if (is_all_composite || ctype == "not" || effective_negation)
+            && (sub_rules.len() < enabled_child_count
+                || missing_child
+                || (is_all_composite && disabled_child))
         {
             return None;
         }
@@ -18197,6 +18322,12 @@ fn compile_single_section_condition_subrule(
     ))
 }
 
+enum BoolExprCompile {
+    Rule(Value),
+    Disabled,
+    Unresolved,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn compile_section_condition_bool_expr(
     expr: &crate::store::ConditionBoolExpr,
@@ -18211,13 +18342,47 @@ fn compile_section_condition_bool_expr(
     outbounds: &mut [Value],
     in_negation: bool,
 ) -> Option<Value> {
+    match compile_section_condition_bool_expr_inner(
+        expr,
+        cond_map,
+        outbound_tag,
+        rulesets_dir,
+        github_mirror,
+        rule_sets,
+        seen_rule_sets,
+        enable_ipv6,
+        inject_ru_domains,
+        outbounds,
+        in_negation,
+    ) {
+        BoolExprCompile::Rule(v) => Some(v),
+        BoolExprCompile::Disabled | BoolExprCompile::Unresolved => None,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compile_section_condition_bool_expr_inner(
+    expr: &crate::store::ConditionBoolExpr,
+    cond_map: &HashMap<&str, &TrafficCondition>,
+    outbound_tag: &str,
+    rulesets_dir: &str,
+    github_mirror: &str,
+    rule_sets: &mut Vec<Value>,
+    seen_rule_sets: &mut HashMap<String, bool>,
+    enable_ipv6: bool,
+    inject_ru_domains: bool,
+    outbounds: &mut [Value],
+    in_negation: bool,
+) -> BoolExprCompile {
     match expr {
         crate::store::ConditionBoolExpr::Cond(cid) => {
-            let cond = cond_map.get(cid.trim()).copied()?;
+            let Some(cond) = cond_map.get(cid.trim()).copied() else {
+                return BoolExprCompile::Disabled;
+            };
             if !cond.enabled {
-                return None;
+                return BoolExprCompile::Disabled;
             }
-            compile_single_section_condition_subrule(
+            match compile_single_section_condition_subrule(
                 cond,
                 cond_map,
                 outbound_tag,
@@ -18229,10 +18394,13 @@ fn compile_section_condition_bool_expr(
                 inject_ru_domains,
                 outbounds,
                 in_negation,
-            )
+            ) {
+                Some(rule) => BoolExprCompile::Rule(rule),
+                None => BoolExprCompile::Unresolved,
+            }
         }
         crate::store::ConditionBoolExpr::Not(inner) => {
-            let inner_rule = compile_section_condition_bool_expr(
+            match compile_section_condition_bool_expr_inner(
                 inner,
                 cond_map,
                 outbound_tag,
@@ -18244,54 +18412,20 @@ fn compile_section_condition_bool_expr(
                 inject_ru_domains,
                 outbounds,
                 true,
-            )?;
-            Some(json!({
-                "type": "logical",
-                "mode": "or",
-                "invert": true,
-                "rules": [inner_rule]
-            }))
+            ) {
+                BoolExprCompile::Rule(inner_rule) => BoolExprCompile::Rule(json!({
+                    "type": "logical",
+                    "mode": "or",
+                    "invert": true,
+                    "rules": [inner_rule]
+                })),
+                other => other,
+            }
         }
         crate::store::ConditionBoolExpr::And(items) => {
             let mut branches = Vec::with_capacity(items.len());
             for item in items {
-                let branch = compile_section_condition_bool_expr(
-                    item,
-                    cond_map,
-                    outbound_tag,
-                    rulesets_dir,
-                    github_mirror,
-                    rule_sets,
-                    seen_rule_sets,
-                    enable_ipv6,
-                    inject_ru_domains,
-                    outbounds,
-                    in_negation,
-                )?;
-                branches.push(branch);
-            }
-            if branches.is_empty() {
-                None
-            } else if branches.len() == 1 {
-                branches.pop()
-            } else {
-                Some(json!({
-                    "type": "logical",
-                    "mode": "and",
-                    "rules": branches
-                }))
-            }
-        }
-        crate::store::ConditionBoolExpr::Or(items) => {
-            let mut branches = Vec::with_capacity(items.len());
-            for item in items {
-                if in_negation
-                    && let crate::store::ConditionBoolExpr::Cond(cid) = item
-                    && cond_map.get(cid.trim()).is_some_and(|c| !c.enabled)
-                {
-                    continue;
-                }
-                match compile_section_condition_bool_expr(
+                match compile_section_condition_bool_expr_inner(
                     item,
                     cond_map,
                     outbound_tag,
@@ -18304,17 +18438,60 @@ fn compile_section_condition_bool_expr(
                     outbounds,
                     in_negation,
                 ) {
-                    Some(branch) => branches.push(branch),
-                    None if in_negation => return None,
-                    None => {}
+                    BoolExprCompile::Rule(branch) => branches.push(branch),
+                    BoolExprCompile::Disabled => return BoolExprCompile::Disabled,
+                    BoolExprCompile::Unresolved => return BoolExprCompile::Unresolved,
                 }
             }
             if branches.is_empty() {
-                None
+                BoolExprCompile::Disabled
             } else if branches.len() == 1 {
-                branches.pop()
+                BoolExprCompile::Rule(branches.pop().unwrap())
             } else {
-                Some(json!({
+                BoolExprCompile::Rule(json!({
+                    "type": "logical",
+                    "mode": "and",
+                    "rules": branches
+                }))
+            }
+        }
+        crate::store::ConditionBoolExpr::Or(items) => {
+            let mut branches = Vec::with_capacity(items.len());
+            let mut saw_unresolved = false;
+            for item in items {
+                match compile_section_condition_bool_expr_inner(
+                    item,
+                    cond_map,
+                    outbound_tag,
+                    rulesets_dir,
+                    github_mirror,
+                    rule_sets,
+                    seen_rule_sets,
+                    enable_ipv6,
+                    inject_ru_domains,
+                    outbounds,
+                    in_negation,
+                ) {
+                    BoolExprCompile::Rule(branch) => branches.push(branch),
+                    BoolExprCompile::Disabled => continue,
+                    BoolExprCompile::Unresolved => {
+                        if in_negation {
+                            return BoolExprCompile::Unresolved;
+                        }
+                        saw_unresolved = true;
+                    }
+                }
+            }
+            if branches.is_empty() {
+                if saw_unresolved {
+                    BoolExprCompile::Unresolved
+                } else {
+                    BoolExprCompile::Disabled
+                }
+            } else if branches.len() == 1 {
+                BoolExprCompile::Rule(branches.pop().unwrap())
+            } else {
+                BoolExprCompile::Rule(json!({
                     "type": "logical",
                     "mode": "or",
                     "rules": branches

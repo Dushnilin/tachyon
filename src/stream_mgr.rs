@@ -34,6 +34,17 @@ pub fn is_stream_running() -> bool {
     STREAM_RUNNING.load(Ordering::Acquire)
 }
 
+/// Checks in-process stream state and falls back to probing the local stream TCP port
+/// so standalone CLI commands (`tachyon doctor`) detect the daemon's embedded streamer.
+pub fn is_stream_reachable(port: u16) -> bool {
+    if is_stream_running() {
+        return true;
+    }
+    let port = if port == 0 { 8090 } else { port };
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(120)).is_ok()
+}
+
 /// Persistent directory where `tachyon-stream` stores metadata and `settings.json`.
 pub fn stream_data_dir(state: &AppState) -> PathBuf {
     crate::snapshots::data_dir_for_state(state).join("stream")
@@ -315,6 +326,17 @@ pub fn spawn_autostart_if_enabled(state: Arc<AppState>) {
             eprintln!("[tachyon-stream] autostart skipped: {e}");
         }
     });
+}
+
+/// Immediately align the embedded `tachyon-stream` runtime with `stream_enabled`.
+pub async fn sync_stream_enabled_state(state: &Arc<AppState>, enabled: bool) {
+    if enabled && !is_stream_running() {
+        if let Err(e) = start_stream_inner(state).await {
+            eprintln!("[tachyon-stream] start failed after settings update: {e}");
+        }
+    } else if !enabled && is_stream_running() {
+        stop_stream_inner().await;
+    }
 }
 
 fn validate_stream_action(action: &str) -> Result<&'static str, String> {

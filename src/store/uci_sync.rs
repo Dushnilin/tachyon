@@ -5059,12 +5059,11 @@ pub fn sync_store_to_json_sections(store: &RouterStoreData, existing: Option<&Va
     };
     settings_extra.push(("disable_quic", json!(eff_disable_quic)));
     let eff_mode = |mode: &str, flag: bool| -> &'static str {
-        if flag {
-            "1"
-        } else if mode.trim().eq_ignore_ascii_case("0") {
-            "0"
-        } else {
-            "auto"
+        match mode.trim().to_ascii_lowercase().as_str() {
+            "0" | "false" | "no" | "off" => "0",
+            "1" | "true" | "yes" | "on" => "1",
+            _ if flag => "1",
+            _ => "auto",
         }
     };
     settings_extra.push((

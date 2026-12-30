@@ -1453,12 +1453,16 @@ pub(super) async fn dispatch_api(
             let prev_update_channel = crate::updater::normalize_update_channel(
                 &candidate.settings.component_update_channel,
             );
+            #[cfg(feature = "stream")]
+            let prev_stream_enabled = candidate.settings.stream_enabled;
             match apply_settings_save_payload(&candidate.settings, &val) {
                 Ok(updated) => candidate.settings = updated,
                 Err(err) => {
                     return send_err(stream, 400, &err.to_string()).await;
                 }
             }
+            #[cfg(feature = "stream")]
+            let next_stream_enabled = candidate.settings.stream_enabled;
             let new_port = candidate.settings.listen_port;
             let new_base = candidate.settings.web_base_path.clone();
             let new_launcher_url = candidate.settings.luci_launcher_url.clone();
@@ -1470,6 +1474,11 @@ pub(super) async fn dispatch_api(
                 Ok(plan) => {
                     if next_update_channel != prev_update_channel {
                         crate::updater::invalidate_all_update_caches();
+                    }
+                    #[cfg(feature = "stream")]
+                    if next_stream_enabled != prev_stream_enabled {
+                        crate::stream_mgr::sync_stream_enabled_state(state, next_stream_enabled)
+                            .await;
                     }
                     #[cfg(feature = "monitoring-full")]
                     {
@@ -1831,7 +1840,8 @@ pub(super) async fn dispatch_api(
                     if src.amnezia_premium_meta.is_none() && !cfg_changed {
                         src.amnezia_premium_meta = existing.amnezia_premium_meta.clone();
                     }
-                    amnezia_needs_sync = !src.amnezia_premium_key.trim().is_empty()
+                    amnezia_needs_sync = src.enabled
+                        && !src.amnezia_premium_key.trim().is_empty()
                         && (cfg_changed
                             || (src.cached_nodes.is_empty() && existing.cached_nodes.is_empty()));
                 } else if src.source_type == "subscription" {
@@ -1861,8 +1871,9 @@ pub(super) async fn dispatch_api(
                         .take(crate::amnezia_premium::MAX_AMNEZIA_SYNC_COUNTRIES)
                         .collect();
                     crate::amnezia_premium::ensure_amnezia_credentials(&mut src);
-                    amnezia_needs_sync =
-                        !src.amnezia_premium_key.trim().is_empty() && src.cached_nodes.is_empty();
+                    amnezia_needs_sync = src.enabled
+                        && !src.amnezia_premium_key.trim().is_empty()
+                        && src.cached_nodes.is_empty();
                 }
                 if !sub_needs_refresh && !amnezia_needs_sync {
                     src.last_updated_unix = unix_now_secs();

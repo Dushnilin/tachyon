@@ -332,9 +332,13 @@ pub(super) async fn send_bytes(
     Ok(())
 }
 
-pub(super) async fn send_not_modified(stream: &mut TcpStream, etag: &str) -> anyhow::Result<()> {
+pub(super) async fn send_not_modified(
+    stream: &mut TcpStream,
+    etag: &str,
+    cache_control: &str,
+) -> anyhow::Result<()> {
     let head = format!(
-        "HTTP/1.1 304 Not Modified\r\nETag: {etag}\r\nVary: Accept-Encoding\r\nCache-Control: public, max-age=31536000, immutable\r\nConnection: close\r\n\r\n"
+        "HTTP/1.1 304 Not Modified\r\nETag: {etag}\r\nVary: Accept-Encoding\r\nCache-Control: {cache_control}\r\nConnection: close\r\n\r\n"
     );
     stream.write_all(head.as_bytes()).await?;
     Ok(())

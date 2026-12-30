@@ -7,12 +7,15 @@ pub(crate) fn find_local_initial_ruleset_path(
 ) -> Option<String> {
     if !rulesets_dir.trim().is_empty() {
         let dir_str = rulesets_dir.trim();
-        #[allow(unused_mut)]
-        let mut roots: Vec<&std::path::Path> = vec![std::path::Path::new(dir_str)];
+        let mut roots: Vec<std::path::PathBuf> = vec![std::path::PathBuf::from(dir_str)];
+        let rt_rulesets = crate::store::runtime_state_dir().join("rulesets");
+        if !roots.contains(&rt_rulesets) {
+            roots.push(rt_rulesets);
+        }
         #[cfg(target_os = "linux")]
         {
             for extra in ["/tmp/tachyon-core/rulesets", "/etc/tachyon/rulesets"] {
-                let ep = std::path::Path::new(extra);
+                let ep = std::path::PathBuf::from(extra);
                 if !roots.contains(&ep) {
                     roots.push(ep);
                 }
@@ -238,8 +241,13 @@ pub(super) fn ensure_community_subnet_ruleset(
         .join("rulesets")
         .to_string_lossy()
         .replace('\\', "/");
+    let rt_rulesets = crate::store::runtime_state_dir()
+        .join("rulesets")
+        .to_string_lossy()
+        .replace('\\', "/");
     for d in [
         rulesets_dir.trim(),
+        rt_rulesets.as_str(),
         plat_rulesets.as_str(),
         plat_share_rulesets.as_str(),
         "/tmp/tachyon-core/rulesets",
@@ -373,7 +381,29 @@ pub(super) fn ruleset_json_out_dir(rulesets_dir: &str) -> &str {
     }
 }
 
-pub(super) fn ruleset_url_ext(reference: &str) -> Option<String> {
+pub(super) fn effective_ruleset_update_interval(
+    list_update_enabled: bool,
+    raw_interval: &str,
+) -> Option<String> {
+    if !list_update_enabled {
+        return None;
+    }
+    let norm = raw_interval.trim().to_ascii_lowercase();
+    if matches!(norm.as_str(), "0" | "off" | "never" | "disabled") {
+        return None;
+    }
+    if norm.len() >= 2
+        && let Some(unit) = norm.chars().last()
+        && matches!(unit, 'm' | 'h' | 'd')
+        && let Ok(n) = norm[..norm.len() - 1].parse::<u32>()
+        && n > 0
+    {
+        return Some(format!("{n}{unit}"));
+    }
+    Some("6h".to_string())
+}
+
+pub(crate) fn ruleset_url_ext(reference: &str) -> Option<String> {
     let before_q = reference
         .split(['?', '#'])
         .next()

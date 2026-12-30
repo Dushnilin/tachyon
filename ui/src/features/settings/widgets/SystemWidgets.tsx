@@ -1084,20 +1084,28 @@ function ListUpdateProgressBody({
           resp.result && typeof resp.result === 'object'
             ? (resp.result as Record<string, unknown>)
             : null;
+        const failedCount = Number(resp.failed_count ?? nestedResult?.failed_count ?? 0) || 0;
+        const lastError = String(
+          resp.error ?? resp.last_error ?? nestedResult?.error ?? nestedResult?.last_error ?? '',
+        );
         const applyMsg = String(
           resp.message ||
             nestedResult?.message ||
             tr('Обновление списков запущено', 'List update started'),
         );
         const rawStatus = String(resp.status ?? '').toLowerCase();
-        if (resp.ok === false || rawStatus === 'failed' || rawStatus === 'error') {
-          const errMsg = String(resp.error || nestedResult?.error || applyMsg);
+        const nestedFailed = nestedResult?.ok === false;
+        if (resp.ok === false || nestedFailed || rawStatus === 'failed' || rawStatus === 'error') {
+          const errMsg = lastError && !applyMsg.includes(lastError) ? `${applyMsg}: ${lastError}` : (lastError || applyMsg);
           setFailed(true);
           setDone(true);
           setMessage(errMsg);
           onDone(errMsg, false);
           return;
         }
+        const doneMsg = failedCount > 0 && lastError && !applyMsg.includes(lastError)
+          ? `${applyMsg} (${lastError})`
+          : applyMsg;
         setStep(2);
         setMessage(tr('Применение правил…', 'Applying rules…'));
         const checkStatus = async (attempts: number) => {
@@ -1108,18 +1116,18 @@ function ListUpdateProgressBody({
             const stStr = String(st.status ?? '').toLowerCase();
             if (st.running === false || stStr === 'completed' || stStr === 'done' || stStr === 'ok' || stStr === 'idle' || attempts >= 15) {
               const isErr = stStr === 'failed' || stStr === 'error';
-              const finalMsg = String(st.error ?? st.message ?? applyMsg);
+              const finalMsg = String(st.last_error ?? st.error ?? st.message ?? doneMsg);
               setFailed(isErr);
               setDone(true);
-              setMessage(finalMsg);
-              onDone(finalMsg, !isErr);
+              setMessage(isErr ? finalMsg : String(st.message ?? doneMsg));
+              onDone(isErr ? finalMsg : String(st.message ?? doneMsg), !isErr);
               return;
             }
           } catch {
             // Fall back to initial response once status polling fails.
             setDone(true);
-            setMessage(applyMsg);
-            onDone(applyMsg, true);
+            setMessage(doneMsg);
+            onDone(doneMsg, true);
             return;
           }
           pollTimer = window.setTimeout(() => void checkStatus(attempts + 1), 800);
@@ -1128,8 +1136,8 @@ function ListUpdateProgressBody({
           pollTimer = window.setTimeout(() => void checkStatus(0), 600);
         } else {
           setDone(true);
-          setMessage(applyMsg);
-          onDone(applyMsg, true);
+          setMessage(doneMsg);
+          onDone(doneMsg, true);
         }
       } catch (err) {
         if (!active) return;
@@ -1185,6 +1193,20 @@ function ListUpdateProgressBody({
 export function UpdateListsNowWidget() {
   const [busy, setBusy] = useState(false);
   const [resultText, setResultText] = useState('');
+  const [updatedAt, setUpdatedAt] = useState<string>('');
+
+  const loadStatus = () => {
+    void endpoints.updates.status()
+      .then((st) => {
+        const ts = Number(st.updated_at ?? 0);
+        if (ts > 0) setUpdatedAt(formatSnapshotTime(ts));
+      })
+      .catch(() => {});
+  };
+
+  useEffect(() => {
+    loadStatus();
+  }, []);
 
   const run = () => {
     setBusy(true);
@@ -1201,6 +1223,7 @@ export function UpdateListsNowWidget() {
           onDone={(msg, ok) => {
             setBusy(false);
             setResultText(msg);
+            loadStatus();
             showToast(msg, ok ? 'success' : 'error');
           }}
           onClose={() => {
@@ -1216,6 +1239,11 @@ export function UpdateListsNowWidget() {
       <button type="button" class="btn btn-sm btn-primary" disabled={busy} onClick={run}>
         {busy ? tr('Обновление…', 'Updating…') : tr('Обновить списки сейчас', 'Update lists now')}
       </button>
+      {updatedAt && (
+        <span class="ty-muted" style={{ fontSize: '12px' }}>
+          {tr('Обновлено:', 'Updated:')} {updatedAt}
+        </span>
+      )}
       {resultText && (
         <span class="ty-muted" style={{ fontSize: '12px' }}>
           {resultText}

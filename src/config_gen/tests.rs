@@ -6315,6 +6315,7 @@ PersistentKeepalive = 25
         .unwrap();
 
         let mut store = RouterStoreData::default();
+        store.settings.hosts_enabled = true;
         store.settings.fakeip_enabled = true;
         store.settings.hosts_list_urls = vec![
             "https://list-a.invalid/ads.txt".into(),
@@ -6453,6 +6454,7 @@ PersistentKeepalive = 25
         .unwrap();
 
         let mut store = RouterStoreData::default();
+        store.settings.hosts_enabled = true;
         store.settings.hosts_list_urls = vec!["https://list-a.invalid/ads.txt".into()];
 
         let cfg = compile_core_config_with_adguard_dir(&store, false, &tmp_dir)
@@ -9283,6 +9285,7 @@ proxies:
     #[test]
     fn test_split_dns_and_static_hosts_routed_to_dnsmasq_server() {
         let mut store = RouterStoreData::default();
+        store.settings.hosts_enabled = true;
         store.settings.ipv6_mode = "off".to_string();
         store.settings.fakeip_enabled = true;
         store.settings.static_hosts = vec![
@@ -9320,6 +9323,7 @@ proxies:
     #[test]
     fn test_split_dns_guard_skips_dnsmasq_server_when_dont_touch_dhcp() {
         let mut store = RouterStoreData::default();
+        store.settings.hosts_enabled = true;
         store.settings.ipv6_mode = "off".to_string();
         store.settings.fakeip_enabled = true;
         store.settings.dont_touch_dhcp = true;
@@ -18988,6 +18992,7 @@ proxies:
             "without custom hosts, desync pre-resolve should use dns-remote"
         );
 
+        store.settings.hosts_enabled = true;
         store.settings.static_hosts = vec!["157.240.205.174 instagram.com".to_string()];
         let cfg_hosts = compile_core_config_with_wan6(&store, false).expect("compile hosts");
         let r_hosts = cfg_hosts["route"]["rules"].as_array().unwrap();
@@ -19478,5 +19483,299 @@ proxies:
             group_val["balancer"]["tiers"],
             serde_json::json!([["TN sub-primary"], ["TN sub-res-1", "TN sub-res-2"]])
         );
+    }
+
+    #[test]
+    fn test_hosts_enabled_false_suppresses_global_hosts_only() {
+        let mut store = RouterStoreData::default();
+        store.settings.hosts_enabled = false;
+        store.settings.fakeip_enabled = true;
+        store.settings.static_hosts = vec!["192.168.1.99 disabled-global.lan".into()];
+        store.settings.hosts_list_urls = vec!["https://global.invalid/ads.txt".into()];
+        store.sections.push(RoutingSection {
+            id: "sec_hosts".into(),
+            enabled: true,
+            action: "hosts".into(),
+            connection_type: "hosts".into(),
+            dns_hosts: "192.168.1.50 enabled-sec.lan".into(),
+            ..Default::default()
+        });
+
+        #[cfg(feature = "adguard-hosts")]
+        {
+            assert!(crate::adguard_hosts::collect_active_hosts_list_urls(&store).is_empty());
+            let inline = crate::adguard_hosts::collect_inline_rules(&store);
+            assert!(!inline.static_hosts.contains_key("disabled-global.lan"));
+            assert!(inline.static_hosts.contains_key("enabled-sec.lan"));
+        }
+        #[cfg(not(feature = "adguard-hosts"))]
+        {
+            let map = collect_inline_static_hosts_map(&store);
+            assert!(!map.contains_key("disabled-global.lan"));
+            assert!(map.contains_key("enabled-sec.lan"));
+        }
+    }
+
+    #[test]
+    fn test_and_with_disabled_condition_and_all_disabled_scoped_section_emit_no_rules() {
+        let mut store = RouterStoreData::default();
+        store.sections.clear();
+        store.conditions = vec![
+            TrafficCondition {
+                id: "c_on".into(),
+                enabled: true,
+                domains: vec!["one.example".into()],
+                ..Default::default()
+            },
+            TrafficCondition {
+                id: "c_off".into(),
+                enabled: false,
+                domains: vec!["two.example".into()],
+                ..Default::default()
+            },
+            TrafficCondition {
+                id: "c_all".into(),
+                enabled: true,
+                condition_type: "all".into(),
+                children: vec!["c_on".into(), "c_off".into()],
+                ..Default::default()
+            },
+        ];
+        store.sections.push(RoutingSection {
+            id: "sec_and".into(),
+            enabled: true,
+            action: "block".into(),
+            connection_type: "block".into(),
+            condition_operator: "and".into(),
+            condition_refs: vec!["c_on".into(), "c_off".into()],
+            ..Default::default()
+        });
+        store.sections.push(RoutingSection {
+            id: "sec_scoped_disabled".into(),
+            enabled: true,
+            action: "block".into(),
+            connection_type: "block".into(),
+            source_ip_cidr: vec!["192.168.1.50/32".into()],
+            condition_refs: vec!["c_off".into()],
+            ..Default::default()
+        });
+        store.sections.push(RoutingSection {
+            id: "sec_composite".into(),
+            enabled: true,
+            action: "block".into(),
+            connection_type: "block".into(),
+            condition_refs: vec!["c_all".into()],
+            ..Default::default()
+        });
+
+        let cfg = compile_core_config_with_wan6(&store, false).expect("compile");
+        let rules = cfg["route"]["rules"].as_array().unwrap();
+        assert!(
+            !rules.iter().any(|r| {
+                r["outbound"] == "block"
+                    && (r.to_string().contains("one.example")
+                        || r.to_string().contains("192.168.1.50"))
+            }),
+            "disabled AND branch or all-disabled scoped section must not emit rules: {rules:?}"
+        );
+    }
+
+    #[test]
+    fn test_bool_expr_not_or_with_disabled_and_branch_keeps_other_branch() {
+        let mut store = RouterStoreData::default();
+        store.sections.clear();
+        store.conditions = vec![
+            TrafficCondition {
+                id: "A".into(),
+                enabled: false,
+                domains: vec!["a.example".into()],
+                ..Default::default()
+            },
+            TrafficCondition {
+                id: "B".into(),
+                enabled: true,
+                domains: vec!["b.example".into()],
+                ..Default::default()
+            },
+            TrafficCondition {
+                id: "C".into(),
+                enabled: true,
+                domains: vec!["c.example".into()],
+                ..Default::default()
+            },
+        ];
+        store.sections.push(RoutingSection {
+            id: "sec_expr".into(),
+            enabled: true,
+            action: "block".into(),
+            connection_type: "block".into(),
+            condition_refs: vec!["A".into(), "B".into(), "C".into()],
+            condition_expression: "NOT ((A AND B) OR C)".into(),
+            ..Default::default()
+        });
+        let cfg = compile_core_config_with_wan6(&store, false).expect("compile");
+        let rules = cfg["route"]["rules"].as_array().unwrap();
+        let expr_rule = rules
+            .iter()
+            .find(|r| r["outbound"] == "block" && r["invert"] == true)
+            .expect("expected inverted rule for NOT (C)");
+        let s = expr_rule.to_string();
+        assert!(s.contains("c.example"), "must keep C: {s}");
+        assert!(
+            !s.contains("a.example") && !s.contains("b.example"),
+            "must drop disabled (A AND B): {s}"
+        );
+    }
+
+    #[test]
+    fn test_disabled_dns_detour_section_omits_invalid_detour() {
+        let mut store = RouterStoreData::default();
+        store.sections.clear();
+        store.sections.push(RoutingSection {
+            id: "off_vpn".into(),
+            enabled: false,
+            action: "proxy".into(),
+            connection_type: "proxy".into(),
+            ..Default::default()
+        });
+        store.sections.push(RoutingSection {
+            id: "dns_sec".into(),
+            enabled: true,
+            action: "dns".into(),
+            connection_type: "dns".into(),
+            dns_servers: vec!["https://1.1.1.1/dns-query".into()],
+            dns_detour_enabled: true,
+            dns_detour_section: "off_vpn".into(),
+            domains: vec!["dns-test.example".into()],
+            ..Default::default()
+        });
+        let cfg = compile_core_config_with_wan6(&store, false).expect("compile");
+        let srv = cfg["dns"]["servers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["tag"] == "dns-sec-dns_sec")
+            .expect("custom dns server emitted");
+        assert!(
+            srv.get("detour").is_none(),
+            "disabled dns_detour_section must not emit broken detour: {srv}"
+        );
+    }
+
+    #[cfg(feature = "parental")]
+    #[test]
+    fn test_schedule_ignores_disabled_parental_profile() {
+        let mut store = RouterStoreData::default();
+        store.sections.clear();
+        store.profiles.push(crate::store::ParentalProfile {
+            id: "p_off".into(),
+            enabled: false,
+            device_ips: vec!["192.168.1.77".into()],
+            ..Default::default()
+        });
+        store.schedules.push(crate::store::ScheduleRule {
+            id: "sch1".into(),
+            enabled: true,
+            days: vec!["mon".into()],
+            start_time: "08:00".into(),
+            end_time: "22:00".into(),
+            profile_refs: vec!["p_off".into()],
+            blocked_domains: vec!["game.example".into()],
+            action: "block".into(),
+            ..Default::default()
+        });
+        let cfg = compile_core_config_with_wan6(&store, false).expect("compile");
+        let rules = cfg["route"]["rules"].as_array().unwrap();
+        assert!(
+            !rules.iter().any(|r| r.to_string().contains("192.168.1.77")),
+            "schedule must ignore disabled parental profile: {rules:?}"
+        );
+    }
+
+    #[test]
+    fn test_disabled_child_source_excluded_from_merged_subscription() {
+        let mut store = RouterStoreData::default();
+        store.outbound_sources = vec![
+            OutboundSource {
+                id: "parent".into(),
+                enabled: true,
+                source_type: "subscription".into(),
+                merged_subscription_ids: vec!["child_on".into(), "child_off".into()],
+                ..Default::default()
+            },
+            OutboundSource {
+                id: "child_on".into(),
+                enabled: true,
+                source_type: "subscription".into(),
+                cached_nodes: vec![crate::store::ParsedProxyNode {
+                    tag: "node-on".into(),
+                    protocol: "vless".into(),
+                    server: "1.1.1.1".into(),
+                    server_port: 443,
+                    raw_uri: "vless://11111111-1111-1111-1111-111111111111@1.1.1.1:443#node-on"
+                        .into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+            OutboundSource {
+                id: "child_off".into(),
+                enabled: false,
+                source_type: "subscription".into(),
+                cached_nodes: vec![crate::store::ParsedProxyNode {
+                    tag: "node-off".into(),
+                    protocol: "vless".into(),
+                    server: "2.2.2.2".into(),
+                    server_port: 443,
+                    raw_uri: "vless://22222222-2222-2222-2222-222222222222@2.2.2.2:443#node-off"
+                        .into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+        ];
+        let built = build_all_source_outbounds(&store);
+        let tags: Vec<&str> = built["parent"].iter().map(|(t, _, _)| t.as_str()).collect();
+        assert!(tags.iter().any(|t| t.contains("node-on")), "{tags:?}");
+        assert!(!tags.iter().any(|t| t.contains("node-off")), "{tags:?}");
+    }
+
+    #[test]
+    fn test_ruleset_update_interval_respects_settings() {
+        let mut store = RouterStoreData::default();
+        store.settings.update_interval = "12h".into();
+        store.settings.list_update_enabled = true;
+        store.conditions.push(TrafficCondition {
+            id: "c_rs".into(),
+            enabled: true,
+            rule_set: vec!["https://example.invalid/custom.trs".into()],
+            ..Default::default()
+        });
+        store.sections = vec![RoutingSection {
+            id: "s_rs".into(),
+            enabled: true,
+            action: "proxy".into(),
+            connection_type: "proxy".into(),
+            condition_refs: vec!["c_rs".into()],
+            ..Default::default()
+        }];
+        let cfg_on = compile_core_config_with_wan6(&store, false).expect("compile on");
+        let rs_on = cfg_on["route"]["rule_set"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|rs| rs["type"] == "remote")
+            .expect("remote ruleset");
+        assert_eq!(rs_on["update_interval"], "12h");
+
+        store.settings.list_update_enabled = false;
+        let cfg_off = compile_core_config_with_wan6(&store, false).expect("compile off");
+        let rs_off = cfg_off["route"]["rule_set"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|rs| rs["type"] == "remote")
+            .expect("remote ruleset");
+        assert!(rs_off.get("update_interval").is_none());
     }
 }

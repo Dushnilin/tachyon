@@ -874,10 +874,12 @@ pub fn collect_active_hosts_list_urls(store: &RouterStoreData) -> Vec<String> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
 
-    for raw in &store.settings.hosts_list_urls {
-        let u = raw.trim();
-        if !u.is_empty() && seen.insert(u.to_string()) {
-            out.push(u.to_string());
+    if store.settings.hosts_enabled {
+        for raw in &store.settings.hosts_list_urls {
+            let u = raw.trim();
+            if !u.is_empty() && seen.insert(u.to_string()) {
+                out.push(u.to_string());
+            }
         }
     }
 
@@ -967,7 +969,11 @@ impl InlineRulesInputSnapshot {
             })
             .collect();
         Self {
-            global_static_hosts: store.settings.static_hosts.clone(),
+            global_static_hosts: if store.settings.hosts_enabled {
+                store.settings.static_hosts.clone()
+            } else {
+                Vec::new()
+            },
             sections,
         }
     }
@@ -985,8 +991,13 @@ impl InlineRulesInputSnapshot {
 /// Parse inline hosts and AdGuard rules from `store.settings.static_hosts` and enabled
 /// routing sections' `dns_hosts`.
 pub fn collect_inline_rules(store: &RouterStoreData) -> ParsedInlineRules {
+    let global_hosts: &[String] = if store.settings.hosts_enabled {
+        &store.settings.static_hosts
+    } else {
+        &[]
+    };
     collect_inline_rules_from_inputs(
-        &store.settings.static_hosts,
+        global_hosts,
         store
             .sections
             .iter()
@@ -1379,7 +1390,7 @@ pub fn compile_adguard_tiers_to_trs_in(rt_dir: &Path, core_bin: &str) -> bool {
                         .and_then(|m| m.modified())
                         .ok(),
                 )
-                .is_some_and(|(trs_mtime, json_mtime)| trs_mtime >= json_mtime);
+                .is_some_and(|(trs_mtime, json_mtime)| trs_mtime > json_mtime);
         if trs_up_to_date {
             continue;
         }
@@ -1519,6 +1530,37 @@ fn cache_path_for_url(rt_dir: &Path, url: &str) -> PathBuf {
     rt_dir.join("hosts-cache").join(format!("{short}.txt"))
 }
 
+/// Remove orphaned compiled `adguard-*.trs` / `adguard-*.json` tier files when
+/// no hosts/AdGuard lists or active hosts sections remain configured.
+pub(crate) fn cleanup_orphan_adguard_files_in(rt_dir: &Path) -> bool {
+    let mut removed = false;
+    for tag in ADGUARD_TIER_TAGS {
+        for ext in ["trs", "json"] {
+            let p = rt_dir.join(format!("{tag}.{ext}"));
+            if p.exists() && std::fs::remove_file(&p).is_ok() {
+                removed = true;
+            }
+        }
+    }
+    for name in [ADGUARD_COMPILED_FILE, HOSTS_LIST_TXT_FILE] {
+        let p = rt_dir.join(name);
+        if p.exists() && std::fs::remove_file(&p).is_ok() {
+            removed = true;
+        }
+    }
+    removed
+}
+
+fn has_active_hosts_sections(store: &RouterStoreData) -> bool {
+    store.sections.iter().any(|s| {
+        s.enabled
+            && (s.connection_type == "hosts"
+                || s.action == "hosts"
+                || !s.hosts_list_urls.is_empty()
+                || !s.dns_hosts.trim().is_empty())
+    })
+}
+
 /// Download configured remote hosts/AdGuard lists, compile rules to tmpfs, and optionally
 /// reload `tachyon-core` ONLY when compiled rules changed.
 pub async fn update_hosts_lists_in(
@@ -1528,11 +1570,13 @@ pub async fn update_hosts_lists_in(
     trigger_reload_on_change: bool,
 ) -> anyhow::Result<Value> {
     let _guard = update_lock().lock().await;
-    let (urls, inline_inputs) = {
+    let (urls, inline_inputs, proxy_opt, has_hosts_sections) = {
         let store = state.data.read().await;
         (
             collect_active_hosts_list_urls(&store),
             InlineRulesInputSnapshot::from_store(&store),
+            CoreManager::resolve_lists_download_proxy_url(&core.state, &store),
+            has_active_hosts_sections(&store),
         )
     };
     let mut fetched: Vec<(String, String, bool, String)> = Vec::with_capacity(urls.len());
@@ -1540,7 +1584,7 @@ pub async fn update_hosts_lists_in(
     for url in &urls {
         let cache_file = cache_path_for_url(rt_dir, url);
         match core
-            .curl_fetch_with_doh_fallback(url, false, 15, None)
+            .curl_fetch_with_doh_fallback(url, false, 15, proxy_opt.as_deref())
             .await
         {
             Ok(bytes) => {
@@ -1557,13 +1601,26 @@ pub async fn update_hosts_lists_in(
 
     let now = unix_now_secs();
     let (index, json_changed) = compile_and_store_remote_lists_in(rt_dir, &fetched, now)?;
-    let trs_changed = ensure_adguard_trs_compiled_in(rt_dir, core).await;
-    let changed = json_changed || trs_changed;
+    let orphan_removed = if urls.is_empty() && !has_hosts_sections {
+        cleanup_orphan_adguard_files_in(rt_dir)
+    } else {
+        false
+    };
+    let trs_changed = if urls.is_empty() && !has_hosts_sections {
+        false
+    } else {
+        ensure_adguard_trs_compiled_in(rt_dir, core).await
+    };
+    let changed = json_changed || trs_changed || orphan_removed;
 
     let mut reloaded = false;
     if trigger_reload_on_change && changed {
         let running = { state.live.read().await.core_running };
-        if running && Box::pin(core.apply_or_reload()).await.is_ok() {
+        if running
+            && Box::pin(core.apply_or_reload_force_rulesets())
+                .await
+                .is_ok()
+        {
             reloaded = true;
         }
     }
@@ -3489,7 +3546,7 @@ fn has_active_adguard_or_hosts_config(
     rt_dir: &Path,
 ) -> bool {
     if !active_urls.is_empty()
-        || !store.settings.static_hosts.is_empty()
+        || (store.settings.hosts_enabled && !store.settings.static_hosts.is_empty())
         || store.settings.block_doh
         || store.sections.iter().any(|s| {
             s.enabled
@@ -3540,12 +3597,21 @@ pub fn spawn_adguard_hosts_loop(state: Arc<AppState>, core: Arc<CoreManager>) {
         let mut next_retry_at: i64 = 0;
         loop {
             let rt_dir = runtime_state_dir();
-            let (urls, schedule, hosts_or_adguard_active) = {
+            let (urls, schedule, hosts_or_adguard_active, should_cleanup_orphans) = {
                 let store = state.data.read().await;
                 let active_urls = collect_active_hosts_list_urls(&store);
+                let has_hosts_secs = has_active_hosts_sections(&store);
                 let active = has_active_adguard_or_hosts_config(&store, &active_urls, &rt_dir);
-                (active_urls, auto_update_schedule(&store), active)
+                let cleanup =
+                    active_urls.is_empty() && !has_hosts_secs && !store.settings.block_doh;
+                (active_urls, auto_update_schedule(&store), active, cleanup)
             };
+            if should_cleanup_orphans && cleanup_orphan_adguard_files_in(&rt_dir) {
+                let running = { state.live.read().await.core_running };
+                if running {
+                    let _ = Box::pin(core.apply_or_reload_force_rulesets()).await;
+                }
+            }
             let last_ts = read_last_update_timestamp_in(&rt_dir);
             let now = unix_now_secs();
 
@@ -3976,6 +4042,7 @@ example.com#%#//scriptlet('noop')
     fn ingest_reuses_inline_rules_preserving_tiers_exceptions_and_attribution() {
         let rt_dir = temp_rt_dir("inline-reuse");
         let mut store = RouterStoreData::default();
+        store.settings.hosts_enabled = true;
         store.settings.static_hosts = vec![
             "||ads.inline.example^".into(),
             "@@||allowed.inline.example^".into(),
@@ -4059,6 +4126,7 @@ example.com#%#//scriptlet('noop')
     #[test]
     fn inline_rule_input_snapshot_matches_enabled_store_inputs() {
         let mut store = RouterStoreData::default();
+        store.settings.hosts_enabled = true;
         store.settings.static_hosts = vec![
             "0.0.0.0 global-host.example".to_string(),
             "||global-ad.example^".to_string(),
@@ -4118,6 +4186,7 @@ example.com#%#//scriptlet('noop')
     #[test]
     fn collects_urls_excluding_disabled_and_parses_intervals() {
         let mut store = RouterStoreData::default();
+        store.settings.hosts_enabled = true;
         store.settings.hosts_list_urls = vec!["https://g.invalid/a.txt".into()];
         let mut sec1 = crate::store::RoutingSection {
             id: "adguard".into(),
@@ -4375,6 +4444,7 @@ example.com#%#//scriptlet('noop')
         .unwrap();
 
         let mut store = RouterStoreData::default();
+        store.settings.hosts_enabled = true;
         store.settings.static_hosts = vec!["||imp.example.invalid^$important".into()];
 
         // Case 1: Normal allowed telemetry without block heuristics -> 0 compiled index loads

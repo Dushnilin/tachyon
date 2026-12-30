@@ -7184,3 +7184,13 @@ fn test_section_dns_server_legacy_alias_deserializes() {
     .expect("deserialize canonical dns_servers");
     assert_eq!(canonical.dns_servers, vec!["https://8.8.8.8/dns-query"]);
 }
+
+#[test]
+fn test_effective_auto_flag_explicit_off_overrides_legacy_true() {
+    assert!(!effective_auto_flag(true, "0", true));
+    assert!(!effective_auto_flag(true, "false", true));
+    assert!(!effective_auto_flag(true, "off", true));
+    assert!(effective_auto_flag(false, "1", false));
+    assert!(effective_auto_flag(false, "auto", true));
+    assert!(!effective_auto_flag(false, "auto", false));
+}

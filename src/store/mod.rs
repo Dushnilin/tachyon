@@ -1475,13 +1475,10 @@ pub fn has_fail_closed_section(store: &RouterStoreData) -> bool {
 }
 
 pub(super) fn effective_auto_flag(flag: bool, mode: &str, fail_closed: bool) -> bool {
-    if flag {
-        return true;
-    }
     match mode.trim().to_ascii_lowercase().as_str() {
         "1" | "true" | "yes" | "on" => true,
         "0" | "false" | "no" | "off" => false,
-        _ => fail_closed,
+        _ => flag || fail_closed,
     }
 }
 

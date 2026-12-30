@@ -5876,6 +5876,39 @@ pub(crate) fn apply_list_fetch(dst: &Path, result: &ListFetchResult) -> bool {
     }
 }
 
+#[derive(Default)]
+pub(crate) struct ListHostTracker {
+    dead: HashSet<String>,
+    failures: HashMap<String, u8>,
+}
+
+impl ListHostTracker {
+    pub(crate) fn is_dead(&self, host: &str) -> bool {
+        !host.is_empty() && self.dead.contains(host)
+    }
+
+    pub(crate) fn record_success(&mut self, host: &str) {
+        if !host.is_empty() {
+            self.failures.remove(host);
+        }
+    }
+
+    pub(crate) fn record_failure(&mut self, host: &str, msg: &str) {
+        if host.is_empty()
+            || msg.contains("HTTP 404")
+            || msg.contains("HTTP 400")
+            || msg.contains("HTTP 410")
+        {
+            return;
+        }
+        let strikes = self.failures.entry(host.to_string()).or_insert(0);
+        *strikes = strikes.saturating_add(1);
+        if *strikes >= 2 {
+            self.dead.insert(host.to_string());
+        }
+    }
+}
+
 /// Fetch a community list through its mirror candidates, sending conditional
 /// request headers when a previous check stored validators for the candidate
 /// URL and the local file is still usable. 304 from any candidate means the
@@ -5887,7 +5920,8 @@ pub(crate) async fn fetch_list_conditionally(
     dst: &Path,
     existing_ok: bool,
     proxy_opt: Option<&str>,
-    dead_hosts: &mut HashSet<String>,
+    fallback_proxy_opt: Option<&str>,
+    dead_hosts: &mut ListHostTracker,
     validators: &mut ListValidatorMap,
     label: &str,
     validate: impl Fn(&[u8]) -> bool,
@@ -5895,15 +5929,25 @@ pub(crate) async fn fetch_list_conditionally(
     let mut last_err: Option<String> = None;
     for cand in candidates {
         let host = extract_url_host(cand);
-        if !host.is_empty() && dead_hosts.contains(&host) {
+        if dead_hosts.is_dead(&host) {
             continue;
         }
         let headers = list_condition_headers(existing_ok, validators.get(cand));
         match core
-            .curl_fetch_detailed(cand, true, 15, proxy_opt, None, None, &headers, false)
+            .curl_fetch_detailed(
+                cand,
+                true,
+                15,
+                proxy_opt,
+                fallback_proxy_opt,
+                None,
+                &headers,
+                false,
+            )
             .await
         {
             Ok(res) => {
+                dead_hosts.record_success(&host);
                 let (status, body, etag, last_modified) = parse_list_response(&res.raw);
                 let status = if status == 0 { res.status_code } else { status };
                 if status == 304 {
@@ -5945,13 +5989,7 @@ pub(crate) async fn fetch_list_conditionally(
             }
             Err(e) => {
                 let msg = e.message;
-                if !host.is_empty()
-                    && !msg.contains("HTTP 404")
-                    && !msg.contains("HTTP 400")
-                    && !msg.contains("HTTP 410")
-                {
-                    dead_hosts.insert(host);
-                }
+                dead_hosts.record_failure(&host, &msg);
                 last_err = Some(msg);
             }
         }
@@ -5981,7 +6019,8 @@ pub(crate) async fn fetch_tachyon_lists_catalog(
     core: &CoreManager,
     github_mirror: &str,
     proxy_opt: Option<&str>,
-    dead_hosts: &mut HashSet<String>,
+    fallback_proxy_opt: Option<&str>,
+    dead_hosts: &mut ListHostTracker,
 ) -> Option<crate::tdlt::CatalogIndex> {
     let mut candidates = build_ruleset_fetch_candidates(TACHYON_LISTS_CATALOG_URL, github_mirror);
     let rel_mirrored = apply_github_mirror(github_mirror, TACHYON_LISTS_CATALOG_RELEASE_URL);
@@ -5996,14 +6035,24 @@ pub(crate) async fn fetch_tachyon_lists_catalog(
     }
     for cand in candidates {
         let host = extract_url_host(&cand);
-        if !host.is_empty() && dead_hosts.contains(&host) {
+        if dead_hosts.is_dead(&host) {
             continue;
         }
         match core
-            .curl_fetch_detailed(&cand, true, 12, proxy_opt, None, None, &[], false)
+            .curl_fetch_detailed(
+                &cand,
+                true,
+                12,
+                proxy_opt,
+                fallback_proxy_opt,
+                None,
+                &[],
+                false,
+            )
             .await
         {
             Ok(res) => {
+                dead_hosts.record_success(&host);
                 let (status, body, _, _) = parse_list_response(&res.raw);
                 let status = if status == 0 { res.status_code } else { status };
                 if status >= 400 || body.is_empty() {
@@ -6014,13 +6063,7 @@ pub(crate) async fn fetch_tachyon_lists_catalog(
                 }
             }
             Err(e) => {
-                if !host.is_empty()
-                    && !e.message.contains("HTTP 404")
-                    && !e.message.contains("HTTP 400")
-                    && !e.message.contains("HTTP 410")
-                {
-                    dead_hosts.insert(host);
-                }
+                dead_hosts.record_failure(&host, &e.message);
             }
         }
     }
@@ -6095,7 +6138,8 @@ async fn try_sync_trs_via_catalog_delta(
     full_trs_candidates: &[String],
     github_mirror: &str,
     proxy_opt: Option<&str>,
-    dead_hosts: &mut HashSet<String>,
+    fallback_proxy_opt: Option<&str>,
+    dead_hosts: &mut ListHostTracker,
     validators: &mut ListValidatorMap,
 ) -> TrsDeltaAttempt {
     let Some(cat) = catalog else {
@@ -6160,14 +6204,24 @@ async fn try_sync_trs_via_catalog_delta(
 
     for cand in delta_candidates {
         let host = extract_url_host(&cand);
-        if !host.is_empty() && dead_hosts.contains(&host) {
+        if dead_hosts.is_dead(&host) {
             continue;
         }
         match core
-            .curl_fetch_detailed(&cand, true, 12, proxy_opt, None, None, &[], false)
+            .curl_fetch_detailed(
+                &cand,
+                true,
+                12,
+                proxy_opt,
+                fallback_proxy_opt,
+                None,
+                &[],
+                false,
+            )
             .await
         {
             Ok(res) => {
+                dead_hosts.record_success(&host);
                 let (status, body, _, _) = parse_list_response(&res.raw);
                 let status = if status == 0 { res.status_code } else { status };
                 if status >= 400 {
@@ -6183,13 +6237,7 @@ async fn try_sync_trs_via_catalog_delta(
                 }
             }
             Err(e) => {
-                if !host.is_empty()
-                    && !e.message.contains("HTTP 404")
-                    && !e.message.contains("HTTP 400")
-                    && !e.message.contains("HTTP 410")
-                {
-                    dead_hosts.insert(host);
-                }
+                dead_hosts.record_failure(&host, &e.message);
             }
         }
     }
@@ -6291,13 +6339,15 @@ pub(crate) fn collect_community_sync_targets(
     (list_names, subnet_services)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn sync_community_subnet_lists(
     core: &CoreManager,
     rulesets_dir: &Path,
     github_mirror: &str,
     proxy_opt: Option<&str>,
+    fallback_proxy_opt: Option<&str>,
     subnet_services: &[String],
-    dead_hosts: &mut HashSet<String>,
+    dead_hosts: &mut ListHostTracker,
     validators: &mut ListValidatorMap,
 ) -> SubnetSyncOutcome {
     let mut outcome = SubnetSyncOutcome {
@@ -6334,6 +6384,7 @@ pub(crate) async fn sync_community_subnet_lists(
             &persist_dst,
             existing_ok,
             proxy_opt,
+            fallback_proxy_opt,
             dead_hosts,
             validators,
             "CIDR",
@@ -6453,13 +6504,15 @@ pub(crate) fn collect_remote_plain_list_urls(d: &crate::store::RouterStoreData) 
     urls
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn sync_remote_plain_lists(
     core: &CoreManager,
     rulesets_dir: &Path,
     github_mirror: &str,
     proxy_opt: Option<&str>,
+    fallback_proxy_opt: Option<&str>,
     urls: &[String],
-    dead_hosts: &mut HashSet<String>,
+    dead_hosts: &mut ListHostTracker,
     validators: &mut ListValidatorMap,
 ) -> SubnetSyncOutcome {
     let mut outcome = SubnetSyncOutcome {
@@ -6474,12 +6527,13 @@ pub(crate) async fn sync_remote_plain_lists(
     if urls.is_empty() {
         return outcome;
     }
-    let rulesets_dir_str = rulesets_dir.to_string_lossy();
     let _ = std::fs::create_dir_all(rulesets_dir);
     for url in urls {
         let candidates = build_ruleset_fetch_candidates(url, github_mirror);
-        let persist_dst =
-            crate::config_gen::remote_plain_ruleset_cache_path(&rulesets_dir_str, url);
+        let persist_dst = rulesets_dir.join(format!(
+            "{}.lst",
+            crate::config_gen::custom_ruleset_tag("remote", url)
+        ));
         let tmp_dst = crate::config_gen::remote_plain_ruleset_tmp_path(url);
         let use_tmp_dir = cfg!(target_os = "linux") && tmp_dst != persist_dst;
         if let Some(parent) = persist_dst.parent() {
@@ -6488,14 +6542,20 @@ pub(crate) async fn sync_remote_plain_lists(
         if use_tmp_dir && let Some(parent) = tmp_dst.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        let existing_ok = std::fs::read_to_string(&persist_dst)
+        let check_dst = if use_tmp_dir && tmp_dst.is_file() {
+            &tmp_dst
+        } else {
+            &persist_dst
+        };
+        let existing_ok = std::fs::read_to_string(check_dst)
             .is_ok_and(|text| crate::config_gen::plain_ruleset_text_has_entries(&text));
         let fetched = fetch_list_conditionally(
             core,
             &candidates,
-            &persist_dst,
+            check_dst,
             existing_ok,
             proxy_opt,
+            fallback_proxy_opt,
             dead_hosts,
             validators,
             "plain",
@@ -6508,23 +6568,28 @@ pub(crate) async fn sync_remote_plain_lists(
 
         match fetched {
             Ok(ListFetchResult::Changed(bytes)) => {
-                if use_tmp_dir
-                    && matches!(
-                        crypto_gen::write_file_if_changed(&tmp_dst, &bytes),
-                        Ok(true)
-                    )
-                {
-                    outcome.any_changed = true;
-                }
-                if bytes.len() <= 524_288 {
+                if use_tmp_dir {
                     if matches!(
-                        crypto_gen::write_file_if_changed(&persist_dst, &bytes),
+                        crypto_gen::write_file_if_changed(&tmp_dst, &bytes),
                         Ok(true)
                     ) {
                         outcome.any_changed = true;
                     }
-                } else {
-                    let _ = std::fs::remove_file(&persist_dst);
+                    if bytes.len() <= 524_288 {
+                        if matches!(
+                            crypto_gen::write_file_if_changed(&persist_dst, &bytes),
+                            Ok(true)
+                        ) {
+                            outcome.any_changed = true;
+                        }
+                    } else {
+                        let _ = std::fs::remove_file(&persist_dst);
+                    }
+                } else if matches!(
+                    crypto_gen::write_file_if_changed(&persist_dst, &bytes),
+                    Ok(true)
+                ) {
+                    outcome.any_changed = true;
                 }
                 outcome.downloaded += 1;
             }
@@ -6569,7 +6634,7 @@ pub(crate) fn collect_remote_subnet_ruleset_urls(d: &crate::store::RouterStoreDa
         if crate::config_gen::is_remote_ruleset_url(clean)
             && matches!(
                 crate::config_gen::infer_ruleset_format(clean),
-                Some("binary" | "source")
+                Some("binary" | "source" | "adblock")
             )
             && !urls.iter().any(|existing| existing == clean)
         {
@@ -6581,9 +6646,12 @@ pub(crate) fn collect_remote_subnet_ruleset_urls(d: &crate::store::RouterStoreDa
             continue;
         }
         for r in c
-            .rule_set_with_subnets
+            .rule_set
             .iter()
+            .chain(c.rule_set_with_subnets.iter())
+            .chain(c.remote_domain_lists.iter())
             .chain(c.remote_subnet_lists.iter())
+            .chain(c.domain_ip_lists.iter())
         {
             push_url(r);
         }
@@ -6592,7 +6660,12 @@ pub(crate) fn collect_remote_subnet_ruleset_urls(d: &crate::store::RouterStoreDa
         if !s.enabled {
             continue;
         }
-        for r in &s.rule_set_with_subnets {
+        for r in s
+            .rule_set_urls
+            .iter()
+            .chain(s.rule_set_with_subnets.iter())
+            .chain(s.domain_ip_lists.iter())
+        {
             push_url(r);
         }
     }
@@ -6605,9 +6678,10 @@ pub(crate) async fn sync_community_trs_lists_with_catalog(
     rulesets_dir: &Path,
     github_mirror: &str,
     proxy_opt: Option<&str>,
+    fallback_proxy_opt: Option<&str>,
     list_names: &[String],
     low_ram: bool,
-    dead_hosts: &mut HashSet<String>,
+    dead_hosts: &mut ListHostTracker,
     validators: &mut ListValidatorMap,
     catalog: Option<&crate::tdlt::CatalogIndex>,
 ) -> SubnetSyncOutcome {
@@ -6641,6 +6715,7 @@ pub(crate) async fn sync_community_trs_lists_with_catalog(
             &candidates,
             github_mirror,
             proxy_opt,
+            fallback_proxy_opt,
             dead_hosts,
             validators,
         )
@@ -6672,6 +6747,7 @@ pub(crate) async fn sync_community_trs_lists_with_catalog(
             &dst,
             existing_ok,
             proxy_opt,
+            fallback_proxy_opt,
             dead_hosts,
             validators,
             ".trs",
@@ -6720,8 +6796,9 @@ pub(crate) async fn sync_remote_subnet_rulesets(
     rulesets_dir: &Path,
     github_mirror: &str,
     proxy_opt: Option<&str>,
+    fallback_proxy_opt: Option<&str>,
     urls: &[String],
-    dead_hosts: &mut HashSet<String>,
+    dead_hosts: &mut ListHostTracker,
     validators: &mut ListValidatorMap,
     catalog: Option<&crate::tdlt::CatalogIndex>,
 ) -> SubnetSyncOutcome {
@@ -6737,14 +6814,13 @@ pub(crate) async fn sync_remote_subnet_rulesets(
     if urls.is_empty() {
         return outcome;
     }
-    let rulesets_dir_str = rulesets_dir.to_string_lossy();
     let _ = std::fs::create_dir_all(rulesets_dir);
     for url in urls {
-        let Some(persist_dst) =
-            crate::config_gen::remote_ruleset_cache_path(&rulesets_dir_str, url)
-        else {
+        let Some(ext) = crate::config_gen::ruleset_url_ext(url) else {
             continue;
         };
+        let tag = crate::config_gen::custom_ruleset_tag("remote", url);
+        let persist_dst = rulesets_dir.join(format!("{tag}.{ext}"));
         let tmp_dst =
             crate::config_gen::remote_ruleset_tmp_path(url).unwrap_or_else(|| persist_dst.clone());
         let use_tmp_dir = cfg!(target_os = "linux") && tmp_dst != persist_dst;
@@ -6780,7 +6856,12 @@ pub(crate) async fn sync_remote_subnet_rulesets(
                 !bytes.is_empty()
             }
         };
-        let existing_ok = std::fs::read(&persist_dst).is_ok_and(|b| validator(&b));
+        let check_dst = if use_tmp_dir && tmp_dst.is_file() {
+            &tmp_dst
+        } else {
+            &persist_dst
+        };
+        let existing_ok = std::fs::read(check_dst).is_ok_and(|b| validator(&b));
         let candidates = build_ruleset_fetch_candidates(url, github_mirror);
         if is_trs && let Some(canonical_id) = extract_tachyon_lists_trs_id(url) {
             match try_sync_trs_via_catalog_delta(
@@ -6791,6 +6872,7 @@ pub(crate) async fn sync_remote_subnet_rulesets(
                 &candidates,
                 github_mirror,
                 proxy_opt,
+                fallback_proxy_opt,
                 dead_hosts,
                 validators,
             )
@@ -6804,23 +6886,28 @@ pub(crate) async fn sync_remote_subnet_rulesets(
                     continue;
                 }
                 TrsDeltaAttempt::DeltaApplied(bytes) => {
-                    if use_tmp_dir
-                        && matches!(
-                            crypto_gen::write_file_if_changed(&tmp_dst, &bytes),
-                            Ok(true)
-                        )
-                    {
-                        outcome.any_changed = true;
-                    }
-                    if bytes.len() <= 524_288 {
+                    if use_tmp_dir {
                         if matches!(
-                            crypto_gen::write_file_if_changed(&persist_dst, &bytes),
+                            crypto_gen::write_file_if_changed(&tmp_dst, &bytes),
                             Ok(true)
                         ) {
                             outcome.any_changed = true;
                         }
-                    } else {
-                        let _ = std::fs::remove_file(&persist_dst);
+                        if bytes.len() <= 524_288 {
+                            if matches!(
+                                crypto_gen::write_file_if_changed(&persist_dst, &bytes),
+                                Ok(true)
+                            ) {
+                                outcome.any_changed = true;
+                            }
+                        } else {
+                            let _ = std::fs::remove_file(&persist_dst);
+                        }
+                    } else if matches!(
+                        crypto_gen::write_file_if_changed(&persist_dst, &bytes),
+                        Ok(true)
+                    ) {
+                        outcome.any_changed = true;
                     }
                     outcome.downloaded += 1;
                     continue;
@@ -6831,9 +6918,10 @@ pub(crate) async fn sync_remote_subnet_rulesets(
         let fetched = fetch_list_conditionally(
             core,
             &candidates,
-            &persist_dst,
+            check_dst,
             existing_ok,
             proxy_opt,
+            fallback_proxy_opt,
             dead_hosts,
             validators,
             if fmt == Some("source") {
@@ -6847,23 +6935,28 @@ pub(crate) async fn sync_remote_subnet_rulesets(
 
         match fetched {
             Ok(ListFetchResult::Changed(bytes)) => {
-                if use_tmp_dir
-                    && matches!(
-                        crypto_gen::write_file_if_changed(&tmp_dst, &bytes),
-                        Ok(true)
-                    )
-                {
-                    outcome.any_changed = true;
-                }
-                if bytes.len() <= 524_288 {
+                if use_tmp_dir {
                     if matches!(
-                        crypto_gen::write_file_if_changed(&persist_dst, &bytes),
+                        crypto_gen::write_file_if_changed(&tmp_dst, &bytes),
                         Ok(true)
                     ) {
                         outcome.any_changed = true;
                     }
-                } else {
-                    let _ = std::fs::remove_file(&persist_dst);
+                    if bytes.len() <= 524_288 {
+                        if matches!(
+                            crypto_gen::write_file_if_changed(&persist_dst, &bytes),
+                            Ok(true)
+                        ) {
+                            outcome.any_changed = true;
+                        }
+                    } else {
+                        let _ = std::fs::remove_file(&persist_dst);
+                    }
+                } else if matches!(
+                    crypto_gen::write_file_if_changed(&persist_dst, &bytes),
+                    Ok(true)
+                ) {
+                    outcome.any_changed = true;
                 }
                 outcome.downloaded += 1;
             }
@@ -6926,7 +7019,12 @@ pub(crate) async fn sync_missing_remote_plain_lists(
         return false;
     }
     let proxy_opt = CoreManager::resolve_lists_download_proxy_url(&core.state, d);
-    let mut dead_hosts = HashSet::new();
+    let fallback_proxy_opt = if proxy_opt.is_none() {
+        CoreManager::resolve_fallback_local_proxy_url(&core.state, d)
+    } else {
+        None
+    };
+    let mut dead_hosts = ListHostTracker::default();
     let mut validators = read_list_validators();
     let total_missing = missing_plain.len() + missing_subnet.len();
     let budget_secs = (6 * total_missing as u64).clamp(6, 18);
@@ -6936,6 +7034,7 @@ pub(crate) async fn sync_missing_remote_plain_lists(
             &rulesets_dir,
             &d.settings.github_mirror,
             proxy_opt.as_deref(),
+            fallback_proxy_opt.as_deref(),
             &missing_plain,
             &mut dead_hosts,
             &mut validators,
@@ -6946,6 +7045,7 @@ pub(crate) async fn sync_missing_remote_plain_lists(
             &rulesets_dir,
             &d.settings.github_mirror,
             proxy_opt.as_deref(),
+            fallback_proxy_opt.as_deref(),
             &missing_subnet,
             &mut dead_hosts,
             &mut validators,
@@ -6977,7 +7077,7 @@ fn report_list_apply(mut report: Value, apply: anyhow::Result<()>) -> Value {
     report
 }
 
-async fn perform_list_update(core: &Arc<CoreManager>) -> Value {
+pub(crate) async fn perform_list_update(core: &CoreManager) -> Value {
     let low_ram = {
         #[cfg(target_os = "linux")]
         {
@@ -7004,12 +7104,18 @@ async fn perform_list_update(core: &Arc<CoreManager>) -> Value {
         remote_plain_urls,
         remote_subnet_urls,
         proxy_opt,
+        fallback_proxy_opt,
     ) = {
         let d = core.state.data.read().await;
         let (names, subnets) = collect_community_sync_targets(&d);
         let plain_urls = collect_remote_plain_list_urls(&d);
         let subnet_urls = collect_remote_subnet_ruleset_urls(&d);
         let px = CoreManager::resolve_lists_download_proxy_url(&core.state, &d);
+        let fb = if px.is_none() {
+            CoreManager::resolve_fallback_local_proxy_url(&core.state, &d)
+        } else {
+            None
+        };
         (
             crate::diagnostics::effective_rulesets_dir(&d.settings),
             d.settings.github_mirror.clone(),
@@ -7018,6 +7124,7 @@ async fn perform_list_update(core: &Arc<CoreManager>) -> Value {
             plain_urls,
             subnet_urls,
             px,
+            fb,
         )
     };
     let mut any_changed = false;
@@ -7027,7 +7134,7 @@ async fn perform_list_update(core: &Arc<CoreManager>) -> Value {
     let mut kept_cached = 0u64;
     let mut failed_count = 0u64;
     let mut last_error: Option<String> = None;
-    let mut dead_hosts: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut dead_hosts = ListHostTracker::default();
     let mut validators = read_list_validators();
     let has_any_trs_targets = !list_names.is_empty()
         || remote_subnet_urls
@@ -7035,9 +7142,10 @@ async fn perform_list_update(core: &Arc<CoreManager>) -> Value {
             .any(|u| extract_tachyon_lists_trs_id(u).is_some());
     let catalog = if has_any_trs_targets {
         fetch_tachyon_lists_catalog(
-            core.as_ref(),
+            core,
             &github_mirror,
             proxy_opt.as_deref(),
+            fallback_proxy_opt.as_deref(),
             &mut dead_hosts,
         )
         .await
@@ -7049,10 +7157,11 @@ async fn perform_list_update(core: &Arc<CoreManager>) -> Value {
         + remote_plain_urls.len()
         + remote_subnet_urls.len()) as u64;
     let trs_outcome = Box::pin(sync_community_trs_lists_with_catalog(
-        core.as_ref(),
+        core,
         &rulesets_dir,
         &github_mirror,
         proxy_opt.as_deref(),
+        fallback_proxy_opt.as_deref(),
         &list_names,
         low_ram,
         &mut dead_hosts,
@@ -7072,30 +7181,33 @@ async fn perform_list_update(core: &Arc<CoreManager>) -> Value {
         last_error = trs_outcome.last_error.clone();
     }
     let sub_outcome = Box::pin(sync_community_subnet_lists(
-        core.as_ref(),
+        core,
         &rulesets_dir,
         &github_mirror,
         proxy_opt.as_deref(),
+        fallback_proxy_opt.as_deref(),
         &subnet_services,
         &mut dead_hosts,
         &mut validators,
     ))
     .await;
     let plain_outcome = Box::pin(sync_remote_plain_lists(
-        core.as_ref(),
+        core,
         &rulesets_dir,
         &github_mirror,
         proxy_opt.as_deref(),
+        fallback_proxy_opt.as_deref(),
         &remote_plain_urls,
         &mut dead_hosts,
         &mut validators,
     ))
     .await;
     let subnet_ruleset_outcome = Box::pin(sync_remote_subnet_rulesets(
-        core.as_ref(),
+        core,
         &rulesets_dir,
         &github_mirror,
         proxy_opt.as_deref(),
+        fallback_proxy_opt.as_deref(),
         &remote_subnet_urls,
         &mut dead_hosts,
         &mut validators,
@@ -7117,7 +7229,7 @@ async fn perform_list_update(core: &Arc<CoreManager>) -> Value {
         }
     }
     let apply = if any_changed && !core.is_manually_stopped() {
-        Box::pin(core.apply_or_reload()).await
+        Box::pin(core.apply_or_reload_force_rulesets()).await
     } else {
         Ok(())
     };
@@ -7201,6 +7313,81 @@ async fn perform_list_update(core: &Arc<CoreManager>) -> Value {
     report_list_apply(report, apply)
 }
 
+fn record_completed_list_status(job_id: &str, res: &Value) -> i64 {
+    let ok = res.get("ok").and_then(Value::as_bool).unwrap_or(false);
+    let msg = res
+        .pointer("/result/message")
+        .and_then(Value::as_str)
+        .unwrap_or("Списки обновлены")
+        .to_string();
+    let cnt = res
+        .pointer("/result/lists_count")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let downloaded = res
+        .pointer("/result/downloaded_count")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let not_modified = res
+        .pointer("/result/not_modified")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let unchanged = res
+        .pointer("/result/unchanged")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let failed_count = res
+        .pointer("/result/failed_count")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let last_error = res
+        .pointer("/result/last_error")
+        .cloned()
+        .unwrap_or(Value::Null);
+    let updated_at = store::unix_now_secs();
+    write_list_update_status(&json!({
+        "success": ok,
+        "job_id": job_id,
+        "running": false,
+        "completed": true,
+        "status": if ok { "completed" } else { "failed" },
+        "progress": if ok { "done" } else { "failed" },
+        "message": msg,
+        "updated": cnt,
+        "downloaded": downloaded,
+        "not_modified": not_modified,
+        "unchanged": unchanged,
+        "failed_count": failed_count,
+        "last_error": last_error,
+        "updated_at": updated_at,
+        "exit_code": if ok { 0 } else { 1 },
+    }));
+    updated_at
+}
+
+pub(crate) async fn perform_list_update_and_record(core: &CoreManager, job_prefix: &str) -> Value {
+    if LIST_UPDATE_IN_FLIGHT.swap(true, Ordering::SeqCst) {
+        let st = read_list_update_status();
+        return json!({
+            "ok": false,
+            "result": {
+                "message": "Обновление списков уже выполняется",
+                "failed_count": 0,
+                "status": st
+            }
+        });
+    }
+    let now = store::unix_now_secs();
+    let job_id = format!("{job_prefix}-{now}");
+    let mut res = perform_list_update(core).await;
+    let updated_at = record_completed_list_status(&job_id, &res);
+    if let Some(obj) = res.get_mut("result").and_then(Value::as_object_mut) {
+        obj.insert("updated_at".into(), json!(updated_at));
+    }
+    LIST_UPDATE_IN_FLIGHT.store(false, Ordering::SeqCst);
+    res
+}
+
 pub async fn start_list_update_async(core: &Arc<CoreManager>) -> Value {
     if LIST_UPDATE_IN_FLIGHT.swap(true, Ordering::SeqCst) {
         return read_list_update_status();
@@ -7230,44 +7417,8 @@ pub async fn start_list_update_async(core: &Arc<CoreManager>) -> Value {
             "message": "Скачивание списков и наборов правил...",
             "started_at": now,
         }));
-        let res = Box::pin(perform_list_update(&core_c)).await;
-        let ok = res.get("ok").and_then(Value::as_bool).unwrap_or(false);
-        let msg = res
-            .pointer("/result/message")
-            .and_then(Value::as_str)
-            .unwrap_or("Списки обновлены")
-            .to_string();
-        let cnt = res
-            .pointer("/result/lists_count")
-            .and_then(Value::as_u64)
-            .unwrap_or(0);
-        let downloaded = res
-            .pointer("/result/downloaded_count")
-            .and_then(Value::as_u64)
-            .unwrap_or(0);
-        let not_modified = res
-            .pointer("/result/not_modified")
-            .and_then(Value::as_u64)
-            .unwrap_or(0);
-        let unchanged = res
-            .pointer("/result/unchanged")
-            .and_then(Value::as_u64)
-            .unwrap_or(0);
-        write_list_update_status(&json!({
-            "success": ok,
-            "job_id": job_id,
-            "running": false,
-            "completed": true,
-            "status": if ok { "completed" } else { "failed" },
-            "progress": "applying",
-            "message": msg,
-            "updated": cnt,
-            "downloaded": downloaded,
-            "not_modified": not_modified,
-            "unchanged": unchanged,
-            "updated_at": store::unix_now_secs(),
-            "exit_code": if ok { 0 } else { 1 },
-        }));
+        let res = Box::pin(perform_list_update(core_c.as_ref())).await;
+        record_completed_list_status(&job_id, &res);
         LIST_UPDATE_IN_FLIGHT.store(false, Ordering::SeqCst);
     });
     initial
@@ -7282,44 +7433,8 @@ pub async fn run_list_update_now(core: &Arc<CoreManager>) -> Value {
         });
     }
     let now = store::unix_now_secs();
-    let res = perform_list_update(core).await;
-    let ok = res.get("ok").and_then(Value::as_bool).unwrap_or(false);
-    let msg = res
-        .pointer("/result/message")
-        .and_then(Value::as_str)
-        .unwrap_or("Списки обновлены")
-        .to_string();
-    let cnt = res
-        .pointer("/result/lists_count")
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-    let downloaded = res
-        .pointer("/result/downloaded_count")
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-    let not_modified = res
-        .pointer("/result/not_modified")
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-    let unchanged = res
-        .pointer("/result/unchanged")
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-    write_list_update_status(&json!({
-        "success": ok,
-        "job_id": format!("rust-list-cli-{now}"),
-        "running": false,
-        "completed": true,
-        "status": if ok { "completed" } else { "failed" },
-        "progress": if ok { "done" } else { "failed" },
-        "message": msg,
-        "updated": cnt,
-        "downloaded": downloaded,
-        "not_modified": not_modified,
-        "unchanged": unchanged,
-        "updated_at": store::unix_now_secs(),
-        "exit_code": if ok { 0 } else { 1 },
-    }));
+    let res = perform_list_update(core.as_ref()).await;
+    record_completed_list_status(&format!("rust-list-cli-{now}"), &res);
     LIST_UPDATE_IN_FLIGHT.store(false, Ordering::SeqCst);
     res
 }
@@ -11190,6 +11305,177 @@ arch mipsel-3.4_kn 20
         )
         .unwrap();
         assert_eq!(fb.0, "tachyon-armv6-v2.0.2.apk");
+    }
+
+    #[test]
+    fn test_list_host_tracker_requires_two_consecutive_failures() {
+        let mut tracker = ListHostTracker::default();
+        tracker.record_failure("raw.githubusercontent.com", "timeout");
+        assert!(!tracker.is_dead("raw.githubusercontent.com"));
+        tracker.record_success("raw.githubusercontent.com");
+        tracker.record_failure("raw.githubusercontent.com", "timeout");
+        assert!(!tracker.is_dead("raw.githubusercontent.com"));
+        tracker.record_failure("raw.githubusercontent.com", "timeout");
+        assert!(tracker.is_dead("raw.githubusercontent.com"));
+    }
+
+    #[test]
+    fn test_collect_remote_subnet_ruleset_urls_includes_all_fields() {
+        let mut store = crate::store::RouterStoreData::default();
+        store.conditions.push(crate::store::TrafficCondition {
+            id: "c1".into(),
+            enabled: true,
+            rule_set: vec!["https://ex.invalid/a.trs".into()],
+            remote_domain_lists: vec!["https://ex.invalid/b.srs".into()],
+            domain_ip_lists: vec!["https://ex.invalid/c.json".into()],
+            rule_set_with_subnets: vec!["https://ex.invalid/d.adblock".into()],
+            remote_subnet_lists: vec!["https://ex.invalid/e.hosts".into()],
+            ..Default::default()
+        });
+        store.sections.push(crate::store::RoutingSection {
+            id: "s1".into(),
+            enabled: true,
+            rule_set_urls: vec!["https://ex.invalid/f.trs".into()],
+            domain_ip_lists: vec!["https://ex.invalid/g.json".into()],
+            ..Default::default()
+        });
+        let urls = collect_remote_subnet_ruleset_urls(&store);
+        for expected in [
+            "https://ex.invalid/a.trs",
+            "https://ex.invalid/b.srs",
+            "https://ex.invalid/c.json",
+            "https://ex.invalid/d.adblock",
+            "https://ex.invalid/e.hosts",
+            "https://ex.invalid/f.trs",
+            "https://ex.invalid/g.json",
+        ] {
+            assert!(
+                urls.iter().any(|u| u == expected),
+                "missing {expected} in {urls:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn test_sync_remote_lists_keeps_files_over_512kb_without_tmp_collapse() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let mut plain_payload = String::new();
+        while plain_payload.len() <= 540_000 {
+            plain_payload.push_str("example-large-list-entry.test\n");
+        }
+        let mut trs_payload = vec![0u8; 540_000];
+        trs_payload[0..4].copy_from_slice(b"TSRS");
+        trs_payload[4..8].copy_from_slice(&2u32.to_le_bytes());
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let plain_bytes = plain_payload.into_bytes();
+        let plain_c = plain_bytes.clone();
+        let trs_c = trs_payload.clone();
+        let srv = tokio::spawn(async move {
+            for _ in 0..4 {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buf = [0u8; 2048];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let body = if req.contains("big.trs") {
+                    &trs_c
+                } else {
+                    &plain_c
+                };
+                let hdr = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = sock.write_all(hdr.as_bytes()).await;
+                let _ = sock.write_all(body).await;
+            }
+        });
+
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "tachyon_large_list_test_{}_{:08x}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        let state = crate::store::AppState::load_or_create(tmp_dir.join("tachyon.json")).unwrap();
+        let core = CoreManager::new(state);
+        let rulesets_dir = tmp_dir.join("rulesets");
+
+        let plain_url = format!("http://{addr}/big.lst");
+        let trs_url = format!("http://{addr}/big.trs");
+        let mut tracker = ListHostTracker::default();
+        let mut validators = ListValidatorMap::new();
+
+        // Direct persist path for /etc/tachyon/rulesets must NOT collapse to /tmp/tachyon-core/rulesets.
+        let etc_dir = Path::new("/etc/tachyon/rulesets");
+        let etc_plain = etc_dir.join(format!(
+            "{}.lst",
+            crate::config_gen::custom_ruleset_tag("remote", &plain_url)
+        ));
+        assert_ne!(
+            etc_plain,
+            crate::config_gen::remote_plain_ruleset_tmp_path(&plain_url)
+        );
+        let etc_trs = etc_dir.join(format!(
+            "{}.trs",
+            crate::config_gen::custom_ruleset_tag("remote", &trs_url)
+        ));
+        assert_ne!(
+            Some(etc_trs),
+            crate::config_gen::remote_ruleset_tmp_path(&trs_url)
+        );
+
+        let p_out = sync_remote_plain_lists(
+            &core,
+            &rulesets_dir,
+            "",
+            None,
+            None,
+            std::slice::from_ref(&plain_url),
+            &mut tracker,
+            &mut validators,
+        )
+        .await;
+        assert_eq!(p_out.downloaded, 1);
+        assert!(p_out.any_changed);
+        let saved_plain = rulesets_dir.join(format!(
+            "{}.lst",
+            crate::config_gen::custom_ruleset_tag("remote", &plain_url)
+        ));
+        assert!(
+            std::fs::metadata(&saved_plain).is_ok_and(|m| m.len() > 524_288),
+            "large plain list must not be deleted"
+        );
+
+        let s_out = sync_remote_subnet_rulesets(
+            &core,
+            &rulesets_dir,
+            "",
+            None,
+            None,
+            std::slice::from_ref(&trs_url),
+            &mut tracker,
+            &mut validators,
+            None,
+        )
+        .await;
+        assert_eq!(s_out.downloaded, 1);
+        assert!(s_out.any_changed);
+        let saved_trs = rulesets_dir.join(format!(
+            "{}.trs",
+            crate::config_gen::custom_ruleset_tag("remote", &trs_url)
+        ));
+        assert!(
+            std::fs::metadata(&saved_trs).is_ok_and(|m| m.len() > 524_288),
+            "large .trs ruleset must not be deleted"
+        );
+
+        srv.abort();
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }
 
