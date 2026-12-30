@@ -1834,4 +1834,146 @@ describe('Task 7: Маршруты (StudioDeck, SectionModal, AmneziaPremium, Ru
     expect(balPoolRoot.textContent).toContain('SoftPortal');
     expect(balPoolRoot.textContent).toContain('EU Pool');
   });
+
+  it('v2.0.5-beta.8 parity: covers all 11 Routes modal fixes', async () => {
+    const {
+      READY_NETWORK_INTERFACE_PRESETS,
+      BUILT_IN_TRS_PRESETS,
+      BUILT_IN_LST_PRESETS,
+    } = await import('./types');
+    expect(Object.keys(READY_NETWORK_INTERFACE_PRESETS)).toContain('awg0');
+    expect(Object.keys(BUILT_IN_TRS_PRESETS).length).toBe(13);
+    expect(Object.keys(BUILT_IN_LST_PRESETS).length).toBe(11);
+
+    // QuickCreateModal: no bogus numeric balancer_pool, tailscale defaults, URI auto-detect
+    const stickyTpl = BALANCER_QUICK_TEMPLATES.find((t) => t.id === 'sticky');
+    expect(stickyTpl?.draft.balancer_pool).toEqual([]);
+
+    // DesyncFields: gt3 shows UDP fields + desync_domains_panel
+    const gt3Root = mount(
+      <OutboundModal
+        initial={{ id: 'src_gt3', name: 'GT3', source_type: 'desync', desync_preset: 'gt3' }}
+        onClose={() => undefined}
+        onSaved={() => undefined}
+      />,
+    );
+    expect(gt3Root.textContent).toContain('Повторы UDP-пакета');
+    expect(gt3Root.textContent).toContain('TTL подставного UDP-пакета');
+    expect(gt3Root.querySelector('[data-desync-domains-panel]')).not.toBeNull();
+
+    // SectionModal: fail_policy_check_direct gated on direct, geoip_mode defaults, AND conflict warning, hosts controls
+    const secBlock = mount(
+      <SectionModal
+        initial={{ id: 'sec_blk', label: 'BlockSec', action: 'block', fail_policy: 'block' }}
+        allSections={[]}
+        conditions={[]}
+        sources={[]}
+        balancers={[]}
+        groups={[]}
+        onClose={() => undefined}
+        onSaved={() => undefined}
+      />,
+    );
+    expect(secBlock.textContent).not.toContain('Проверять прямое соединение WAN');
+    expect((secBlock.querySelector('[data-field="dns_hosts"]') as HTMLElement | null)).toBeNull();
+
+    const secAndWarn = mount(
+      <SectionModal
+        initial={{
+          id: 'sec_warn',
+          label: 'WarnSec',
+          action: 'proxy',
+          condition_operator: 'and',
+          source_ip_cidr: ['192.168.1.50/32'],
+          domains: ['youtube.com'],
+        }}
+        allSections={[]}
+        conditions={[]}
+        sources={[]}
+        balancers={[]}
+        groups={[]}
+        onClose={() => undefined}
+        onSaved={() => undefined}
+      />,
+    );
+    expect(secAndWarn.querySelector('[data-dashboard-server-filter]')).not.toBeNull();
+    const condTabBtn = Array.from(secAndWarn.querySelectorAll('[role="tab"]'))[1] as HTMLButtonElement;
+    act(() => condTabBtn.click());
+    expect(secAndWarn.querySelector('[data-section-logic-warning]')).not.toBeNull();
+
+    const secHosts = mount(
+      <SectionModal
+        initial={{
+          id: 'sec_hosts',
+          label: 'HostsSec',
+          action: 'hosts',
+          dns_hosts: '# comment\n1.2.3.4 b.com\n1.2.3.4 a.com',
+          hosts_list_urls: ['https://example.com/hosts.txt'],
+          hosts_list_disabled: [],
+        }}
+        allSections={[]}
+        conditions={[]}
+        sources={[]}
+        balancers={[]}
+        groups={[]}
+        onClose={() => undefined}
+        onSaved={() => undefined}
+      />,
+    );
+    expect(secHosts.textContent).toContain('Записей: 2');
+    expect(secHosts.querySelector('[data-field="hosts_list_urls"] input[type="checkbox"]')).not.toBeNull();
+
+    // ConditionModal: no 'composite' option, _target_sections present
+    const condModal = mount(
+      <ConditionModal
+        initial={{ id: 'c_p', name: 'CondP', condition_type: 'atomic' }}
+        allConditions={[]}
+        onClose={() => undefined}
+        onSaved={() => undefined}
+      />,
+    );
+    const cTypeOpts = Array.from(condModal.querySelectorAll('select option')).map((o) => (o as HTMLOptionElement).value);
+    expect(cTypeOpts).toEqual(['atomic', 'all', 'any', 'not']);
+    expect(condModal.querySelector('[data-field="_target_sections"]')).not.toBeNull();
+
+    // BalancerModal: sticky_hash multi-select for round_robin, priority hides check_interval
+    const balRr = mount(
+      <BalancerModal
+        initial={{ id: 'b_rr', name: 'RR', balancer_type: 'urltest', mode: 'round_robin', sticky_hash: 'source_ip,domain' }}
+        onClose={() => undefined}
+        onSaved={() => undefined}
+      />,
+    );
+    expect(balRr.querySelector('[data-field="sticky_hash"]')).not.toBeNull();
+    expect(balRr.querySelector('[data-field="check_interval"]')).not.toBeNull();
+
+    const balPrioGated = mount(
+      <BalancerModal
+        initial={{ id: 'b_pr', name: 'PR', balancer_type: 'priority', switch_to_faster_same_priority: false }}
+        onClose={() => undefined}
+        onSaved={() => undefined}
+      />,
+    );
+    expect(balPrioGated.querySelector('[data-field="check_interval"]')).toBeNull();
+    expect(balPrioGated.querySelector('[data-field="fastest_check_interval"]')).toBeNull();
+    expect(balPrioGated.querySelector('[data-field="tolerance"]')).toBeNull();
+
+    // studioHelpers: matchGroupNodes honors exclude_protocols and filter_mode=disabled
+    const helpers = await import('./studioHelpers');
+    const sampleSrcs = [
+      {
+        id: 's1',
+        cached_nodes: [
+          { tag: 'nl-vless', protocol: 'vless', country: 'NL' },
+          { tag: 'de-ss', protocol: 'shadowsocks', country: 'DE' },
+        ],
+      },
+    ];
+    expect(
+      helpers.matchGroupNodes({ filter_mode: 'exclude', exclude_protocols: ['shadowsocks'] }, sampleSrcs).map((n) => n.tag),
+    ).toEqual(['nl-vless']);
+    expect(
+      helpers.matchGroupNodes({ filter_mode: 'disabled', exclude_protocols: ['shadowsocks'] }, sampleSrcs).map((n) => n.tag),
+    ).toEqual(['nl-vless', 'de-ss']);
+  });
 });

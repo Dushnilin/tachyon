@@ -58,6 +58,7 @@ function AddressesModalContent({ modalId }: { modalId: string }) {
   const [host, setHost] = useState('');
   const [ipsInput, setIpsInput] = useState('');
   const [checking, setChecking] = useState(false);
+  const [checkEmpty, setCheckEmpty] = useState(false);
   const [checkResults, setCheckResults] = useState<JsonRecord[]>([]);
 
   const loadAddresses = useCallback(async () => {
@@ -86,6 +87,7 @@ function AddressesModalContent({ modalId }: { modalId: string }) {
       return;
     }
     setChecking(true);
+    setCheckEmpty(false);
     setCheckResults([]);
     try {
       const payload: JsonRecord = {};
@@ -95,7 +97,9 @@ function AddressesModalContent({ modalId }: { modalId: string }) {
       if (res.ok === false) {
         showToast(asString(res.error, tr('Проверка адреса не удалась', 'Address check failed')), 'error');
       } else {
-        setCheckResults(asArray(res.results).map(asRecord));
+        const rows = asArray(res.results).map(asRecord);
+        setCheckResults(rows);
+        setCheckEmpty(rows.length === 0);
       }
     } catch (err) {
       showToast(extractErrorMessage(err, tr('Ошибка', 'Error')), 'error');
@@ -171,6 +175,18 @@ function AddressesModalContent({ modalId }: { modalId: string }) {
           {checking ? tr('Проверка...', 'Probing...') : tr('Проверить', 'Check')}
         </button>
       </div>
+
+      {checking && (
+        <div class="ty-muted ty-f12">
+          {tr('Выполняется TCP/TLS-проверка...', 'Running TCP/TLS check...')}
+        </div>
+      )}
+
+      {!checking && checkEmpty && checkResults.length === 0 && (
+        <div class="ty-muted ty-f12">
+          {tr('Адреса не возвращены', 'No addresses returned')}
+        </div>
+      )}
 
       {checkResults.length > 0 && (
         <div class="tbl-wrap">

@@ -9,6 +9,7 @@ import { SearchableMultiSelect } from '../../components/SearchableMultiSelect';
 import { Select } from '../../components/Select';
 import { Switch } from '../../components/Switch';
 import { tr } from '../../i18n';
+import { appStore } from '../../store/appStore';
 import { closeModal, openModal } from '../../store/modalStore';
 import { showToast } from '../../store/toastStore';
 import { asString } from '../dashboard/helpers';
@@ -20,6 +21,7 @@ import {
   cloneRouteEntity,
   deleteRouteEntity,
   execRouteSave,
+  extractSourceNodes,
   matchGroupNodes,
   summarizeOutboundGroup,
   useSavedOrder,
@@ -35,6 +37,7 @@ import {
   isEnabled,
   makeId,
   parseStringList,
+  readStoreEntities,
 } from './types';
 
 function GroupEditorModal({
@@ -74,23 +77,54 @@ function GroupEditorModal({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
+  const storeSections = sections.length > 0 ? sections : readStoreEntities(appStore.getState().store).sections;
+  const validSections = storeSections.filter((s) => Boolean(entityId(s)));
+  const initialTargetSections = gid
+    ? validSections
+        .filter(
+          (s) =>
+            parseStringList(s.outbound_group_refs).includes(gid) ||
+            parseStringList(s.outbound_source_refs).includes(gid),
+        )
+        .map((s) => entityId(s))
+    : [];
+  const [targetSections, setTargetSections] = useState<string[]>(initialTargetSections);
+  const sectionChoices = validSections.map((s) => ({
+    value: entityId(s),
+    label: entityLabel(s),
+  }));
+
   const srcChoices = sources.map((s) => ({
     value: entityId(s),
     label: entityLabel(s),
     badge: asString(s.source_type),
   }));
-  const poolNodeChoices = sources.flatMap((s) => {
-    const nodes = Array.isArray(s.cached_nodes) ? (s.cached_nodes as JsonRecord[]) : [];
-    return nodes.map((n, i) => {
-      const val = asString(n.tag || n.name || `${entityId(s)}_${i + 1}`);
-      return { value: val, label: asString(n.name || n.tag, val), badge: asString(n.country || s.source_type) };
-    });
-  });
-  const usedInSections = gid
-    ? sections
-        .filter((s) => parseStringList(s.outbound_source_refs).includes(gid))
-        .map((s) => entityLabel(s))
-    : [];
+  const selectedSrcRefs = new Set([
+    ...parseStringList(draft.source_refs),
+    ...parseStringList(draft.primary_refs),
+    ...parseStringList(draft.backup_refs),
+  ]);
+  const nodePoolSources =
+    selectedSrcRefs.size > 0
+      ? sources.filter((s) => selectedSrcRefs.has(entityId(s)))
+      : sources;
+  const poolNodeChoices = (() => {
+    const seen = new Set<string>();
+    const out: Array<{ value: string; label: string; badge?: string }> = [];
+    for (const s of nodePoolSources) {
+      for (const n of extractSourceNodes(s)) {
+        const val = n.tag.trim();
+        if (!val || seen.has(val)) continue;
+        seen.add(val);
+        out.push({
+          value: val,
+          label: val,
+          badge: n.country || n.protocol || asString(s.source_type),
+        });
+      }
+    }
+    return out;
+  })();
 
   const handleSave = async () => {
     const cleanName = asString(draft.name).trim();
@@ -116,6 +150,23 @@ function GroupEditorModal({
       if (resp.ok === false) {
         setError(asString(resp.error, tr('Ошибка сохранения', 'Save failed')));
         return;
+      }
+      const savedGid = asString(payload.id);
+      const wantSet = new Set(targetSections);
+      const initSet = new Set(initialTargetSections);
+      const changed =
+        wantSet.size !== initSet.size || [...wantSet].some((id) => !initSet.has(id));
+      if (changed && savedGid) {
+        for (const sec of validSections) {
+          const sid = entityId(sec);
+          const curRefs = parseStringList(sec.outbound_group_refs);
+          const has = curRefs.includes(savedGid);
+          const want = wantSet.has(sid);
+          if (want !== has) {
+            const nextRefs = want ? [...curRefs, savedGid] : curRefs.filter((x) => x !== savedGid);
+            await endpoints.sections.save({ ...sec, outbound_group_refs: nextRefs });
+          }
+        }
       }
       showToast(tr('Группа сохранена', 'Group saved'), 'success');
       onSaved();
@@ -151,14 +202,6 @@ function GroupEditorModal({
   return (
     <div class="ty-stack" data-outbound-group-modal>
       {error && <div role="alert" class="badge badge-danger">{error}</div>}
-      {usedInSections.length > 0 && (
-        <div class="ty-row ty-g6 ty-fw" data-group-used-sections>
-          <span class="ty-subtle ty-f12">{tr('Используется в секциях:', 'Used in sections:')}</span>
-          {usedInSections.map((sName) => (
-            <span key={sName} class="tachyon-studio-chip tachyon-studio-chip--section">{sName}</span>
-          ))}
-        </div>
-      )}
       <div class="ty-schema-form">
         <SwitchRow label={tr('Включить', 'Enable')} desc={getFieldDesc('enabled')} checked={Boolean(draft.enabled)} onChange={(v) => patch({ enabled: v })} />
         <FormRow label={tr('Отображаемое имя', 'Display name')} desc={getFieldDesc('name')}>
@@ -171,6 +214,17 @@ function GroupEditorModal({
             onInput={(e) => patch({ name: (e.currentTarget as HTMLInputElement).value })}
           />
         </FormRow>
+        {sectionChoices.length > 0 && (
+          <FormRow label={tr('Используется в секциях', 'Used in sections')} dataField="_target_sections">
+            <SearchableMultiSelect
+              values={targetSections}
+              choices={sectionChoices}
+              showChips
+              placeholder={tr('Выберите секции…', 'Select sections…')}
+              onChange={setTargetSections}
+            />
+          </FormRow>
+        )}
         <FormRow label={tr('Политика отказа', 'Fail policy')} desc={getFieldDesc('fail_policy')}>
           <Select
             value={asString(draft.fail_policy, 'last_alive')}
@@ -194,7 +248,7 @@ function GroupEditorModal({
             ]}
           />
         </FormRow>
-        <FormRow label={tr('Определять страну сервера', 'Detect server country')}>
+        <FormRow label={tr('Определять страну сервера', 'Detect server country')} desc={getFieldDesc('detect_country')}>
           <Select
             value={asString(draft.detect_country, 'auto')}
             onChange={(v) => patch({ detect_country: v })}
@@ -303,7 +357,11 @@ export function OutboundGroupsPanel({
               const matched = matchGroupNodes(grp, sources);
               const summaryParts = summarizeOutboundGroup(grp, sources);
               const usedSecs = sections
-                .filter((s) => parseStringList(s.outbound_source_refs).includes(gid))
+                .filter(
+                  (s) =>
+                    parseStringList(s.outbound_group_refs).includes(gid) ||
+                    parseStringList(s.outbound_source_refs).includes(gid),
+                )
                 .map((s) => entityLabel(s));
               const usedBals = balancers
                 .filter((b) => parseStringList(b.outbound_group_levels).includes(gid))

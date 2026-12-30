@@ -1,11 +1,13 @@
-import { useCallback, useEffect, useState } from 'preact/hooks';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { endpoints } from '../../../api/endpoints';
 import type { JsonRecord } from '../../../api/types';
 import { IconRefresh } from '../../../components/Icons';
 import { ModalActions } from '../../../components/Modal';
+import { Select } from '../../../components/Select';
 import { tr } from '../../../i18n';
-import { appStore } from '../../../store/appStore';
+import { appStore, useAppSelector } from '../../../store/appStore';
 import { closeModal, openModal } from '../../../store/modalStore';
+import { showToast } from '../../../store/toastStore';
 import { asArray, asBool, asNumber, asRecord, asString, extractErrorMessage } from '../helpers';
 
 export interface RouteExplainModalOptions {
@@ -132,9 +134,16 @@ function buildStageRows(data: JsonRecord): StageRow[] {
   const s5 = asRecord(stages['5_nftables_interception']);
   if (Object.keys(s5).length > 0) {
     const tbl = asString(s5.table);
+    const s5Name = asString(s5.name);
+    const fwTitle =
+      s5Name && s5Name !== 'nftables_interception' && s5Name !== 'iptables_interception'
+        ? s5Name
+        : tbl.toLowerCase().includes('iptables')
+          ? 'Firewall (iptables)'
+          : 'Firewall (nftables)';
     rows.push({
       num: 5,
-      title: tbl.toLowerCase().includes('iptables') ? 'Firewall (iptables)' : 'Firewall (nftables)',
+      title: fwTitle,
       summary: `${tbl} / ${asString(s5.chain)} → ${asString(s5.action)}`,
       details: asString(s5.details),
       badge: asBool(s5.intercepted, false) ? tr('ПЕРЕХВАТ', 'INTERCEPTED') : tr('МИМО', 'BYPASS'),
@@ -173,7 +182,42 @@ function buildStageRows(data: JsonRecord): StageRow[] {
   return rows;
 }
 
+interface PreflightWarningItem {
+  text?: string;
+  target?: string;
+  undetermined?: boolean;
+  reason?: string;
+}
+
+function formatBoostCountdown(remainingSecs: number): string {
+  const s = Math.max(0, Math.floor(remainingSecs));
+  const mm = Math.floor(s / 60);
+  const ss = s % 60;
+  return `${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}`;
+}
+
+function isQosPresetActive(
+  activeProfile: string,
+  boostDurationMins: number,
+  remainingSecs: number,
+  presetProfile: string,
+  presetMins: number,
+): boolean {
+  const normActive = (activeProfile || 'normal').trim().toLowerCase();
+  const normPreset = (presetProfile || '').trim().toLowerCase();
+  if (normActive !== normPreset) return false;
+  if (normActive !== 'boost') return true;
+  if (boostDurationMins === presetMins) {
+    return boostDurationMins > 0 || remainingSecs === 0;
+  }
+  return false;
+}
+
 function RouteExplainModalContent({ modalId, options }: { modalId: string; options?: RouteExplainModalOptions }) {
+  const storeDevices = useAppSelector((s) => s.store?.devices);
+  const storeRegistry = useAppSelector((s) => s.store?.device_registry);
+  const liveLanDevices = useAppSelector((s) => asRecord(s.bootstrap?.live).lan_devices);
+
   const [mode, setMode] = useState<'route' | 'device'>(options?.initialTab ?? 'route');
   const [clientIp, setClientIp] = useState(options?.initialClientIp ?? '192.168.1.100');
   const [target, setTarget] = useState(options?.initialTarget ?? 'instagram.com');
@@ -183,7 +227,11 @@ function RouteExplainModalContent({ modalId, options }: { modalId: string; optio
   const [error, setError] = useState<string | null>(null);
   const [routeResult, setRouteResult] = useState<JsonRecord | null>(null);
   const [deviceResult, setDeviceResult] = useState<JsonRecord | null>(null);
-  const [preflightWarnings, setPreflightWarnings] = useState<string[]>([]);
+  const [preflightWarnings, setPreflightWarnings] = useState<PreflightWarningItem[]>([]);
+  const [netDevices, setNetDevices] = useState<Array<{ ip: string; name: string }>>([]);
+  const [qosSaving, setQosSaving] = useState(false);
+  const [boostRemaining, setBoostRemaining] = useState(0);
+  const boostTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -192,17 +240,25 @@ function RouteExplainModalContent({ modalId, options }: { modalId: string; optio
       .then((raw) => {
         if (!active) return;
         const plan = asRecord(raw);
-        const list: string[] = [];
-        for (const w of asArray(plan.warnings).slice(0, 6)) list.push(asString(w));
+        const list: PreflightWarningItem[] = [];
+        for (const w of asArray(plan.warnings).slice(0, 6)) {
+          const text = asString(w);
+          if (text) list.push({ text });
+        }
         for (const rw of asArray(plan.route_warnings).slice(0, 6)) {
           const r = asRecord(rw);
-          list.push(`[${asString(r.code)}] ${asString(r.section_id)} ← ${asString(r.shadowed_by)}${asString(r.sample) ? ` (${asString(r.sample)})` : ''}`);
+          const text = `[${asString(r.code)}] ${asString(r.section_id)} ← ${asString(r.shadowed_by)}${asString(r.sample) ? ` (${asString(r.sample)})` : ''}`;
+          list.push({ text });
         }
         for (const d of asArray(plan.route_regressions).slice(0, 6)) {
           const dr = asRecord(d);
-          list.push(`${asString(dr.target)}: ${asString(dr.reason)}`);
+          const targetStr = asString(dr.target);
+          const reason = asString(dr.reason);
+          if (targetStr || reason) {
+            list.push({ target: targetStr, undetermined: asBool(dr.undetermined, false), reason });
+          }
         }
-        setPreflightWarnings(list.filter(Boolean));
+        setPreflightWarnings(list);
       })
       .catch(() => {
         // Optional preflight banner must never interrupt tracing.
@@ -212,21 +268,99 @@ function RouteExplainModalContent({ modalId, options }: { modalId: string; optio
     };
   }, []);
 
-  const runTrace = useCallback(async (override?: { target?: string; port?: number; proto?: 'tcp' | 'udp'; tab?: 'route' | 'device' }) => {
+  useEffect(() => {
+    if (mode !== 'device') return;
+    let active = true;
+    void endpoints.devices
+      .networkInterfaces()
+      .then((raw) => {
+        if (!active) return;
+        const data = asRecord(raw);
+        const found: Array<{ ip: string; name: string }> = [];
+        for (const c of asArray(data.clients)) {
+          const rec = asRecord(c);
+          const ip = asString(rec.ip).trim();
+          const name = asString(rec.hostname || rec.name).trim();
+          if (ip) found.push({ ip, name });
+        }
+        for (const l of asArray(data.raw_leases)) {
+          const rec = asRecord(l);
+          const ip = asString(rec.ipaddr || rec.ip).trim();
+          const name = asString(rec.hostname).trim();
+          if (ip) found.push({ ip, name });
+        }
+        const hints = asRecord(data.host_hints);
+        for (const [k, v] of Object.entries(hints)) {
+          const hint = asRecord(v);
+          const ipAddrs = asArray(hint.ipaddrs).map((x) => asString(x).trim()).filter(Boolean);
+          const ip = ipAddrs[0] ?? (k.includes('.') ? k : '');
+          const name = asString(hint.name).trim();
+          if (ip) found.push({ ip, name });
+        }
+        setNetDevices(found);
+      })
+      .catch(() => {
+        // Optional known-device discovery must not block manual trace input.
+      });
+    return () => {
+      active = false;
+    };
+  }, [mode]);
+
+  const knownDeviceOptions = useMemo(() => {
+    const byIp = new Map<string, string>();
+    const addDevice = (ipRaw: unknown, nameRaw: unknown) => {
+      const ip = asString(ipRaw).trim();
+      if (!ip) return;
+      const name = asString(nameRaw).trim();
+      if (!byIp.has(ip) || (name && !byIp.get(ip))) {
+        byIp.set(ip, name);
+      }
+    };
+    for (const d of asArray(storeDevices)) {
+      const rec = asRecord(d);
+      addDevice(rec.ip, rec.custom_name || rec.name || rec.hostname);
+    }
+    for (const [regIp, rawMeta] of Object.entries(asRecord(storeRegistry))) {
+      const meta = asRecord(rawMeta);
+      addDevice(regIp, meta.custom_name || meta.name || meta.hostname);
+    }
+    for (const d of asArray(liveLanDevices)) {
+      const rec = asRecord(d);
+      addDevice(rec.ip, rec.custom_name || rec.name || rec.hostname);
+    }
+    for (const d of netDevices) {
+      addDevice(d.ip, d.name);
+    }
+    const devResultIp = asString(deviceResult?.ip).trim();
+    if (devResultIp) {
+      const devRec = asRecord(deviceResult?.device);
+      addDevice(devResultIp, devRec.custom_name || devRec.hostname);
+    }
+    return Array.from(byIp.entries())
+      .map(([ip, name]) => ({
+        value: ip,
+        label: name && name !== ip ? `${name} (${ip})` : ip,
+      }))
+      .sort((a, b) => a.label.localeCompare(b.label));
+  }, [storeDevices, storeRegistry, liveLanDevices, netDevices, deviceResult]);
+
+  const runTrace = useCallback(async (override?: { target?: string; port?: number; proto?: 'tcp' | 'udp'; tab?: 'route' | 'device'; clientIp?: string }) => {
     const activeMode = override?.tab ?? mode;
     const tgt = (override?.target ?? target).trim();
     const prt = override?.port ?? Math.max(1, Math.min(65535, Number(port) || 443));
     const pr = override?.proto ?? protocol;
+    const rawClient = (override?.clientIp ?? clientIp).trim();
     if (activeMode === 'route' && !tgt) return;
 
     setLoading(true);
     setError(null);
     try {
       if (activeMode === 'route') {
-        const res = asRecord(await endpoints.diagnostics.routeExplain({ client_ip: clientIp.trim() || '192.168.1.100', target: tgt, port: prt, protocol: pr }));
+        const res = asRecord(await endpoints.diagnostics.routeExplain({ client_ip: rawClient || '192.168.1.100', target: tgt, port: prt, protocol: pr }));
         setRouteResult(res);
       } else {
-        const input = clientIp.trim();
+        const input = rawClient;
         const isMacInput = /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/i.test(input);
         const storeSnap = appStore.getState().store;
         const devices = asArray(storeSnap?.devices).map(asRecord);
@@ -267,6 +401,60 @@ function RouteExplainModalContent({ modalId, options }: { modalId: string; optio
   }, [mode, clientIp, target, port, protocol]);
 
   useEffect(() => {
+    if (boostTimerRef.current !== null) {
+      clearInterval(boostTimerRef.current);
+      boostTimerRef.current = null;
+    }
+    const qos = asRecord(deviceResult?.qos);
+    const activeQos = asString(qos.profile || qos.tier || qos.status).toLowerCase();
+    const initialRem = asNumber(qos.remaining_secs, 0);
+    setBoostRemaining(initialRem);
+    if (mode !== 'device' || activeQos !== 'boost' || initialRem <= 0) return;
+
+    const targetIp = asString(deviceResult?.ip, clientIp.trim());
+    boostTimerRef.current = setInterval(() => {
+      setBoostRemaining((prev) => {
+        if (prev <= 1) {
+          if (boostTimerRef.current !== null) {
+            clearInterval(boostTimerRef.current);
+            boostTimerRef.current = null;
+          }
+          if (targetIp) void runTrace({ tab: 'device', clientIp: targetIp });
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => {
+      if (boostTimerRef.current !== null) {
+        clearInterval(boostTimerRef.current);
+        boostTimerRef.current = null;
+      }
+    };
+  }, [deviceResult, mode, clientIp, runTrace]);
+
+  const applyQos = async (ip: string, profile: string, durationMinutes = 0) => {
+    if (!ip) return;
+    setQosSaving(true);
+    try {
+      const res = asRecord(await endpoints.devices.saveQos({ ip, profile, duration_minutes: durationMinutes }));
+      if (res.ok === false || res.success === false) {
+        showToast(asString(res.error, tr('Не удалось применить QoS', 'Failed to apply QoS')), 'error');
+        return;
+      }
+      showToast(
+        tr(`QoS обновлён (${ip}: ${asString(res.qos_profile, profile)})`, `QoS updated (${ip}: ${asString(res.qos_profile, profile)})`),
+        'success',
+      );
+      await runTrace({ tab: 'device', clientIp: ip });
+    } catch (err) {
+      showToast(extractErrorMessage(err, tr('Ошибка применения QoS', 'QoS update failed')), 'error');
+    } finally {
+      setQosSaving(false);
+    }
+  };
+
+  useEffect(() => {
     void runTrace({ tab: options?.initialTab ?? 'route' });
     // Auto-run trace on modal open.
   }, []);
@@ -303,6 +491,23 @@ function RouteExplainModalContent({ modalId, options }: { modalId: string; optio
                     e.preventDefault();
                     void runTrace();
                   }
+                }}
+              />
+            </label>
+          )}
+          {mode === 'device' && (
+            <label class="ty-fuzzer-field" style={{ flex: '1 1 190px' }}>
+              <span class="ty-fuzzer-label">{tr('Устройство', 'Known device')}</span>
+              <Select
+                value={knownDeviceOptions.some((o) => o.value === clientIp.trim()) ? clientIp.trim() : ''}
+                options={[
+                  { value: '', label: tr('— Выберите устройство —', '— Select device —') },
+                  ...knownDeviceOptions,
+                ]}
+                onChange={(val) => {
+                  if (!val) return;
+                  setClientIp(val);
+                  void runTrace({ tab: 'device', clientIp: val });
                 }}
               />
             </label>
@@ -357,7 +562,23 @@ function RouteExplainModalContent({ modalId, options }: { modalId: string; optio
         <div class="tachyon-health-card is-warn" style={{ flexDirection: 'column', alignItems: 'flex-start', fontSize: '12px' }}>
           <strong>{tr('Конфликты маршрутизации (preflight)', 'Preflight route conflicts')}</strong>
           <ul style={{ margin: '4px 0 0 18px', padding: 0 }}>
-            {preflightWarnings.map((w, idx) => <li key={idx}>{w}</li>)}
+            {preflightWarnings.map((w, idx) => (
+              <li key={idx}>
+                {w.target ? (
+                  <>
+                    <strong>{w.target}: </strong>
+                    {w.undetermined && (
+                      <span class="badge badge-off" style={{ marginRight: '4px' }}>
+                        {tr('Не определено', 'Undetermined')}
+                      </span>
+                    )}
+                    <span>{w.reason}</span>
+                  </>
+                ) : (
+                  w.text
+                )}
+              </li>
+            ))}
           </ul>
         </div>
       )}
@@ -448,16 +669,22 @@ function RouteExplainModalContent({ modalId, options }: { modalId: string; optio
               .map(([lbl, v]) => fmtProbe(lbl, v))
               .filter(Boolean);
             const dstIps = asArray(eng.destination_addresses).map((x) => asString(x)).filter(Boolean);
+            const engDnsRes = asString(eng.dns_resolution);
             const engMeta = [
               asString(eng.dns_upstream) && `DNS: ${asString(eng.dns_upstream)}`,
               asString(eng.fake_ip) && `FakeIP: ${asString(eng.fake_ip)}`,
               dstIps.length > 0 && `IPs: ${dstIps.join(', ')}`,
+              engDnsRes === 'remote_proxy'
+                ? tr('Домен разрешается на стороне удалённого прокси', 'Domain resolution occurs on the remote proxy side')
+                : engDnsRes === 'local'
+                  ? tr('Домен разрешён локально', 'Domain resolved locally')
+                  : '',
             ].filter(Boolean);
             return (
               <div class={`tachyon-health-card ${mismatch ? 'is-warn' : ''}`} style={{ flexDirection: 'column', alignItems: 'flex-start', gap: '4px', fontSize: '12px' }}>
                 <strong>
                   {tr('Живая проверка ядра (tachyon-core)', 'Live core check (tachyon-core)')}
-                  {asString(eng.matched_rule) ? ` — ${asString(eng.matched_rule)}` : ''}
+                  {asString(eng.matched_rule) ? ` — ${asString(eng.matched_rule)}${asString(eng.rule_evidence) ? ` (${asString(eng.rule_evidence)})` : ''}` : ''}
                 </strong>
                 <div>
                   {tr('Фактический выход:', 'Actual outbound:')} <code>{engOut}</code>
@@ -497,14 +724,66 @@ function RouteExplainModalContent({ modalId, options }: { modalId: string; optio
         const byOutboundLabels = asRecord(conns.by_outbound_labels);
         const sample = asArray(conns.sample).map(asRecord);
         const events = asArray(deviceResult.events).map(asRecord);
+        const deviceIp = asString(deviceResult.ip, clientIp.trim());
+        const activeQos = asString(qos.profile || qos.tier || qos.status, asBool(qos.active ?? qos.enabled, false) ? 'on' : 'normal').toLowerCase();
+        const baseQos = asString(qos.base_profile).toLowerCase();
+        const boostDurationMins = asNumber(qos.boost_duration_mins, 0);
+        const qosSuffix = activeQos === 'boost'
+          ? `${boostRemaining > 0 ? ` (${formatBoostCountdown(boostRemaining)})` : ` (${tr('постоянно', 'permanent')})`}${baseQos && baseQos !== 'boost' ? ` → ${baseQos}` : ''}`
+          : '';
+        const qosRuntime = asRecord(qos.runtime);
+        const hasQosRuntime = Object.keys(qosRuntime).length > 0;
+        const qosPresets = [
+          { label: tr('Обычный', 'Normal'), profile: 'normal', mins: 0 },
+          { label: tr('Игры', 'Gaming'), profile: 'gaming', mins: 0 },
+          { label: tr('Фон', 'Bulk'), profile: 'bulk', mins: 0 },
+          { label: 'Boost', profile: 'boost', mins: 0 },
+          { label: tr('Boost 15м', 'Boost 15m'), profile: 'boost', mins: 15 },
+          { label: tr('Boost 30м', 'Boost 30m'), profile: 'boost', mins: 30 },
+          { label: tr('Boost 60м', 'Boost 60m'), profile: 'boost', mins: 60 },
+        ];
         return (
           <div class="ty-stack" style={{ gap: '10px', fontSize: '12.5px' }}>
             <div class="ty-kpi-strip">
               <div class="ty-kpi-tile"><small>{tr('Устройство', 'Device')}</small><strong style={{ fontSize: '13px' }}>{asString(dev.custom_name || dev.hostname || deviceResult.ip, '—')}</strong></div>
-              <div class="ty-kpi-tile"><small>IP</small><strong style={{ fontSize: '13px' }}>{asString(deviceResult.ip, '—')}</strong></div>
-              <div class="ty-kpi-tile"><small>QoS</small><strong style={{ fontSize: '13px' }}>{asString(qos.profile || qos.tier || qos.status, asBool(qos.active ?? qos.enabled, false) ? 'ON' : 'OFF')}</strong></div>
+              <div class="ty-kpi-tile"><small>IP</small><strong style={{ fontSize: '13px' }}>{deviceIp || '—'}</strong></div>
+              <div class="ty-kpi-tile"><small>MAC</small><strong style={{ fontSize: '13px' }}><code>{asString(dev.mac, '—')}</code></strong></div>
+              <div class="ty-kpi-tile"><small>QoS</small><strong style={{ fontSize: '13px' }}>{`${activeQos}${qosSuffix}`}</strong></div>
               <div class="ty-kpi-tile"><small>{tr('Соединения', 'Connections')}</small><strong style={{ fontSize: '13px' }}>{asNumber(conns.total, 0)} (T:{asNumber(conns.tcp_count, 0)} U:{asNumber(conns.udp_count, 0)})</strong></div>
             </div>
+
+            <div class="card ty-stack" style={{ gap: '8px', padding: '10px 12px' }}>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+                {qosPresets.map((preset) => {
+                  const isCurrent = isQosPresetActive(activeQos, boostDurationMins, boostRemaining, preset.profile, preset.mins);
+                  return (
+                    <button
+                      key={`${preset.profile}-${preset.mins}`}
+                      type="button"
+                      class={`btn btn-sm${isCurrent ? ' btn-primary' : ''}`}
+                      disabled={qosSaving || !deviceIp}
+                      onClick={() => void applyQos(deviceIp, preset.profile, preset.mins)}
+                    >
+                      {preset.label}
+                    </button>
+                  );
+                })}
+              </div>
+              {hasQosRuntime && (
+                <div class={asBool(qosRuntime.dscp_only, false) ? 'ty-muted' : ''} style={{ fontSize: '12px', color: asBool(qosRuntime.dscp_only, false) ? undefined : 'var(--ok)' }}>
+                  {asBool(qosRuntime.dscp_only, false)
+                    ? tr(
+                        'Режим DSCP-маркировки: пакеты размечаются правилами nftables (для шейпинга/CAKE включите SQM в настройках при наличии tc).',
+                        'DSCP marking mode: packets are marked via nftables (enable SQM in settings with tc installed for CAKE/fq_codel shaping).',
+                      )
+                    : tr(
+                        `SQM активен (${asString(qosRuntime.mode) === 'sqm_cake' ? 'CAKE diffserv' : 'fq_codel'})`,
+                        `SQM active (${asString(qosRuntime.mode) === 'sqm_cake' ? 'CAKE diffserv' : 'fq_codel'})`,
+                      )}
+                </div>
+              )}
+            </div>
+
             {(() => {
               const interfaces = asArray(deviceResult.interfaces ?? dev.interfaces).map((x) => asString(x)).filter(Boolean);
               const schedule = asString(deviceResult.schedule ?? dev.schedule);
@@ -531,11 +810,24 @@ function RouteExplainModalContent({ modalId, options }: { modalId: string; optio
                 </div>
               );
             })()}
-            {matchedSections.length > 0 && (
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
-                {matchedSections.map((sec, idx) => <span key={asString(sec.id, String(idx))} class="badge badge-proto">{asString(sec.label || sec.name || sec.id)}</span>)}
-              </div>
-            )}
+
+            <div class="ty-stack" style={{ gap: '4px' }}>
+              <strong style={{ fontSize: '12.5px' }}>{tr('Совпавшие секции маршрутизации', 'Matched routing sections')}</strong>
+              {matchedSections.length > 0 ? (
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+                  {matchedSections.map((sec, idx) => (
+                    <span key={asString(sec.id, String(idx))} class="badge badge-proto">
+                      {`${asString(sec.label || sec.name || sec.id, '—')} (${asString(sec.action, '—')} · ${asString(sec.scope, 'global')})`}
+                    </span>
+                  ))}
+                </div>
+              ) : (
+                <span class="ty-muted" style={{ fontSize: '12px' }}>
+                  {tr('Нет совпадающих секций', 'No matching sections')}
+                </span>
+              )}
+            </div>
+
             {byOutbound.length > 0 && (
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
                 {byOutbound.map(([tag, cnt]) => <span key={tag} class="badge badge-ok">{asString(byOutboundLabels[tag], tag)}: {asNumber(cnt, 0)}</span>)}
@@ -546,21 +838,42 @@ function RouteExplainModalContent({ modalId, options }: { modalId: string; optio
                 <table class="ty-table" style={{ fontSize: '12px' }}>
                   <thead><tr><th>{tr('Хост', 'Host')}</th><th>{tr('Протокол', 'Proto')}</th><th>{tr('Маршрут', 'Outbound')}</th><th>{tr('Правило', 'Rule')}</th></tr></thead>
                   <tbody>
-                    {sample.map((r, idx) => (
-                      <tr key={asString(r.id, String(idx))}>
-                        <td>{asString(r.host || r.dst_ip, '—')}</td>
-                        <td>{asString(r.network, 'tcp').toUpperCase()}</td>
-                        <td>{asString(r.outbound_label || r.outbound, '—')}</td>
-                        <td class="ty-muted">{asString(r.rule, '—')}</td>
-                      </tr>
-                    ))}
+                    {sample.map((r, idx) => {
+                      const hostVal = asString(r.host || r.dst_ip, '—');
+                      const portStr = asString(r.port);
+                      const dnsInfoParts: string[] = [];
+                      if (asString(r.fake_ip)) dnsInfoParts.push(`FakeIP: ${asString(r.fake_ip)}`);
+                      else if (asString(r.dst_ip) && asString(r.dst_ip) !== asString(r.host)) dnsInfoParts.push(`IP: ${asString(r.dst_ip)}`);
+                      if (asString(r.dns_upstream)) dnsInfoParts.push(`DNS: ${asString(r.dns_upstream)}`);
+                      if (asString(r.resolved_ip) && asString(r.resolved_ip) !== asString(r.dst_ip)) dnsInfoParts.push(`Resolved: ${asString(r.resolved_ip)}`);
+                      else if (asString(r.dns_resolution) === 'remote_proxy') dnsInfoParts.push(tr('DNS: на стороне прокси', 'DNS: remote proxy'));
+                      const rawTag = asString(r.outbound, '—');
+                      const outLabel = asString(r.outbound_label) || (rawTag !== '—' ? asString(byOutboundLabels[rawTag], rawTag) : '—');
+                      const finalNode = asString(r.final_node).trim();
+                      const outPrimary = finalNode && finalNode !== outLabel ? `${outLabel} → ${finalNode}` : outLabel;
+                      const chains = asArray(r.chains).map((c) => asString(c)).filter(Boolean);
+                      const outTitle = chains.length > 0 ? chains.join(' → ') : rawTag;
+                      return (
+                        <tr key={asString(r.id, String(idx))}>
+                          <td>
+                            <div>{`${hostVal}${portStr ? `:${portStr}` : ''}`}</div>
+                            {dnsInfoParts.length > 0 && (
+                              <div class="ty-muted" style={{ fontSize: '11px' }}>{dnsInfoParts.join(' · ')}</div>
+                            )}
+                          </td>
+                          <td>{asString(r.network, 'tcp').toUpperCase()}</td>
+                          <td title={outTitle}>{outPrimary}</td>
+                          <td class="ty-muted">{asString(r.rule, '—')}</td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
             )}
             {events.length > 0 && (
-              <pre class="logs-box" style={{ maxHeight: '110px', fontSize: '11.5px', margin: 0 }}>
-                {events.slice(0, 8).map((ev) => `[${asString(ev.level, 'info')}] ${asString(ev.message, '—')}`).join('\n')}
+              <pre class="logs-box" style={{ maxHeight: '130px', fontSize: '11.5px', margin: 0 }}>
+                {events.slice(0, 10).map((ev) => `[${asString(ev.component, 'core')}] ${asString(ev.message, '—')}`).join('\n')}
               </pre>
             )}
           </div>

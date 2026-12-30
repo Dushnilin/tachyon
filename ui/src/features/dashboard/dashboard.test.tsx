@@ -2465,4 +2465,231 @@ describe('DashboardView (1-to-1 with v2.0.5-beta.8)', () => {
       accRoot.querySelector('[data-nodes-view-btn="tiles"] svg'),
     ).not.toBeNull();
   });
+
+  it('beta.8 parity fixes: NodeDetailsModal telemetry/prefix/idle/scope, InboundClients, PolicyReorder, Customize, SectionInspector title sync & PinSites', async () => {
+    const {
+      openInboundClientsModal,
+      openPolicyReorderConflictModal,
+      openUrlTestDetailsModal,
+    } = await import('./DashboardModals');
+    const { openDashboardCustomizeModal, openSectionIconPickerModal } = await import('./DashboardCustomizeModal');
+    const { openSectionInspectorModal } = await import('./SectionInspectorModal');
+    const { openPinSitesToServerModal } = await import('./PinSitesModal');
+
+    mount(
+      <>
+        <ModalHost />
+        <ToastHost />
+      </>,
+    );
+
+    const onReturn = vi.fn();
+    const urltestSec = {
+      id: 'sec_ut',
+      name: 'ut',
+      label: 'Media UT',
+      category: 'proxy' as const,
+      engineLabel: 'VLESS',
+      engineBadges: [],
+      protocolBadge: 'VLESS',
+      extraCount: 0,
+      transportBadges: [],
+      protocolSummary: 'VLESS',
+      subtitle: '',
+      col2Label: 'Server',
+      col2Value: 'DE-1',
+      col3Label: 'Selector',
+      strategyType: 'urltest' as const,
+      strategyLabel: 'URLTest',
+      activeTag: 'de-1',
+      activeNodeLabel: 'DE-1',
+      download: 0,
+      upload: 0,
+      connections: 0,
+      latencyMs: 30,
+      hidden: false,
+      hideTrafficAndConns: false,
+      members: [
+        { tag: 'de-1', label: 'DE-1', protocol: 'VLESS', latencyMs: 30, active: true, prefix: 'EU' },
+      ],
+      subscriptionMeta: [],
+      subscriptionSourceCount: 0,
+      autoGroups: [
+        {
+          groupTag: 'bal-ut',
+          displayName: 'Auto UT',
+          kind: 'urltest' as const,
+          outbounds: ['de-1'],
+          activeTag: 'de-1',
+          selectionMode: 'auto' as const,
+          testingUrls: [],
+          interval: '5m',
+          activeCheckInterval: '30s',
+          idleTimeout: '15m',
+          tolerance: 80,
+          levels: [],
+          telemetry: {
+            'de-1': {
+              active_conns: 4,
+              throughput_kib_s: 512,
+              transferred_kib: 2048,
+            } as unknown as NonNullable<import('./helpers').AutoGroupInfo['telemetry']>[string],
+          },
+        },
+      ],
+      conditionRefs: [],
+      conditionSummaries: [],
+      directRuleGroups: [],
+      balancerSummaries: [],
+      serverDomainRules: [],
+      sectionOrderIndex: 0,
+    };
+
+    act(() => {
+      openUrlTestDetailsModal(
+        urltestSec,
+        vi.fn(async () => {}),
+        vi.fn(async () => 30),
+        urltestSec.autoGroups[0],
+        onReturn,
+      );
+    });
+    const utModal = document.querySelector('[data-modal-id="urltest-details"]') as HTMLElement;
+    expect(utModal.textContent).toContain('Таймаут простоя');
+    expect(utModal.textContent).toContain('15m');
+    expect(utModal.textContent).toContain('активный узел');
+    expect(utModal.textContent).toContain('4 соед.');
+    expect(utModal.textContent).toContain('512 KiB/s');
+    expect(utModal.textContent).toContain('2.0 MiB');
+
+    const pfxBadge = utModal.querySelector('[data-node-prefix-badge="EU"]') as HTMLButtonElement;
+    expect(pfxBadge).not.toBeNull();
+    act(() => pfxBadge.click());
+    const pfxModal = document.querySelector('[data-modal-id="prefix-color-picker"]') as HTMLElement;
+    expect(pfxModal).not.toBeNull();
+    act(() => {
+      (Array.from(pfxModal.querySelectorAll('button')).find((b) => b.textContent?.includes('Сохранить')) as HTMLButtonElement).click();
+    });
+    expect(document.querySelector('[data-modal-id="prefix-color-picker"]')).toBeNull();
+
+    const closeUtBtn = Array.from(utModal.querySelectorAll('button')).find((b) => b.textContent === 'Закрыть') as HTMLButtonElement;
+    act(() => closeUtBtn.click());
+    expect(onReturn).toHaveBeenCalledTimes(1);
+
+    // InboundClientsModal: protocolFull + security, 2 targets, port tooltip
+    act(() => {
+      openInboundClientsModal(
+        {
+          id: 'srv1',
+          label: 'Home VLESS',
+          country: 'NL',
+          enabled: true,
+          protocol: 'vless',
+          protocolShort: 'VLESS',
+          security: 'reality',
+          transport: 'TCP',
+          port: '443',
+          publicPort: '',
+          behindReverseProxy: false,
+          stats: {
+            activeConns: 2,
+            activeClientsCount: 1,
+            download: 100,
+            upload: 50,
+            downSpeed: 0,
+            upSpeed: 0,
+            clients: [
+              {
+                ip: '10.0.0.2',
+                name: 'Phone',
+                activeConns: 2,
+                download: 100,
+                upload: 50,
+                targets: ['a.com', 'b.com', 'c.com'],
+                chain: 'proxy',
+                isOnline: true,
+                lastSeenAt: 1,
+              },
+            ],
+          },
+        },
+        true,
+      );
+    });
+    const inbModal = document.querySelector('[data-modal-id="dashboard-inbound-clients"]') as HTMLElement;
+    expect(inbModal.getAttribute('aria-label')).toContain('VLESS • reality');
+    expect(inbModal.textContent).toContain('a.com, b.com');
+    expect(inbModal.textContent).not.toContain('c.com');
+    expect(inbModal.querySelector('[data-inbound-port-badge="443"]')?.getAttribute('title')).toContain('прослушивается');
+    act(() => closeAllModals());
+
+    // PolicyReorderConflictModal: structured warnings + undetermined regression
+    act(() => {
+      openPolicyReorderConflictModal(
+        [{ code: 'W01', message: 'Shadow warning' }],
+        [{ target: 'x.com', before_section: 'a', before_outbound: 'p', after_section: 'b', after_outbound: 'reject', undetermined: true, reason: 'order' }],
+        () => {},
+      );
+    });
+    const prModal = document.querySelector('[data-modal-id="policy-reorder-confirm"]') as HTMLElement;
+    expect(prModal.textContent).toContain('[W01]');
+    expect(prModal.textContent).toContain('Shadow warning');
+    expect(prModal.textContent).toContain('Undetermined');
+    act(() => closeAllModals());
+
+    // DashboardCustomizeModal + Section 3
+    act(() => openDashboardCustomizeModal());
+    const custModal = document.querySelector('[data-modal-id="dashboard-customize"]') as HTMLElement;
+    expect(custModal.getAttribute('aria-label')).toContain('Настройка виджетов и пресетов дашборда');
+    expect(custModal.querySelector('[data-dashboard-section-types]')).not.toBeNull();
+    act(() => closeAllModals());
+
+    // SectionIconPickerModal: Auto (by rules) preserves prefixText + new presets
+    act(() => openSectionIconPickerModal({ id: 'sec_ut', label: 'Media UT' }));
+    const iconModal = document.querySelector('[data-modal-id="section-icon-picker"]') as HTMLElement;
+    expect(iconModal.textContent).toContain('Claude');
+    expect(iconModal.textContent).toContain('Roblox');
+    const pfxInput = iconModal.querySelector('[data-icon-prefix-text]') as HTMLInputElement;
+    act(() => {
+      pfxInput.value = 'AI';
+      pfxInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    act(() => (iconModal.querySelector('[data-auto-rules-icon]') as HTMLButtonElement).click());
+    expect(pfxInput.value).toBe('AI');
+    act(() => closeAllModals());
+
+    // SectionInspectorModal title sync
+    const sec2 = { ...urltestSec, id: 'sec_2', label: 'Gaming' };
+    act(() => {
+      openSectionInspectorModal({
+        initialSectionId: 'sec_ut',
+        sections: [urltestSec, sec2],
+        onSelectNode: () => {},
+        onTestSectionLatency: () => {},
+        onTestNodeLatency: () => {},
+        onRefreshSubs: () => {},
+        onCopyNodeLink: () => {},
+        onPinSites: () => {},
+        onProbeExitCountry: () => {},
+        onOpenAutoGroupDetails: () => {},
+        onOpenRoutes: () => {},
+      });
+    });
+    const inspModal = document.querySelector('[data-modal-id="section-inspector"]') as HTMLElement;
+    expect(inspModal.getAttribute('aria-label')).toBe('Media UT');
+    const sec2Pill = Array.from(inspModal.querySelectorAll('.tachyon-sec-modal__switch-pill')).find((b) =>
+      b.textContent?.includes('Gaming'),
+    ) as HTMLButtonElement;
+    act(() => sec2Pill.click());
+    expect(document.querySelector('[data-modal-id="section-inspector"]')?.getAttribute('aria-label')).toBe('Gaming');
+    act(() => closeAllModals());
+
+    // PinSitesModal hides Clear when existingDomains.length === 0
+    act(() => {
+      openPinSitesToServerModal(urltestSec, urltestSec.members[0]);
+    });
+    const pinEmpty = document.querySelector('[data-modal-id="pin-sites-modal"]') as HTMLElement;
+    expect(Array.from(pinEmpty.querySelectorAll('button')).some((b) => b.textContent === 'Очистить')).toBe(false);
+    act(() => closeAllModals());
+  });
 });

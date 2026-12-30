@@ -60,8 +60,12 @@ function MtuScanModalContent({ modalId }: { modalId: string }) {
       <div class="ty-muted" style={{ fontSize: '12px' }}>
         {tr('Проверяет фрагментацию DF-пакетами в диапазоне 1460..1280 байт.', 'Probes DF-packet fragmentation across 1460..1280 bytes.')}
       </div>
-      <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+      <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
+        <label for="mtu-target-host" style={{ fontSize: '12px', color: 'var(--text2)' }}>
+          {tr('Целевой хост', 'Target Host')}
+        </label>
         <input
+          id="mtu-target-host"
           type="text"
           class="ty-input"
           style={{ flex: '1 1 180px' }}
@@ -80,7 +84,10 @@ function MtuScanModalContent({ modalId }: { modalId: string }) {
         <div class={`tachyon-health-card ${allFailed ? 'is-warn' : 'is-ok'}`} style={{ flexWrap: 'wrap' }}>
           <div style={{ fontSize: '12.5px', fontVariantNumeric: 'tabular-nums' }}>
             {allFailed
-              ? tr('Узел не ответил на ICMP DF-запросы', 'Target did not reply to ICMP DF probes')
+              ? tr(
+                  `Узел ${asString(result?.target, target)} не ответил на ICMP DF-запросы. Попробуйте другой адрес (1.1.1.1, 8.8.8.8, 77.88.8.8).`,
+                  `Target ${asString(result?.target, target)} did not reply to ICMP DF probes. Try another host (1.1.1.1, 8.8.8.8, 77.88.8.8).`,
+                )
               : tr(`Рекомендуемый MTU: ${recMtu} (WireGuard/AWG: ${recWg})`, `Recommended MTU: ${recMtu} (WireGuard/AWG: ${recWg})`)}
           </div>
           {!allFailed && recMtu > 0 && (
@@ -240,25 +247,34 @@ function SpeedtestModalContent({ modalId }: { modalId: string }) {
   return (
     <div class="ty-stack" style={{ gap: '12px' }}>
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))', gap: '8px' }}>
-        <select class="ty-select" aria-label={tr('Размер', 'Size')} value={sizeMb} disabled={running} onChange={(e) => setSizeMb((e.currentTarget as HTMLSelectElement).value)}>
-          <option value="10">10 MB</option>
-          <option value="25">25 MB</option>
-          <option value="50">50 MB</option>
-          <option value="100">100 MB</option>
-        </select>
-        <select class="ty-select" aria-label={tr('Канал', 'Target')} value={section} disabled={running} onChange={(e) => setSection((e.currentTarget as HTMLSelectElement).value)}>
-          <option value="direct">{tr('Прямой WAN', 'Direct WAN')}</option>
-          <option value="core">{tr('Через ядро', 'Through Core')}</option>
-          {sectionOptions.map((opt) => (
-            <option key={opt.id} value={opt.id}>{opt.label}</option>
-          ))}
-        </select>
-        <select class="ty-select" aria-label={tr('Зеркало', 'Mirror')} value={mirror} disabled={running} onChange={(e) => setMirror((e.currentTarget as HTMLSelectElement).value)}>
-          <option value="selectel">Selectel (RU)</option>
-          <option value="cachefly">CacheFly (CDN)</option>
-          <option value="cloudflare">Cloudflare</option>
-          <option value="hetzner">Hetzner (DE)</option>
-        </select>
+        <label class="ty-fuzzer-field">
+          <span class="ty-fuzzer-label">{tr('Размер', 'Size')}</span>
+          <select class="ty-select" aria-label={tr('Размер', 'Size')} value={sizeMb} disabled={running} onChange={(e) => setSizeMb((e.currentTarget as HTMLSelectElement).value)}>
+            <option value="10">10 MB</option>
+            <option value="25">25 MB</option>
+            <option value="50">50 MB</option>
+            <option value="100">100 MB</option>
+          </select>
+        </label>
+        <label class="ty-fuzzer-field">
+          <span class="ty-fuzzer-label">{tr('Канал', 'Channel')}</span>
+          <select class="ty-select" aria-label={tr('Канал', 'Channel')} value={section} disabled={running} onChange={(e) => setSection((e.currentTarget as HTMLSelectElement).value)}>
+            <option value="direct">{tr('Прямой WAN', 'Direct WAN')}</option>
+            <option value="core">{tr('Через ядро', 'Through Core')}</option>
+            {sectionOptions.map((opt) => (
+              <option key={opt.id} value={opt.id}>{opt.label}</option>
+            ))}
+          </select>
+        </label>
+        <label class="ty-fuzzer-field">
+          <span class="ty-fuzzer-label">{tr('Зеркало', 'Mirror')}</span>
+          <select class="ty-select" aria-label={tr('Зеркало', 'Mirror')} value={mirror} disabled={running} onChange={(e) => setMirror((e.currentTarget as HTMLSelectElement).value)}>
+            <option value="selectel">Selectel (RU)</option>
+            <option value="cachefly">CacheFly (CDN)</option>
+            <option value="cloudflare">Cloudflare</option>
+            <option value="hetzner">Hetzner (DE)</option>
+          </select>
+        </label>
       </div>
 
       <div style={{ display: 'flex', gap: '8px' }}>

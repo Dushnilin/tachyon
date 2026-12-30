@@ -1,3 +1,7 @@
+/* @tachyon-full-only:start */
+import { useEffect, useState } from 'preact/hooks';
+import { endpoints } from '../../api/endpoints';
+/* @tachyon-full-only:end */
 import type { JsonRecord } from '../../api/types';
 import { DynamicList } from '../../components/DynamicList';
 import { FormRow, SwitchRow } from '../../components/FormRow';
@@ -22,7 +26,7 @@ const DESYNC_FAKE_RE = /^(auto|custom|fake_split|fake_disorder|fake)$/;
 const DESYNC_FOOLING_RE = /^(auto|custom|fake_split|fake_disorder|multi_disorder|fake)$/;
 const DESYNC_TUNE_RE = /^(auto|custom|fake_split|fake_disorder|multi_disorder)$/;
 const DESYNC_SPLIT_RE = /^(auto|custom|fake_split|fake_disorder|multi_disorder|multi_split|tlsrec|disorder|split|oob)$/;
-const DESYNC_UDP_RE = /^(auto|custom|discord)$/;
+const DESYNC_UDP_RE = /^(auto|custom|discord|gt1|gt2|gt3|gt4)$/;
 const SPLIT_POS_PRESETS = 'midsld sni sniext+1 host+1 midsld-2 midsld+2 endhost-1 extlen 1 2 1,midsld 1,sniext+1'.split(' ');
 
 export interface DesyncFieldsProps {
@@ -46,6 +50,59 @@ export function DesyncFields({
   const isCustom = preset === 'custom';
   const udpFakeOn = asBool(draft[udpFakeKey], true);
   const sniListId = `ty-fake-sni-${ttlKey}`;
+  /* @tachyon-full-only:start */
+  const [domOpen, setDomOpen] = useState(false);
+  const [domLoading, setDomLoading] = useState(false);
+  const [domQuery, setDomQuery] = useState('');
+  const [domClass, setDomClass] = useState('');
+  const [domRows, setDomRows] = useState<Array<{
+    host: string;
+    tier: number;
+    mode: string;
+    recipe_label: string;
+    verified_32k: boolean;
+    consecutive_fails: number;
+  }>>([]);
+
+  const loadDesyncDomains = async () => {
+    const fn = endpoints.diagnostics?.desyncDomains;
+    if (typeof fn !== 'function') return;
+    setDomLoading(true);
+    try {
+      const resp = await fn();
+      const prof = resp.profile && typeof resp.profile === 'object' ? (resp.profile as JsonRecord) : null;
+      setDomClass(asString(prof?.transport_class, 'unknown'));
+      const raw = Array.isArray(resp.domains) ? (resp.domains as JsonRecord[]) : [];
+      setDomRows(
+        raw.map((d) => ({
+          host: asString(d.host),
+          tier: asNumber(d.tier, 0),
+          mode: asString(d.mode),
+          recipe_label: asString(d.recipe_label),
+          verified_32k: asBool(d.verified_32k, false),
+          consecutive_fails: asNumber(d.consecutive_fails, 0),
+        })).filter((d) => Boolean(d.host)),
+      );
+    } catch {
+      setDomRows([]);
+    } finally {
+      setDomLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (domOpen && domRows.length === 0 && !domLoading) {
+      void loadDesyncDomains();
+    }
+  }, [domOpen]);
+
+  const resetDesyncDomain = async (host?: string) => {
+    const fn = endpoints.diagnostics?.deleteDesyncDomain;
+    if (typeof fn !== 'function') return;
+    await fn(host ? { host } : undefined).catch(() => undefined);
+    await loadDesyncDomains();
+  };
+  /* @tachyon-full-only:end */
 
   const rowTxt = (k: string, lbl: string, ph?: string, cls = '', df?: string, val?: string) => (
     <FormRow key={k} label={lbl} desc={getFieldDesc(k)}>
@@ -199,6 +256,74 @@ export function DesyncFields({
             {tr('Открыть Strategy Fuzzer', 'Open Strategy Fuzzer')}
           </button>
         </div>
+        <details
+          data-desync-domains-panel
+          style={{ marginTop: '8px', border: '1px solid var(--border)', borderRadius: 'var(--r-btn)', padding: '6px 10px' }}
+          onToggle={(e) => setDomOpen((e.currentTarget as HTMLDetailsElement).open)}
+        >
+          <summary style={{ cursor: 'pointer', fontSize: '12px', fontWeight: 500 }}>
+            {tr('Обученные стратегии по доменам (Adaptive Desync)', 'Per-Domain Learned Strategies (Adaptive Desync)')}
+          </summary>
+          {domOpen && (
+            <div class="ty-stack" style={{ gap: '6px', marginTop: '8px' }}>
+              <div class="ty-row" style={{ gap: '6px', flexWrap: 'wrap' }}>
+                {domClass && <span class="tachyon-studio-chip mono">{tr('Профиль:', 'Profile:')} {domClass}</span>}
+                <input
+                  type="text"
+                  class="ty-input"
+                  style={{ flex: '1 1 140px' }}
+                  placeholder={tr('Фильтр по домену…', 'Filter by domain…')}
+                  value={domQuery}
+                  onInput={(e) => setDomQuery((e.currentTarget as HTMLInputElement).value)}
+                />
+                <button type="button" class="btn btn-sm" disabled={domLoading} onClick={() => void loadDesyncDomains()}>
+                  {tr('Обновить', 'Refresh')}
+                </button>
+                <button type="button" class="btn btn-sm btn-danger" disabled={domLoading} onClick={() => void resetDesyncDomain()}>
+                  {tr('Сбросить всё', 'Reset All')}
+                </button>
+              </div>
+              {(() => {
+                const q = domQuery.trim().toLowerCase();
+                const list = q ? domRows.filter((d) => d.host.toLowerCase().includes(q)) : domRows;
+                if (domLoading) return <span class="ty-muted" style={{ fontSize: '12px' }}>{tr('Загрузка…', 'Loading…')}</span>;
+                if (!list.length) {
+                  return <span class="ty-muted" style={{ fontSize: '12px' }}>{tr('Нет активных привязок стратегий к доменам.', 'No learned per-domain strategies recorded yet.')}</span>;
+                }
+                return (
+                  <div style={{ maxHeight: '200px', overflowY: 'auto' }}>
+                    <table class="tachyon-studio-server-table ty-tabnum">
+                      <thead>
+                        <tr>
+                          <th>{tr('Домен', 'Domain')}</th>
+                          <th>{tr('Уровень', 'Tier')}</th>
+                          <th>{tr('Стратегия', 'Strategy')}</th>
+                          <th>{tr('Статус', 'Status')}</th>
+                          <th />
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {list.map((item) => (
+                          <tr key={item.host}>
+                            <td class="mono">{item.host}</td>
+                            <td>L{item.tier}</td>
+                            <td class="mono">{item.recipe_label || item.mode || '—'}</td>
+                            <td>{item.verified_32k ? tr('Подтверждено (32 КБ)', 'Verified (32 KB)') : `${tr('Отказы', 'Fails')}: ${item.consecutive_fails}`}</td>
+                            <td>
+                              <button type="button" class="btn btn-sm btn-danger" onClick={() => void resetDesyncDomain(item.host)}>
+                                {tr('Сбросить', 'Reset')}
+                              </button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                );
+              })()}
+            </div>
+          )}
+        </details>
         {/* @tachyon-full-only:end */}
       </div>
     </>

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'preact/hooks';
 import { endpoints } from '../../api/endpoints';
 import type { JsonRecord, RuntimeSectionStateResponse } from '../../api/types';
 import { confirmDialog } from '../../components/ConfirmDialog';
+import { FormRow, SwitchRow } from '../../components/FormRow';
 import {
   IconEdit,
   IconQrCode,
@@ -511,17 +512,53 @@ export default function ServersView(_props: ScreenProps) {
 
       {subWanOpen && (
         <div class="tachyon-studio-panel" data-sub-wan-panel="true">
-          <div class="ty-row" style={{ justifyContent: 'space-between', flexWrap: 'wrap' }}>
+          <div class="ty-row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', marginBottom: '6px' }}>
             <strong>{tr('Изолированная публикация подписок по HTTPS (Sub-WAN)', 'Isolated WAN HTTPS Subscription Listener')}</strong>
-            <Switch checked={subWanEnabled} onChange={setSubWanEnabled} />
+          </div>
+          <SwitchRow
+            id="ty-sub-wan-enabled"
+            label={tr('Включить изолированную публикацию HTTPS', 'Enable isolated WAN HTTPS publication')}
+            desc={tr(
+              'Публикует ТОЛЬКО /sub/<token> по HTTPS на отдельном изолированном слушателе и точечном правиле fw4. Панель, API и ubus остаются закрытыми из WAN.',
+              'Publishes ONLY /sub/<token> over HTTPS on a separate isolated listener and targeted fw4 port rule. Panel, API, and ubus remain blocked from WAN.',
+            )}
+            checked={subWanEnabled}
+            onChange={setSubWanEnabled}
+          />
+          <div class="ty-row ty-g8 ty-fw">
+            <FormRow
+              htmlFor="ty-sub-wan-domain"
+              label={tr('Внешний домен', 'External domain')}
+              desc={tr('Доменное имя или DDNS, для которого выпущен TLS-сертификат.', 'Domain name or DDNS matching the TLS certificate.')}
+              className="ty-flex-2"
+            >
+              <input id="ty-sub-wan-domain" type="text" class="ty-input mono" style={{ minWidth: '160px' }} placeholder="sub.example.com" value={subWanDomain} onInput={(ev) => setSubWanDomain((ev.currentTarget as HTMLInputElement).value)} />
+            </FormRow>
+            <FormRow
+              htmlFor="ty-sub-wan-port"
+              label={tr('HTTPS-порт', 'HTTPS port')}
+              desc={tr('Порт изолированного HTTPS-слушателя (по умолчанию 8449).', 'Port for the isolated HTTPS subscription listener (default 8449).')}
+            >
+              <input id="ty-sub-wan-port" type="number" min={443} max={65535} class="ty-input ty-tabnum" style={{ maxWidth: '110px' }} value={subWanPort} onInput={(ev) => setSubWanPort((ev.currentTarget as HTMLInputElement).value)} />
+            </FormRow>
           </div>
           <div class="ty-row ty-g8 ty-fw">
-            <input type="text" class="ty-input mono" style={{ flex: 2, minWidth: '160px' }} placeholder="sub.example.com" value={subWanDomain} onInput={(ev) => setSubWanDomain((ev.currentTarget as HTMLInputElement).value)} />
-            <input type="number" min={443} max={65535} class="ty-input ty-tabnum" style={{ maxWidth: '100px' }} value={subWanPort} onInput={(ev) => setSubWanPort((ev.currentTarget as HTMLInputElement).value)} />
-          </div>
-          <div class="ty-row ty-g8 ty-fw">
-            <input type="text" class="ty-input mono" style={{ flex: 1, minWidth: '180px' }} placeholder="/etc/acme/example.com/fullchain.cer" value={subWanCert} onInput={(ev) => setSubWanCert((ev.currentTarget as HTMLInputElement).value)} />
-            <input type="text" class="ty-input mono" style={{ flex: 1, minWidth: '180px' }} placeholder="/etc/acme/example.com/example.com.key" value={subWanKey} onInput={(ev) => setSubWanKey((ev.currentTarget as HTMLInputElement).value)} />
+            <FormRow
+              htmlFor="ty-sub-wan-cert"
+              label={tr('TLS-сертификат (PEM)', 'TLS certificate path (PEM)')}
+              desc={tr('Путь на роутере к цепочке сертификатов (fullchain.cer / .crt).', 'Path on the router to the certificate chain (fullchain.cer / .crt).')}
+              className="ty-flex-1"
+            >
+              <input id="ty-sub-wan-cert" type="text" class="ty-input mono" style={{ minWidth: '180px' }} placeholder="/etc/acme/example.com/fullchain.cer" value={subWanCert} onInput={(ev) => setSubWanCert((ev.currentTarget as HTMLInputElement).value)} />
+            </FormRow>
+            <FormRow
+              htmlFor="ty-sub-wan-key"
+              label={tr('Приватный ключ TLS (PEM)', 'TLS private key path (PEM)')}
+              desc={tr('Путь на роутере к приватному ключу сертификата (.key).', 'Path on the router to the TLS private key (.key).')}
+              className="ty-flex-1"
+            >
+              <input id="ty-sub-wan-key" type="text" class="ty-input mono" style={{ minWidth: '180px' }} placeholder="/etc/acme/example.com/example.com.key" value={subWanKey} onInput={(ev) => setSubWanKey((ev.currentTarget as HTMLInputElement).value)} />
+            </FormRow>
           </div>
           <div class="ty-row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
             <span class="ty-muted ty-f12">{subWanStatusText}</span>

@@ -2,7 +2,11 @@ import type { ComponentChildren } from 'preact';
 import { useEffect, useMemo, useState } from 'preact/hooks';
 import { endpoints } from '../../api/endpoints';
 import type { JsonRecord, StoreSnapshot } from '../../api/types';
-import { CommunityListPicker } from '../../components/CommunityListPicker';
+import {
+  COMMUNITY_LIST_SUPERSETS,
+  CommunityListPicker,
+  getDomainListHint,
+} from '../../components/CommunityListPicker';
 import { IconCheck, IconSparkles, IconZap, TachyonLogo } from '../../components/Icons';
 import { Select } from '../../components/Select';
 import { Switch } from '../../components/Switch';
@@ -112,6 +116,31 @@ function decodeFields(rows: readonly string[]): FieldSpec[] {
   });
 }
 
+const DESYNC_SPLIT_POS_OPTIONS: ReadonlyArray<{ value: string; ru: string; en: string }> = [
+  { value: 'midsld', ru: 'midsld (середина домена 2-го уровня)', en: 'midsld (2nd-level domain midpoint)' },
+  { value: 'sni', ru: 'sni (начало SNI / Host)', en: 'sni (SNI / Host start)' },
+  { value: 'sniext+1', ru: 'sniext+1 (начало расширения SNI + 1)', en: 'sniext+1 (SNI extension start + 1)' },
+  { value: 'host+1', ru: 'host+1 (после первого символа хоста)', en: 'host+1 (after 1st host char)' },
+  { value: 'midsld-2', ru: 'midsld-2 (до середины домена)', en: 'midsld-2 (before domain midpoint)' },
+  { value: 'midsld+2', ru: 'midsld+2 (после середины домена)', en: 'midsld+2 (after domain midpoint)' },
+  { value: 'endhost-1', ru: 'endhost-1 (перед концом домена)', en: 'endhost-1 (before host end)' },
+  { value: 'extlen', ru: 'extlen (поле длины расширений TLS)', en: 'extlen (TLS extensions length field)' },
+  { value: 'sni,endhost-1', ru: 'sni,endhost-1 (HostFakeSplit: границы хоста)', en: 'sni,endhost-1 (HostFakeSplit: host bounds)' },
+  { value: '1,midsld', ru: '1,midsld (мульти-разрез: байт 1 + середина домена)', en: '1,midsld (multi-split: byte 1 + midsld)' },
+  { value: '1,sniext+1,midsld', ru: '1,sniext+1,midsld (3 разреза: байт 1 + SNI ext + середина)', en: '1,sniext+1,midsld (3 splits)' },
+  { value: '1,sniext+1,host+1,midsld-2,midsld,midsld+2,endhost-1', ru: '7-точечный разрез (1,sniext+1,host+1,midsld-2,midsld,midsld+2,endhost-1)', en: '7-point split' },
+  { value: '1', ru: 'Байт 1', en: 'Byte 1' },
+  { value: '2', ru: 'Байт 2', en: 'Byte 2' },
+  { value: '3', ru: 'Байт 3', en: 'Byte 3' },
+];
+
+const DESYNC_SPLIT_POS_VALUE_SET = new Set(DESYNC_SPLIT_POS_OPTIONS.map((o) => o.value));
+
+const DIRECT_BYPASS_SUPERSETS: Readonly<Record<string, readonly string[]>> = {
+  ...COMMUNITY_LIST_SUPERSETS,
+  ru_whitelist: ['ru_only_inside'],
+};
+
 const H = '@server||';
 const P = '@port||m';
 const U = '@username||';
@@ -209,6 +238,9 @@ export function ConnectionWizardContent({
   const [dnsBenchResult, setDnsBenchResult] = useState<DnsBenchmarkMeasurement | null>(null);
   const [detectedIfaces, setDetectedIfaces] = useState<string[]>(['wg0', 'awg0', 'tun0']);
   const [ifacesLoaded, setIfacesLoaded] = useState(false);
+  const [customSplitPos, setCustomSplitPos] = useState(false);
+  const [showAllLists, setShowAllLists] = useState(false);
+  const [directHintKey, setDirectHintKey] = useState<string | null>(null);
 
   const coreInstalled =
     (sysInfo as JsonRecord).tachyon_core_installed !== false &&
@@ -568,21 +600,30 @@ export function ConnectionWizardContent({
       );
     }
     if (spec.t === 'iface') {
-      const current = draft.customInterfaceName.trim();
+      const selectedIfaces = draft.customInterfaceName
+        .split(/[\s,]+/)
+        .map((x) => x.trim())
+        .filter(Boolean);
+      const selectedSet = new Set(selectedIfaces);
       return (
         <div key={spec.k} class="ty-wizard__field" style={{ gridColumn: '1 / -1' }}>
           <span class="ty-wizard__label">{spec.l}</span>
           <input type="text" class={cls} placeholder={spec.ph} value={readVal()} onInput={(e) => writeVal((e.currentTarget as HTMLInputElement).value)} />
           <div class="ty-wizard__chip-grid" data-wizard-iface-chips>
             {detectedIfaces.map((name) => {
-              const active = current === name;
+              const active = selectedSet.has(name);
               return (
                 <button
                   key={name}
                   type="button"
                   data-iface-chip={name}
                   class={`btn btn-sm${active ? ' btn-primary' : ''}`}
-                  onClick={() => writeVal(active ? '' : name)}
+                  onClick={() => {
+                    const next = active
+                      ? selectedIfaces.filter((x) => x !== name)
+                      : [...selectedIfaces, name];
+                    writeVal(next.join(', '));
+                  }}
                 >
                   {name}
                 </button>
@@ -619,6 +660,14 @@ export function ConnectionWizardContent({
           {...inputProps}
           onInput={(e) => writeVal((e.currentTarget as HTMLInputElement).value)}
         />
+        {spec.k === 'tailscale_auth_key' && (
+          <span class="ty-muted" style={{ fontSize: '11.5px', marginTop: '2px' }} data-tailscale-auth-hint>
+            {tr(
+              'Если оставить пустым, ссылка для входа появится в логах сервиса.',
+              'If omitted, an interactive login URL is printed in the service logs.',
+            )}
+          </span>
+        )}
       </Field>
     );
   };
@@ -1049,8 +1098,49 @@ export function ConnectionWizardContent({
                   <Field label={tr('Повторы (repeats)', 'Repeats')}>
                     <input type="number" class="ty-input tabnum" value={String(draft.desyncRepeats ?? '')} placeholder="1" onInput={(e) => patchDraft({ desyncRepeats: Number((e.currentTarget as HTMLInputElement).value) || undefined })} />
                   </Field>
-                  <Field label="Split pos">
-                    <input type="text" class="ty-input mono" value={draft.desyncSplitPos ?? ''} placeholder="1,midsld" onInput={(e) => patchDraft({ desyncSplitPos: (e.currentTarget as HTMLInputElement).value })} />
+                  <Field label={tr('Позиция разбиения (Split Pos)', 'Split Position')}>
+                    {(() => {
+                      const rawPos = (draft.desyncSplitPos ?? '').trim() || '1,midsld';
+                      const isCurated = DESYNC_SPLIT_POS_VALUE_SET.has(rawPos);
+                      const selectVal = customSplitPos || !isCurated ? '__custom__' : rawPos;
+                      return (
+                        <div class="ty-stack" style={{ gap: '6px' }}>
+                          <Select
+                            value={selectVal}
+                            options={[
+                              ...DESYNC_SPLIT_POS_OPTIONS.map((o) => ({
+                                value: o.value,
+                                label: tr(o.ru, o.en),
+                              })),
+                              {
+                                value: '__custom__',
+                                label: tr('Другое значение (вручную)', 'Custom value'),
+                              },
+                            ]}
+                            onChange={(val) => {
+                              if (val === '__custom__') {
+                                setCustomSplitPos(true);
+                              } else {
+                                setCustomSplitPos(false);
+                                patchDraft({ desyncSplitPos: val });
+                              }
+                            }}
+                          />
+                          {(customSplitPos || !isCurated) && (
+                            <input
+                              type="text"
+                              class="ty-input mono"
+                              data-wizard-split-pos-input
+                              value={draft.desyncSplitPos ?? ''}
+                              placeholder="1,midsld"
+                              onInput={(e) =>
+                                patchDraft({ desyncSplitPos: (e.currentTarget as HTMLInputElement).value })
+                              }
+                            />
+                          )}
+                        </div>
+                      );
+                    })()}
                   </Field>
                   <Field label="SeqOvl">
                     <input type="number" class="ty-input tabnum" value={String(draft.desyncSeqovl ?? '')} placeholder="0" onInput={(e) => patchDraft({ desyncSeqovl: Number((e.currentTarget as HTMLInputElement).value) || undefined })} />
@@ -1171,11 +1261,18 @@ export function ConnectionWizardContent({
                   <div class="ty-wizard__chip-grid" data-wizard-traffic-presets>
                     {TRAFFIC_PRESETS.map((tp) => {
                       const allSelected = tp.lists.every((k) => draft.selectedLists.includes(k));
+                      const presetTitle = tp.lists
+                        .map((k) => {
+                          const h = getDomainListHint(k);
+                          return h ? `${k}: ${h}` : k;
+                        })
+                        .join('\n');
                       return (
                         <button
                           key={tp.id}
                           type="button"
                           data-traffic-preset={tp.id}
+                          title={presetTitle}
                           class={`btn btn-sm${allSelected ? ' btn-primary' : ''}`}
                           aria-pressed={allSelected}
                           onClick={() =>
@@ -1193,7 +1290,29 @@ export function ConnectionWizardContent({
                     })}
                   </div>
                 </div>
-                <CommunityListPicker values={draft.selectedLists} onChange={(next) => patchDraft({ selectedLists: next })} />
+                <div class="ty-stack" style={{ gap: '8px' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                    <span class="ty-wizard__label" style={{ margin: 0 }}>
+                      {tr('Точечный выбор списков из каталога (.trs)', 'Individual lists from .trs catalog')}
+                    </span>
+                    <button
+                      type="button"
+                      class="btn btn-sm"
+                      data-wizard-toggle-catalog
+                      onClick={() => setShowAllLists((v) => !v)}
+                    >
+                      {showAllLists
+                        ? tr('▲ Скрыть полный каталог списков', '▲ Hide full catalog')
+                        : tr(
+                            `▼ Все списки по категориям (50+)${draft.selectedLists.length > 0 ? ` · выбрано: ${draft.selectedLists.length}` : ''}`,
+                            `▼ Browse all lists by category (50+)${draft.selectedLists.length > 0 ? ` · selected: ${draft.selectedLists.length}` : ''}`,
+                          )}
+                    </button>
+                  </div>
+                  {showAllLists && (
+                    <CommunityListPicker values={draft.selectedLists} onChange={(next) => patchDraft({ selectedLists: next })} />
+                  )}
+                </div>
                 <Field label={tr('Дополнительные домены', 'Extra domains')}>
                   <textarea class="ty-textarea" rows={2} value={draft.customDomainsText} placeholder="example.com" onInput={(e) => patchDraft({ customDomainsText: (e.currentTarget as HTMLTextAreaElement).value })} />
                 </Field>
@@ -1376,22 +1495,102 @@ export function ConnectionWizardContent({
                     <input type="text" class="ty-input mono" placeholder="77.88.8.8, 77.88.8.1" value={draft.directBypassCustomDns ?? ''} onInput={(e) => patchDraft({ directBypassCustomDns: (e.currentTarget as HTMLInputElement).value })} />
                   </Field>
                 )}
-                <div class="ty-wizard__chip-grid" data-wizard-direct-presets>
-                  {DIRECT_BYPASS_PRESETS.map((item) => {
-                    const active = draft.directBypassLists.includes(item.key);
-                    return (
-                      <button
-                        key={item.key}
-                        type="button"
-                        data-direct-preset={item.key}
-                        class={`btn btn-sm${active ? ' btn-primary' : ''}`}
-                        onClick={() => setDraft((prev) => ({ ...prev, directBypassLists: toggleListItem(prev.directBypassLists, item.key) }))}
-                      >
-                        {tr(item.labelRu, item.labelEn)}
-                      </button>
-                    );
-                  })}
-                </div>
+                {(() => {
+                  const step4Subsumed = new Map<string, string[]>();
+                  for (const parent of draft.directBypassLists) {
+                    for (const child of DIRECT_BYPASS_SUPERSETS[parent] ?? []) {
+                      const arr = step4Subsumed.get(child) ?? [];
+                      if (!arr.includes(parent)) arr.push(parent);
+                      step4Subsumed.set(child, arr);
+                    }
+                  }
+                  const activeHint = directHintKey ? getDomainListHint(directHintKey) : '';
+                  const activeParents = directHintKey ? step4Subsumed.get(directHintKey) : undefined;
+                  return (
+                    <div class="ty-stack" style={{ gap: '6px' }}>
+                      {directHintKey && (activeHint || activeParents?.length) && (
+                        <div class="tachyon-ruleset-picker__hint-bar" data-wizard-direct-hint-bar>
+                          <div class="tachyon-ruleset-picker__hint-head">
+                            <span class="tachyon-ruleset-picker__hint-title">{directHintKey}</span>
+                            {activeParents?.length ? (
+                              <span class="tachyon-ruleset-picker__hint-badge is-subsumed">
+                                {tr(`Входит в: ${activeParents.join(', ')}`, `Included in: ${activeParents.join(', ')}`)}
+                              </span>
+                            ) : null}
+                          </div>
+                          {activeHint && <div class="tachyon-ruleset-picker__hint-desc">{activeHint}</div>}
+                        </div>
+                      )}
+                      <div class="ty-wizard__chip-grid" data-wizard-direct-presets>
+                        {DIRECT_BYPASS_PRESETS.map((item) => {
+                          const parents = step4Subsumed.get(item.key);
+                          const isSubsumed = Boolean(parents && parents.length > 0);
+                          const active = draft.directBypassLists.includes(item.key) && !isSubsumed;
+                          const itemHint = getDomainListHint(item.key);
+                          const tooltip = isSubsumed
+                            ? tr(
+                                `[Уже входит в: ${parents!.join(', ')}] ${itemHint}`,
+                                `[Already covered by: ${parents!.join(', ')}] ${itemHint}`,
+                              )
+                            : itemHint || tr(item.labelRu, item.labelEn);
+                          return (
+                            <button
+                              key={item.key}
+                              type="button"
+                              data-direct-preset={item.key}
+                              disabled={isSubsumed}
+                              aria-disabled={isSubsumed ? 'true' : 'false'}
+                              title={tooltip}
+                              class={`btn btn-sm${active ? ' btn-primary' : ''}${isSubsumed ? ' is-subsumed' : ''}`}
+                              style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}
+                              onMouseEnter={() => setDirectHintKey(item.key)}
+                              onMouseLeave={() => setDirectHintKey((cur) => (cur === item.key ? null : cur))}
+                              onFocus={() => setDirectHintKey(item.key)}
+                              onBlur={() => setDirectHintKey((cur) => (cur === item.key ? null : cur))}
+                              onClick={() => {
+                                if (isSubsumed) return;
+                                setDraft((prev) => {
+                                  const next = toggleListItem(prev.directBypassLists, item.key);
+                                  const covered = new Set<string>();
+                                  for (const p of next) {
+                                    for (const ch of DIRECT_BYPASS_SUPERSETS[p] ?? []) covered.add(ch);
+                                  }
+                                  return {
+                                    ...prev,
+                                    directBypassLists: next.filter((k) => !covered.has(k)),
+                                  };
+                                });
+                              }}
+                            >
+                              {isSubsumed && <span data-direct-subsumed={parents![0]}>⊂</span>}
+                              <span>{tr(item.labelRu, item.labelEn)}</span>
+                              <span
+                                role="button"
+                                tabIndex={0}
+                                class="tachyon-ruleset-picker__chip-info"
+                                title={tooltip}
+                                onClick={(ev) => {
+                                  ev.preventDefault();
+                                  ev.stopPropagation();
+                                  setDirectHintKey(item.key);
+                                }}
+                                onKeyDown={(ev) => {
+                                  if (ev.key === 'Enter' || ev.key === ' ') {
+                                    ev.preventDefault();
+                                    ev.stopPropagation();
+                                    setDirectHintKey(item.key);
+                                  }
+                                }}
+                              >
+                                i
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })()}
                 {draft.directBypassLists.includes('ru_whitelist') && draft.directBypassLists.includes('ru_only_inside') && (
                   <div class="tachyon-ipv6-warning-banner" role="status" data-wizard-subsumption-warn>
                     {tr('ru_whitelist включает ru_only_inside.', 'ru_whitelist covers ru_only_inside.')}

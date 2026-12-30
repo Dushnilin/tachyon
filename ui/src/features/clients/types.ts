@@ -267,6 +267,7 @@ export const SERVER_SECRET_FIELDS = [
   'password',
   'reality_private_key',
   'hysteria2_obfs_password',
+  'kcp_seed',
   'tewfai_password',
   'mtproto_secret',
   'openconnect_cookie',
@@ -289,11 +290,13 @@ export const SERVER_TRANSPORT_OPTIONS: readonly SelectOption[] = [
 ];
 
 export const SS_METHOD_OPTIONS: readonly SelectOption[] = [
+  { value: 'aes-128-gcm', label: 'aes-128-gcm' },
+  { value: 'aes-256-gcm', label: 'aes-256-gcm' },
+  { value: 'chacha20-ietf-poly1305', label: 'chacha20-ietf-poly1305' },
+  { value: 'xchacha20-ietf-poly1305', label: 'xchacha20-ietf-poly1305' },
   { value: '2022-blake3-aes-128-gcm', label: '2022-blake3-aes-128-gcm' },
   { value: '2022-blake3-aes-256-gcm', label: '2022-blake3-aes-256-gcm' },
   { value: '2022-blake3-chacha20-poly1305', label: '2022-blake3-chacha20-poly1305' },
-  { value: 'aes-256-gcm', label: 'aes-256-gcm' },
-  { value: 'chacha20-ietf-poly1305', label: 'chacha20-ietf-poly1305' },
 ];
 
 export function getQosProfileOptions(): SelectOption[] {
@@ -338,6 +341,25 @@ export function isValidIpAddress(raw: string): boolean {
 
 export function isValidIpOrMac(raw: string): boolean {
   return isValidMac(raw) || isValidIpAddress(raw);
+}
+
+export function validateDomainLines(lines: string[]): string | null {
+  for (const line of lines) {
+    const clean = line
+      .replace(/^(full:|keyword:|regex:)/, '')
+      .replace(/^\*?\./, '');
+    if (/^(full:|keyword:|regex:)/.test(line) && !clean) {
+      return tr(
+        'Некорректный домен: пустое значение после префикса',
+        'Invalid domain: empty prefix value',
+      );
+    }
+    if (/^regex:/.test(line)) continue;
+    if (!/^([a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?\.)+[a-zA-Z]{2,}$/.test(clean)) {
+      return tr(`Некорректный домен: ${line}`, `Invalid domain: ${line}`);
+    }
+  }
+  return null;
 }
 
 export function formatDaysDisplay(rawDays: unknown): string {

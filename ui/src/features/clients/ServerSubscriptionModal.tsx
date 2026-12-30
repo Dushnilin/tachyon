@@ -92,7 +92,7 @@ export function ServerSubscriptionModal({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
-  const UNSUPPORTED_SUB_PROTOS = new Set(['json_inbound', 'tailscale', 'mtproto']);
+  const UNSUPPORTED_SUB_PROTOS = new Set(['json_inbound', 'tailscale']);
 
   const availableServers = useMemo(
     () => servers.filter((s) => Boolean(entityId(s))),
@@ -290,6 +290,13 @@ export function ServerSubscriptionModal({
             onInput={(ev) => setTitle((ev.currentTarget as HTMLInputElement).value)}
           />
         </div>
+      </div>
+
+      <div class="fkp-server-info-modal__warning" role="status" data-sub-wan-cert-notice="true">
+        {tr(
+          'Публичный адрес должен указывать на endpoint подписки этого роутера. Для HTTPS требуется действующий сертификат. Эта настройка не открывает порты WAN и не публикует панель.',
+          "The public address must reach this router's subscription endpoint. HTTPS needs a valid certificate. This setting does not open WAN ports or publish the panel.",
+        )}
       </div>
 
       <div class="ty-form-row ty-form-row--switch">

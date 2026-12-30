@@ -118,6 +118,21 @@ export function DiagnosticCheckCard({
                 </span>
                 <b>{sub.key}</b>
                 <div>{sub.value || '—'}</div>
+                {(sub.state === 'error' || sub.state === 'warn') && sub.quickFixId && onQuickFix && (
+                  <button
+                    type="button"
+                    class="btn tachyon_diagnostic_alert__fix-btn"
+                    data-check-quickfix={sub.quickFixId}
+                    disabled={fixing}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onQuickFix(sub.quickFixId!, sub.quickFixLabel || tr('Исправить', 'Fix'), 'safe');
+                    }}
+                  >
+                    <IconWrench size={12} />
+                    {fixing ? '...' : sub.quickFixLabel || tr('Исправить', 'Fix')}
+                  </button>
+                )}
               </div>
             );
           })}

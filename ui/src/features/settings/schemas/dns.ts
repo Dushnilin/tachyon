@@ -5,6 +5,7 @@ import {
   isTruthy,
   tunnelSectionSelectOptions,
   validateCidrNoOverlap,
+  validateDnsServer,
   validateDnsServerList,
   validateDuration,
   validateMin,
@@ -183,6 +184,95 @@ function validateFallbackDnsEntry(entry: string): true | string {
       'Адрес DNS не должен содержать пробелы.',
       'DNS server address must not contain spaces.',
     );
+  }
+  return validateDnsServer(normalized);
+}
+
+function isValidFakeipDomain(raw: string): boolean {
+  const slashIdx = raw.indexOf('/');
+  const rawHost = slashIdx >= 0 ? raw.slice(0, slashIdx) : raw;
+  const path = slashIdx >= 0 ? raw.slice(slashIdx) : '';
+  if (path && /\s/.test(path)) return false;
+  const hostname = rawHost.startsWith('*.') ? rawHost.slice(2) : rawHost;
+  if (
+    !hostname ||
+    /[\s@:/]/.test(hostname) ||
+    hostname.startsWith('.') ||
+    hostname.endsWith('.')
+  ) {
+    return false;
+  }
+  let ascii = '';
+  try {
+    ascii = new URL(`http://${hostname}`).hostname;
+  } catch {
+    return false;
+  }
+  if (!ascii || ascii.length > 253) return false;
+  const parts = ascii.split('.');
+  if (parts.length < 2) return false;
+  if (
+    parts.some(
+      (p) => !p || p.length > 63 || !/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(p),
+    )
+  ) {
+    return false;
+  }
+  const tld = parts[parts.length - 1];
+  return /^(?:[a-z]{2,}|xn--[a-z0-9-]{2,59})$/.test(tld);
+}
+
+function isValidIpv4(ip: string): boolean {
+  return /^(?:(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\.){3}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])$/.test(
+    ip,
+  );
+}
+
+function isValidIpv6(ip: string, allowZone = false): boolean {
+  const pctIdx = ip.indexOf('%');
+  if (pctIdx >= 0) {
+    if (!allowZone) return false;
+    const zone = ip.slice(pctIdx + 1);
+    if (!zone || !/^[A-Za-z0-9._-]+$/.test(zone)) return false;
+    ip = ip.slice(0, pctIdx);
+  }
+  if (!ip.includes(':')) return false;
+  try {
+    new URL(`http://[${ip}]/`);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function isValidFakeipSubnetOrIp(raw: string): boolean {
+  if (/^([0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}$/.test(raw)) return true;
+  if (isValidIpv4(raw) || isValidIpv6(raw, true)) return true;
+  const parts = raw.split('/');
+  if (parts.length !== 2) return false;
+  const [ip, cidr] = parts;
+  if (!ip || !/^\d+$/.test(cidr)) return false;
+  const prefix = Number(cidr);
+  if (isValidIpv4(ip)) return prefix >= 0 && prefix <= 32;
+  if (isValidIpv6(ip, false)) return prefix >= 0 && prefix <= 128;
+  return false;
+}
+
+function validateFakeipExcludeValue(value: unknown): true | string {
+  const items = Array.isArray(value)
+    ? value
+    : value !== null && value !== undefined && String(value).trim() !== ''
+      ? [String(value)]
+      : [];
+  for (const raw of items) {
+    const item = String(raw ?? '').trim();
+    if (!item) continue;
+    if (!isValidFakeipDomain(item) && !isValidFakeipSubnetOrIp(item)) {
+      return tr(
+        `Некорректный домен или IP/CIDR: ${item}`,
+        `Invalid domain or IP/CIDR entry: ${item}`,
+      );
+    }
   }
   return true;
 }
@@ -402,13 +492,13 @@ export const DNS_SCHEMA: readonly SettingsFieldSpec[] = [
     labelEn: 'DNS Rewrite TTL',
     dynamicDesc: () => tr('TTL кэша записей в секундах (по умолчанию 60).', 'Cache TTL in seconds (default 60).'),
     defaultValue: 60,
-    min: 1,
+    min: 0,
     validate: (value) => {
       const text = String(value ?? '').trim();
       if (!text) return tr('Значение TTL не может быть пустым', 'TTL value cannot be empty');
       const num = Number(text);
-      if (!Number.isFinite(num) || num <= 0) {
-        return tr('TTL должен быть положительным числом', 'TTL must be a positive number');
+      if (!Number.isFinite(num) || num < 0) {
+        return tr('TTL должен быть неотрицательным числом', 'TTL must be a non-negative number');
       }
       return true;
     },
@@ -575,6 +665,7 @@ export const DNS_SCHEMA: readonly SettingsFieldSpec[] = [
     dynamicDesc: () => tr('Домены и подсети без FakeIP.', 'Domains/CIDRs excluded from FakeIP.'),
     placeholder: 'example.com, 192.168.0.0/16, fe80::/10',
     depends: (values) => isTruthy(values.fakeip_enabled),
+    validate: (value) => validateFakeipExcludeValue(value),
   },
   {
     uciKey: 'dns_fastest_ip',
@@ -651,6 +742,12 @@ export const DNS_SCHEMA: readonly SettingsFieldSpec[] = [
     dynamicOptions: (ctx) =>
       tunnelSectionSelectOptions(ctx, { labelRu: '— Выберите секцию —', labelEn: '— Select section —' }),
     depends: (values) => isTruthy(values.dns_detour_enabled),
+    validate: (value, values) => {
+      if (isTruthy(values.dns_detour_enabled) && !String(value ?? '').trim()) {
+        return tr('Выберите секцию для DNS через прокси', 'Select a section for DNS through proxy');
+      }
+      return true;
+    },
   },
   {
     uciKey: 'dns_optimistic',

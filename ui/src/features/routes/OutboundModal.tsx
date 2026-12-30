@@ -20,6 +20,7 @@ import { createInitialWizardDraft } from '../wizard/wizardSteps';
 /* @tachyon-full-only:end */
 import {
   PROTOCOL_FILTER_CHOICES,
+  READY_NETWORK_INTERFACE_PRESETS,
   TEWFAI_TRANSPORT_CHOICES,
   WARP_AUTO_SERVICE_CHOICES,
   entityId,
@@ -36,7 +37,65 @@ import {
   useNetworkInterfaces,
 } from './types';
 
-const UA_PRESETS = 'tachyon-core Happ/4.4.0 Throne/1.4.6 v2rayNG/2.3.15 v2rayN/7.12 ClashMeta sing-box HiddifyNext'.split(' ');
+const UA_PRESETS = [
+  'tachyon-core',
+  'Happ/4.4.0',
+  'Throne/1.4.6',
+  'v2rayNG/2.3.15',
+  'v2rayN/7.12',
+  'ClashMetaForAndroid/2.11.5.Meta',
+  'FlClash/v0.8.72',
+  'HiddifyNext/2.5.7',
+  'Koala Clash/0.2.8',
+  'Mihomo/1.19.16',
+  'Shadowrocket/2075',
+];
+
+function generateRandomHwid16(): string {
+  const bytes = new Uint8Array(8);
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i += 1) bytes[i] = Math.floor(Math.random() * 256);
+  }
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+function parseWgConfToFields(text: string): JsonRecord {
+  const kv: Record<string, string> = {};
+  const multi = new Set(['address', 'local_address', 'ip', 'client_ip']);
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#') || line.startsWith(';') || /^\[[^\]]+\]$/.test(line)) continue;
+    const eq = line.indexOf('=');
+    if (eq <= 0) continue;
+    const k = line.slice(0, eq).trim().toLowerCase();
+    const rawVal = line.slice(eq + 1).trim();
+    const v = rawVal.startsWith('<') ? rawVal : rawVal.replace(/[#;].*$/, '').trim();
+    if (!v) continue;
+    kv[k] = multi.has(k) && kv[k] ? `${kv[k]}, ${v}` : v;
+  }
+  const out: JsonRecord = { amnezia_conf_text: text };
+  const addr = kv.address || kv.local_address || kv.ip || kv.client_ip;
+  if (addr) out.wg_local_address = addr;
+  if (kv.privatekey) out.wg_private_key = kv.privatekey;
+  if (kv.publickey) out.wg_peer_public_key = kv.publickey;
+  if (kv.presharedkey) out.wg_preshared_key = kv.presharedkey;
+  if (kv.endpoint) out.wg_endpoint = kv.endpoint;
+  if (kv.mtu) out.wg_mtu = Number(kv.mtu) || 1280;
+  if (kv.persistentkeepalive) out.awg_keepalive = kv.persistentkeepalive;
+  if (kv.reserved) {
+    out.wg_reserved = kv.reserved.replace(/^\[|\]$/g, '').split(/[\s,]+/).filter(Boolean).join(',');
+  }
+  if (kv.headerprotectionkey) out.awg_header_protection_key = kv.headerprotectionkey;
+  for (const f of 'jc jmin jmax s1 s2 s3 s4 itime'.split(' ')) {
+    if (kv[f] !== undefined) out[`awg_${f}`] = Number(kv[f]) || 0;
+  }
+  for (const f of 'h1 h2 h3 h4 i1 i2 i3 i4 i5 j1 j2 j3'.split(' ')) {
+    if (kv[f] !== undefined) out[`awg_${f}`] = kv[f];
+  }
+  return out;
+}
 const PREFIX_PRESETS: Array<[string, string, string]> = [
   ['Auto', '', ''],
   ['Blue', '#dbeafe', '#1e40af'],
@@ -79,6 +138,9 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
   const [warpBusy, setWarpBusy] = useState(false);
   const [fptnBusy, setFptnBusy] = useState(false);
   const [fptnServers, setFptnServers] = useState<Array<{ name: string; host: string; port: number }>>([]);
+  const [benchBusy, setBenchBusy] = useState(false);
+  const [benchRows, setBenchRows] = useState<Array<{ tag: string; protocol: string; latencyMs: number | null; ok: boolean; error: string }>>([]);
+  const [benchError, setBenchError] = useState('');
 
   const [draft, setDraft] = useState<JsonRecord>(() => {
     const base: JsonRecord = initial ? { ...initial } : {};
@@ -153,6 +215,26 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
       warp_auto_check_telegram: asBool(base.warp_auto_check_telegram, false),
       warp_auto_replace_degraded: asBool(base.warp_auto_replace_degraded, false),
       warp_auto_check_custom_url: asString(base.warp_auto_check_custom_url, ''),
+      warp_auto_awg_mtu: base.warp_auto_awg_mtu ?? '',
+      warp_auto_awg_jc: base.warp_auto_awg_jc ?? '',
+      warp_auto_awg_jmin: base.warp_auto_awg_jmin ?? '',
+      warp_auto_awg_jmax: base.warp_auto_awg_jmax ?? '',
+      warp_auto_awg_s1: base.warp_auto_awg_s1 ?? '',
+      warp_auto_awg_s2: base.warp_auto_awg_s2 ?? '',
+      warp_auto_awg_s3: base.warp_auto_awg_s3 ?? '',
+      warp_auto_awg_s4: base.warp_auto_awg_s4 ?? '',
+      warp_auto_awg_h1: asString(base.warp_auto_awg_h1, ''),
+      warp_auto_awg_h2: asString(base.warp_auto_awg_h2, ''),
+      warp_auto_awg_h3: asString(base.warp_auto_awg_h3, ''),
+      warp_auto_awg_h4: asString(base.warp_auto_awg_h4, ''),
+      warp_auto_awg_j1: asString(base.warp_auto_awg_j1, ''),
+      warp_auto_awg_j2: asString(base.warp_auto_awg_j2, ''),
+      warp_auto_awg_j3: asString(base.warp_auto_awg_j3, ''),
+      warp_auto_awg_i1: asString(base.warp_auto_awg_i1, ''),
+      warp_auto_awg_i2: asString(base.warp_auto_awg_i2, ''),
+      warp_auto_awg_i3: asString(base.warp_auto_awg_i3, ''),
+      warp_auto_awg_i4: asString(base.warp_auto_awg_i4, ''),
+      warp_auto_awg_i5: asString(base.warp_auto_awg_i5, ''),
       /* @tachyon-full-only:end */
     };
   });
@@ -164,7 +246,7 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
   const awgVersion = asString(draft.awg_version, '2.0');
   const selfId = entityId(draft);
   const storeSnap = appStore.getState().store;
-  const { sources: storeSources, sections: rawStoreSections } = useMemo(
+  const { sources: storeSources, sections: rawStoreSections, groups: rawStoreGroups } = useMemo(
     () => readStoreEntities(storeSnap),
     [storeSnap],
   );
@@ -181,6 +263,34 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
   const allStoreSections = useMemo(
     () => rawStoreSections.filter((s) => Boolean(entityId(s))),
     [rawStoreSections],
+  );
+  const allStoreGroups = useMemo(
+    () => rawStoreGroups.filter((g) => Boolean(entityId(g))),
+    [rawStoreGroups],
+  );
+  const initialTargetSections = useMemo(
+    () =>
+      !isNew && selfId
+        ? allStoreSections.filter((s) => parseStringList(s.outbound_source_refs).includes(selfId)).map((s) => entityId(s))
+        : [],
+    [allStoreSections, selfId, isNew],
+  );
+  const initialTargetGroups = useMemo(
+    () =>
+      !isNew && selfId
+        ? allStoreGroups.filter((g) => parseStringList(g.source_refs).includes(selfId)).map((g) => entityId(g))
+        : [],
+    [allStoreGroups, selfId, isNew],
+  );
+  const [targetSections, setTargetSections] = useState<string[]>(initialTargetSections);
+  const [targetGroups, setTargetGroups] = useState<string[]>(initialTargetGroups);
+  const targetSectionChoices = useMemo(
+    () => allStoreSections.map((s) => ({ value: entityId(s), label: entityLabel(s) })),
+    [allStoreSections],
+  );
+  const targetGroupChoices = useMemo(
+    () => allStoreGroups.map((g) => ({ value: entityId(g), label: entityLabel(g) })),
+    [allStoreGroups],
   );
   const sectionOpts = useMemo(
     () => [{ value: '', label: '—' }, ...allStoreSections.map((s) => ({ value: entityId(s), label: entityLabel(s) }))],
@@ -357,10 +467,49 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
       }
       for (const dropped of DROPPED_KEYS) delete payload[dropped];
       if (payload.amnezia_premium_meta === null) delete payload.amnezia_premium_meta;
+      /* @tachyon-full-only:start */
+      for (const wk of ['warp_auto_awg_mtu', 'warp_auto_awg_jc', 'warp_auto_awg_jmin', 'warp_auto_awg_jmax', 'warp_auto_awg_s1', 'warp_auto_awg_s2', 'warp_auto_awg_s3', 'warp_auto_awg_s4']) {
+        const rawVal = String(payload[wk] ?? '').trim();
+        if (!rawVal) delete payload[wk];
+        else payload[wk] = Math.max(0, Math.min(65535, Math.floor(Number(rawVal) || 0)));
+      }
+      for (const wk of ['warp_auto_awg_h1', 'warp_auto_awg_h2', 'warp_auto_awg_h3', 'warp_auto_awg_h4', 'warp_auto_awg_j1', 'warp_auto_awg_j2', 'warp_auto_awg_j3', 'warp_auto_awg_i1', 'warp_auto_awg_i2', 'warp_auto_awg_i3', 'warp_auto_awg_i4', 'warp_auto_awg_i5']) {
+        if (!asString(payload[wk]).trim()) delete payload[wk];
+      }
+      /* @tachyon-full-only:end */
       const resp = await endpoints.sources.save(payload);
       if (resp.ok === false) {
         setError(asString(resp.error, tr('Не удалось сохранить источник', 'Failed to save source')));
         return;
+      }
+      const savedSid = entityId(payload);
+      const wantSec = new Set(targetSections);
+      const initSec = new Set(initialTargetSections);
+      if (savedSid && (wantSec.size !== initSec.size || [...wantSec].some((id) => !initSec.has(id)))) {
+        for (const sec of allStoreSections) {
+          const secId = entityId(sec);
+          const curRefs = parseStringList(sec.outbound_source_refs);
+          const has = curRefs.includes(savedSid);
+          const want = wantSec.has(secId);
+          if (want !== has) {
+            const nextRefs = want ? [...curRefs, savedSid] : curRefs.filter((x) => x !== savedSid);
+            await endpoints.sections.save({ ...sec, outbound_source_refs: nextRefs });
+          }
+        }
+      }
+      const wantGrp = new Set(targetGroups);
+      const initGrp = new Set(initialTargetGroups);
+      if (savedSid && (wantGrp.size !== initGrp.size || [...wantGrp].some((id) => !initGrp.has(id)))) {
+        for (const grp of allStoreGroups) {
+          const grpId = entityId(grp);
+          const curRefs = parseStringList(grp.source_refs);
+          const has = curRefs.includes(savedSid);
+          const want = wantGrp.has(grpId);
+          if (want !== has) {
+            const nextRefs = want ? [...curRefs, savedSid] : curRefs.filter((x) => x !== savedSid);
+            await endpoints.groups.save({ ...grp, source_refs: nextRefs });
+          }
+        }
       }
       showToast(isNew ? tr('Источник создан', 'Source created') : tr('Источник сохранён', 'Source saved'), 'success');
       onSaved();
@@ -417,13 +566,25 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
                 />
               </FormRow>
               {rowSw('subscription_update_enabled', tr('Автообновление подписки', 'Auto-update sub'), true)}
-              {asBool(draft.subscription_update_enabled, true) &&
-                rowSel('subscription_update_jitter', tr('Разброс обновления', 'Update jitter'), [
-                  { value: '', label: tr('Отключено', 'Disabled') },
-                  { value: '15%', label: '±15%' },
-                  { value: '25%', label: '±25%' },
-                  { value: '40%', label: '±40%' },
-                ])}
+              {asBool(draft.subscription_update_enabled, true) && (
+                <FormRow label={tr('Разброс обновления', 'Update jitter')} desc={getFieldDesc('subscription_update_jitter')}>
+                  <input
+                    type="text"
+                    class="ty-input mono"
+                    list="ty-sub-jitter-presets"
+                    placeholder={tr('Отключено (напр. 15%, 15m)', 'Disabled (e.g. 15%, 15m)')}
+                    value={asString(draft.subscription_update_jitter)}
+                    onInput={(e) => patch({ subscription_update_jitter: (e.currentTarget as HTMLInputElement).value })}
+                  />
+                  <datalist id="ty-sub-jitter-presets">
+                    <option value="">{tr('Отключено', 'Disabled')}</option>
+                    <option value="15%">±15%</option>
+                    <option value="25%">±25%</option>
+                    <option value="40%">±40%</option>
+                    <option value="15m">15m</option>
+                  </datalist>
+                </FormRow>
+              )}
               {rowSw('auto_user_agent', tr('Автоматический User-Agent', 'Auto User-Agent'), true)}
               {!asBool(draft.auto_user_agent, true) && (
                 <FormRow label="User-Agent" desc={getFieldDesc('user_agent')}>
@@ -434,7 +595,7 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
               <FormRow label={tr('Свой HWID (x-hwid)', 'Custom HWID (x-hwid)')} desc={getFieldDesc('hwid')}>
                 <div class="ty-row" style={{ gap: '6px' }}>
                   <input type="text" class="ty-input mono" style={{ flex: 1 }} value={asString(draft.hwid)} onInput={(e) => patch({ hwid: (e.currentTarget as HTMLInputElement).value })} />
-                  <button type="button" class="btn btn-sm" onClick={() => patch({ hwid: `tachyon-${Math.random().toString(16).slice(2, 10)}` })}>
+                  <button type="button" class="btn btn-sm" onClick={() => patch({ hwid: generateRandomHwid16() })}>
                     {tr('Сгенерировать HWID', 'Generate HWID')}
                   </button>
                 </div>
@@ -498,22 +659,135 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
           {asBool(draft.outbound_detour_enabled, false) &&
             rowSel('outbound_detour_section', tr('Подключаться через', 'Connect via'), detourSectionOpts)}
           <FormRow label={tr('Проверка узлов', 'Node benchmark')}>
-            <button
-              type="button"
-              class="btn btn-sm"
-              onClick={() =>
-                void endpoints.sources
-                  .benchmark({ source_id: entityId(draft) })
-                  .then(() => showToast(tr('Замер запущен', 'Benchmark started'), 'success'))
-                  .catch(() => showToast(tr('Ошибка замера', 'Benchmark failed'), 'error'))
-              }
-            >
-              {tr('Замерить узлы', 'Benchmark nodes')}
-            </button>
+            <div class="ty-stack" style={{ gap: '6px' }}>
+              <button
+                type="button"
+                class="btn btn-sm"
+                style={{ alignSelf: 'flex-start' }}
+                disabled={benchBusy}
+                onClick={() => {
+                  setBenchBusy(true);
+                  setBenchError('');
+                  void endpoints.sources
+                    .benchmark({ source_id: entityId(draft) })
+                    .then((resp) => {
+                      const nested = resp.data && typeof resp.data === 'object' ? (resp.data as JsonRecord) : null;
+                      const rawList = Array.isArray(resp.results)
+                        ? resp.results
+                        : Array.isArray(resp.nodes)
+                          ? resp.nodes
+                          : Array.isArray(nested?.entries)
+                            ? (nested.entries as unknown[])
+                            : [];
+                      const parsed = rawList
+                        .filter((r): r is JsonRecord => Boolean(r) && typeof r === 'object')
+                        .slice(0, 20)
+                        .map((r) => {
+                          const rawLat = r.delay_ms ?? r.rtt_ms ?? r.latency_ms;
+                          return {
+                            tag: asString(r.tag || r.name, '—'),
+                            protocol: asString(r.type || r.protocol, '—'),
+                            latencyMs: typeof rawLat === 'number' ? Math.round(rawLat) : null,
+                            ok: r.ok !== false && !r.error,
+                            error: asString(r.error),
+                          };
+                        });
+                      setBenchRows(parsed);
+                      if (parsed.length === 0) {
+                        showToast(tr('Замер запущен', 'Benchmark started'), 'success');
+                      }
+                    })
+                    .catch((err) => {
+                      setBenchError(err instanceof Error ? err.message : tr('Ошибка замера', 'Benchmark failed'));
+                      showToast(tr('Ошибка замера', 'Benchmark failed'), 'error');
+                    })
+                    .finally(() => setBenchBusy(false));
+                }}
+              >
+                {benchBusy ? tr('Замер…', 'Benchmarking…') : tr('Замерить узлы', 'Benchmark nodes')}
+              </button>
+              {benchError && <span class="badge badge-danger">{benchError}</span>}
+              {benchRows.length > 0 && (
+                <div style={{ maxHeight: '200px', overflowY: 'auto' }}>
+                  <table class="tachyon-studio-server-table ty-tabnum">
+                    <thead>
+                      <tr>
+                        <th>{tr('Узел', 'Node')}</th>
+                        <th>{tr('Протокол', 'Type')}</th>
+                        <th>{tr('Задержка', 'Latency')}</th>
+                        <th>{tr('Статус', 'Status')}</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {benchRows.map((row, idx) => (
+                        <tr key={`${row.tag}-${idx}`}>
+                          <td>{row.tag}</td>
+                          <td class="mono">{row.protocol}</td>
+                          <td>{row.latencyMs !== null ? `${row.latencyMs} ms` : '—'}</td>
+                          <td>{row.ok ? 'OK' : row.error || 'FAIL'}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
           </FormRow>
           {/* @tachyon-full-only:start */}
-          {sourceType === 'warp_auto' &&
-            rowLst('warp_auto_custom_targets', tr('Свои IP / CIDR / host:port', 'Custom Endpoint IPs / CIDRs'), '188.114.96.0/24:2408')}
+          {sourceType === 'warp_auto' && (
+            <>
+              {rowLst('warp_auto_custom_targets', tr('Свои IP / CIDR / host:port', 'Custom Endpoint IPs / CIDRs'), '188.114.96.0/24:2408')}
+              <details
+                data-warp-auto-awg-overrides
+                style={{ border: '1px solid var(--border)', borderRadius: 'var(--r-btn)', padding: '6px 10px' }}
+              >
+                <summary style={{ cursor: 'pointer', fontSize: '12.5px', fontWeight: 500 }}>
+                  {tr('Переопределения AmneziaWG (WARP Auto)', 'AmneziaWG Overrides (WARP Auto)')}
+                </summary>
+                <div class="ty-schema-form" style={{ marginTop: '8px' }}>
+                  {([
+                    ['warp_auto_awg_mtu', 'MTU (AWG)', '1280'],
+                    ['warp_auto_awg_jc', 'Jc', '16'],
+                    ['warp_auto_awg_jmin', 'Jmin', '40'],
+                    ['warp_auto_awg_jmax', 'Jmax', '120'],
+                    ['warp_auto_awg_s1', 'S1', '0'],
+                    ['warp_auto_awg_s2', 'S2', '0'],
+                    ['warp_auto_awg_s3', 'S3 (AWG 3.1)', '0'],
+                    ['warp_auto_awg_s4', 'S4 (AWG 3.1)', '0'],
+                  ] as const).map(([k, lbl, ph]) => (
+                    <FormRow key={k} label={lbl}>
+                      <input
+                        type="number"
+                        min={0}
+                        max={65535}
+                        class="ty-input ty-tabnum"
+                        placeholder={ph}
+                        value={draft[k] === '' || draft[k] == null ? '' : String(draft[k])}
+                        onInput={(e) => {
+                          const v = (e.currentTarget as HTMLInputElement).value.trim();
+                          patch({ [k]: v === '' ? '' : Math.max(0, Math.min(65535, Math.floor(Number(v) || 0))) });
+                        }}
+                      />
+                    </FormRow>
+                  ))}
+                  {([
+                    ['warp_auto_awg_h1', 'H1', '1'],
+                    ['warp_auto_awg_h2', 'H2', '2'],
+                    ['warp_auto_awg_h3', 'H3', '3'],
+                    ['warp_auto_awg_h4', 'H4', '4'],
+                    ['warp_auto_awg_j1', 'J1 (AWG 3.1)', '<r 16>'],
+                    ['warp_auto_awg_j2', 'J2 (AWG 3.1)', '<c>'],
+                    ['warp_auto_awg_j3', 'J3 (AWG 3.1)', '<t>'],
+                    ['warp_auto_awg_i1', 'I1 (AWG 3.1)', ''],
+                    ['warp_auto_awg_i2', 'I2 (AWG 3.1)', '<r 32>'],
+                    ['warp_auto_awg_i3', 'I3 (AWG 3.1)', '<b 0x...>'],
+                    ['warp_auto_awg_i4', 'I4 (AWG 3.1)', '<c>'],
+                    ['warp_auto_awg_i5', 'I5 (AWG 3.1)', '<t>'],
+                  ] as const).map(([k, lbl, ph]) => rowTxt(k, lbl, ph, 'mono'))}
+                </div>
+              </details>
+            </>
+          )}
           {/* @tachyon-full-only:end */}
         </div>
       )}
@@ -535,6 +809,28 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
               ))}
             </select>
           </FormRow>
+          {targetSectionChoices.length > 0 && (
+            <FormRow label={tr('Используется в секциях', 'Used in sections')} dataField="_target_sections">
+              <SearchableMultiSelect
+                values={targetSections}
+                choices={targetSectionChoices}
+                showChips
+                placeholder={tr('Выберите секции…', 'Select sections…')}
+                onChange={setTargetSections}
+              />
+            </FormRow>
+          )}
+          {targetGroupChoices.length > 0 && (
+            <FormRow label={tr('Входит в группы серверов', 'Used in outbound groups')} dataField="_target_groups">
+              <SearchableMultiSelect
+                values={targetGroups}
+                choices={targetGroupChoices}
+                showChips
+                placeholder={tr('Выберите группы…', 'Select groups…')}
+                onChange={setTargetGroups}
+              />
+            </FormRow>
+          )}
           {(isSub || sourceType === 'amnezia_premium') && (
             <>
               {rowSw('prefix_nodes', tr('Добавлять префикс к узлам', 'Prefix node names'))}
@@ -576,7 +872,7 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
           )}
 
           {sourceType === 'proxy_links' && (
-            <FormRow label={tr('Ссылки прокси (по одной на строку)', 'Proxy links (one per line)')}>
+            <FormRow label={tr('Ссылки прокси (по одной на строку)', 'Proxy links (one per line)')} desc={getFieldDesc('proxy_links')}>
               <textarea
                 class="ty-input mono"
                 rows={6}
@@ -633,7 +929,7 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
                 </label>
               </FormRow>
               {rowArea('amnezia_conf_text', tr('Конфигурация AmneziaWG / WireGuard (.conf или vpn://)', 'AmneziaWG / WireGuard config (.conf or vpn://)'), 6)}
-              <FormRow label={tr('Дополнительные конфиги AmneziaWG', 'Additional AmneziaWG configs')}>
+              <FormRow label={tr('Дополнительные конфиги AmneziaWG', 'Additional AmneziaWG configs')} desc={getFieldDesc('amnezia_configs')}>
                 <DynamicList
                   values={Array.isArray(draft.amnezia_configs) ? (draft.amnezia_configs as string[]) : []}
                   placeholder="vpn://... / .conf"
@@ -647,7 +943,7 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
             <div data-outbound-awg-block>
               <FormRow label={tr('Импорт / генерация', 'Import / generate')}>
                 <div class="ty-row" style={{ gap: '6px', flexWrap: 'wrap' }}>
-                  {filePick(tr('Загрузить .conf', 'Load .conf'), '.conf,.txt', (t) => patch({ amnezia_conf_text: t }))}
+                  {filePick(tr('Загрузить .conf', 'Load .conf'), '.conf,.wg,.txt', (t) => patch(parseWgConfToFields(t)))}
                   <button type="button" class="btn btn-sm" disabled={warpBusy} onClick={() => void handleWarpRegister()}>
                     {tr('Сгенерировать WARP', 'Generate WARP')}
                   </button>
@@ -695,6 +991,9 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
                 </button>
               </FormRow>
               {rowTxt('warp_device_id', 'Device ID')}
+              {rowTxt('warp_local_address', tr('Локальный адрес туннеля', 'Client tunnel IP / CIDR'), '172.16.0.2/32', 'mono')}
+              {rowTxt('warp_private_key', tr('Приватный ключ WARP', 'WARP private key'), undefined, 'mono', 'password')}
+              {rowTxt('warp_peer_public_key', tr('Публичный ключ пира WARP', 'WARP peer public key'), 'bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=', 'mono')}
               {rowTxt('warp_server', tr('Сервер', 'Server'), 'engage.cloudflareclient.com')}
               {rowNum('warp_server_port', tr('Порт', 'Port'), 65535)}
               {([
@@ -770,7 +1069,7 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
 
           {sourceType === 'fptn' && (
             <>
-              <FormRow label={tr('Токен доступа FPTN (fptn://)', 'FPTN access token (fptn://)')}>
+              <FormRow label={tr('Токен доступа FPTN (fptn://)', 'FPTN access token (fptn://)')} desc={getFieldDesc('fptn_access_token')}>
                 <textarea
                   class="ty-input mono"
                   data-field="fptn_access_token"
@@ -790,7 +1089,23 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
                 { value: 'obfuscation', label: tr('Обфускация', 'Obfuscation') },
                 ...mapPairs('split:Split;plain:Plain;auto-sni:Auto SNI;reality:Reality;sni_reality:SNI Reality;none:Direct TLS'),
               ], 'obfuscation')}
-              {rowTxt('fptn_preferred_server', tr('Предпочитаемый сервер FPTN', 'Preferred FPTN server'), undefined, 'mono')}
+              {fptnServers.length > 0 ? (
+                <FormRow label={tr('Предпочитаемый сервер FPTN', 'Preferred FPTN server')} desc={getFieldDesc('fptn_preferred_server')}>
+                  <Select
+                    value={asString(draft.fptn_preferred_server)}
+                    onChange={(val) => patch({ fptn_preferred_server: val })}
+                    options={[
+                      { value: '', label: tr('Авто (из токена)', 'Auto (from token)') },
+                      ...fptnServers.map((srv) => ({
+                        value: srv.name || srv.host,
+                        label: `${srv.name} (${srv.host}:${srv.port})`,
+                      })),
+                    ]}
+                  />
+                </FormRow>
+              ) : (
+                rowTxt('fptn_preferred_server', tr('Предпочитаемый сервер FPTN', 'Preferred FPTN server'), undefined, 'mono')
+              )}
               {fptnServers.length > 0 && (
                 <FormRow label={tr('Серверы из токена', 'Decoded servers')}>
                   <div class="ty-stack" style={{ gap: '2px', fontSize: '12px' }}>
@@ -821,16 +1136,28 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
                   }
                 />
               </FormRow>
-              {rowTxt('username', tr('Логин', 'Username'), undefined, '', 'text', 'username')}
-              {rowTxt('method', tr('Метод шифрования', 'Cipher method'), '2022-blake3-aes-128-gcm', '', 'text', 'method')}
-              {rowTxt('flow', 'Flow', 'xtls-rprx-vision', '', 'text', 'flow')}
-              {rowTxt('sni', 'SNI', undefined, '', 'text', 'sni')}
-              {rowSel('transport', tr('Транспорт', 'Transport'), mapPairs('tcp:TCP;ws:WebSocket;grpc:gRPC;httpupgrade:HTTPUpgrade;xhttp:XHTTP'), 'tcp')}
-              {rowTxt('transport_path', tr('Путь транспорта', 'Transport path'), undefined, '', 'text', 'transport_path')}
-              {rowTxt('transport_host', tr('Заголовок Host', 'Host header'), undefined, '', 'text', 'transport_host')}
-              {rowTxt('reality_public_key', tr('Публичный ключ Reality', 'Reality public key'), undefined, 'mono', 'text', 'reality_public_key')}
-              {rowTxt('reality_short_id', tr('Короткий ID Reality', 'Reality short ID'), undefined, 'mono', 'text', 'reality_short_id')}
-              {rowSw('insecure', tr('Пропускать проверку TLS', 'Allow insecure TLS'))}
+              {['socks', 'http', 'mixed', 'mieru', 'naive', 'trojan', 'shadowtls', 'trusttunnel', 'tewfai'].includes(sourceType) &&
+                rowTxt('username', tr('Логин', 'Username'), undefined, '', 'text', 'username')}
+              {(sourceType === 'shadowsocks' || sourceType === 'vmess') &&
+                rowTxt('method', tr('Метод шифрования', 'Cipher method'), '2022-blake3-aes-128-gcm', '', 'text', 'method')}
+              {sourceType === 'vless' && rowTxt('flow', 'Flow', 'xtls-rprx-vision', '', 'text', 'flow')}
+              {['vless', 'vmess', 'trojan', 'hysteria2', 'tuic', 'anytls', 'naive', 'trusttunnel', 'tewfai', 'shadowtls', 'snell'].includes(sourceType) &&
+                rowTxt('sni', 'SNI', undefined, '', 'text', 'sni')}
+              {['vless', 'vmess', 'trojan', 'shadowsocks'].includes(sourceType) && (
+                <>
+                  {rowSel('transport', tr('Транспорт', 'Transport'), mapPairs('tcp:TCP;ws:WebSocket;grpc:gRPC;httpupgrade:HTTPUpgrade;xhttp:XHTTP'), 'tcp')}
+                  {rowTxt('transport_path', tr('Путь транспорта', 'Transport path'), undefined, '', 'text', 'transport_path')}
+                  {rowTxt('transport_host', tr('Заголовок Host', 'Host header'), undefined, '', 'text', 'transport_host')}
+                </>
+              )}
+              {sourceType === 'vless' && (
+                <>
+                  {rowTxt('reality_public_key', tr('Публичный ключ Reality', 'Reality public key'), undefined, 'mono', 'text', 'reality_public_key')}
+                  {rowTxt('reality_short_id', tr('Короткий ID Reality', 'Reality short ID'), undefined, 'mono', 'text', 'reality_short_id')}
+                </>
+              )}
+              {['vless', 'vmess', 'trojan', 'hysteria2', 'tuic', 'anytls', 'naive', 'trusttunnel', 'tewfai', 'shadowtls', 'snell'].includes(sourceType) &&
+                rowSw('insecure', tr('Пропускать проверку TLS', 'Allow insecure TLS'))}
               {sourceType === 'anytls' && (
                 <>
                   {rowLst('anytls_alpn', 'ALPN')}
@@ -1008,7 +1335,7 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
                 ['masque_ipv6', 'IPv6'],
               ] as const).map(([k, l]) => rowTxt(k, l, undefined, 'mono'))}
               {rowNum('masque_mtu', 'MTU', 65535)}
-              <FormRow label={tr('Дополнительные конфиги MASQUE', 'Additional MASQUE configs')}>
+              <FormRow label={tr('Дополнительные конфиги MASQUE', 'Additional MASQUE configs')} desc={getFieldDesc('masque_configs')}>
                 <DynamicList
                   values={Array.isArray(draft.masque_configs) ? (draft.masque_configs as string[]) : []}
                   placeholder="masque://..."
@@ -1020,7 +1347,26 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
 
           {sourceType === 'tailscale' && (
             <>
-              {rowTxt('tailscale_auth_key', tr('Ключ авторизации', 'Auth key'))}
+              <FormRow label={tr('Ключ авторизации', 'Auth key')} desc={getFieldDesc('tailscale_auth_key')}>
+                <div class="ty-stack" style={{ gap: '4px' }}>
+                  <input
+                    type="text"
+                    class="ty-input mono"
+                    autoComplete="off"
+                    placeholder="tskey-auth-..."
+                    value={asString(draft.tailscale_auth_key)}
+                    onInput={(e) => patch({ tailscale_auth_key: (e.currentTarget as HTMLInputElement).value })}
+                  />
+                  <a
+                    href="https://login.tailscale.com/admin/settings/keys"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    style={{ fontSize: '11.5px' }}
+                  >
+                    {tr('Создать в Tailscale Admin Console', 'Generate in Tailscale Admin Console')}
+                  </a>
+                </div>
+              </FormRow>
               {rowTxt('tailscale_hostname', tr('Имя узла', 'Hostname'))}
               {rowTxt('tailscale_use_exit_node', tr('Выходной узел', 'Exit node'))}
               {rowSw('tailscale_accept_routes', tr('Принимать маршруты', 'Accept routes'))}
@@ -1049,8 +1395,25 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
           {sourceType === 'interface' && (
             <>
               <FormRow label={tr('Имя интерфейса', 'Interface name')} desc={getFieldDesc('interface_name')}>
-                <input type="text" class="ty-input mono" list="ty-net-ifaces" placeholder="wg0 / tun0" value={asString(draft.interface_name)} onInput={(e) => patch({ interface_name: (e.currentTarget as HTMLInputElement).value })} />
-                <datalist id="ty-net-ifaces">{netIfaces.ifaces.map((it) => <option key={it.name} value={it.name}>{it.label}</option>)}</datalist>
+                <div class="ty-stack" style={{ gap: '6px' }}>
+                  <input type="text" class="ty-input mono" list="ty-net-ifaces" placeholder="wg0 / tun0" value={asString(draft.interface_name)} onInput={(e) => patch({ interface_name: (e.currentTarget as HTMLInputElement).value })} />
+                  <datalist id="ty-net-ifaces">
+                    {netIfaces.ifaces.map((it) => <option key={it.name} value={it.name}>{it.label}</option>)}
+                    {Object.entries(READY_NETWORK_INTERFACE_PRESETS).map(([val, lbl]) => <option key={val} value={val}>{lbl}</option>)}
+                  </datalist>
+                  <div class="ty-row" style={{ gap: '5px', flexWrap: 'wrap' }}>
+                    {Object.entries(READY_NETWORK_INTERFACE_PRESETS).map(([val, lbl]) => (
+                      <button
+                        key={val}
+                        type="button"
+                        class={`btn btn-sm${asString(draft.interface_name) === val ? ' btn-primary' : ''}`}
+                        onClick={() => patch({ interface_name: val })}
+                      >
+                        {lbl}
+                      </button>
+                    ))}
+                  </div>
+                </div>
               </FormRow>
               {rowSw('domain_resolver_enabled', tr('Собственный DNS-резолвер для интерфейса', 'Custom domain resolver for interface'))}
               {asBool(draft.domain_resolver_enabled, false) && (

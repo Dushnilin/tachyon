@@ -164,7 +164,8 @@ export const AI_SCHEMA: readonly SettingsFieldSpec[] = [
     dynamicDesc: () => tr('Период, мин. 15 с (по умолчанию 60).', 'Interval, min 15 s (default 60).'),
     defaultValue: 60,
     min: 15,
-    depends: (values) => isTruthy(values.ai_proxy_health_enabled),
+    depends: (values) =>
+      isTruthy(values.enable_watchdog) && isTruthy(values.ai_proxy_health_enabled),
     validate: validateMin(15, true),
   },
   {
@@ -175,7 +176,8 @@ export const AI_SCHEMA: readonly SettingsFieldSpec[] = [
     dynamicDesc: () => tr('Сбоев до перезапуска (по умолчанию 3).', 'Failures before restart (default 3).'),
     defaultValue: 3,
     min: 1,
-    depends: (values) => isTruthy(values.ai_proxy_health_enabled),
+    depends: (values) =>
+      isTruthy(values.enable_watchdog) && isTruthy(values.ai_proxy_health_enabled),
     validate: validateMin(1, true),
   },
   {
@@ -186,7 +188,8 @@ export const AI_SCHEMA: readonly SettingsFieldSpec[] = [
     dynamicDesc: () => tr('URL проверки через прокси.', 'Probe URL through proxy.'),
     defaultValue: 'https://cp.cloudflare.com/generate_204',
     placeholder: 'https://cp.cloudflare.com/generate_204',
-    depends: (values) => isTruthy(values.ai_proxy_health_enabled),
+    depends: (values) =>
+      isTruthy(values.enable_watchdog) && isTruthy(values.ai_proxy_health_enabled),
   },
   {
     uciKey: 'emergency_direct_bypass',
@@ -226,7 +229,8 @@ export const AI_SCHEMA: readonly SettingsFieldSpec[] = [
     dynamicDesc: () => tr('Период, мин. 30 с (по умолчанию 180).', 'Interval, min 30 s (default 180).'),
     defaultValue: 180,
     min: 30,
-    depends: (values) => isTruthy(values.ai_dns_continuous_enabled),
+    depends: (values) =>
+      isTruthy(values.enable_watchdog) && isTruthy(values.ai_dns_continuous_enabled),
     validate: validateMin(30, true),
   },
   {
@@ -255,7 +259,8 @@ export const AI_SCHEMA: readonly SettingsFieldSpec[] = [
     dynamicDesc: () => tr('Сколько часов хранить метрики (по умолчанию 24).', 'How many hours of metrics to keep (default 24).'),
     defaultValue: 24,
     min: 1,
-    depends: (values) => isTruthy(values.ai_metrics_enabled),
+    depends: (values) =>
+      isTruthy(values.enable_watchdog) && isTruthy(values.ai_metrics_enabled),
     validate: validateMin(1, true),
   },
   {
@@ -353,7 +358,8 @@ export const AI_SCHEMA: readonly SettingsFieldSpec[] = [
     dynamicDesc: () => tr('Переподключений/час до алерта (по умолчанию 5).', 'Max reconnects/h before alert (default 5).'),
     defaultValue: 5,
     min: 1,
-    depends: (values) => isTruthy(values.ai_anomaly_detection_enabled),
+    depends: (values) =>
+      isTruthy(values.enable_watchdog) && isTruthy(values.ai_anomaly_detection_enabled),
     validate: validateMin(1, true),
   },
 ];

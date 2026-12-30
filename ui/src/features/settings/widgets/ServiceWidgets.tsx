@@ -1,5 +1,5 @@
 /* @tachyon-full-only:start */
-import { useCallback, useEffect, useMemo, useState } from 'preact/hooks';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { endpoints } from '../../../api/endpoints';
 import { Switch } from '../../../components/Switch';
 import { tr } from '../../../i18n';
@@ -58,9 +58,42 @@ function parseStreamSettings(resp: Record<string, unknown>): StreamSettingsState
   };
 }
 
+function validateStreamInt(
+  raw: string,
+  fallback: number,
+  min: number,
+  max: number,
+  labelRu: string,
+  labelEn: string,
+): { ok: true; value: number } | { ok: false; error: string } {
+  const txt = raw.trim();
+  if (!txt) return { ok: true, value: fallback };
+  if (!/^[0-9]+$/.test(txt)) {
+    return {
+      ok: false,
+      error: tr(
+        `Поле «${labelRu}»: введите целое число (${min}..${max}).`,
+        `${labelEn}: enter an integer (${min}..${max}).`,
+      ),
+    };
+  }
+  const num = Number(txt);
+  if (!Number.isInteger(num) || num < min || num > max) {
+    return {
+      ok: false,
+      error: tr(
+        `Поле «${labelRu}»: допустимый диапазон ${min}..${max}.`,
+        `${labelEn}: must be between ${min} and ${max}.`,
+      ),
+    };
+  }
+  return { ok: true, value: num };
+}
+
 export function StreamPanelWidget() {
   const [status, setStatus] = useState<Record<string, unknown> | null>(null);
   const [form, setForm] = useState<StreamSettingsState>(DEFAULT_STREAM_SETTINGS);
+  const [validationError, setValidationError] = useState('');
   const [busy, setBusy] = useState(false);
 
   const load = useCallback(async () => {
@@ -99,27 +132,45 @@ export function StreamPanelWidget() {
   };
 
   const saveSettings = async (reset = false) => {
+    setValidationError('');
+    let payload: Record<string, unknown>;
+    if (reset) {
+      payload = { reset: true };
+    } else {
+      const portCheck = validateStreamInt(form.port, 8090, 1, 65535, 'Порт HTTP / API', 'HTTP / API Port');
+      const cacheCheck = validateStreamInt(form.cache_size_mb, 32, 4, 512, 'Кэш в ОЗУ (МиБ)', 'RAM Cache (MiB)');
+      const readaheadCheck = validateStreamInt(form.readahead_pieces, 8, 2, 64, 'Предзагрузка (кусков)', 'Readahead (pieces)');
+      const connCheck = validateStreamInt(form.connections_limit, 24, 2, 128, 'Пиров на раздачу', 'Peers per Torrent');
+      const totalPeersCheck = validateStreamInt(form.max_total_peers, 64, 4, 256, 'Макс. соединений', 'Max Total Peers');
+      const timeoutCheck = validateStreamInt(form.disconnect_timeout_secs, 45, 5, 3600, 'Таймаут простоя (сек)', 'Idle Timeout (s)');
+      const firstErr = [portCheck, cacheCheck, readaheadCheck, connCheck, totalPeersCheck, timeoutCheck].find(
+        (r): r is { ok: false; error: string } => !r.ok,
+      );
+      if (firstErr) {
+        setValidationError(firstErr.error);
+        showToast(firstErr.error, 'error');
+        return;
+      }
+      payload = {
+        port: (portCheck as { ok: true; value: number }).value,
+        direct_bypass: form.direct_bypass,
+        settings: {
+          cache_size_mb: (cacheCheck as { ok: true; value: number }).value,
+          readahead_pieces: (readaheadCheck as { ok: true; value: number }).value,
+          connections_limit: (connCheck as { ok: true; value: number }).value,
+          max_total_peers: (totalPeersCheck as { ok: true; value: number }).value,
+          disconnect_timeout_secs: (timeoutCheck as { ok: true; value: number }).value,
+          disk_cache_path: form.disk_cache_path.trim(),
+          username: form.username.trim(),
+          password: form.password,
+          direct_bypass: form.direct_bypass,
+          enable_dht: form.enable_dht,
+          enable_dlna: form.enable_dlna,
+        },
+      };
+    }
     setBusy(true);
     try {
-      const payload = reset
-        ? { reset: true }
-        : {
-            port: Number(form.port) || 8090,
-            direct_bypass: form.direct_bypass,
-            settings: {
-              cache_size_mb: Number(form.cache_size_mb) || 64,
-              readahead_pieces: Number(form.readahead_pieces) || 4,
-              connections_limit: Number(form.connections_limit) || 25,
-              max_total_peers: Number(form.max_total_peers) || 100,
-              disconnect_timeout_secs: Number(form.disconnect_timeout_secs) || 30,
-              disk_cache_path: form.disk_cache_path.trim(),
-              username: form.username.trim(),
-              password: form.password,
-              direct_bypass: form.direct_bypass,
-              enable_dht: form.enable_dht,
-              enable_dlna: form.enable_dlna,
-            },
-          };
       await endpoints.stream.saveSettings(payload);
       await load();
       showToast(
@@ -148,14 +199,26 @@ export function StreamPanelWidget() {
 
   return (
     <div class="tachyon-stream-card" data-stream-panel-widget>
+      <div class="ty-stack" style={{ gap: '6px' }}>
+        <p class="ty-muted" style={{ margin: 0, fontSize: '12.5px' }}>
+          {tr(
+            'Встроенный торрент-стример на Pure Rust, совместимый с HTTP/Range API TorrServer. Позволяет смотреть торренты онлайн на Smart TV и в плеерах без сохранения файла на флеш-память.',
+            'Built-in Pure-Rust torrent streamer compatible with the TorrServer HTTP/Range API. Stream torrents directly to Smart TVs and players without writing to router flash.',
+          )}
+        </p>
+        <div class="tachyon-stream-tags">
+          <span class="tachyon-stream-tag">Pure Rust</span>
+          <span class="tachyon-stream-tag">TorrServer API</span>
+          <span class="tachyon-stream-tag">Lampa · Num · Kodi · VLC · DLNA</span>
+          <span class="tachyon-stream-tag">{tr('Защита NAND-памяти', 'NAND Flash Guard')}</span>
+        </div>
+      </div>
+
       <div class="ty-row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
         <div class="tachyon-stream-tags">
           <span class="tachyon-stream-tag">
             {running ? tr('Запущен', 'Running') : tr('Остановлен', 'Stopped')}
           </span>
-          <span class="tachyon-stream-tag">Pure Rust</span>
-          <span class="tachyon-stream-tag">TorrServer API</span>
-          <span class="tachyon-stream-tag">{tr('Защита NAND-памяти', 'NAND wear protection')}</span>
           {status?.version && <span class="tachyon-stream-tag mono">v{String(status.version)}</span>}
           <span class="tachyon-stream-tag ty-tabnum">
             {tr('Пиры', 'Peers')}: {Number(status?.active_peers ?? 0)} · {cachedMb.toFixed(1)} MB
@@ -196,7 +259,10 @@ export function StreamPanelWidget() {
 
       {running && (
         <div class="tachyon-stream-endpoint">
-          <span class="mono" style={{ fontSize: '12px' }}>{webPanelUrl}</span>
+          <span style={{ fontSize: '12px' }}>
+            {tr('URL плеера (Lampa / TorrServe / Kodi):', 'Player URL (Lampa / TorrServe / Kodi):')}{' '}
+            <span class="mono">{webPanelUrl}</span>
+          </span>
           <button
             type="button"
             class="btn btn-sm"
@@ -221,56 +287,79 @@ export function StreamPanelWidget() {
             value={form.port}
             onInput={(e) => setForm((f) => ({ ...f, port: (e.currentTarget as HTMLInputElement).value }))}
           />
+          <span class="ty-hint">
+            {tr('Диапазон 1..65535 (по умолчанию 8090).', 'Range 1..65535 (default 8090).')}
+          </span>
         </label>
         <label class="tachyon-auth-field">
-          <span class="tachyon-auth-label">{tr('Кэш (МБ, от 4)', 'Cache (MB, min 4)')}</span>
+          <span class="tachyon-auth-label">{tr('Кэш (МБ, 4..512)', 'Cache (MB, 4..512)')}</span>
           <input
             type="number"
             class="ty-input ty-tabnum"
             min={4}
+            max={512}
             value={form.cache_size_mb}
             onInput={(e) => setForm((f) => ({ ...f, cache_size_mb: (e.currentTarget as HTMLInputElement).value }))}
           />
+          <span class="ty-hint">
+            {tr('От 4 до 512 МиБ в ОЗУ.', '4 to 512 MiB in RAM.')}
+          </span>
         </label>
         <label class="tachyon-auth-field">
-          <span class="tachyon-auth-label">{tr('Предзагрузка (куски, от 1)', 'Readahead pieces (min 1)')}</span>
+          <span class="tachyon-auth-label">{tr('Предзагрузка (куски, 2..64)', 'Readahead pieces (2..64)')}</span>
           <input
             type="number"
             class="ty-input ty-tabnum"
-            min={1}
+            min={2}
+            max={64}
             value={form.readahead_pieces}
             onInput={(e) => setForm((f) => ({ ...f, readahead_pieces: (e.currentTarget as HTMLInputElement).value }))}
           />
+          <span class="ty-hint">
+            {tr('От 2 до 64 кусков вперёд.', '2 to 64 pieces ahead.')}
+          </span>
         </label>
         <label class="tachyon-auth-field">
-          <span class="tachyon-auth-label">{tr('Лимит соединений (на торрент)', 'Connection limit (per torrent)')}</span>
+          <span class="tachyon-auth-label">{tr('Лимит соединений (2..128)', 'Connection limit (2..128)')}</span>
           <input
             type="number"
             class="ty-input ty-tabnum"
-            min={1}
+            min={2}
+            max={128}
             value={form.connections_limit}
             onInput={(e) => setForm((f) => ({ ...f, connections_limit: (e.currentTarget as HTMLInputElement).value }))}
           />
+          <span class="ty-hint">
+            {tr('Пиров на раздачу (2..128).', 'Peers per torrent (2..128).')}
+          </span>
         </label>
         <label class="tachyon-auth-field">
-          <span class="tachyon-auth-label">{tr('Макс. пиров всего (от 1)', 'Max total peers (min 1)')}</span>
+          <span class="tachyon-auth-label">{tr('Макс. пиров всего (4..256)', 'Max total peers (4..256)')}</span>
           <input
             type="number"
             class="ty-input ty-tabnum"
-            min={1}
+            min={4}
+            max={256}
             value={form.max_total_peers}
             onInput={(e) => setForm((f) => ({ ...f, max_total_peers: (e.currentTarget as HTMLInputElement).value }))}
           />
+          <span class="ty-hint">
+            {tr('Общий лимит пиров для защиты conntrack (4..256).', 'Global peer cap for conntrack safety (4..256).')}
+          </span>
         </label>
         <label class="tachyon-auth-field">
-          <span class="tachyon-auth-label">{tr('Таймаут простоя (сек, от 5)', 'Idle timeout (s, min 5)')}</span>
+          <span class="tachyon-auth-label">{tr('Таймаут простоя (сек, 5..3600)', 'Idle timeout (s, 5..3600)')}</span>
           <input
             type="number"
             class="ty-input ty-tabnum"
             min={5}
+            max={3600}
             value={form.disconnect_timeout_secs}
             onInput={(e) => setForm((f) => ({ ...f, disconnect_timeout_secs: (e.currentTarget as HTMLInputElement).value }))}
           />
+          <span class="ty-hint">
+            {tr('Отключать рой при простое (5..3600 с).', 'Close idle swarm when player stops (5..3600 s).')}
+          </span>
         </label>
         <label class="tachyon-auth-field">
           <span class="tachyon-auth-label">{tr('Путь дискового кэша', 'Disk cache path')}</span>
@@ -281,6 +370,12 @@ export function StreamPanelWidget() {
             value={form.disk_cache_path}
             onInput={(e) => setForm((f) => ({ ...f, disk_cache_path: (e.currentTarget as HTMLInputElement).value }))}
           />
+          <span class="ty-hint">
+            {tr(
+              'Только внешний накопитель (ext4/exfat/ntfs). Внутренняя NAND-память запрещена.',
+              'External storage only. Internal router flash (NAND) is automatically blocked.',
+            )}
+          </span>
         </label>
         <label class="tachyon-auth-field">
           <span class="tachyon-auth-label">{tr('Пользователь', 'Username')}</span>
@@ -291,6 +386,9 @@ export function StreamPanelWidget() {
             value={form.username}
             onInput={(e) => setForm((f) => ({ ...f, username: (e.currentTarget as HTMLInputElement).value }))}
           />
+          <span class="ty-hint">
+            {tr('Оставьте пустым для доступа без пароля.', 'Leave blank to disable auth.')}
+          </span>
         </label>
         <label class="tachyon-auth-field">
           <span class="tachyon-auth-label">{tr('Пароль', 'Password')}</span>
@@ -302,8 +400,16 @@ export function StreamPanelWidget() {
             value={form.password}
             onInput={(e) => setForm((f) => ({ ...f, password: (e.currentTarget as HTMLInputElement).value }))}
           />
+          <span class="ty-hint">
+            {tr('Пароль веб-панели / TorrServer API.', 'Password for web UI / TorrServer API.')}
+          </span>
         </label>
       </div>
+      {validationError && (
+        <div role="alert" class="tachyon-auth-error" style={{ fontSize: '12px' }}>
+          {validationError}
+        </div>
+      )}
 
       <div class="ty-row" style={{ gap: '16px', flexWrap: 'wrap' }}>
         <label class="ty-row" style={{ gap: '8px', fontSize: '12.5px' }}>
@@ -356,11 +462,19 @@ interface TvDevice {
   name?: string;
   ip?: string;
   screen_id?: string;
+  channel_name?: string;
+  last_error?: string;
   enabled?: boolean;
   connected?: boolean;
   playback_state?: string;
   skipped_segments?: number;
   skipped_ads?: number;
+}
+
+function normalizeTvPairingCode(raw: string): string | null {
+  const digits = String(raw || '').replace(/\D+/g, '');
+  if (digits.length < 9 || digits.length > 12) return null;
+  return digits.replace(/(\d{3})(?=\d)/g, '$1 ');
 }
 
 interface DiscoveredTv {
@@ -392,7 +506,9 @@ export function TvSkipPanelWidget() {
   const [minSegSecs, setMinSegSecs] = useState('3');
   const [skipLeadSecs, setSkipLeadSecs] = useState('0.5');
   const [whitelist, setWhitelist] = useState('');
+  const [pairError, setPairError] = useState('');
   const [busy, setBusy] = useState(false);
+  const pairCodeRef = useRef<HTMLInputElement>(null);
 
   const load = useCallback(async () => {
     try {
@@ -458,12 +574,28 @@ export function TvSkipPanelWidget() {
   };
 
   const pair = async (payload?: { tv_code?: string; screen_id?: string; name?: string }) => {
+    setPairError('');
     const trimmedName = pairName.trim();
-    const req =
-      payload ?? {
-        tv_code: pairCode.trim(),
+    let req: { tv_code?: string; screen_id?: string; name?: string };
+    if (payload) {
+      req = payload;
+    } else {
+      const normalized = normalizeTvPairingCode(pairCode);
+      if (!normalized) {
+        const msg = tr(
+          'Введите корректный ТВ-код из 9–12 цифр из настроек YouTube на телевизоре.',
+          'Enter a valid 9–12 digit TV code from YouTube settings on your TV.',
+        );
+        setPairError(msg);
+        showToast(msg, 'error');
+        return;
+      }
+      setPairCode(normalized);
+      req = {
+        tv_code: normalized.replace(/\D+/g, ''),
         ...(trimmedName ? { name: trimmedName } : {}),
       };
+    }
     if (!req.tv_code && !req.screen_id) return;
     setBusy(true);
     try {
@@ -514,10 +646,32 @@ export function TvSkipPanelWidget() {
 
   return (
     <div class="tachyon-stream-card" data-tv-skip-panel-widget>
+      <div class="ty-stack" style={{ gap: '6px' }}>
+        <p class="ty-muted" style={{ margin: 0, fontSize: '12.5px' }}>
+          {tr(
+            'Встроенный сервис роутера (Pure Rust) подключается к YouTube на Smart TV или приставке через YouTube Lounge и перематывает спонсорские интеграции и рекламу без установки приложений на ТВ.',
+            'Built-in Pure-Rust service connects to YouTube on your Smart TV or streaming box via YouTube Lounge and skips sponsor segments and ads without installing anything on the TV.',
+          )}
+        </p>
+        <div class="tachyon-stream-tags">
+          <span class="tachyon-stream-tag">{tr('Автопоиск Smart TV в LAN', 'LAN Smart TV Discovery')}</span>
+          <span class="tachyon-stream-tag">{tr('Привязка по ТВ-коду', 'TV Code Pairing')}</span>
+          <span class="tachyon-stream-tag">{tr('Пропуск сегментов и рекламы', 'Sponsor & Ad Skip')}</span>
+        </div>
+      </div>
+
       <div class="ty-row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
-        <span class="tachyon-stream-tag">
-          {running ? tr('Запущен', 'Running') : tr('Остановлен', 'Stopped')}
-        </span>
+        <div class="ty-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
+          <span class="tachyon-stream-tag">
+            {running ? tr('Запущен', 'Running') : tr('Остановлен', 'Stopped')}
+          </span>
+          <span class="ty-muted ty-tabnum" style={{ fontSize: '12px' }}>
+            {tr(
+              `Пропущено сегментов: ${Number(status?.total_skipped_segments ?? 0)} · реклам: ${Number(status?.total_skipped_ads ?? 0)}`,
+              `Skipped segments: ${Number(status?.total_skipped_segments ?? 0)} · ads: ${Number(status?.total_skipped_ads ?? 0)}`,
+            )}
+          </span>
+        </div>
         <div class="ty-row" style={{ gap: '6px', flexWrap: 'wrap' }}>
           <button type="button" class="btn btn-sm" disabled={busy} onClick={() => void runAction(running ? 'stop' : 'start')}>
             {running ? tr('Остановить', 'Stop') : tr('Запустить', 'Start')}
@@ -543,7 +697,7 @@ export function TvSkipPanelWidget() {
                 {tv.name || tv.ip || tv.screen_id}
                 {tv.ip ? <span class="ty-muted mono"> ({tv.ip})</span> : null}
               </span>
-              {tv.screen_id && (
+              {tv.screen_id ? (
                 <button
                   type="button"
                   class="btn btn-sm btn-primary"
@@ -552,20 +706,50 @@ export function TvSkipPanelWidget() {
                 >
                   {tr('Подключить', 'Pair')}
                 </button>
+              ) : (
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  disabled={busy}
+                  onClick={() => {
+                    if (tv.name) setPairName(tv.name);
+                    pairCodeRef.current?.focus();
+                    showToast(
+                      tr(
+                        'Откройте YouTube на ТВ → Настройки → Связать по ТВ-коду и введите код ниже.',
+                        'Open YouTube on TV → Settings → Link with TV code and enter it below.',
+                      ),
+                      'info',
+                    );
+                  }}
+                >
+                  {tr('Использовать ТВ-код', 'Use TV code')}
+                </button>
               )}
             </div>
           ))}
         </div>
       )}
 
+      <div class="ty-hint">
+        {tr(
+          'YouTube на ТВ → Настройки → Связать по ТВ-коду',
+          'YouTube on TV → Settings → Link with TV code',
+        )}
+      </div>
+
       <div class="ty-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
         <input
+          ref={pairCodeRef}
           type="text"
           class="ty-input"
           style={{ flex: '1 1 200px', width: 'auto' }}
           value={pairCode}
-          placeholder={tr('Код сопряжения Smart TV…', 'Smart TV pairing code…')}
-          onInput={(e) => setPairCode((e.currentTarget as HTMLInputElement).value)}
+          placeholder={tr('ТВ-код (9–12 цифр, напр. 123 456 789)', 'TV code (9–12 digits, e.g. 123 456 789)')}
+          onInput={(e) => {
+            setPairCode((e.currentTarget as HTMLInputElement).value);
+            if (pairError) setPairError('');
+          }}
         />
         <input
           type="text"
@@ -579,6 +763,11 @@ export function TvSkipPanelWidget() {
           {tr('Привязать ТВ', 'Pair TV')}
         </button>
       </div>
+      {pairError && (
+        <div role="alert" class="tachyon-auth-error" style={{ fontSize: '12px' }}>
+          {pairError}
+        </div>
+      )}
 
       {devices.length > 0 && (
         <div class="ty-stack">
@@ -591,9 +780,19 @@ export function TvSkipPanelWidget() {
                     ? d.playback_state || tr('Подключён', 'Connected')
                     : tr('Ожидание', 'Waiting')}
                 </span>
+                {d.channel_name && (
+                  <span class="ty-muted" style={{ fontSize: '11.5px' }}>
+                    · {d.channel_name}
+                  </span>
+                )}
                 {(d.skipped_segments !== undefined || d.skipped_ads !== undefined) && (
                   <span class="ty-muted ty-tabnum" style={{ fontSize: '11.5px' }}>
                     {tr('сегментов', 'segments')}: {Number(d.skipped_segments ?? 0)} · {tr('реклам', 'ads')}: {Number(d.skipped_ads ?? 0)}
+                  </span>
+                )}
+                {d.last_error && (
+                  <span style={{ color: 'var(--danger)', fontSize: '11.5px' }}>
+                    · {d.last_error}
                   </span>
                 )}
               </div>
@@ -697,7 +896,7 @@ export function SmartDetectSectionsWidget() {
     label?: string;
     action?: string;
     section_selection_mode?: string;
-  }>).filter((s) => !['block', 'bypass', 'direct', 'dns', 'desync'].includes(String(s.action ?? '').toLowerCase()));
+  }>).filter((s) => !['block', 'reject', 'bypass', 'direct', 'dns', 'desync', 'hosts'].includes(String(s.action ?? '').toLowerCase()));
   const raw = draftStore.getField('settings', 'smart_detect_sections');
   const selected = Array.isArray(raw) ? (raw as string[]) : [];
 

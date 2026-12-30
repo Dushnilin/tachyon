@@ -26,9 +26,19 @@ interface SwitchEventRow {
   newLevel?: number;
   fromDelayMs?: number;
   toDelayMs?: number;
+  fromDelayAt?: string;
+  toDelayAt?: string;
+  checkUrls?: string[];
+  fromQuarantined?: boolean;
+  toQuarantined?: boolean;
+  onBackup?: boolean;
+  primaryHealthy?: boolean;
+  primaryFailures?: number;
+  previousSwitchAt?: number;
   probe?: {
     member?: string;
     url?: string;
+    checked_at?: string;
     category?: string;
     http_status?: number;
     latency_ms?: number;
@@ -77,6 +87,24 @@ function reasonLabel(reason: string): string {
 
 const optStr = (v: unknown) => asString(v, '') || undefined;
 const optNum = (v: unknown) => (typeof v === 'number' ? v : undefined);
+const optBool = (v: unknown) => (typeof v === 'boolean' ? v : undefined);
+
+function inferReason(
+  rawReason: string,
+  onBackup?: boolean,
+  oldLevel?: number,
+  newLevel?: number,
+): string {
+  const r = rawReason.trim().toLowerCase();
+  if (r && r !== 'unknown') return r;
+  if (onBackup === true || (oldLevel !== undefined && newLevel !== undefined && newLevel > oldLevel)) {
+    return 'failover';
+  }
+  if (onBackup === false && oldLevel !== undefined && newLevel !== undefined && newLevel < oldLevel) {
+    return 'recovery';
+  }
+  return 'switch';
+}
 
 function normalizeEvents(resp: JsonRecord): SwitchEventRow[] {
   const rawList = Array.isArray(resp.events)
@@ -98,6 +126,13 @@ function normalizeEvents(resp: JsonRecord): SwitchEventRow[] {
       : Array.isArray(rec.quarantined)
         ? rec.quarantined
         : [];
+    const oldLevel = optNum(rec.old_level);
+    const newLevel = optNum(rec.new_level);
+    const onBackup = optBool(rec.on_backup);
+    const rawReason = asString(rec.reason ?? rec.event ?? rec.action, '');
+    const checkUrls = Array.isArray(rec.check_urls)
+      ? rec.check_urls.map((u) => asString(u)).filter(Boolean)
+      : undefined;
     rows.push({
       timestamp: asNumber(rec.timestamp ?? rec.ts ?? rec.unix, 0),
       group,
@@ -107,20 +142,30 @@ function normalizeEvents(resp: JsonRecord): SwitchEventRow[] {
       to,
       toLabel: asString(rec.to_display_name, to),
       primaryLabel: optStr(rec.primary_display_name ?? rec.primary),
-      reason: asString(rec.reason ?? rec.event ?? rec.action, 'switch'),
+      reason: inferReason(rawReason, onBackup, oldLevel, newLevel),
       source: optStr(rec.source),
-      observed: typeof rec.observed === 'boolean' ? rec.observed : undefined,
-      priority: typeof rec.priority === 'boolean' ? rec.priority : undefined,
+      observed: optBool(rec.observed),
+      priority: optBool(rec.priority),
       decidedAt: optNum(rec.decided_at),
       trigger: optStr(rec.trigger),
-      oldLevel: optNum(rec.old_level),
-      newLevel: optNum(rec.new_level),
+      oldLevel,
+      newLevel,
       fromDelayMs: optNum(rec.from_delay_ms),
       toDelayMs: optNum(rec.to_delay_ms),
+      fromDelayAt: optStr(rec.from_delay_at),
+      toDelayAt: optStr(rec.to_delay_at),
+      checkUrls: checkUrls && checkUrls.length ? checkUrls : undefined,
+      fromQuarantined: optBool(rec.from_quarantined),
+      toQuarantined: optBool(rec.to_quarantined),
+      onBackup,
+      primaryHealthy: optBool(rec.primary_healthy),
+      primaryFailures: optNum(rec.primary_failures),
+      previousSwitchAt: optNum(rec.previous_switch_at),
       probe: rp
         ? {
             member: optStr(rp.member),
             url: optStr(rp.url),
+            checked_at: optStr(rp.checked_at),
             category: optStr(rp.category),
             http_status: optNum(rp.http_status),
             latency_ms: optNum(rp.latency_ms),
@@ -357,6 +402,11 @@ export function SwitchHistoryModal() {
                       {ev.groupLabel}
                     </span>
                     <strong style={{ fontSize: '12.5px' }}>{reasonLabel(ev.reason)}</strong>
+                    {(ev.toDelayMs !== undefined || (p?.latency_ms !== undefined && p.latency_ms > 0)) && (
+                      <span class="tachyon-studio-badge tachyon-studio-badge--proto tabnum">
+                        {ev.toDelayMs ?? p?.latency_ms} ms
+                      </span>
+                    )}
                   </div>
                   <span class="ty-muted" style={{ fontSize: '11px', fontVariantNumeric: 'tabular-nums' }}>
                     {formatUnixTime(ev.timestamp)}
@@ -387,10 +437,22 @@ export function SwitchHistoryModal() {
                       [tr('Триггер переключения', 'Switch trigger'), trigPair ? tr(trigPair[0], trigPair[1]) : ev.trigger],
                       [tr('Проверявшийся узел', 'Probed node'), p?.member],
                       [tr('URL проверки', 'Probe URL'), p?.url],
+                      [tr('Время пробы', 'Probe checked at'), p?.checked_at],
                       [tr('Итог проверки', 'Probe outcome'), probeParts],
+                      [tr('URL-ы проверки', 'Check URLs'), ev.checkUrls ? ev.checkUrls.join(', ') : undefined],
                       [tr('Параметры политики', 'Policy parameters'), policyParts],
                       [tr('Уровни Priority', 'Priority tiers'), levels],
+                      [tr('На резерве', 'On backup'), ev.onBackup !== undefined ? (ev.onBackup ? tr('Да', 'Yes') : tr('Нет', 'No')) : undefined],
                       [tr('Основной узел', 'Primary node'), ev.primaryLabel],
+                      [tr('Основной исправен', 'Primary healthy'), ev.primaryHealthy !== undefined ? (ev.primaryHealthy ? tr('Да', 'Yes') : tr('Нет', 'No')) : undefined],
+                      [tr('Ошибок основного', 'Primary failures'), ev.primaryFailures !== undefined ? String(ev.primaryFailures) : undefined],
+                      [tr('Замер старого узла', 'Old node delay at'), ev.fromDelayAt],
+                      [tr('Замер нового узла', 'New node delay at'), ev.toDelayAt],
+                      [tr('Карантин (было / стало)', 'Quarantined (from / to)'),
+                        ev.fromQuarantined !== undefined || ev.toQuarantined !== undefined
+                          ? `${ev.fromQuarantined ? tr('да', 'yes') : tr('нет', 'no')} → ${ev.toQuarantined ? tr('да', 'yes') : tr('нет', 'no')}`
+                          : undefined],
+                      [tr('Предыдущее переключение', 'Previous switch at'), ev.previousSwitchAt !== undefined ? formatUnixTime(ev.previousSwitchAt) : undefined],
                       [tr('Карантин', 'Quarantine'), ev.quarantined && ev.quarantined.length > 0 ? ev.quarantined.join(', ') : undefined],
                     ]}
                   />

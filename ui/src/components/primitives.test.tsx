@@ -797,4 +797,111 @@ describe('native UI primitives', () => {
     expect(cmdkEl.textContent).toContain('42 ms');
     cmdkEl.remove();
   });
+
+  it('beta.8 parity fixes: ConfigHistoryModal rollback/LKG/status/retry/diff, CommunityListPicker presets/hints/subsumed, ThemeBuilderModal live hex', async () => {
+    const { ThemeBuilderModalContent } = await import('./ThemeBuilderModal');
+
+    // 1. ThemeBuilderModal live hex update on input
+    const themeRoot = mount(<ThemeBuilderModalContent />);
+    const bgToken = themeRoot.querySelector('[data-theme-color-token="bg"]') as HTMLElement;
+    const hexInput = bgToken.querySelector('input[type="text"]') as HTMLInputElement;
+    const swatchInput = bgToken.querySelector('input[type="color"]') as HTMLInputElement;
+    act(() => {
+      hexInput.value = '#112233';
+      hexInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(swatchInput.value).toBe('#112233');
+
+    // 2. CommunityListPicker + Базовый РФ, + Медиа, hint search, ⊂ subsumed badge
+    const onListsChange = vi.fn();
+    const pickerRoot = mount(<CommunityListPicker values={['ai_all']} onChange={onListsChange} />);
+    const openaiChip = pickerRoot.querySelector('[data-list-key="openai"]') as HTMLButtonElement;
+    if (openaiChip) {
+      expect(openaiChip.querySelector('[data-subsumed-by="ai_all"]')?.textContent).toBe('⊂ ai_all');
+    }
+    act(() => {
+      (pickerRoot.querySelector('[data-ruleset-preset="base_ru"]') as HTMLButtonElement).click();
+    });
+    expect(onListsChange).toHaveBeenCalledWith(
+      expect.arrayContaining(['ai_all', 'russia_inside', 'youtube', 'discord', 'telegram']),
+    );
+    act(() => {
+      (pickerRoot.querySelector('[data-ruleset-preset="media"]') as HTMLButtonElement).click();
+    });
+    expect(onListsChange).toHaveBeenLastCalledWith(
+      expect.arrayContaining(['youtube', 'discord', 'telegram', 'meta', 'twitter', 'spotify']),
+    );
+
+    // 3. ConfigHistoryModal: LKG guard, undo latest, checking/unverified badges, non-working rollback=before, diff empty labels, retry button
+    const histListSpy = vi
+      .spyOn(endpoints.history, 'list')
+      .mockRejectedValueOnce(new Error('network timeout'))
+      .mockResolvedValueOnce({
+        ok: true,
+        lkg_available: true,
+        lkg_observing: false,
+        active_revision_id: 'rev-c',
+        revisions: [
+          {
+            id: 'rev-c',
+            timestamp: 1730000200,
+            source: 'save',
+            status: 'checking',
+            added: 1,
+            changed: 0,
+            removed: 1,
+            total_changes: 2,
+            truncated: 0,
+            changes: [
+              { scope: 'settings', target: 'settings', field: 'foo', kind: 'added', before: '', after: '1' },
+              { scope: 'settings', target: 'settings', field: 'bar', kind: 'removed', before: '2', after: '' },
+            ],
+          },
+          {
+            id: 'rev-u',
+            timestamp: 1730000100,
+            source: 'save',
+            status: 'unverified',
+            added: 0,
+            changed: 1,
+            removed: 0,
+            total_changes: 1,
+            truncated: 0,
+            changes: [],
+          },
+          {
+            id: 'rev-w',
+            timestamp: 1730000000,
+            source: 'save',
+            status: 'working',
+            added: 0,
+            changed: 1,
+            removed: 0,
+            total_changes: 1,
+            truncated: 0,
+            changes: [],
+          },
+        ],
+      });
+
+    const histRoot = mount(<ConfigHistoryModalContent initialTab="revisions" />);
+    await act(async () => {
+      for (let i = 0; i < 6; i++) await Promise.resolve();
+    });
+    const retryBtn = histRoot.querySelector('[data-history-retry-btn="1"]') as HTMLButtonElement;
+    expect(retryBtn).not.toBeNull();
+    await act(async () => {
+      retryBtn.click();
+      for (let i = 0; i < 6; i++) await Promise.resolve();
+    });
+    expect(histListSpy).toHaveBeenCalledTimes(2);
+    expect(histRoot.querySelector('.tachyon-history-guard')?.textContent).toContain('Автоматический откат');
+    expect(histRoot.querySelector('[data-undo-latest-btn="1"]')).not.toBeNull();
+    expect(histRoot.textContent).toContain('Проверка');
+    expect(histRoot.textContent).toContain('Не проверено');
+    expect(histRoot.textContent).toContain('отсутствовало');
+    expect(histRoot.textContent).toContain('удалено');
+    expect(histRoot.querySelector('[data-rollback-id="rev-u"]')?.getAttribute('data-rollback-mode')).toBe('before');
+    expect(histRoot.querySelector('[data-rollback-id="rev-w"]')?.getAttribute('data-rollback-mode')).toBe('after');
+  });
 });

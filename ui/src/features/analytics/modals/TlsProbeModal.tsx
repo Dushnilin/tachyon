@@ -13,7 +13,7 @@ function TlsProbeModalContent({ modalId }: { modalId: string }) {
   const [target, setTarget] = useState('www.microsoft.com');
   const [sni, setSni] = useState('');
   const [fingerprint, setFingerprint] = useState('chrome');
-  const [httpGet, setHttpGet] = useState('/');
+  const [httpGet, setHttpGet] = useState('');
   const [routingMark, setRoutingMark] = useState('');
   const [timeoutMs, setTimeoutMs] = useState('5000');
   const [loading, setLoading] = useState(false);

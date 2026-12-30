@@ -151,6 +151,225 @@ function parseIntervalSec(raw?: string, fallbackSec = 180): number {
   return matched && total > 0 ? total : fallbackSec;
 }
 
+type ExtendedNodeTelemetry = NonNullable<AutoGroupInfo['telemetry']>[string] & {
+  active_conns?: number;
+  throughput_kib_s?: number;
+  transferred_kib?: number;
+};
+
+const FULL_PROTOCOL_LABELS: Record<string, string> = {
+  vless: 'VLESS',
+  vmess: 'VMess',
+  trojan: 'Trojan',
+  shadowsocks: 'Shadowsocks',
+  socks: 'SOCKS5',
+  http: 'HTTP',
+  mixed: 'Mixed (HTTP+SOCKS5)',
+  hysteria2: 'Hysteria 2',
+  tuic: 'TUIC v5',
+  anytls: 'AnyTLS',
+  naive: 'NaiveProxy',
+  awg: 'AmneziaWG',
+  tailscale: 'Tailscale',
+  tewfai: 'TewFai',
+  wdtt: 'CSQTT / WDTT',
+  mieru: 'Mieru',
+  trusttunnel: 'TrustTunnel',
+  masque: 'MASQUE',
+  openconnect: 'OpenConnect',
+  fptn: 'FPTN',
+  mtproto: 'MTProto',
+  shadowtls: 'ShadowTLS',
+};
+
+const PREFIX_COLORS_STORAGE_KEY = 'tachyon_prefix_colors_v1';
+
+const BASE_PREFIX_PALETTES: ReadonlyArray<{ nameRu: string; nameEn: string; bg: string; color: string; border: string }> = [
+  { nameRu: 'Синий', nameEn: 'Blue', bg: '#2563eb', color: '#ffffff', border: '#3b82f6' },
+  { nameRu: 'Зелёный', nameEn: 'Green', bg: '#16a34a', color: '#ffffff', border: '#22c55e' },
+  { nameRu: 'Фиолетовый', nameEn: 'Purple', bg: '#9333ea', color: '#ffffff', border: '#a855f7' },
+  { nameRu: 'Оранжевый', nameEn: 'Orange', bg: '#ea580c', color: '#ffffff', border: '#f97316' },
+  { nameRu: 'Бирюзовый', nameEn: 'Cyan', bg: '#0891b2', color: '#ffffff', border: '#06b6d4' },
+  { nameRu: 'Розовый', nameEn: 'Rose', bg: '#e11d48', color: '#ffffff', border: '#f43f5e' },
+  { nameRu: 'Янтарный', nameEn: 'Amber', bg: '#d97706', color: '#ffffff', border: '#f59e0b' },
+  { nameRu: 'Индиго', nameEn: 'Indigo', bg: '#4f46e5', color: '#ffffff', border: '#6366f1' },
+  { nameRu: 'Тёмный', nameEn: 'Dark', bg: '#1e293b', color: '#f8fafc', border: '#475569' },
+];
+
+const BASE_TEXT_COLORS: ReadonlyArray<{ nameRu: string; nameEn: string; color: string }> = [
+  { nameRu: 'Белый', nameEn: 'White', color: '#ffffff' },
+  { nameRu: 'Светло-синий', nameEn: 'Light Blue', color: '#bfdbfe' },
+  { nameRu: 'Светло-зелёный', nameEn: 'Light Green', color: '#bbf7d0' },
+  { nameRu: 'Светло-жёлтый', nameEn: 'Light Yellow', color: '#fef08a' },
+  { nameRu: 'Светло-розовый', nameEn: 'Light Pink', color: '#fbcfe8' },
+  { nameRu: 'Тёмный', nameEn: 'Dark', color: '#0f172a' },
+];
+
+function getPrefixCustomColors(): Record<string, { bg?: string; color?: string; border?: string }> {
+  try {
+    if (typeof localStorage === 'undefined') return {};
+    return JSON.parse(localStorage.getItem(PREFIX_COLORS_STORAGE_KEY) || '{}') as Record<
+      string,
+      { bg?: string; color?: string; border?: string }
+    >;
+  } catch {
+    return {};
+  }
+}
+
+function setPrefixCustomColor(prefix: string, style: { bg: string; color: string; border?: string } | null): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    const map = getPrefixCustomColors();
+    if (!style) delete map[prefix];
+    else map[prefix] = style;
+    localStorage.setItem(PREFIX_COLORS_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function resolvePrefixBadgeStyle(
+  prefix: string,
+  fallbackBg?: string,
+  fallbackColor?: string,
+): { bg: string; color: string; border: string } {
+  const key = prefix.trim();
+  const custom = getPrefixCustomColors()[key];
+  let hash = 0;
+  for (let i = 0; i < key.length; i++) hash = (hash * 31 + key.charCodeAt(i)) >>> 0;
+  const base = BASE_PREFIX_PALETTES[hash % BASE_PREFIX_PALETTES.length];
+  if (custom && (custom.bg || custom.color)) {
+    return {
+      bg: custom.bg || fallbackBg || base.bg,
+      color: custom.color || fallbackColor || base.color,
+      border: custom.border || custom.bg || fallbackBg || base.border,
+    };
+  }
+  return {
+    bg: fallbackBg || base.bg,
+    color: fallbackColor || base.color,
+    border: fallbackBg || base.border,
+  };
+}
+
+function PrefixColorPickerBody({
+  prefix,
+  onSaved,
+}: {
+  prefix: string;
+  onSaved?: () => void;
+}) {
+  const initial = resolvePrefixBadgeStyle(prefix);
+  const [bg, setBg] = useState(initial.bg);
+  const [color, setColor] = useState(initial.color);
+
+  return (
+    <div class="ty-stack" data-prefix-color-picker={prefix}>
+      <div class="ty-row" style={{ gap: '10px', alignItems: 'center' }}>
+        <span style={{ fontWeight: 500, fontSize: '12.5px' }}>{tr('Предпросмотр:', 'Preview:')}</span>
+        <span
+          class="tachyon-outbound-prefix-badge"
+          style={{
+            background: bg,
+            color,
+            border: `1px solid ${bg}`,
+            padding: '3px 10px',
+            fontWeight: 600,
+          }}
+        >
+          {prefix}
+        </span>
+      </div>
+
+      <div class="ty-stack" style={{ gap: '6px' }}>
+        <span style={{ fontWeight: 500, fontSize: '12px' }}>{tr('Цвет фона:', 'Background color presets:')}</span>
+        <div class="ty-row" style={{ flexWrap: 'wrap', gap: '6px' }}>
+          {BASE_PREFIX_PALETTES.map((p) => (
+            <button
+              key={p.bg}
+              type="button"
+              class="btn btn-sm"
+              style={{ background: p.bg, color: p.color, borderColor: p.border }}
+              onClick={() => { setBg(p.bg); setColor(p.color); }}
+            >
+              {tr(p.nameRu, p.nameEn)}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div class="ty-stack" style={{ gap: '6px' }}>
+        <span style={{ fontWeight: 500, fontSize: '12px' }}>{tr('Цвет текста:', 'Text color presets:')}</span>
+        <div class="ty-row" style={{ flexWrap: 'wrap', gap: '6px' }}>
+          {BASE_TEXT_COLORS.map((t) => (
+            <button
+              key={t.color}
+              type="button"
+              class="btn btn-sm"
+              style={{ background: '#334155', color: t.color, borderColor: 'rgba(255,255,255,0.2)' }}
+              onClick={() => setColor(t.color)}
+            >
+              {tr(t.nameRu, t.nameEn)}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div class="ty-row" style={{ gap: '16px', flexWrap: 'wrap' }}>
+        <label class="ty-row" style={{ gap: '6px', fontSize: '12px' }}>
+          <span>{tr('Фон:', 'Background:')}</span>
+          <input type="color" value={bg} onInput={(ev) => setBg((ev.currentTarget as HTMLInputElement).value)} />
+        </label>
+        <label class="ty-row" style={{ gap: '6px', fontSize: '12px' }}>
+          <span>{tr('Текст:', 'Text:')}</span>
+          <input type="color" value={color} onInput={(ev) => setColor((ev.currentTarget as HTMLInputElement).value)} />
+        </label>
+      </div>
+
+      <ModalActions>
+        <button
+          type="button"
+          class="btn"
+          style={{ marginRight: 'auto' }}
+          onClick={() => {
+            setPrefixCustomColor(prefix, null);
+            onSaved?.();
+            closeModal('prefix-color-picker');
+          }}
+        >
+          {tr('Сбросить', 'Reset to default')}
+        </button>
+        <button type="button" class="btn" onClick={() => closeModal('prefix-color-picker')}>
+          {tr('Отмена', 'Cancel')}
+        </button>
+        <button
+          type="button"
+          class="btn btn-primary"
+          onClick={() => {
+            setPrefixCustomColor(prefix, { bg, color, border: bg });
+            onSaved?.();
+            closeModal('prefix-color-picker');
+          }}
+        >
+          {tr('Сохранить', 'Save')}
+        </button>
+      </ModalActions>
+    </div>
+  );
+}
+
+export function openPrefixColorPickerModal(prefix: string, onSaved?: () => void): void {
+  const key = prefix.trim();
+  if (!key) return;
+  openModal({
+    id: 'prefix-color-picker',
+    title: `${tr('Цвет префикса', 'Customize prefix color')}: ${key}`,
+    size: 'md',
+    content: <PrefixColorPickerBody prefix={key} onSaved={onSaved} />,
+  });
+}
+
 function NodeDetailsModal({
   modalId,
   section,
@@ -158,6 +377,7 @@ function NodeDetailsModal({
   autoGroup,
   onSelectNode,
   onTestLatency,
+  onReturnToInspector,
 }: {
   modalId: string;
   section: DashboardSectionItem;
@@ -165,6 +385,7 @@ function NodeDetailsModal({
   autoGroup?: AutoGroupInfo;
   onSelectNode: (sectionId: string, tag: string) => Promise<void>;
   onTestLatency: (tag: string) => Promise<number>;
+  onReturnToInspector?: () => void;
 }) {
   const group = autoGroup ?? section.autoGroups.find((g) => g.kind === (isPriority ? 'priority' : 'urltest')) ?? section.autoGroups[0];
   const [members, setMembers] = useState(section.members);
@@ -184,9 +405,25 @@ function NodeDetailsModal({
   /* @tachyon-full-only:end */
   const [prefixBg, setPrefixBg] = useState(section.prefixBg || '#2563eb');
   const [prefixColor, setPrefixColor] = useState(section.prefixColor || '#ffffff');
+  const [, setPrefixVersion] = useState(0);
 
-  const intervalRaw = isPriority ? group?.activeCheckInterval || '15s' : group?.interval || '3m';
-  const intervalSec = parseIntervalSec(intervalRaw, isPriority ? 15 : 180);
+  const activeRaw = (group?.activeCheckInterval || '').trim();
+  const fullRaw = (group?.interval || '').trim();
+  const activeSec = activeRaw ? parseIntervalSec(activeRaw, 0) : 0;
+  const fullSec = fullRaw ? parseIntervalSec(fullRaw, 0) : 0;
+  const hasActiveTarget = Boolean(group?.activeTag || selectedTag);
+  const isActiveOnlyScope = activeSec > 0 && hasActiveTarget && (!fullSec || activeSec !== fullSec);
+  const intervalRaw = isActiveOnlyScope
+    ? activeRaw
+    : activeRaw || fullRaw || (isPriority ? '15s' : '3m');
+  const intervalSec = isActiveOnlyScope
+    ? activeSec
+    : parseIntervalSec(intervalRaw, isPriority ? 15 : 180);
+  const liveScopeLabel = isActiveOnlyScope
+    ? fullSec > activeSec && fullRaw
+      ? tr(`активный узел; полный пул каждые ${fullRaw}`, `active node; full pool every ${fullRaw}`)
+      : tr('активный узел', 'active node')
+    : tr('весь пул', 'full pool');
 
   useEffect(() => {
     const id = window.setInterval(() => setNowSec(Math.floor(Date.now() / 1000)), 1000);
@@ -455,12 +692,13 @@ function NodeDetailsModal({
         <div class="tachyon_dashboard-page__urltest-details__param">
           <dt>{tr('Живая проверка', 'Live check')}</dt>
           <dd class="tachyon_dashboard-page__urltest-details__live-check tabnum">
+            <span>{`${tr('Каждые', 'Every')} ${intervalRaw} (${liveScopeLabel})`}</span>
             {countdownSec !== null ? (
               <span class="tachyon_dashboard-page__urltest-details__live-timer">
                 {`${tr('через', 'in')} ${countdownSec}${tr('с', 's')}`}
               </span>
             ) : (
-              tr('по запросу', 'on demand')
+              <span class="ty-muted">{tr('по запросу', 'on demand')}</span>
             )}
           </dd>
         </div>
@@ -472,6 +710,12 @@ function NodeDetailsModal({
           <div class="tachyon_dashboard-page__urltest-details__param">
             <dt>{tr('Допуск', 'Tolerance')}</dt>
             <dd class="tabnum">{group.tolerance} ms</dd>
+          </div>
+        )}
+        {!isPriority && group?.idleTimeout && (
+          <div class="tachyon_dashboard-page__urltest-details__param">
+            <dt>{tr('Таймаут простоя', 'Idle timeout')}</dt>
+            <dd class="tabnum">{group.idleTimeout}</dd>
           </div>
         )}
         {isPriority && group?.checkTimeout && (
@@ -586,7 +830,10 @@ function NodeDetailsModal({
                       member.label,
                     )
                   : '';
-                const tel = group?.telemetry?.[member.tag];
+                const tel = group?.telemetry?.[member.tag] as ExtendedNodeTelemetry | undefined;
+                const prefixStyle = member.prefix
+                  ? resolvePrefixBadgeStyle(member.prefix, member.prefixBg, member.prefixColor)
+                  : null;
                 const urlBreakdown = group?.urlDelays
                   ? Object.entries(group.urlDelays)
                       .map(([url, map]) => {
@@ -616,19 +863,57 @@ function NodeDetailsModal({
                             <span class={`tachyon-status-dot ${isActive ? 'is-ok' : ''}`} style={{ flexShrink: 0 }} />
                             <strong style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{member.label}</strong>
                           </span>
+                          {member.prefix && prefixStyle && (
+                            <button
+                              type="button"
+                              class="tachyon-outbound-prefix-badge tachyon_dashboard-page__outbound-grid__item__prefix-badge"
+                              data-node-prefix-badge={member.prefix}
+                              style={{
+                                background: prefixStyle.bg,
+                                color: prefixStyle.color,
+                                border: `1px solid ${prefixStyle.border}`,
+                                cursor: 'pointer',
+                                fontWeight: 600,
+                              }}
+                              title={tr('Нажмите для настройки цветов префикса', 'Click to customize prefix colors')}
+                              onClick={(ev) => {
+                                ev.stopPropagation();
+                                openPrefixColorPickerModal(member.prefix!, () =>
+                                  setPrefixVersion((v) => v + 1),
+                                );
+                              }}
+                            >
+                              {member.prefix}
+                            </button>
+                          )}
                           {tel?.quarantined && (
                             <span class="badge badge-danger tabnum">
                               {tr('Карантин', 'Quarantine')} {tel.quarantine_rem_s ?? 0}{tr('с', 's')}
                             </span>
                           )}
                         </div>
-                        {(tel?.ewma_rtt_ms || tel?.jitter_ms || tel?.loss_penalty || tel?.penalty_ms || urlBreakdown.length > 0 || reason) && (
+                        {(tel?.ewma_rtt_ms || tel?.jitter_ms || tel?.loss_penalty || tel?.penalty_ms || tel?.active_conns || tel?.throughput_kib_s || tel?.transferred_kib || urlBreakdown.length > 0 || reason) && (
                           <div class="ty-row" style={{ gap: '4px', flexWrap: 'wrap', fontSize: '10.5px' }}>
                             {tel?.ewma_rtt_ms && <span class="badge badge-off tabnum">EWMA {tel.ewma_rtt_ms}ms</span>}
                             {tel?.jitter_ms && <span class="badge badge-off tabnum">{tr('Джиттер', 'Jitter')} ±{tel.jitter_ms}{tr('мс', 'ms')}</span>}
                             {(tel?.loss_penalty || tel?.penalty_ms) && (
                               <span class="badge badge-warn tabnum">
                                 {tr('Штраф', 'Penalty')} {tel.loss_penalty ?? tel.penalty_ms}
+                              </span>
+                            )}
+                            {Boolean(tel?.active_conns) && (
+                              <span class="badge badge-off tabnum">
+                                {tel!.active_conns} {tr('соед.', 'conn.')}
+                              </span>
+                            )}
+                            {Boolean(tel?.throughput_kib_s) && (
+                              <span class="badge badge-off tabnum">
+                                {tel!.throughput_kib_s} KiB/s
+                              </span>
+                            )}
+                            {Boolean(tel?.transferred_kib) && (
+                              <span class="badge badge-off tabnum">
+                                {(tel!.transferred_kib! / 1024).toFixed(1)} MiB
                               </span>
                             )}
                             {urlBreakdown.map((u) => (
@@ -737,7 +1022,14 @@ function NodeDetailsModal({
             {tr('Перейти на автовыбор', 'Switch to auto')}
           </button>
         )}
-        <button type="button" class="btn" onClick={() => closeModal(modalId)}>
+        <button
+          type="button"
+          class="btn"
+          onClick={() => {
+            closeModal(modalId);
+            onReturnToInspector?.();
+          }}
+        >
           {tr('Закрыть', 'Close')}
         </button>
       </ModalActions>
@@ -917,18 +1209,33 @@ function AdguardJournalModal({
 export function openInboundClientsModal(server: ServerInboundItem, isRunning: boolean): void {
   const isListening = server.enabled && isRunning && !server.error;
   const clients = server.stats.clients ?? [];
+  const protocolFull =
+    (server as ServerInboundItem & { protocolFull?: string }).protocolFull ||
+    FULL_PROTOCOL_LABELS[server.protocol] ||
+    server.protocolShort;
+  const portTitle = isListening
+    ? tr(
+        `Порт ${server.port} доступен (прослушивается)`,
+        `Port ${server.port} is active and listening`,
+      )
+    : tr(`Порт ${server.port} недоступен`, `Port ${server.port} is unavailable`);
 
   openModal({
     id: 'dashboard-inbound-clients',
-    title: `${tr('Клиенты сервера', 'Server Clients')}: ${server.label}`,
+    title: `${tr('Клиенты сервера', 'Server Clients')}: ${server.label} (${protocolFull}${server.security ? ' • ' + server.security : ''})`,
     size: 'lg',
     content: (
       <div class="tachyon-inbound-clients-modal">
         <div class="tachyon-inbound-clients-modal__summary">
           <span class={`tachyon-status-dot ${isListening ? 'is-ok' : ''}`} />
-          <strong>
-            {server.protocolShort} :{server.port}
-          </strong>
+          <strong>{server.protocolShort}</strong>
+          <span
+            class={`badge tabnum ${isListening ? 'tachyon-port-pill--online' : 'tachyon-port-pill--offline'}`}
+            title={portTitle}
+            data-inbound-port-badge={server.port}
+          >
+            :{server.port}
+          </span>
           <span class="tachyon-stat-pill tachyon-stat-pill--conns tabnum">
             {server.stats.activeClientsCount} {tr('устр.', 'dev')} • {server.stats.activeConns}{' '}
             {tr('соед.', 'conns')}
@@ -980,8 +1287,8 @@ export function openInboundClientsModal(server: ServerInboundItem, isRunning: bo
                     <td class="tabnum">
                       ↓ {prettyBytes(cl.download)} / ↑ {prettyBytes(cl.upload)}
                     </td>
-                    <td class="mono ty-f115">
-                      {[cl.chain, cl.targets[0]].filter(Boolean).join(' → ') || '—'}
+                    <td class="mono ty-f115" title={cl.targets.join(', ')}>
+                      {[cl.chain, cl.targets.slice(0, 2).join(', ')].filter(Boolean).join(' → ') || '—'}
                     </td>
                     <td class="ty-tc">
                       <span class={`badge ${cl.isOnline ? 'badge-ok' : 'badge-off'}`}>
@@ -1064,6 +1371,7 @@ export function openUrlTestDetailsModal(
   onSelectNode: (sectionId: string, tag: string) => Promise<void>,
   onTestLatency: (tag: string) => Promise<number>,
   autoGroup?: AutoGroupInfo,
+  onReturnToInspector?: () => void,
 ): void {
   openModal({
     id: 'urltest-details',
@@ -1077,6 +1385,7 @@ export function openUrlTestDetailsModal(
         autoGroup={autoGroup}
         onSelectNode={onSelectNode}
         onTestLatency={onTestLatency}
+        onReturnToInspector={onReturnToInspector}
       />
     ),
   });
@@ -1087,6 +1396,7 @@ export function openPriorityDetailsModal(
   onSelectNode: (sectionId: string, tag: string) => Promise<void>,
   onTestLatency: (tag: string) => Promise<number>,
   autoGroup?: AutoGroupInfo,
+  onReturnToInspector?: () => void,
 ): void {
   openModal({
     id: 'priority-details',
@@ -1100,6 +1410,7 @@ export function openPriorityDetailsModal(
         autoGroup={autoGroup}
         onSelectNode={onSelectNode}
         onTestLatency={onTestLatency}
+        onReturnToInspector={onReturnToInspector}
       />
     ),
   });
@@ -1120,9 +1431,32 @@ export function openAdguardJournalModal(
 }
 /* @tachyon-full-only:end */
 
+export type PolicyReorderWarningItem =
+  | string
+  | {
+      code?: string;
+      message?: string;
+      section_id?: string;
+      shadowed_by?: string;
+      sample?: string;
+    };
+
+export type PolicyReorderRegressionItem =
+  | string
+  | {
+      target?: string;
+      before_section?: string;
+      before_outbound?: string;
+      after_section?: string;
+      after_outbound?: string;
+      undetermined?: boolean;
+      reason?: string;
+      message?: string;
+    };
+
 export function openPolicyReorderConflictModal(
-  warnings: string[],
-  regressions: string[],
+  warnings: PolicyReorderWarningItem[],
+  regressions: PolicyReorderRegressionItem[],
   onConfirm: () => void,
 ): void {
   openModal({
@@ -1138,18 +1472,60 @@ export function openPolicyReorderConflictModal(
           )}
         </div>
         {warnings.length > 0 && (
-          <ul style={{ margin: 0, paddingLeft: '18px', fontSize: '12px' }}>
-            {warnings.map((w, i) => (
-              <li key={`w-${i}`}>{w}</li>
-            ))}
-          </ul>
+          <div class="ty-stack" style={{ gap: '4px' }}>
+            <strong style={{ fontSize: '12px' }}>
+              {tr('Предупреждения анализатора', 'Preflight warnings')}
+            </strong>
+            <ul style={{ margin: 0, paddingLeft: '18px', fontSize: '12px' }}>
+              {warnings.map((w, i) => {
+                if (typeof w === 'string') return <li key={`w-${i}`}>{w}</li>;
+                const text =
+                  w.message?.trim() ||
+                  [w.section_id, w.shadowed_by, w.sample].filter(Boolean).join(' · ');
+                return (
+                  <li key={`w-${i}`}>
+                    {w.code ? <strong>[{w.code}] </strong> : null}
+                    {text}
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
         )}
         {regressions.length > 0 && (
-          <ul style={{ margin: 0, paddingLeft: '18px', fontSize: '12px', color: 'var(--danger)' }}>
-            {regressions.map((r, i) => (
-              <li key={`r-${i}`}>{r}</li>
-            ))}
-          </ul>
+          <div class="ty-stack" style={{ gap: '4px' }}>
+            <strong style={{ fontSize: '12px' }}>
+              {tr('Регрессии маршрутов', 'Route regressions')}
+            </strong>
+            <ul style={{ margin: 0, paddingLeft: '18px', fontSize: '12px', color: 'var(--danger)' }}>
+              {regressions.map((r, i) => {
+                if (typeof r === 'string') return <li key={`r-${i}`}>{r}</li>;
+                const target = r.target?.trim() || '';
+                const before = r.before_section?.trim() || '';
+                const after = r.after_section?.trim() || '';
+                const reason = r.reason?.trim() || '';
+                const summary =
+                  target || before || after
+                    ? `${target || 'route'}: ${before || '—'} → ${after || '—'}${reason ? ` (${reason})` : ''}`
+                    : r.message?.trim() || '';
+                return (
+                  <li key={`r-${i}`}>
+                    <span>{summary}</span>
+                    {r.undetermined && (
+                      <span class="badge badge-warn" style={{ marginLeft: '6px' }}>
+                        Undetermined
+                      </span>
+                    )}
+                    {(r.before_outbound || r.after_outbound) && (
+                      <div class="ty-muted" style={{ fontSize: '11px' }}>
+                        {`${r.before_outbound || '—'} → ${r.after_outbound || '—'}`}
+                      </div>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
         )}
         <ModalActions>
           <button type="button" class="btn" onClick={() => closeModal('policy-reorder-confirm')}>

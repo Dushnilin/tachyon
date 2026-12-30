@@ -174,12 +174,16 @@ export function DnsBenchmarkModalContent({
     }
   };
 
-  const pollOnce = async () => {
-    if (!mountedRef.current || isPollingRef.current) return;
+  const pollOnce = async (): Promise<{ running: boolean; finished: boolean; hasError: boolean }> => {
+    if (!mountedRef.current || isPollingRef.current) {
+      return { running: isRunningRef.current, finished: false, hasError: false };
+    }
     isPollingRef.current = true;
     try {
       const data = asRecord(await endpoints.dns.benchmarkStatus());
-      if (!mountedRef.current) return;
+      if (!mountedRef.current) {
+        return { running: false, finished: false, hasError: false };
+      }
 
       const stillRunning = asBool(data.running, false);
       isRunningRef.current = stillRunning;
@@ -201,14 +205,18 @@ export function DnsBenchmarkModalContent({
         setError(errText);
       }
 
+      let isDone = false;
       if (!stillRunning) {
         stopPolling();
         if (asBool(data.completed, false) || asNumber(data.finished_at, 0) > 0 || rawResults.length > 0) {
+          isDone = true;
           if (!errText) setFinished(true);
         }
       }
+      return { running: stillRunning, finished: isDone, hasError: Boolean(errText) };
     } catch {
       // Keep polling transient network hiccups until stopped or unmounted.
+      return { running: isRunningRef.current, finished: false, hasError: true };
     } finally {
       isPollingRef.current = false;
     }
@@ -247,11 +255,16 @@ export function DnsBenchmarkModalContent({
   useEffect(() => {
     mountedRef.current = true;
     const hydrateStatus = async () => {
-      await pollOnce();
-      if (mountedRef.current && isRunningRef.current && pollTimerRef.current === null) {
-        pollTimerRef.current = window.setInterval(() => {
-          void pollOnce();
-        }, 1000);
+      const state = await pollOnce();
+      if (!mountedRef.current) return;
+      if (state.running) {
+        if (pollTimerRef.current === null) {
+          pollTimerRef.current = window.setInterval(() => {
+            void pollOnce();
+          }, 1000);
+        }
+      } else if (!state.finished && !state.hasError) {
+        await startBenchmark();
       }
     };
     void hydrateStatus();

@@ -3,7 +3,6 @@ import {
   asText,
   interfaceSelectOptions,
   isTruthy,
-  sectionSelectOptions,
   tunnelSectionSelectOptions,
   validateCidrNoOverlap,
   validateDuration,
@@ -12,6 +11,23 @@ import {
   validateRange,
   type SettingsFieldSpec,
 } from './types';
+
+function wanInterfaceSelectOptions(
+  ctx: Parameters<typeof interfaceSelectOptions>[0],
+  fallback: string[],
+) {
+  const filtered = ctx.interfaces.filter(
+    (name) =>
+      name &&
+      name !== 'lo' &&
+      name !== 'loopback' &&
+      name !== 'lan' &&
+      name !== 'br-lan' &&
+      !name.startsWith('@'),
+  );
+  const names = filtered.length > 0 ? filtered : fallback;
+  return names.map((n) => ({ value: n, label: n }));
+}
 
 export const NETWORK_SCHEMA: readonly SettingsFieldSpec[] = [
   {
@@ -49,7 +65,7 @@ export const NETWORK_SCHEMA: readonly SettingsFieldSpec[] = [
     labelEn: 'Default Tunnel Section',
     dynamicDesc: () => tr('Секция по умолчанию в режиме «Всё в туннель».', 'Default section for Full Tunnel mode.'),
     dynamicOptions: (ctx) =>
-      sectionSelectOptions(ctx, { labelRu: '— По умолчанию —', labelEn: '— Default —' }),
+      tunnelSectionSelectOptions(ctx, { labelRu: '— По умолчанию —', labelEn: '— Default —' }),
     depends: (values) => asText(values.routing_strategy, 'split') === 'full_tunnel',
   },
   {
@@ -227,6 +243,7 @@ export const NETWORK_SCHEMA: readonly SettingsFieldSpec[] = [
     labelEn: 'Game Console IPs',
     dynamicDesc: () => tr('Укажите IP-адреса игровых консолей в локальной сети.', 'Enter the LAN IP addresses of your game consoles.'),
     placeholder: '192.168.1.50',
+    dynamicDynlistChoices: (ctx) => ctx.lanClients ?? {},
     depends: (values) => isTruthy(values.game_console_optimizer),
     validate: validateIpOrHost(true),
   },
@@ -303,12 +320,10 @@ export const NETWORK_SCHEMA: readonly SettingsFieldSpec[] = [
     uciKey: 'tun_endpoint_independent_nat',
     type: 'switch',
     labelRu: 'Endpoint-Independent NAT (Full-Cone NAT)',
-    dynamicDesc: () => tr('Full-Cone NAT для TUN / eBPF / TProxy (игры, STUN/WebRTC, UDP).', 'Full-Cone NAT for TUN / eBPF / TProxy (games, STUN/WebRTC, UDP).'),
+    labelEn: 'Endpoint-independent NAT (Full Cone)',
+    dynamicDesc: () => tr('Full-Cone NAT для TUN (игры, STUN/WebRTC, UDP).', 'Full-Cone NAT for TUN mode (games, STUN/WebRTC, UDP).'),
     defaultValue: false,
-    depends: (values) => {
-      const m = asText(values.proxy_mode, 'tproxy');
-      return m === 'tun' || m === 'ebpf' || m === 'tproxy';
-    },
+    depends: (values) => asText(values.proxy_mode, 'tproxy') === 'tun',
   },
   {
     uciKey: 'tun_udp_timeout',
@@ -479,7 +494,7 @@ export const NETWORK_SCHEMA: readonly SettingsFieldSpec[] = [
     allowCustom: true,
     showChips: true,
     dynamicChoices: (ctx) =>
-      interfaceSelectOptions(ctx, ['wan', 'wan2']).map((o) => ({
+      wanInterfaceSelectOptions(ctx, ['wan', 'wan2']).map((o) => ({
         value: o.value,
         label: o.label,
       })),
@@ -510,7 +525,7 @@ export const NETWORK_SCHEMA: readonly SettingsFieldSpec[] = [
     labelRu: 'Основной интерфейс WAN',
     labelEn: 'Primary WAN Interface',
     dynamicDesc: () => tr('Основной интерфейс доступа в интернет (например wan).', 'Main internet interface (e.g. wan).'),
-    dynamicOptions: (ctx) => interfaceSelectOptions(ctx, ['wan', 'wan2']),
+    dynamicOptions: (ctx) => wanInterfaceSelectOptions(ctx, ['wan', 'wan2']),
     depends: (values) => isTruthy(values.wan_failover_enabled),
   },
   {
@@ -519,7 +534,7 @@ export const NETWORK_SCHEMA: readonly SettingsFieldSpec[] = [
     labelRu: 'Резервный интерфейс WAN',
     labelEn: 'Backup WAN Interface',
     dynamicDesc: () => tr('Резервный интерфейс (например wan2, wwan, usb).', 'Fallback internet interface (e.g. wan2, wwan, usb).'),
-    dynamicOptions: (ctx) => interfaceSelectOptions(ctx, ['wan2', 'wwan', 'usb']),
+    dynamicOptions: (ctx) => wanInterfaceSelectOptions(ctx, ['wan2', 'wwan', 'usb']),
     depends: (values) => isTruthy(values.wan_failover_enabled),
   },
   {

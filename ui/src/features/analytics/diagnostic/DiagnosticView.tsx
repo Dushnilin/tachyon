@@ -26,6 +26,7 @@ import {
   openPrometheusMetricsModal,
   openRouteExplainModal,
   openServiceCheckModal,
+  openSupportBundleModal,
   openViewLogsModal,
 } from './RoutingModals';
 /* @tachyon-full-only:start */
@@ -342,6 +343,50 @@ export default function DiagnosticView(_props: ScreenProps) {
       },
       subvalue: tr('Автоконтроль сервисов', 'Service health monitor'),
     },
+    ...(() => {
+      const platInfo = asRecord(system.platform_info ?? status?.platform_info ?? platform);
+      const isEntware = asBool(platInfo.is_entware, false) || asBool(platform.is_entware, false);
+      if (!isEntware) return [];
+      const isKeenetic = asBool(platInfo.is_keenetic ?? platform.is_keenetic, false);
+      const baseName = isKeenetic ? 'Keenetic Entware' : asString(platInfo.display_name).trim() || 'Entware';
+      const fsType = asString(platInfo.storage_fs).trim();
+      const storageKind = asString(platInfo.storage_kind).trim();
+      const fw = asString(platInfo.firewall ?? system.firewall_backend ?? platform.firewall_backend, 'iptables').trim() || 'iptables';
+      const parts = [
+        baseName,
+        storageKind === 'usb_external' ? (fsType ? `USB ${fsType}` : 'USB') : fsType,
+        fw,
+      ].filter(Boolean);
+      const warnings: string[] = [];
+      if (platInfo.storage_posix === false) {
+        warnings.push(
+          tr(
+            'ФС хранилища не поддерживает POSIX-права (требуется ext2/ext3/ext4)',
+            'Storage filesystem is not POSIX-compliant (ext2/ext3/ext4 required)',
+          ),
+        );
+      }
+      if (platInfo.runtime_tmpfs_ok === false) {
+        warnings.push(
+          tr(
+            'Временные файлы размещены не в RAM tmpfs — возможен повышенный износ USB/флеш',
+            'Runtime state is not on RAM tmpfs — increased USB/flash wear possible',
+          ),
+        );
+      }
+      const warnText = warnings.join('; ');
+      const storageMount = asString(platInfo.storage_mount).trim();
+      return [
+        {
+          key: tr('Среда', 'Environment'),
+          value: parts.join(' · '),
+          tag: warnText
+            ? { label: tr('внимание', 'warning'), kind: 'warning' as const }
+            : { label: fw, kind: 'neutral' as const },
+          subvalue: warnText || storageMount || undefined,
+        },
+      ];
+    })(),
     {
       key: 'Tachyon Core',
       value: formatCoreVersion(rawCoreVersion),
@@ -539,6 +584,7 @@ export default function DiagnosticView(_props: ScreenProps) {
           onOpenViewLogs={openViewLogsModal}
           onOpenCoreConfig={openCoreConfigModal}
           onOpenGlobalCheck={openGlobalCheckModal}
+          onOpenSupportBundle={openSupportBundleModal}
           onOpenPrometheusMetrics={openPrometheusMetricsModal}
           /* @tachyon-full-only:start */
           onOpenAiDoctor={() => openAiDoctorModal({ autoRun: true })}

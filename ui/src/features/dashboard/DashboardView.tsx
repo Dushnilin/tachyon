@@ -16,6 +16,8 @@ import {
   openPriorityDetailsModal,
   openSectionTypesModal,
   openUrlTestDetailsModal,
+  type PolicyReorderRegressionItem,
+  type PolicyReorderWarningItem,
 } from './DashboardModals';
 /* @tachyon-full-only:start */
 import {
@@ -881,34 +883,38 @@ export default function DashboardView(_props: ScreenProps) {
       try {
         const res = await endpoints.diagnostics.previewSectionReorder(warning.moves);
         const plan = asRecord(res.plan ?? res);
-        const formatFinding = (raw: unknown): string => {
-          if (typeof raw === 'string') return raw.trim();
+        const normalizeWarning = (raw: unknown): PolicyReorderWarningItem | null => {
+          if (typeof raw === 'string') return raw.trim() || null;
+          if (!raw || typeof raw !== 'object') return null;
           const obj = asRecord(raw);
-          const msg = asString(obj.message).trim();
-          if (msg) return msg;
-          return [asString(obj.section_id), asString(obj.shadowed_by), asString(obj.sample)]
-            .map((v) => v.trim())
-            .filter(Boolean)
-            .join(' · ');
+          return {
+            code: asString(obj.code).trim() || undefined,
+            message: asString(obj.message).trim() || undefined,
+            section_id: asString(obj.section_id).trim() || undefined,
+            shadowed_by: asString(obj.shadowed_by).trim() || undefined,
+            sample: asString(obj.sample).trim() || undefined,
+          };
         };
-        const formatRegression = (raw: unknown): string => {
-          if (typeof raw === 'string') return raw.trim();
+        const normalizeRegression = (raw: unknown): PolicyReorderRegressionItem | null => {
+          if (typeof raw === 'string') return raw.trim() || null;
+          if (!raw || typeof raw !== 'object') return null;
           const obj = asRecord(raw);
-          const target = asString(obj.target).trim();
-          const before = asString(obj.before_section).trim();
-          const after = asString(obj.after_section).trim();
-          const reason = asString(obj.reason).trim();
-          if (target || before || after) {
-            const core = `${target || 'route'}: ${before || '—'} → ${after || '—'}`;
-            return reason ? `${core} (${reason})` : core;
-          }
-          return asString(obj.message).trim();
+          return {
+            target: asString(obj.target).trim() || undefined,
+            before_section: asString(obj.before_section).trim() || undefined,
+            before_outbound: asString(obj.before_outbound).trim() || undefined,
+            after_section: asString(obj.after_section).trim() || undefined,
+            after_outbound: asString(obj.after_outbound).trim() || undefined,
+            undetermined: asBool(obj.undetermined, false) || undefined,
+            reason: asString(obj.reason).trim() || undefined,
+            message: asString(obj.message).trim() || undefined,
+          };
         };
         const warnings = Array.isArray(plan.route_warnings)
-          ? plan.route_warnings.map(formatFinding).filter(Boolean)
+          ? plan.route_warnings.map(normalizeWarning).filter((x): x is PolicyReorderWarningItem => x !== null)
           : [];
         const regressions = Array.isArray(plan.route_regressions)
-          ? plan.route_regressions.map(formatRegression).filter(Boolean)
+          ? plan.route_regressions.map(normalizeRegression).filter((x): x is PolicyReorderRegressionItem => x !== null)
           : [];
         if (warnings.length > 0 || regressions.length > 0) {
           openPolicyReorderConflictModal(warnings, regressions, () => {
@@ -925,12 +931,24 @@ export default function DashboardView(_props: ScreenProps) {
   );
 
   const handleOpenStrategyModal = useCallback(
-    (section: DashboardSectionItem, autoGroup?: AutoGroupInfo) => {
+    (section: DashboardSectionItem, autoGroup?: AutoGroupInfo, onReturnToInspector?: () => void) => {
       const kind = autoGroup?.kind ?? section.strategyType;
       if (kind === 'priority') {
-        openPriorityDetailsModal(section, handleSelectSectionNode, probeNodeDelay, autoGroup);
+        openPriorityDetailsModal(
+          section,
+          handleSelectSectionNode,
+          probeNodeDelay,
+          autoGroup,
+          onReturnToInspector,
+        );
       } else {
-        openUrlTestDetailsModal(section, handleSelectSectionNode, probeNodeDelay, autoGroup);
+        openUrlTestDetailsModal(
+          section,
+          handleSelectSectionNode,
+          probeNodeDelay,
+          autoGroup,
+          onReturnToInspector,
+        );
       }
     },
     [handleSelectSectionNode, probeNodeDelay],
@@ -997,7 +1015,8 @@ export default function DashboardView(_props: ScreenProps) {
           onTempOverride: edition === 'full' ? handleOpenTempOverride : undefined,
           onClearTempOverride: edition === 'full' ? (secId) => void handleClearTempOverride(secId) : undefined,
           onProbeExitCountry: (tag) => void handleProbeExitCountry(tag),
-          onOpenAutoGroupDetails: handleOpenStrategyModal,
+          onOpenAutoGroupDetails: (sec, ag) =>
+            handleOpenStrategyModal(sec, ag, () => handleOpenSectionInspector(sec)),
           onOpenCondition: () => navigateTo('section:conditions'),
           onEditSection: handleEditSection,
           onOpenRoutes: () => navigateTo('section:sections'),
@@ -1042,6 +1061,12 @@ export default function DashboardView(_props: ScreenProps) {
   const openIconPicker = useCallback((section: DashboardSectionItem) => {
     void import('./DashboardCustomizeModal').then((mod) => {
       mod.openSectionIconPickerModal(section);
+    });
+  }, []);
+
+  const openCustomizeModal = useCallback(() => {
+    void import('./DashboardCustomizeModal').then((mod) => {
+      mod.openDashboardCustomizeModal(undefined, setTypeFilter);
     });
   }, []);
 
@@ -1338,6 +1363,19 @@ export default function DashboardView(_props: ScreenProps) {
               </div>
             </div>
           )}
+        </div>
+      )}
+
+      {servicesInfo.tachyonRunning && (
+        <div class="ty-row" style={{ justifyContent: 'flex-end', marginTop: '8px' }}>
+          <button
+            type="button"
+            class="btn btn-sm"
+            data-dashboard-customize-trigger
+            onClick={openCustomizeModal}
+          >
+            {tr('Виджеты и виды', 'Widgets & Views')}
+          </button>
         </div>
       )}
     </div>

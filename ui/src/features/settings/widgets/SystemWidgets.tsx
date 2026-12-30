@@ -207,11 +207,453 @@ function formatSnapshotTime(raw?: number | string): string {
   return String(raw);
 }
 
+function formatTransferCountsSummary(
+  counts: Record<string, unknown> | undefined,
+  sectionNames?: unknown,
+): string {
+  if (!counts || typeof counts !== 'object') return '';
+  const parts: string[] = [];
+  parts.push(`${tr('Секции', 'Sections')}: ${Number(counts.sections ?? 0)}`);
+  parts.push(`${tr('Узлы', 'Nodes')}: ${Number(counts.servers ?? counts.nodes ?? 0)}`);
+  if (Number(counts.sources ?? counts.subscriptions ?? 0) > 0) {
+    parts.push(`${tr('Подписки', 'Subscriptions')}: ${Number(counts.sources ?? counts.subscriptions)}`);
+  }
+  if (Number(counts.balancers ?? 0) > 0) {
+    parts.push(`${tr('Балансировщики', 'Balancers')}: ${Number(counts.balancers)}`);
+  }
+  if (Number(counts.conditions ?? 0) > 0) {
+    parts.push(`${tr('Условия', 'Conditions')}: ${Number(counts.conditions)}`);
+  }
+  if (Number(counts.files ?? 0) > 0) {
+    parts.push(`${tr('Файлы', 'Files')}: ${Number(counts.files)}`);
+  }
+  let text = parts.join(' · ');
+  if (Array.isArray(sectionNames) && sectionNames.length > 0) {
+    const names = sectionNames.map((n) => String(n)).filter(Boolean);
+    if (names.length > 0) {
+      text += ` (${names.slice(0, 6).join(', ')}${names.length > 6 ? '…' : ''})`;
+    }
+  }
+  return text;
+}
+
+function normalizeTransferInput(rawText: string): string {
+  const trimmed = rawText.trim();
+  if (trimmed.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+      if (parsed && typeof parsed === 'object') {
+        if (typeof parsed.code === 'string' && parsed.code.trim()) {
+          return parsed.code.trim();
+        }
+        if (typeof parsed.transfer_code === 'string' && parsed.transfer_code.trim()) {
+          return parsed.transfer_code.trim();
+        }
+        if (typeof parsed.ticket === 'string' && parsed.ticket.trim()) {
+          return parsed.ticket.trim();
+        }
+      }
+    } catch {
+      // Keep raw text when not valid JSON.
+    }
+  }
+  return trimmed;
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary);
+}
+
+async function uploadTransferCodeIfNeeded(rawCode: string): Promise<string> {
+  const clean = rawCode.trim();
+  if (clean.length <= 8192) return clean;
+  await endpoints.snapshots.importSnapshot({ spec: 'chunk-init' });
+  const bytes = new TextEncoder().encode(clean);
+  const chunkByteSize = 24576;
+  for (let offset = 0; offset < bytes.length; offset += chunkByteSize) {
+    const slice = bytes.subarray(offset, Math.min(bytes.length, offset + chunkByteSize));
+    await endpoints.snapshots.importSnapshot({ spec: `chunk-append:${bytesToBase64(slice)}` });
+  }
+  return '/tmp/tachyon-snapshot-import.json';
+}
+
+async function fetchScopedTransferCode(
+  scope: 'routes' | 'full' | 'template',
+): Promise<{ code: string; counts?: Record<string, unknown>; sectionNames?: unknown }> {
+  const resp = await endpoints.snapshots.exportSnapshot({ target: `code:${scope}` });
+  if (resp.success === false) {
+    throw new Error(String(resp.message ?? resp.error ?? tr('Ошибка экспорта кода', 'Failed to export code')));
+  }
+  if (resp.chunked_export) {
+    let acc = '';
+    const step = 32768;
+    for (let offset = 0; ; ) {
+      const chunkResp = await endpoints.snapshots.exportSnapshot({
+        target: `read-chunk:${offset}:${step}`,
+      });
+      const piece = typeof chunkResp.chunk === 'string' ? chunkResp.chunk : '';
+      acc += piece;
+      if (chunkResp.eof || !piece) break;
+      offset += piece.length;
+    }
+    const parsed = JSON.parse(acc.trim()) as Record<string, unknown>;
+    const prof =
+      parsed.profile && typeof parsed.profile === 'object'
+        ? (parsed.profile as Record<string, unknown>)
+        : parsed;
+    return {
+      code: String(prof.transfer_code ?? prof.code ?? '').trim(),
+      counts: (prof.counts ?? resp.counts) as Record<string, unknown> | undefined,
+      sectionNames: prof.section_names ?? resp.section_names,
+    };
+  }
+  const profile =
+    resp.profile && typeof resp.profile === 'object'
+      ? (resp.profile as Record<string, unknown>)
+      : undefined;
+  return {
+    code: String(resp.code ?? resp.ticket ?? profile?.transfer_code ?? profile?.code ?? '').trim(),
+    counts: (resp.counts ?? profile?.counts) as Record<string, unknown> | undefined,
+    sectionNames: resp.section_names ?? profile?.section_names,
+  };
+}
+
+function CopyTransferCodeModalContent() {
+  const [scope, setScope] = useState<'routes' | 'full' | 'template'>('routes');
+  const [code, setCode] = useState('');
+  const [summary, setSummary] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    setError('');
+    setCode('');
+    setSummary(tr('Генерация кода переноса…', 'Generating transfer code…'));
+    void fetchScopedTransferCode(scope)
+      .then((res) => {
+        if (!active) return;
+        setCode(res.code);
+        const countsText = formatTransferCountsSummary(res.counts, res.sectionNames);
+        const lenText = res.code ? `${res.code.length} ${tr('симв.', 'chars')}` : '';
+        setSummary([countsText, lenText].filter(Boolean).join(' · '));
+      })
+      .catch((err) => {
+        if (!active) return;
+        const msg = err instanceof Error ? err.message : tr('Ошибка экспорта кода', 'Failed to generate transfer code');
+        setError(msg);
+        setSummary('');
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [scope]);
+
+  const copyCode = async () => {
+    if (!code) return;
+    try {
+      await navigator.clipboard?.writeText(code);
+      showToast(tr('Код переноса скопирован', 'Transfer code copied'), 'success');
+    } catch {
+      showToast(tr('Не удалось скопировать код', 'Failed to copy code'), 'error');
+    }
+  };
+
+  const downloadCodeFile = () => {
+    if (!code) return;
+    const payload = JSON.stringify(
+      {
+        format: 'tachyon-transfer-v1',
+        scope,
+        created_at: new Date().toISOString(),
+        code,
+      },
+      null,
+      2,
+    );
+    const filename =
+      scope === 'routes'
+        ? 'tachyon-routes.json'
+        : scope === 'template'
+          ? 'tachyon-template.json'
+          : 'tachyon-config.json';
+    downloadBlobFile(payload, filename, 'application/json;charset=utf-8');
+  };
+
+  return (
+    <div class="ty-stack" data-copy-transfer-modal>
+      <p class="ty-muted" style={{ margin: 0, fontSize: '12.5px' }}>
+        {tr(
+          'Скопируйте компактный код переноса для переноса маршрутов или всей конфигурации на другой роутер.',
+          'Copy a compact transfer code to move routes or the entire configuration to another router.',
+        )}
+      </p>
+      <div class="ty-stack" style={{ gap: '6px' }}>
+        <label class="ty-row" style={{ gap: '8px', fontSize: '13px', cursor: 'pointer' }}>
+          <input
+            type="radio"
+            name="tachyon-transfer-scope"
+            value="routes"
+            checked={scope === 'routes'}
+            onChange={() => setScope('routes')}
+          />
+          <span>{tr('Только маршруты (секции, узлы, подписки, балансировщики, условия)', 'Routes only (sections, nodes, subscriptions, balancers, conditions)')}</span>
+        </label>
+        <label class="ty-row" style={{ gap: '8px', fontSize: '13px', cursor: 'pointer' }}>
+          <input
+            type="radio"
+            name="tachyon-transfer-scope"
+            value="full"
+            checked={scope === 'full'}
+            onChange={() => setScope('full')}
+          />
+          <span>{tr('Полная конфигурация (включая системные настройки)', 'Full configuration (including system settings)')}</span>
+        </label>
+        <label class="ty-row" style={{ gap: '8px', fontSize: '13px', cursor: 'pointer' }}>
+          <input
+            type="radio"
+            name="tachyon-transfer-scope"
+            value="template"
+            checked={scope === 'template'}
+            onChange={() => setScope('template')}
+          />
+          <span>{tr('Шаблон без подписок и ключей', 'Template without subscriptions and keys')}</span>
+        </label>
+      </div>
+      {summary && (
+        <div class="ty-muted ty-tabnum" style={{ fontSize: '12px' }} data-transfer-summary>
+          {summary}
+        </div>
+      )}
+      {error && (
+        <div role="alert" class="tachyon-auth-error" style={{ fontSize: '12px' }}>
+          {error}
+        </div>
+      )}
+      <textarea
+        class="ty-textarea mono"
+        rows={4}
+        readOnly
+        value={code}
+        placeholder="tachyon://rs2/..."
+        style={{ wordBreak: 'break-all' }}
+      />
+      <ModalActions>
+        <button type="button" class="btn" onClick={() => closeModal()}>
+          {tr('Закрыть', 'Close')}
+        </button>
+        <button type="button" class="btn" disabled={loading || !code} onClick={downloadCodeFile}>
+          {tr('Скачать файл', 'Download File')}
+        </button>
+        <button type="button" class="btn btn-primary" disabled={loading || !code} onClick={() => void copyCode()}>
+          {tr('Копировать код', 'Copy Code')}
+        </button>
+      </ModalActions>
+    </div>
+  );
+}
+
+function PasteTransferCodeModalContent({ onApplied }: { onApplied: () => Promise<void> }) {
+  const [rawCode, setRawCode] = useState('');
+  const [applyMode, setApplyMode] = useState<'replace' | 'merge'>('replace');
+  const [preserveSubs, setPreserveSubs] = useState(false);
+  const [preserveTouched, setPreserveTouched] = useState(false);
+  const [previewText, setPreviewText] = useState(
+    tr('Вставьте код переноса выше для предпросмотра содержимого.', 'Paste a transfer code above to preview its contents.'),
+  );
+  const [previewError, setPreviewError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  const runPreview = async (inputText: string) => {
+    const clean = normalizeTransferInput(inputText);
+    if (!clean) {
+      setPreviewError('');
+      setPreviewText(tr('Вставьте код переноса выше для предпросмотра содержимого.', 'Paste a transfer code above to preview its contents.'));
+      return;
+    }
+    if (clean.startsWith('tachyon://ticket/')) {
+      setPreviewError('');
+      setPreviewText(tr('Тип кода: клиентский билет переноса (tachyon://ticket)', 'Code type: Client transfer ticket (tachyon://ticket)'));
+      return;
+    }
+    setBusy(true);
+    setPreviewError('');
+    setPreviewText(tr('Проверка кода переноса…', 'Checking transfer code…'));
+    try {
+      const target = await uploadTransferCodeIfNeeded(clean);
+      const info = await endpoints.snapshots.importSnapshot({ spec: `code-inspect:${target}` });
+      if (info.success === false) {
+        throw new Error(String(info.message ?? info.error ?? tr('Некорректный код переноса', 'Invalid transfer code')));
+      }
+      const isTemplate = Boolean(info.template === true || info.scope === 'template');
+      if (isTemplate && !preserveTouched) {
+        setPreserveSubs(true);
+      }
+      const scopeLabel = isTemplate
+        ? tr('Шаблон без подписок и ключей', 'Template without subscriptions and keys')
+        : info.scope === 'full'
+          ? tr('Полная конфигурация', 'Full configuration')
+          : tr('Только маршруты', 'Routes only');
+      const summary = formatTransferCountsSummary(
+        info.counts as Record<string, unknown> | undefined,
+        info.section_names,
+      );
+      setPreviewText(
+        `${tr('Тип кода', 'Code type')}: ${scopeLabel}${summary ? ` · ${summary}` : ''}`,
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : tr('Некорректный код переноса', 'Invalid transfer code');
+      setPreviewError(msg);
+      setPreviewText('');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const applyCode = async () => {
+    const clean = normalizeTransferInput(rawCode);
+    if (!clean) return;
+    setBusy(true);
+    setPreviewError('');
+    try {
+      if (clean.startsWith('tachyon://ticket/')) {
+        const res = await endpoints.diagnostics.ticketImport({ ticket: clean });
+        if (res.success === false) {
+          throw new Error(String(res.error ?? res.message ?? tr('Ошибка импорта кода', 'Import code failed')));
+        }
+      } else {
+        const target = await uploadTransferCodeIfNeeded(clean);
+        const preserveFlag = preserveSubs ? 'preserve' : 'no-preserve';
+        const res = await endpoints.snapshots.importSnapshot({
+          spec: `code-apply:${applyMode}:${preserveFlag}:${target}`,
+          preserve_subscriptions: preserveSubs,
+        });
+        if (res.success === false) {
+          throw new Error(String(res.message ?? res.error ?? tr('Ошибка импорта кода', 'Import code failed')));
+        }
+      }
+      await onApplied();
+      showToast(tr('Код переноса импортирован', 'Transfer code imported'), 'success');
+      closeModal();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : tr('Ошибка импорта кода', 'Import code failed');
+      setPreviewError(msg);
+      showToast(msg, 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div class="ty-stack" data-paste-transfer-modal>
+      <div class="ty-row" style={{ justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
+        <span class="ty-muted" style={{ fontSize: '12.5px' }}>
+          {tr('Вставьте код переноса или загрузите JSON-файл.', 'Paste a transfer code or load a JSON file.')}
+        </span>
+        <button type="button" class="btn btn-sm" disabled={busy} onClick={() => fileRef.current?.click()}>
+          {tr('Загрузить из файла', 'Load from File')}
+        </button>
+        <input
+          ref={fileRef}
+          type="file"
+          accept=".json,.txt,application/json,text/plain"
+          style={{ display: 'none' }}
+          onChange={(ev) => {
+            const input = ev.currentTarget as HTMLInputElement;
+            const file = input.files?.[0];
+            if (file) {
+              void file.text().then((text) => {
+                const normalized = normalizeTransferInput(text);
+                setRawCode(normalized);
+                void runPreview(normalized);
+              });
+            }
+            input.value = '';
+          }}
+        />
+      </div>
+
+      <textarea
+        class="ty-textarea mono"
+        rows={4}
+        value={rawCode}
+        placeholder="tachyon://rs2/..."
+        style={{ wordBreak: 'break-all' }}
+        onInput={(e) => setRawCode((e.currentTarget as HTMLTextAreaElement).value)}
+      />
+
+      {previewText && (
+        <div class="ty-muted" style={{ fontSize: '12px' }} data-transfer-preview-box>
+          {previewText}
+        </div>
+      )}
+      {previewError && (
+        <div role="alert" class="tachyon-auth-error" style={{ fontSize: '12px' }}>
+          {previewError}
+        </div>
+      )}
+
+      <div class="ty-stack" style={{ gap: '6px' }}>
+        <label class="ty-row" style={{ gap: '8px', fontSize: '13px', cursor: 'pointer' }}>
+          <input
+            type="radio"
+            name="tachyon-transfer-apply-mode"
+            value="replace"
+            checked={applyMode === 'replace'}
+            onChange={() => setApplyMode('replace')}
+          />
+          <span>{tr('Заменить текущие маршруты', 'Replace current routes')}</span>
+        </label>
+        <label class="ty-row" style={{ gap: '8px', fontSize: '13px', cursor: 'pointer' }}>
+          <input
+            type="radio"
+            name="tachyon-transfer-apply-mode"
+            value="merge"
+            checked={applyMode === 'merge'}
+            onChange={() => setApplyMode('merge')}
+          />
+          <span>{tr('Объединить', 'Merge (add to existing routes)')}</span>
+        </label>
+        <label class="ty-row" style={{ gap: '8px', fontSize: '13px', cursor: 'pointer' }}>
+          <input
+            type="checkbox"
+            checked={preserveSubs}
+            onChange={(e) => {
+              setPreserveTouched(true);
+              setPreserveSubs((e.currentTarget as HTMLInputElement).checked);
+            }}
+          />
+          <span>{tr('Сохранить текущие подписки и узлы', 'Preserve current subscriptions and nodes')}</span>
+        </label>
+      </div>
+
+      <ModalActions>
+        <button type="button" class="btn" onClick={() => closeModal()}>
+          {tr('Отмена', 'Cancel')}
+        </button>
+        <button type="button" class="btn" disabled={busy || !rawCode.trim()} onClick={() => void runPreview(rawCode)}>
+          {tr('Предпросмотр кода', 'Preview Code')}
+        </button>
+        <button type="button" class="btn btn-primary" disabled={busy || !rawCode.trim()} onClick={() => void applyCode()}>
+          {tr('Применить код', 'Apply code')}
+        </button>
+      </ModalActions>
+    </div>
+  );
+}
+
 export function SnapshotsWidget() {
   const [items, setItems] = useState<SnapshotEntry[]>([]);
   const [label, setLabel] = useState('');
-  const [showPasteBox, setShowPasteBox] = useState(false);
-  const [transferCode, setTransferCode] = useState('');
   const [busy, setBusy] = useState(false);
 
   const load = useCallback(async () => {
@@ -300,36 +742,27 @@ export function SnapshotsWidget() {
     }
   };
 
-  const copyTransferCode = async () => {
-    setBusy(true);
-    try {
-      const resp = await endpoints.diagnostics.ticketExport();
-      const code = String(resp.ticket ?? resp.code ?? JSON.stringify(resp));
-      await navigator.clipboard?.writeText(code);
-      showToast(tr('Код переноса скопирован', 'Transfer code copied'), 'success');
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : tr('Ошибка экспорта кода', 'Failed to export code'), 'error');
-    } finally {
-      setBusy(false);
-    }
+  const openCopyTransferCodeModal = () => {
+    openModal({
+      title: tr('Копировать код переноса', 'Copy Transfer Code'),
+      size: 'md',
+      content: <CopyTransferCodeModalContent />,
+    });
   };
 
-  const importTransferCode = async () => {
-    const code = transferCode.trim();
-    if (!code) return;
-    setBusy(true);
-    try {
-      await endpoints.diagnostics.ticketImport({ ticket: code });
-      setTransferCode('');
-      setShowPasteBox(false);
-      await load();
-      await refreshBootstrap();
-      showToast(tr('Код переноса импортирован', 'Transfer code imported'), 'success');
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : tr('Ошибка импорта кода', 'Import code failed'), 'error');
-    } finally {
-      setBusy(false);
-    }
+  const openPasteTransferCodeModal = () => {
+    openModal({
+      title: tr('Вставить код переноса', 'Paste Transfer Code'),
+      size: 'md',
+      content: (
+        <PasteTransferCodeModalContent
+          onApplied={async () => {
+            await load();
+            await refreshBootstrap();
+          }}
+        />
+      ),
+    });
   };
 
   const showDiff = async (fileKey: string, titleLabel: string) => {
@@ -342,22 +775,42 @@ export function SnapshotsWidget() {
       }
       const added = Number(resp.added_count ?? 0);
       const removed = Number(resp.removed_count ?? 0);
-      const diffText = String(resp.diff ?? '');
+      const rawDiff = String(resp.diff ?? '');
+      const hasChanges = resp.has_changes !== false && rawDiff.length > 0;
+      const diffBody = hasChanges
+        ? rawDiff
+        : tr(
+            'Отличий от активной конфигурации нет (секреты скрыты).',
+            'No differences with active configuration (secrets masked).',
+          );
       openModal({
         title: `Diff: ${String(resp.name || titleLabel)}`,
         size: 'lg',
         content: (
           <div class="ty-stack" data-snapshot-diff-modal>
-            <span class={`badge ${added || removed ? 'badge-warn' : 'badge-ok'}`}>
-              {`+${added} / -${removed}`}
-            </span>
-            {diffText && (
-              <pre class="mono ty-textarea" style={{ maxHeight: '420px', overflow: 'auto', margin: 0, whiteSpace: 'pre-wrap' }}>
-                {diffText}
-              </pre>
-            )}
+            <div class="ty-row" style={{ gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
+              <span class={`badge ${added || removed ? 'badge-warn' : 'badge-ok'}`}>
+                {`+${added} / -${removed}`}
+              </span>
+              <span class="ty-muted" style={{ fontSize: '12px' }}>
+                {tr('Секреты и ключи скрыты как ***', 'Secrets and credentials are masked as ***')}
+              </span>
+            </div>
+            <pre class="mono ty-textarea" style={{ maxHeight: '420px', overflow: 'auto', margin: 0, whiteSpace: 'pre-wrap' }}>
+              {diffBody}
+            </pre>
             <ModalActions>
               <button type="button" class="btn" onClick={() => closeModal()}>{tr('Закрыть', 'Close')}</button>
+              <button
+                type="button"
+                class="btn btn-primary"
+                onClick={() => {
+                  closeModal();
+                  void restore(fileKey);
+                }}
+              >
+                {tr('Восстановить', 'Restore')}
+              </button>
             </ModalActions>
           </div>
         ),
@@ -401,38 +854,13 @@ export function SnapshotsWidget() {
         <button type="button" class="btn btn-sm" disabled={busy} onClick={openImportModal}>
           {tr('Импорт профиля', 'Import Profile')}
         </button>
-        <button type="button" class="btn btn-sm" disabled={busy} onClick={() => void copyTransferCode()}>
+        <button type="button" class="btn btn-sm" disabled={busy} onClick={openCopyTransferCodeModal}>
           {tr('Копировать код переноса', 'Copy Transfer Code')}
         </button>
-        <button type="button" class="btn btn-sm" disabled={busy} onClick={() => setShowPasteBox((v) => !v)}>
+        <button type="button" class="btn btn-sm" disabled={busy} onClick={openPasteTransferCodeModal}>
           {tr('Вставить код переноса', 'Paste Transfer Code')}
         </button>
       </div>
-
-      {showPasteBox && (
-        <div class="ty-stack" style={{ gap: '6px' }}>
-          <textarea
-            class="ty-textarea mono"
-            rows={3}
-            value={transferCode}
-            placeholder={tr('Вставьте код переноса…', 'Paste transfer code…')}
-            onInput={(e) => setTransferCode((e.currentTarget as HTMLTextAreaElement).value)}
-          />
-          <div class="ty-row" style={{ gap: '6px' }}>
-            <button
-              type="button"
-              class="btn btn-sm btn-primary"
-              disabled={busy || !transferCode.trim()}
-              onClick={() => void importTransferCode()}
-            >
-              {tr('Применить код', 'Apply code')}
-            </button>
-            <button type="button" class="btn btn-sm" onClick={() => setShowPasteBox(false)}>
-              {tr('Отмена', 'Cancel')}
-            </button>
-          </div>
-        </div>
-      )}
 
       <div class="ty-hint">
         {tr(
@@ -832,6 +1260,14 @@ export function AdaptiveCheckpointWidget() {
   const generations = Array.isArray(status?.generations) ? status.generations : [];
   const count = Number(status?.count ?? status?.snapshots_count ?? generations.length);
   const dir = String(status?.dir ?? status?.path ?? '').trim();
+  const coreUnsupported = status !== null && status.core_supported === false;
+  const unavailableReason = String(
+    status?.unavailable_reason ??
+      tr(
+        'Текущая версия tachyon-core не поддерживает версионированный экспорт профилей Adaptive.',
+        'Current tachyon-core version does not support versioned Adaptive profile export.',
+      ),
+  );
   const mountValid = status?.mount_valid !== false;
   const coreObj = status?.core && typeof status.core === 'object' ? (status.core as Record<string, unknown>) : null;
   const runtimeObj = status?.runtime && typeof status.runtime === 'object' ? (status.runtime as Record<string, unknown>) : null;
@@ -846,21 +1282,29 @@ export function AdaptiveCheckpointWidget() {
     <div class="tachyon-settings-list-card">
       <div class="ty-row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
         <div class="ty-stack" style={{ gap: '2px' }}>
-          <span class="ty-muted" style={{ fontSize: '12px' }}>
-            {status?.last_saved
-              ? `${tr('Последнее сохранение', 'Last saved')}: ${String(status.last_saved)}`
-              : tr('Сохранений ещё не было', 'No checkpoints saved yet')}
-          </span>
-          <span class="ty-muted mono" style={{ fontSize: '11px' }}>
-            {status?.enabled === false ? tr('Выключено', 'Disabled') : tr('Активно', 'Enabled')}
-            {dir ? ` · ${dir}` : ''}
-            {` · ${tr('поколений', 'generations')}: ${count}`}
-            {schemaVersion !== undefined ? ` · schema v${String(schemaVersion)}` : ''}
-            {lastRestore?.state ? ` · restore: ${String(lastRestore.state)}` : ''}
-            {typeof shaOk === 'boolean' ? (shaOk ? ' · SHA OK' : ' · SHA ERR') : ''}
-          </span>
-          {!mountValid && status?.mount_error && (
-            <span class="ty-bad" style={{ fontSize: '11.5px' }}>{String(status.mount_error)}</span>
+          {coreUnsupported ? (
+            <span class="ty-muted" style={{ fontSize: '12px' }} data-adaptive-checkpoint-unsupported>
+              {unavailableReason}
+            </span>
+          ) : (
+            <>
+              <span class="ty-muted" style={{ fontSize: '12px' }}>
+                {status?.last_saved
+                  ? `${tr('Последнее сохранение', 'Last saved')}: ${String(status.last_saved)}`
+                  : tr('Сохранений ещё не было', 'No checkpoints saved yet')}
+              </span>
+              <span class="ty-muted mono" style={{ fontSize: '11px' }}>
+                {status?.enabled === false ? tr('Выключено', 'Disabled') : tr('Активно', 'Enabled')}
+                {dir ? ` · ${dir}` : ''}
+                {` · ${tr('поколений', 'generations')}: ${count}`}
+                {schemaVersion !== undefined ? ` · schema v${String(schemaVersion)}` : ''}
+                {lastRestore?.state ? ` · restore: ${String(lastRestore.state)}` : ''}
+                {typeof shaOk === 'boolean' ? (shaOk ? ' · SHA OK' : ' · SHA ERR') : ''}
+              </span>
+              {!mountValid && status?.mount_error && (
+                <span class="ty-bad" style={{ fontSize: '11.5px' }}>{String(status.mount_error)}</span>
+              )}
+            </>
           )}
         </div>
         <div class="ty-row" style={{ gap: '6px' }}>
@@ -870,7 +1314,7 @@ export function AdaptiveCheckpointWidget() {
           <button
             type="button"
             class="btn btn-sm btn-primary"
-            disabled={busy || !mountValid}
+            disabled={busy || !mountValid || coreUnsupported}
             onClick={() => void save()}
           >
             {tr('Сохранить сейчас', 'Save now')}
@@ -1221,7 +1665,7 @@ function ListUpdateProgressBody({
   onClose,
 }: {
   onDone: (msg: string, ok: boolean) => void;
-  onClose: () => void;
+  onClose: (stillRunning: boolean) => void;
 }) {
   const [step, setStep] = useState<0 | 1 | 2>(0);
   const [done, setDone] = useState(false);
@@ -1229,6 +1673,14 @@ function ListUpdateProgressBody({
   const [message, setMessage] = useState(
     tr('Подготовка к обновлению списков…', 'Preparing list update…'),
   );
+  const doneRef = useRef(false);
+  const markFinished = (msg: string, ok: boolean, isErr: boolean) => {
+    doneRef.current = true;
+    setFailed(isErr);
+    setDone(true);
+    setMessage(msg);
+    onDone(msg, ok);
+  };
 
   useEffect(() => {
     let active = true;
@@ -1256,10 +1708,7 @@ function ListUpdateProgressBody({
         const nestedFailed = nestedResult?.ok === false;
         if (resp.ok === false || nestedFailed || rawStatus === 'failed' || rawStatus === 'error') {
           const errMsg = lastError && !applyMsg.includes(lastError) ? `${applyMsg}: ${lastError}` : (lastError || applyMsg);
-          setFailed(true);
-          setDone(true);
-          setMessage(errMsg);
-          onDone(errMsg, false);
+          markFinished(errMsg, false, true);
           return;
         }
         const doneMsg = failedCount > 0 && lastError && !applyMsg.includes(lastError)
@@ -1276,17 +1725,12 @@ function ListUpdateProgressBody({
             if (st.running === false || stStr === 'completed' || stStr === 'done' || stStr === 'ok' || stStr === 'idle' || attempts >= 15) {
               const isErr = stStr === 'failed' || stStr === 'error';
               const finalMsg = String(st.last_error ?? st.error ?? st.message ?? doneMsg);
-              setFailed(isErr);
-              setDone(true);
-              setMessage(isErr ? finalMsg : String(st.message ?? doneMsg));
-              onDone(isErr ? finalMsg : String(st.message ?? doneMsg), !isErr);
+              markFinished(isErr ? finalMsg : String(st.message ?? doneMsg), !isErr, isErr);
               return;
             }
           } catch {
             // Fall back to initial response once status polling fails.
-            setDone(true);
-            setMessage(doneMsg);
-            onDone(doneMsg, true);
+            markFinished(doneMsg, true, false);
             return;
           }
           pollTimer = window.setTimeout(() => void checkStatus(attempts + 1), 800);
@@ -1294,17 +1738,12 @@ function ListUpdateProgressBody({
         if (rawStatus === 'running' || resp.running === true) {
           pollTimer = window.setTimeout(() => void checkStatus(0), 600);
         } else {
-          setDone(true);
-          setMessage(doneMsg);
-          onDone(doneMsg, true);
+          markFinished(doneMsg, true, false);
         }
       } catch (err) {
         if (!active) return;
         const msg = err instanceof Error ? err.message : tr('Ошибка обновления списков', 'List update failed');
-        setFailed(true);
-        setDone(true);
-        setMessage(msg);
-        onDone(msg, false);
+        markFinished(msg, false, true);
       }
     };
     void runUpdate();
@@ -1341,7 +1780,7 @@ function ListUpdateProgressBody({
         {message}
       </p>
       <ModalActions>
-        <button type="button" class="btn btn-primary" disabled={!done} onClick={onClose}>
+        <button type="button" class="btn btn-primary" onClick={() => onClose(!doneRef.current)}>
           {tr('Закрыть', 'Close')}
         </button>
       </ModalActions>
@@ -1353,6 +1792,7 @@ export function UpdateListsNowWidget() {
   const [busy, setBusy] = useState(false);
   const [resultText, setResultText] = useState('');
   const [updatedAt, setUpdatedAt] = useState<string>('');
+  const finishedRef = useRef(false);
 
   const loadStatus = () => {
     void endpoints.updates.status()
@@ -1370,22 +1810,32 @@ export function UpdateListsNowWidget() {
   const run = () => {
     setBusy(true);
     setResultText('');
+    finishedRef.current = false;
     let modalId = '';
     modalId = openModal({
       title: tr('Обновление списков правил', 'Updating rule lists'),
       size: 'md',
       onClose: () => {
         setBusy(false);
+        if (!finishedRef.current) {
+          finishedRef.current = true;
+          showToast(tr('Обновление списков продолжится в фоне', 'List update will continue in background'), 'info');
+        }
       },
       content: (
         <ListUpdateProgressBody
           onDone={(msg, ok) => {
+            finishedRef.current = true;
             setBusy(false);
             setResultText(msg);
             loadStatus();
             showToast(msg, ok ? 'success' : 'error');
           }}
-          onClose={() => {
+          onClose={(stillRunning) => {
+            if (stillRunning && !finishedRef.current) {
+              finishedRef.current = true;
+              showToast(tr('Обновление списков продолжится в фоне', 'List update will continue in background'), 'info');
+            }
             if (modalId) closeModal(modalId);
           }}
         />

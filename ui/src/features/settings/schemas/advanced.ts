@@ -98,6 +98,17 @@ export const ADVANCED_SCHEMA: readonly SettingsFieldSpec[] = [
     dynamicDesc: () => tr('Каталог на USB (напр. /mnt/usb/tachyon-adaptive).', 'Mounted USB directory (e.g. /mnt/usb/tachyon-adaptive).'),
     placeholder: '/mnt/usb/tachyon-adaptive',
     depends: (values) => isTruthy(values.adaptive_checkpoint_enabled),
+    validate: (value) => {
+      const text = String(value ?? '').trim();
+      if (!text) return true;
+      if (!text.startsWith('/')) {
+        return tr('Путь должен быть абсолютным (начинаться с /)', 'Path must be absolute (start with /)');
+      }
+      if (text.includes('..')) {
+        return tr('Путь не должен содержать ..', 'Path must not contain ..');
+      }
+      return true;
+    },
   },
   {
     uciKey: 'adaptive_checkpoint_interval_secs',
@@ -199,10 +210,19 @@ export const ADVANCED_SCHEMA: readonly SettingsFieldSpec[] = [
     dynamicDesc: () => tr('Секция регистрации Cloudflare WARP API.', 'Section for Cloudflare WARP API registration.'),
     defaultValue: '',
     dynamicOptions: (ctx) => [
-      ...tunnelSectionSelectOptions(ctx, {
-        labelRu: 'По умолчанию (прямой WAN)',
-        labelEn: 'Default (Direct WAN)',
-      }),
+      ...tunnelSectionSelectOptions(
+        {
+          ...ctx,
+          sections: ctx.sections.filter((s) => {
+            const en = (s as { enabled?: boolean | string }).enabled;
+            return en !== false && en !== '0';
+          }),
+        },
+        {
+          labelRu: 'По умолчанию (прямой WAN)',
+          labelEn: 'Default (Direct WAN)',
+        },
+      ),
       ...ctx.interfaces.map((iface) => ({
         value: `iface:${iface}`,
         label: `Interface: ${iface}`,

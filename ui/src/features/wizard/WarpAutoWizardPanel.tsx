@@ -27,6 +27,20 @@ interface WarpAutoServiceOption {
   name: string;
 }
 
+function healthBadgeInfo(health: string): { cls: string; label: string } {
+  const norm = health.trim().toLowerCase();
+  if (norm === 'ok' || norm === 'healthy' || norm === 'ready' || norm === 'online') {
+    return { cls: 'badge-ok', label: health };
+  }
+  if (norm === 'degraded' || norm === 'warn' || norm === 'warning' || norm === 'checking') {
+    return { cls: 'badge-warn', label: health };
+  }
+  if (norm === 'error' || norm === 'failed' || norm === 'down' || norm === 'offline' || norm === 'unhealthy') {
+    return { cls: 'badge-danger', label: health };
+  }
+  return { cls: 'badge-off', label: health || 'unknown' };
+}
+
 export function WarpAutoWizardPanel({ sourceId, draft, onPatch }: WarpAutoWizardPanelProps) {
   const [busy, setBusy] = useState(false);
   const [scannerReady, setScannerReady] = useState(true);
@@ -269,9 +283,24 @@ export function WarpAutoWizardPanel({ sourceId, draft, onPatch }: WarpAutoWizard
 
       {services.length > 0 && (
         <div class="ty-wizard__field">
-          <span class="ty-wizard__label">
-            {tr('Проверяемые сервисы', 'Service checks')}
-          </span>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+            <span class="ty-wizard__label">
+              {tr('Проверяемые сервисы', 'Service checks')}
+            </span>
+            <label class="ty-row" style={{ gap: '6px', fontSize: '12px' }}>
+              <span class="ty-muted">{tr('Совпадение:', 'Match mode:')}</span>
+              <select
+                class="ty-select"
+                data-warp-auto-match-mode
+                style={{ width: 'auto', minHeight: '28px', fontSize: '12px' }}
+                value={draft.warpAutoMatchMode || 'all'}
+                onChange={(e) => onPatch({ warpAutoMatchMode: (e.currentTarget as HTMLSelectElement).value })}
+              >
+                <option value="all">{tr('Все сервисы (all)', 'All services (all)')}</option>
+                <option value="any">{tr('Хотя бы один (any)', 'Any service (any)')}</option>
+              </select>
+            </label>
+          </div>
           <div class="ty-wizard__chip-grid">
             {services.map((svc) => {
               const active = draft.warpAutoServices.includes(svc.id);
@@ -310,33 +339,39 @@ export function WarpAutoWizardPanel({ sourceId, draft, onPatch }: WarpAutoWizard
 
       {slots.length > 0 && (
         <div class="ty-stack" style={{ gap: '4px' }}>
-          {slots.map((row) => (
-            <div
-              key={row.slot}
-              style={{
-                display: 'flex',
-                justifyContent: 'space-between',
-                alignItems: 'center',
-                gap: '8px',
-                padding: '6px 8px',
-                borderRadius: 'var(--r-xs)',
-                border: '1px solid var(--border)',
-                fontSize: '12px',
-                fontVariantNumeric: 'tabular-nums',
-              }}
-            >
-              <span>
-                #{row.slot} {row.tag} · {row.endpoint || '—'}
-              </span>
-              <button
-                type="button"
-                class={`btn btn-sm${row.pinned ? ' btn-primary' : ''}`}
-                onClick={() => void handleTogglePin(row)}
+          {slots.map((row) => {
+            const hInfo = healthBadgeInfo(row.health);
+            return (
+              <div
+                key={row.slot}
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  gap: '8px',
+                  padding: '6px 8px',
+                  borderRadius: 'var(--r-xs)',
+                  border: '1px solid var(--border)',
+                  fontSize: '12px',
+                  fontVariantNumeric: 'tabular-nums',
+                }}
               >
-                {row.pinned ? tr('Закреплён', 'Pinned') : tr('Закрепить', 'Pin')}
-              </button>
-            </div>
-          ))}
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                  <span>#{row.slot} {row.tag} · {row.endpoint || '—'}</span>
+                  <span class={`badge ${hInfo.cls}`} data-warp-slot-health={row.slot}>
+                    {hInfo.label}
+                  </span>
+                </span>
+                <button
+                  type="button"
+                  class={`btn btn-sm${row.pinned ? ' btn-primary' : ''}`}
+                  onClick={() => void handleTogglePin(row)}
+                >
+                  {row.pinned ? tr('Закреплён', 'Pinned') : tr('Закрепить', 'Pin')}
+                </button>
+              </div>
+            );
+          })}
         </div>
       )}
 

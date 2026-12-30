@@ -160,17 +160,19 @@ function PinSitesModalBody({ section, member, onSaved }: PinSitesModalProps) {
       </div>
 
       <ModalActions>
-        <button
-          type="button"
-          class="btn"
-          disabled={saving}
-          onClick={() => {
-            setText('');
-            void saveRules('');
-          }}
-        >
-          {tr('Очистить', 'Clear')}
-        </button>
+        {initialDomains.length > 0 && (
+          <button
+            type="button"
+            class="btn"
+            disabled={saving}
+            onClick={() => {
+              setText('');
+              void saveRules('');
+            }}
+          >
+            {tr('Очистить', 'Clear')}
+          </button>
+        )}
         <button type="button" class="btn" disabled={saving} onClick={() => closeModal('pin-sites-modal')}>
           {tr('Отмена', 'Cancel')}
         </button>

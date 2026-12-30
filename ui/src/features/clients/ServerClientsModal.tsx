@@ -18,6 +18,19 @@ export interface ServerClientsModalProps {
   onChanged?: () => void;
 }
 
+function generateUuidV4(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0;
+    const v = c === 'x' ? r : (r & 0x3) | 0x8;
+    return v.toString(16);
+  });
+}
+
+const UUID_CLIENT_PROTOS = new Set(['vless', 'vmess', 'tuic', 'tewfai']);
+
 export function ServerClientsModal({
   serverId,
   serverLabel,
@@ -26,15 +39,17 @@ export function ServerClientsModal({
   onChanged,
 }: ServerClientsModalProps) {
   const isWgProto = protocol === 'awg' || protocol === 'wireguard';
+  const isUuidProto = !isWgProto && UUID_CLIENT_PROTOS.has(protocol);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [data, setData] = useState<JsonRecord | null>(null);
   const [qrOpenId, setQrOpenId] = useState<string | null>(null);
   const [qrModeById, setQrModeById] = useState<Record<string, 'conf' | 'vpn'>>({});
+  const [zoomedQrSrc, setZoomedQrSrc] = useState<string | null>(null);
 
   const [newName, setNewName] = useState('');
-  const [newSecret, setNewSecret] = useState('');
+  const [newSecret, setNewSecret] = useState(() => (isUuidProto ? generateUuidV4() : ''));
   const [newLimitMb, setNewLimitMb] = useState('0');
   const [newIpLimit, setNewIpLimit] = useState('0');
   const [newExpiry, setNewExpiry] = useState('');
@@ -86,6 +101,19 @@ export function ServerClientsModal({
     void loadClients();
   }, [serverId]);
 
+  useEffect(() => {
+    if (!zoomedQrSrc) return;
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        ev.preventDefault();
+        ev.stopPropagation();
+        setZoomedQrSrc(null);
+      }
+    };
+    document.addEventListener('keydown', onKeyDown, true);
+    return () => document.removeEventListener('keydown', onKeyDown, true);
+  }, [zoomedQrSrc]);
+
   const clients = Array.isArray(data?.clients)
     ? (data.clients as JsonRecord[])
     : [];
@@ -114,8 +142,8 @@ export function ServerClientsModal({
         client.wg_client_ip = newWgIp.trim();
       }
       if (newSecret.trim()) {
-        if (isWgProto) client.wg_private_key = newSecret.trim();
-        else if (protocol === 'vless' || protocol === 'vmess' || protocol === 'tuic') {
+        if (isWgProto) client.wg_public_key = newSecret.trim();
+        else if (isUuidProto) {
           client.uuid = newSecret.trim();
         } else {
           client.password = newSecret.trim();
@@ -123,7 +151,7 @@ export function ServerClientsModal({
       }
       await endpoints.servers.saveClient({ server_id: serverId, client });
       setNewName('');
-      setNewSecret('');
+      setNewSecret(isUuidProto ? generateUuidV4() : '');
       setNewWgIp('');
       setNewExpiry('');
       showToast(
@@ -362,10 +390,14 @@ export function ServerClientsModal({
             const wgIp = asString(cli.wg_client_ip).trim();
             const wgPub = asString(cli.wg_public_key).trim();
             const subUrl = asString(cli.sub_url).trim();
-            const fullSubUrl =
+            const rawFullSubUrl =
               subUrl && typeof window !== 'undefined' && window.location?.origin
                 ? `${window.location.origin}${subUrl}`
                 : subUrl;
+            const fullSubUrl =
+              rawFullSubUrl && isWgProto && !rawFullSubUrl.includes('format=')
+                ? `${rawFullSubUrl}${rawFullSubUrl.includes('?') ? '&' : '?'}format=conf`
+                : rawFullSubUrl;
             const qrMode = qrModeById[cliId] ?? 'conf';
             const qrPayload = isWgProto
               ? qrMode === 'vpn' && (vpnUri || uri)
@@ -404,6 +436,15 @@ export function ServerClientsModal({
                   </div>
                 </div>
 
+                {isWgProto && !wgConf && (
+                  <div class="ty-muted" style={{ fontSize: '11.5px' }} data-wg-pubkey-only="true">
+                    {tr(
+                      'Приватный ключ хранится на устройстве клиента (пир только с публичным ключом).',
+                      'Private key is stored on client device (public-key-only peer).',
+                    )}
+                  </div>
+                )}
+
                 <div class="ty-row" style={{ gap: '6px', flexWrap: 'wrap' }}>
                   {isWgProto && wgConf && (
                     <button
@@ -423,6 +464,28 @@ export function ServerClientsModal({
                     >
                       <IconCopy size={13} />
                       <span>{tr('Копировать .conf', 'Copy .conf')}</span>
+                    </button>
+                  )}
+                  {isWgProto && vpnUri && (
+                    <button
+                      type="button"
+                      class="btn btn-sm"
+                      data-copy-client-vpn={cliId}
+                      onClick={() => copyWithToast(vpnUri, tr('vpn:// скопирована', 'vpn:// copied'))}
+                    >
+                      <IconCopy size={13} />
+                      <span>{tr('Копировать vpn://', 'Copy vpn://')}</span>
+                    </button>
+                  )}
+                  {isWgProto && wgPub && (
+                    <button
+                      type="button"
+                      class="btn btn-sm"
+                      data-copy-client-pubkey={cliId}
+                      onClick={() => copyWithToast(wgPub, tr('Публичный ключ скопирован', 'Public key copied'))}
+                    >
+                      <IconCopy size={13} />
+                      <span>{tr('Копировать публичный ключ', 'Copy Public Key')}</span>
                     </button>
                   )}
                   {!isWgProto && uri && (
@@ -575,7 +638,15 @@ export function ServerClientsModal({
                       </div>
                     )}
                     <div class="ty-qr-frame">
-                      <img src={qrSvgDataUri(qrPayload)} alt="QR" width={180} height={180} />
+                      <img
+                        src={qrSvgDataUri(qrPayload)}
+                        alt="QR"
+                        width={180}
+                        height={180}
+                        style={{ cursor: 'zoom-in' }}
+                        title={tr('Нажмите для увеличения', 'Click to enlarge')}
+                        onClick={() => setZoomedQrSrc(qrSvgDataUri(qrPayload))}
+                      />
                     </div>
                   </div>
                 )}
@@ -638,8 +709,8 @@ export function ServerClientsModal({
             data-new-client-secret="true"
             placeholder={
               isWgProto
-                ? tr('Приватный ключ (авто)', 'Private key (auto)')
-                : protocol === 'vless' || protocol === 'vmess' || protocol === 'tuic'
+                ? tr('Публичный ключ клиента (автогенерация, если пусто)', 'Client public key (auto-generate keypair if empty)')
+                : isUuidProto
                   ? tr('UUID (авто)', 'UUID (auto)')
                   : tr('Пароль (авто)', 'Password (auto)')
             }
@@ -726,6 +797,22 @@ export function ServerClientsModal({
           </button>
         </div>
       </div>
+
+      {zoomedQrSrc && (
+        <div
+          class="fkp-server-qr-zoom-overlay"
+          role="dialog"
+          aria-modal="true"
+          onClick={() => setZoomedQrSrc(null)}
+        >
+          <div class="fkp-server-qr-zoom-card" onClick={(ev) => ev.stopPropagation()}>
+            <img class="fkp-server-qr-zoom-img" src={zoomedQrSrc} alt="QR" />
+            <span class="fkp-server-info-modal__qr-hint">
+              {tr('Нажмите в любом месте или Esc для закрытия', 'Click anywhere or press Esc to close')}
+            </span>
+          </div>
+        </div>
+      )}
 
       <ModalActions>
         <button type="button" class="btn" onClick={onClose}>

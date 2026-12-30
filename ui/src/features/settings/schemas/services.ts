@@ -206,6 +206,34 @@ export const SERVICES_SCHEMA: readonly SettingsFieldSpec[] = [
       const p = asText(values.bittorrent_policy, 'off');
       return p === 'direct' || p === 'block';
     },
+    validate: (value) => {
+      const raw = String(value ?? '').trim();
+      if (!raw) return true;
+      const entries = raw.split(',');
+      for (const entry of entries) {
+        const trimmed = entry.trim();
+        if (!/^((tcp|udp):)?[0-9]{1,5}(-[0-9]{1,5})?$|^(tcp|udp)$/.test(trimmed)) {
+          return tr(
+            'Формат записи: "proto", "proto:port" или "proto:port-port" (tcp/udp), например tcp:6881,udp:6881-6889',
+            'Each entry must be "proto", "proto:port" or "proto:port-port" (tcp/udp), e.g. tcp:6881,udp:6881-6889',
+          );
+        }
+        const portSpec = trimmed.includes(':')
+          ? trimmed.split(':')[1]
+          : /^[0-9]/.test(trimmed)
+            ? trimmed
+            : null;
+        if (!portSpec) continue;
+        const bounds = portSpec.split('-').map(Number);
+        if (bounds.some((port) => !Number.isInteger(port) || port < 1 || port > 65535)) {
+          return tr('Порты должны быть в диапазоне от 1 до 65535', 'Ports must be between 1 and 65535');
+        }
+        if (bounds.length === 2 && bounds[0] > bounds[1]) {
+          return tr('Начало диапазона портов не может быть больше конца', 'Port range start must not exceed its end');
+        }
+      }
+      return true;
+    },
   },
   {
     uciKey: 'desync_addr_health',

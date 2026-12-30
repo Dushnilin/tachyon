@@ -1227,4 +1227,328 @@ describe('GuestModeView allowed_ports validation', () => {
     await flushPromises();
     expect(schedRoot.querySelector('[data-move-up]')).not.toBeNull();
   });
+
+  it('beta.8 parity: ServerModal handles mieru port ranges, AWG 3.1 auto-defaults, conditional visibility, and live choices', async () => {
+    vi.spyOn(endpoints.diagnostics, 'inboundsCheck').mockResolvedValue({
+      success: true,
+      lan_ip: '192.168.50.1',
+      wan_ip: '203.0.113.5',
+      ddns_domain: 'home.example.org',
+    });
+    const saveSrvSpy = vi.spyOn(endpoints.servers, 'save').mockResolvedValue({ ok: true });
+
+    // 1. New VLESS Reality: auto-populates reality_short_id, exposes datalists, hides plugin_opts/client_fingerprint on TLS
+    const vlessRoot = mount(
+      <>
+        <ServerModal initial={null} sections={[]} onClose={() => undefined} onSaved={() => undefined} />
+        <ToastHost />
+      </>,
+    );
+    await flushPromises();
+
+    expect(vlessRoot.querySelector('#ty-srv-listen-choices')?.textContent).toContain('192.168.50.1');
+    expect(vlessRoot.querySelector('#ty-srv-pubhost-choices')?.textContent).toContain('home.example.org');
+
+    const shortIdInput = Array.from(vlessRoot.querySelectorAll('.ty-form-row')).find((r) =>
+      r.textContent?.includes('Короткий ID Reality'),
+    )?.querySelector('input') as HTMLInputElement;
+    expect(shortIdInput.value).toMatch(/^[0-9a-f]{8}$/);
+
+    // Switch VLESS security -> tls: client_fingerprint hides, TLS block shows
+    const secSelect = vlessRoot.querySelector('#ty-srv-sec-mode') as HTMLSelectElement;
+    act(() => {
+      secSelect.value = 'tls';
+      secSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await flushPromises();
+    expect(vlessRoot.textContent).not.toContain('Отпечаток TLS (Fingerprint)');
+
+    // Switch protocol -> trojan: no 'reality' option
+    const protoSelect = vlessRoot.querySelector('#ty-srv-proto') as HTMLSelectElement;
+    act(() => {
+      protoSelect.value = 'trojan';
+      protoSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await flushPromises();
+    const trojanSecOpts = Array.from(
+      (vlessRoot.querySelector('#ty-srv-sec-mode') as HTMLSelectElement).options,
+    ).map((o) => o.value);
+    expect(trojanSecOpts).toEqual(['tls', 'none']);
+
+    // Switch protocol -> shadowtls: no TLS block, only v3 and v2
+    act(() => {
+      protoSelect.value = 'shadowtls';
+      protoSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await flushPromises();
+    expect(vlessRoot.querySelector('[data-server-tls-block="true"]')).toBeNull();
+
+    // Switch protocol -> tewfai: renders TLS block
+    act(() => {
+      protoSelect.value = 'tewfai';
+      protoSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await flushPromises();
+    expect(vlessRoot.querySelector('[data-server-tls-block="true"]')).not.toBeNull();
+
+    // Switch protocol -> masque: has server_username
+    act(() => {
+      protoSelect.value = 'masque';
+      protoSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await flushPromises();
+    expect(vlessRoot.textContent).toContain('Логин');
+
+    // Switch protocol -> tailscale: hides listen/listen_port/open_firewall_port & shows Admin Console link
+    act(() => {
+      protoSelect.value = 'tailscale';
+      protoSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await flushPromises();
+    expect(vlessRoot.querySelector('#ty-srv-listen')).toBeNull();
+    expect(vlessRoot.querySelector('#ty-srv-fw')).toBeNull();
+    expect(vlessRoot.querySelector('a[href="https://login.tailscale.com/admin/settings/keys"]')).not.toBeNull();
+
+    // 2. Mieru port range save
+    const mieruRoot = mount(
+      <>
+        <ServerModal
+          initial={{ id: 'srv_m1', label: 'Mieru', protocol: 'mieru', listen_port: '2012-2022' }}
+          sections={[]}
+          onClose={() => undefined}
+          onSaved={() => undefined}
+        />
+        <ToastHost />
+      </>,
+    );
+    await flushPromises();
+    const mieruPortInput = mieruRoot.querySelector('[data-mieru-port="true"]') as HTMLInputElement;
+    expect(mieruPortInput.value).toBe('2012-2022');
+    clickButtonByText(mieruRoot, /Сохранить/i);
+    await flushPromises();
+    expect(saveSrvSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        protocol: 'mieru',
+        listen_port: 2012,
+        listen_port_range: '2012-2022',
+      }),
+    );
+
+    // 3. AWG 3.1 auto-defaults
+    const awgRoot = mount(
+      <>
+        <ServerModal
+          initial={{ id: 'srv_a1', label: 'AWG', protocol: 'awg', listen_port: 51820, awg_version: '2.0' }}
+          sections={[]}
+          onClose={() => undefined}
+          onSaved={() => undefined}
+        />
+        <ToastHost />
+      </>,
+    );
+    await flushPromises();
+    const awgVerSelect = Array.from(awgRoot.querySelectorAll('.ty-form-row'))
+      .find((r) => r.textContent?.includes('Версия AWG'))
+      ?.querySelector('select') as HTMLSelectElement;
+    act(() => {
+      awgVerSelect.value = '3.1';
+      awgVerSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await flushPromises();
+    expect(awgRoot.textContent).toContain('ContentPaddingAddition');
+    expect(awgRoot.textContent).toContain('Rekey After Time');
+    expect(awgRoot.textContent).toContain('Случайные трейлеры');
+  });
+
+  it('beta.8 parity: ServerClientsModal sends wg_public_key, appends ?format=conf, and pre-generates UUID for tewfai', async () => {
+    const { ServerClientsModal } = await import('./ServerClientsModal');
+    vi.spyOn(endpoints.servers, 'clients').mockResolvedValue({
+      ok: true,
+      server_id: 'srv_awg_1',
+      label: 'Домашний AWG',
+      protocol: 'awg',
+      clients_managed: true,
+      active_count: 1,
+      clients: [
+        {
+          id: 'p1',
+          name: 'PeerPubOnly',
+          enabled: true,
+          status: 'active',
+          wg_public_key: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+          wg_client_ip: '10.8.0.5/32',
+          wg_conf: '',
+          sub_url: '/sub/tok/p1',
+          expiry_time: 0,
+        },
+      ],
+    });
+    const saveClientSpy = vi.spyOn(endpoints.servers, 'saveClient').mockResolvedValue({ ok: true });
+    const writeTextSpy = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(window, 'isSecureContext', { value: true, configurable: true });
+    Object.assign(navigator, { clipboard: { writeText: writeTextSpy } });
+
+    const awgCliRoot = mount(
+      <>
+        <ServerClientsModal
+          serverId="srv_awg_1"
+          serverLabel="Домашний AWG"
+          protocol="awg"
+          onClose={() => undefined}
+        />
+        <ToastHost />
+      </>,
+    );
+    await flushPromises();
+
+    expect(awgCliRoot.querySelector('[data-wg-pubkey-only="true"]')).not.toBeNull();
+    expect(awgCliRoot.querySelector('[data-copy-client-pubkey="p1"]')).not.toBeNull();
+    clickButtonByText(awgCliRoot, /Подписка|Sub URL/i);
+    await flushPromises();
+    expect(writeTextSpy).toHaveBeenCalledWith(expect.stringContaining('?format=conf'));
+
+    const nameInput = awgCliRoot.querySelector('input[placeholder*="Имя"]') as HTMLInputElement;
+    const keyInput = awgCliRoot.querySelector('[data-new-client-secret="true"]') as HTMLInputElement;
+    setInputValue(nameInput, 'Tablet');
+    setInputValue(keyInput, 'BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=');
+    clickButtonByText(awgCliRoot, /Добавить/i);
+    await flushPromises();
+    expect(saveClientSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        client: expect.objectContaining({
+          name: 'Tablet',
+          wg_public_key: 'BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=',
+        }),
+      }),
+    );
+
+    // TewFai pre-generates UUIDv4
+    const tewRoot = mount(
+      <ServerClientsModal serverId="srv_t1" serverLabel="TewFai" protocol="tewfai" onClose={() => undefined} />,
+    );
+    await flushPromises();
+    const tewSecret = tewRoot.querySelector('[data-new-client-secret="true"]') as HTMLInputElement;
+    expect(tewSecret.value).toMatch(/^[0-9a-f-]{36}$/i);
+  });
+
+  it('beta.8 parity: ServerShareModal rebuilds AWG conf by version, shows PAC for HTTP+TLS, and closes QR zoom on Esc', async () => {
+    vi.spyOn(endpoints.servers, 'share').mockResolvedValue({
+      ok: true,
+      id: 'srv_awg_1',
+      protocol: 'awg',
+      awg_version: '3.1',
+      wg_conf: '[Interface]\nPrivateKey = k\nJc = 4\nS1 = 20\nS3 = 20\nI1 = <r 32>\nHeaderProtectionKey = hpk\nRandomTrailers = on\n\n[Peer]\nPublicKey = spub\nEndpoint = 1.2.3.4:51820\n',
+      vpn_uri: 'vpn://mock',
+    });
+
+    const awgShare = mount(
+      <>
+        <ServerShareModal serverId="srv_awg_1" serverLabel="AWG" protocol="awg" onClose={() => undefined} />
+        <ToastHost />
+      </>,
+    );
+    await flushPromises();
+
+    expect(awgShare.querySelector('[data-awg-qr-format-hint="true"]')).not.toBeNull();
+    const verSelect = awgShare.querySelector('#ty-share-awg-ver') as HTMLSelectElement;
+    const optValues = Array.from(verSelect.options).map((o) => o.value);
+    expect(optValues).toContain('1.0');
+    expect(optValues).toContain('wg');
+
+    act(() => {
+      verSelect.value = '1.0';
+      verSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await flushPromises();
+    const confArea = awgShare.querySelector('textarea.fkp-server-info-modal__link:last-of-type') as HTMLTextAreaElement;
+    expect(confArea.value).not.toContain('HeaderProtectionKey');
+    expect(confArea.value).not.toContain('I1 =');
+    expect(confArea.value).not.toContain('S3 =');
+    expect(awgShare.querySelector('[data-share-awg-warn="true"]')).not.toBeNull();
+
+    // Open QR zoom and close on Esc
+    const qrImg = awgShare.querySelector('.fkp-server-info-modal__qr-image') as HTMLImageElement;
+    act(() => qrImg.click());
+    await flushPromises();
+    expect(awgShare.querySelector('.fkp-server-qr-zoom-overlay')).not.toBeNull();
+    act(() => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+    await flushPromises();
+    expect(awgShare.querySelector('.fkp-server-qr-zoom-overlay')).toBeNull();
+
+    // HTTP + TLS PAC block
+    vi.spyOn(endpoints.servers, 'share').mockResolvedValue({
+      ok: true,
+      id: 'srv_http_1',
+      protocol: 'http',
+      security: 'tls',
+      public_host: 'proxy.example.com',
+      listen_port: 8443,
+      uri: 'https://u:p@proxy.example.com:8443#HTTP',
+    });
+    const httpShare = mount(
+      <ServerShareModal serverId="srv_http_1" serverLabel="HTTP" protocol="http" onClose={() => undefined} />,
+    );
+    await flushPromises();
+    expect(httpShare.querySelector('[data-share-proto-badge="true"]')?.textContent).toContain('+ TLS');
+    expect(httpShare.querySelector('[data-share-pac-block="true"]')?.textContent).toContain('FindProxyForURL');
+  });
+
+  it('beta.8 parity: ProfileModal/ScheduleModal validate domains, ServerSubscriptionModal allows mtproto, and DeviceEnrollModal/LocalDevicesView match beta8', async () => {
+    const { ProfileModal } = await import('./ProfileModal');
+    const profSave = vi.spyOn(endpoints.profiles, 'save').mockResolvedValue({ ok: true });
+    const profRoot = mount(
+      <ProfileModal initial={null} deviceChoices={[]} onClose={() => undefined} onSaved={() => undefined} />,
+    );
+    setInputValue(profRoot.querySelector('[data-profile-label="true"]') as HTMLInputElement, 'Test');
+    setInputValue(profRoot.querySelector('#ty-prof-domains') as HTMLTextAreaElement, 'invalid domain!!');
+    clickButtonByText(profRoot, /Сохранить/i);
+    await flushPromises();
+    expect(profSave).not.toHaveBeenCalled();
+    expect(profRoot.querySelector('[role="alert"]')).not.toBeNull();
+
+    const { ServerSubscriptionModal } = await import('./ServerSubscriptionModal');
+    const subRoot = mount(
+      <ServerSubscriptionModal
+        settings={{ server_subscription_mode: 'selected' }}
+        servers={[{ id: 'srv_mt', label: 'TG', protocol: 'mtproto', enabled: true }]}
+        onClose={() => undefined}
+        onSaved={() => undefined}
+      />,
+    );
+    expect(subRoot.querySelector('[data-sub-wan-cert-notice="true"]')).not.toBeNull();
+    expect(subRoot.textContent).not.toContain('не поддерживается в подписке');
+
+    vi.useFakeTimers();
+    try {
+      vi.spyOn(endpoints.devices, 'enrollStatus').mockResolvedValue({ ok: true, enrolled: false, pending: false });
+      vi.spyOn(endpoints.devices, 'enrollStart').mockResolvedValue({
+        ok: true,
+        user_code: 'CODE-99',
+        deep_link_tg: 'https://t.me/bot?start=99',
+        panel_fp: 'TP-1234',
+      });
+      const pollSpy = vi.spyOn(endpoints.devices, 'enrollPoll').mockResolvedValue({ ok: true, enrolled: false });
+      const enrollRoot = mount(<DeviceEnrollModal onClose={() => undefined} />);
+      await act(async () => {
+        await Promise.resolve();
+      });
+      setInputValue(enrollRoot.querySelector('[data-enroll-invite="true"]') as HTMLInputElement, 'tachyon://invite/x');
+      clickButtonByText(enrollRoot, /Начать привязку/i);
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(enrollRoot.querySelector('[data-enroll-open-tg="true"]')).not.toBeNull();
+      expect(enrollRoot.querySelector('[data-enroll-pending-fp="true"]')?.textContent).toContain('TP-1234');
+      await act(async () => {
+        vi.advanceTimersByTime(2600);
+        await Promise.resolve();
+      });
+      expect(pollSpy).toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

@@ -486,6 +486,8 @@ export function useDnsSpeedTestController(
           onSave={(next) => {
             if (JSON.stringify(next) !== JSON.stringify(domainsRef.current)) {
               setResults(new Map());
+              setStatusText('');
+              jobIdRef.current = null;
             }
             setDomains(next);
             domainsRef.current = next;

@@ -1075,7 +1075,7 @@ describe('ConnectionWizard (native 4-step)', () => {
     expect(aSrc.tls_insecure).toBe(true);
     expect('insecure' in aSrc).toBe(false);
 
-    // 4. UI: anytls has no Padding field & toggles tls_insecure; interface chips are single-select
+    // 4. UI: anytls has no Padding field & toggles tls_insecure; interface chips are multi-select
     vi.spyOn(endpoints.devices, 'networkInterfaces').mockResolvedValue({ interfaces: [{ name: 'wg_a' }, { name: 'wg_b' }] });
     const root = mount(<ConnectionWizardContent modalId="wiz-w9-fix" initialDirection="outbound" />);
     act(() => (root.querySelector('[data-wizard-method="custom_proto"]') as HTMLButtonElement).click());
@@ -1089,8 +1089,72 @@ describe('ConnectionWizard (native 4-step)', () => {
     act(() => (root.querySelector('[data-iface-chip="wg_a"]') as HTMLButtonElement).click());
     expect(ifaceInput.value).toBe('wg_a');
     act(() => (root.querySelector('[data-iface-chip="wg_b"]') as HTMLButtonElement).click());
-    expect(ifaceInput.value).toBe('wg_b');
+    expect(ifaceInput.value).toBe('wg_a, wg_b');
     act(() => (root.querySelector('[data-iface-chip="wg_b"]') as HTMLButtonElement).click());
-    expect(ifaceInput.value).toBe('');
+    expect(ifaceInput.value).toBe('wg_a');
+  });
+
+  it('beta.8 parity fixes: desync split select, tailscale hint, collapsible catalog, Step 4 subsumption, InboundWizardSteps routing & WarpAutoWizardPanel', async () => {
+    const { InboundWizardSteps } = await import('./InboundWizardSteps');
+
+    // 1. InboundWizardSteps hides section option when existingSections.length === 0
+    const inbRoot = mount(<InboundWizardSteps onBackToOutbound={() => {}} onClose={() => {}} onApplied={() => {}} />);
+    act(() => (inbRoot.querySelector('[data-inbound-next]') as HTMLButtonElement).click());
+    const routeSel = Array.from(inbRoot.querySelectorAll('select')).find((s) =>
+      Array.from(s.options).some((o) => o.value === 'rules'),
+    ) as HTMLSelectElement;
+    expect(Array.from(routeSel.options).some((o) => o.value === 'section')).toBe(false);
+
+    // 2. ConnectionWizardModal: desync split pos select (15 curated + custom), tailscale hint, Step 3 catalog toggle, Step 4 ru_only_inside subsumed by ru_whitelist
+    const root = mount(<ConnectionWizardContent modalId="wiz-beta8-parity" initialDirection="outbound" />);
+    act(() => (root.querySelector('[data-wizard-method="desync"]') as HTMLButtonElement).click());
+    const splitSelect = Array.from(root.querySelectorAll('select')).find((s) =>
+      Array.from(s.options).some((o) => o.value === 'midsld'),
+    ) as HTMLSelectElement;
+    expect(splitSelect).toBeDefined();
+    expect(splitSelect.options.length).toBe(16);
+
+    act(() => (root.querySelector('[data-wizard-method="custom_proto"]') as HTMLButtonElement).click());
+    const protoSel = root.querySelector('select') as HTMLSelectElement;
+    act(() => {
+      protoSel.value = 'tailscale';
+      protoSel.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    expect(root.querySelector('[data-tailscale-auth-hint]')?.textContent).toContain('логах сервиса');
+
+    // Step 3: collapsible catalog toggle
+    act(() => (root.querySelector('[data-wizard-step="3"]') as HTMLButtonElement).click());
+    expect(root.querySelector('.tachyon-ruleset-picker')).toBeNull();
+    const catToggle = root.querySelector('[data-wizard-toggle-catalog]') as HTMLButtonElement;
+    act(() => catToggle.click());
+    expect(root.querySelector('.tachyon-ruleset-picker')).not.toBeNull();
+
+    // Step 4: ru_whitelist disables ru_only_inside with ⊂ indicator
+    act(() => (root.querySelector('[data-wizard-step="4"]') as HTMLButtonElement).click());
+    const ruOnlyBtn = root.querySelector('[data-direct-preset="ru_only_inside"]') as HTMLButtonElement;
+    expect(ruOnlyBtn.disabled).toBe(true);
+    expect(ruOnlyBtn.querySelector('[data-direct-subsumed="ru_whitelist"]')?.textContent).toBe('⊂');
+
+    // 3. WarpAutoWizardPanel matchMode + health badge
+    vi.spyOn(endpoints.warpAuto, 'status').mockResolvedValue({
+      ok: true,
+      native_scanner_available: true,
+      sources: [
+        {
+          source_id: 'src_warp_h',
+          slots: [{ slot: 1, tag: 'warp-1', endpoint: '162.159.192.1:2408', health: 'healthy', pinned: false }],
+        },
+      ],
+    });
+    vi.spyOn(endpoints.warpAuto, 'services').mockResolvedValue({
+      ok: true,
+      services: [{ id: 'youtube', name: 'YouTube' }],
+    });
+    const wDraft = createInitialWizardDraft([]);
+    wDraft.method = 'warp_auto';
+    const wRoot = mount(<WarpAutoWizardPanel sourceId="src_warp_h" draft={wDraft} onPatch={vi.fn()} />);
+    await flushPromises();
+    expect(wRoot.querySelector('[data-warp-auto-match-mode]')).not.toBeNull();
+    expect(wRoot.querySelector('[data-warp-slot-health="1"]')?.textContent).toBe('healthy');
   });
 });

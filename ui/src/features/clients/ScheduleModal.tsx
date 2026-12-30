@@ -18,6 +18,7 @@ import {
   getDayShortLabel,
   isValidIpOrMac,
   isValidTimeHHMM,
+  validateDomainLines,
 } from './types';
 
 export interface ScheduleModalProps {
@@ -116,6 +117,14 @@ export function ScheduleModal({
       );
       return;
     }
+    const domainLines = target === 'domains' ? parseLineList(blockedDomainsText) : [];
+    if (target === 'domains') {
+      const domainErr = validateDomainLines(domainLines);
+      if (domainErr) {
+        setError(domainErr);
+        return;
+      }
+    }
 
     const payload: JsonRecord = {
       id,
@@ -131,7 +140,7 @@ export function ScheduleModal({
       end_time: timeMode === 'interval' ? endTime.trim() : '',
       days,
       daily_quota_minutes: quotaNum,
-      blocked_domains: target === 'domains' ? parseLineList(blockedDomainsText) : [],
+      blocked_domains: domainLines,
       blocked_categories: target === 'domains' ? blockedCategories : [],
       mode: contentMode,
       dns_level: dnsLevel ? '1' : '0',
@@ -179,7 +188,13 @@ export function ScheduleModal({
           onInput={(ev) => setLabel((ev.currentTarget as HTMLInputElement).value)}
         />
       </FormRow>
-      <FormRow label={tr('Семейные профили', 'Family profiles')}>
+      <FormRow
+        label={tr('Семейные профили', 'Family profiles')}
+        desc={tr(
+          'Применять это правило расписания ко всем устройствам выбранных семейных профилей.',
+          'Apply this schedule rule to all devices in the selected family profile(s).',
+        )}
+      >
         <SearchableMultiSelect
           values={profileRefs}
           choices={profileChoices}
@@ -188,7 +203,13 @@ export function ScheduleModal({
           onChange={setProfileRefs}
         />
       </FormRow>
-      <FormRow label={tr('Дополнительные устройства (IP / MAC)', 'Additional devices (IP / MAC)')}>
+      <FormRow
+        label={tr('Дополнительные устройства (IP / MAC)', 'Additional devices (IP / MAC)')}
+        desc={tr(
+          'Дополнительно укажите отдельные устройства вне профиля. MAC-адреса (например, AA:BB:CC:DD:EE:FF) работают даже при смене IP.',
+          'Optionally specify individual devices not in a profile. MAC addresses (e.g. AA:BB:CC:DD:EE:FF) work even if the IP changes.',
+        )}
+      >
         <SearchableMultiSelect
           values={deviceIps}
           choices={deviceChoices}
@@ -198,7 +219,14 @@ export function ScheduleModal({
           onChange={setDeviceIps}
         />
       </FormRow>
-      <FormRow htmlFor="ty-sched-target" label={tr('Область действия', 'Target scope')}>
+      <FormRow
+        htmlFor="ty-sched-target"
+        label={tr('Область действия', 'Target scope')}
+        desc={tr(
+          'Выберите, ограничивать ли весь интернет (с дневной квотой времени) или только указанные сайты/домены по расписанию. Квоту также можно задать в профилях.',
+          'Choose whether to restrict the entire internet (with optional daily screen time quota) or only specific sites/domains by scheduled hours. Screen time quotas can also be set in Profiles.',
+        )}
+      >
         <Select
           id="ty-sched-target"
           value={target}
@@ -211,11 +239,21 @@ export function ScheduleModal({
         />
       </FormRow>
       {target === 'sections' && (
-        <FormRow label={tr('Секции маршрутов', 'Routing sections')}>
+        <FormRow
+          label={tr('Секции маршрутов', 'Routing sections')}
+          desc={tr('Выберите, к каким секциям маршрутизации применять это расписание.', 'Choose which routing sections to apply this schedule to.')}
+        >
           <SearchableMultiSelect values={selectedSections} choices={sectionChoices} showChips onChange={setSelectedSections} />
         </FormRow>
       )}
-      <FormRow htmlFor="ty-sched-action" label={tr('Режим действия', 'Action mode')}>
+      <FormRow
+        htmlFor="ty-sched-action"
+        label={tr('Режим действия', 'Action mode')}
+        desc={tr(
+          'Выберите, отключать ли цель на время расписания или разрешать её ТОЛЬКО в указанные часы.',
+          'Select whether to disable the target during the schedule or enable it ONLY during the schedule.',
+        )}
+      >
         <Select
           id="ty-sched-action"
           value={action}
@@ -226,7 +264,14 @@ export function ScheduleModal({
           onChange={setAction}
         />
       </FormRow>
-      <FormRow htmlFor="ty-sched-tmode" label={tr('Режим времени', 'Active hours mode')}>
+      <FormRow
+        htmlFor="ty-sched-tmode"
+        label={tr('Режим времени', 'Active hours mode')}
+        desc={tr(
+          'Выберите, действует ли правило постоянно (24/7) или только в заданный интервал времени.',
+          'Choose whether this schedule rule is permanently active (24/7) or restricted to specific hours.',
+        )}
+      >
         <Select
           id="ty-sched-tmode"
           value={timeMode}
@@ -239,7 +284,11 @@ export function ScheduleModal({
       </FormRow>
       {timeMode === 'interval' && (
         <>
-          <FormRow htmlFor="ty-sched-start" label={tr('Начало (ЧЧ:ММ)', 'Start (HH:MM)')}>
+          <FormRow
+            htmlFor="ty-sched-start"
+            label={tr('Начало (ЧЧ:ММ)', 'Start (HH:MM)')}
+            desc={tr('Начало интервала расписания (например, 22:00).', 'Beginning of the schedule interval (e.g. 22:00).')}
+          >
             <input
               id="ty-sched-start"
               data-schedule-start="true"
@@ -250,7 +299,14 @@ export function ScheduleModal({
               onInput={(ev) => setStartTime((ev.currentTarget as HTMLInputElement).value)}
             />
           </FormRow>
-          <FormRow htmlFor="ty-sched-end" label={tr('Конец (ЧЧ:ММ)', 'End (HH:MM)')}>
+          <FormRow
+            htmlFor="ty-sched-end"
+            label={tr('Конец (ЧЧ:ММ)', 'End (HH:MM)')}
+            desc={tr(
+              'Конец интервала расписания (например, 08:00). Поддерживаются интервалы через полночь.',
+              'End of the schedule interval (e.g. 08:00). Supports spans crossing midnight.',
+            )}
+          >
             <input
               id="ty-sched-end"
               data-schedule-end="true"
@@ -263,7 +319,10 @@ export function ScheduleModal({
           </FormRow>
         </>
       )}
-      <FormRow label={tr('Дни недели', 'Days of week')}>
+      <FormRow
+        label={tr('Дни недели', 'Days of week')}
+        desc={tr('Выберите активные дни недели. Если ничего не выбрано, правило действует каждый день.', 'Select active days. If none selected, the rule applies every day.')}
+      >
         <div class="ty-row" style={{ flexWrap: 'wrap', gap: '4px' }}>
           {dayOptions.map((d) => {
             const active = days.includes(d.value);
@@ -281,7 +340,14 @@ export function ScheduleModal({
           })}
         </div>
       </FormRow>
-      <FormRow htmlFor="ty-sched-quota" label={tr('Дневная квота (минут)', 'Daily quota (minutes)')}>
+      <FormRow
+        htmlFor="ty-sched-quota"
+        label={tr('Дневная квота (минут)', 'Daily quota (minutes)')}
+        desc={tr(
+          'Общее разрешённое время в сети в день для устройств этого правила. По достижении лимита доступ ограничивается до полуночи. 0 — без ограничений. Работает при области «Весь интернет».',
+          "Total allowed network usage per day for devices in this rule. When reached, internet access is restricted until midnight. Enter 0 for unlimited. Applies when Target Scope is 'All Internet'.",
+        )}
+      >
         <input
           id="ty-sched-quota"
           type="number"
@@ -294,7 +360,14 @@ export function ScheduleModal({
       </FormRow>
       {target === 'domains' && (
         <>
-          <FormRow htmlFor="ty-sched-cmode" label={tr('Режим списка доменов', 'Domain list mode')}>
+          <FormRow
+            htmlFor="ty-sched-cmode"
+            label={tr('Режим списка доменов', 'Domain list mode')}
+            desc={tr(
+              'Ограничить: запретить указанные домены. Разрешить только указанные (белый список): разрешить только перечисленные домены на время расписания.',
+              'Restrict: deny listed sites. Allow only (whitelist): deny everything except listed sites during the schedule window.',
+            )}
+          >
             <Select
               id="ty-sched-cmode"
               value={contentMode}
@@ -305,7 +378,14 @@ export function ScheduleModal({
               onChange={setContentMode}
             />
           </FormRow>
-          <FormRow htmlFor="ty-sched-domains" label={tr('Домены', 'Domains')}>
+          <FormRow
+            htmlFor="ty-sched-domains"
+            label={tr('Домены', 'Domains')}
+            desc={tr(
+              'Домены для фильтрации на выбранных устройствах (по одному на строку, например youtube.com). Используйте кнопки категорий для быстрого добавления.',
+              'Domains to filter for the selected devices (one per line, e.g. youtube.com). Use preset buttons to quickly add categories.',
+            )}
+          >
             <div class="ty-row" style={{ flexWrap: 'wrap', gap: '4px', marginBottom: '6px' }}>
               {DOMAIN_PRESETS.map((preset) => (
                 <button
@@ -333,8 +413,26 @@ export function ScheduleModal({
           </FormRow>
         </>
       )}
-      <SwitchRow id="ty-sched-dns" label={tr('Фильтрация на уровне DNS (NXDOMAIN)', 'Filter at DNS level (NXDOMAIN)')} checked={dnsLevel} onChange={setDnsLevel} />
-      <SwitchRow id="ty-sched-notify" label={tr('Уведомления в Telegram', 'Notify in Telegram')} checked={notify} onChange={setNotify} />
+      <SwitchRow
+        id="ty-sched-dns"
+        label={tr('Фильтрация на уровне DNS (NXDOMAIN)', 'Filter at DNS level (NXDOMAIN)')}
+        desc={tr(
+          'Возвращать NXDOMAIN для ограниченных доменов (рекомендуется). Когда отключено, отклоняются только прямые соединения.',
+          'Return NXDOMAIN for restricted domains (recommended). When disabled, only direct connections are rejected.',
+        )}
+        checked={dnsLevel}
+        onChange={setDnsLevel}
+      />
+      <SwitchRow
+        id="ty-sched-notify"
+        label={tr('Уведомления в Telegram', 'Notify in Telegram')}
+        desc={tr(
+          'Отправлять уведомление в Telegram администраторам при обращении к ограниченному сайту (требуется включённый Telegram-бот).',
+          'Send a Telegram notification to admins when a restricted site is accessed. Requires the Telegram bot to be enabled.',
+        )}
+        checked={notify}
+        onChange={setNotify}
+      />
 
       <ModalActions>
         <button type="button" class="btn" onClick={onClose}>

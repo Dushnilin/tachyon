@@ -13,6 +13,8 @@ import { showToast } from '../../store/toastStore';
 import { asBool, asNumber, asString } from '../dashboard/helpers';
 import { getFieldDesc } from './fieldDescs';
 import {
+  BUILT_IN_LST_PRESETS,
+  BUILT_IN_TRS_PRESETS,
   DSCP_CHOICES,
   GEOIP_COUNTRY_CHOICES,
   PORT_PRESET_MAP,
@@ -27,6 +29,7 @@ import {
   makeId,
   parseLineList,
   parseStringList,
+  readStoreEntities,
 } from './types';
 
 export interface ConditionModalProps {
@@ -85,6 +88,27 @@ export function ConditionModal({
   const [error, setError] = useState('');
   const [draftTraceTarget, setDraftTraceTarget] = useState('youtube.com');
   const [draftTraceResult, setDraftTraceResult] = useState<string | null>(null);
+
+  const storeSnap = appStore.getState().store;
+  const allStoreSections = useMemo(
+    () => readStoreEntities(storeSnap).sections.filter((s) => Boolean(entityId(s))),
+    [storeSnap],
+  );
+  const selfCondId = entityId(initial ?? {});
+  const initialTargetSections = useMemo(
+    () =>
+      selfCondId
+        ? allStoreSections
+            .filter((s) => parseStringList(s.condition_refs).includes(selfCondId))
+            .map((s) => entityId(s))
+        : [],
+    [allStoreSections, selfCondId],
+  );
+  const [targetSections, setTargetSections] = useState<string[]>(initialTargetSections);
+  const sectionChoices = useMemo(
+    () => allStoreSections.map((s) => ({ value: entityId(s), label: entityLabel(s) })),
+    [allStoreSections],
+  );
 
   const [draft, setDraft] = useState<JsonRecord>(() => {
     const base: JsonRecord = initial ? { ...initial } : {};
@@ -167,6 +191,23 @@ export function ConditionModal({
         setError(asString(resp.error, tr('Не удалось сохранить условие', 'Failed to save condition')));
         return;
       }
+      const cid = entityId(out);
+      const wantSet = new Set(targetSections);
+      const initSet = new Set(initialTargetSections);
+      const changed =
+        wantSet.size !== initSet.size || [...wantSet].some((id) => !initSet.has(id));
+      if (changed && cid) {
+        for (const sec of allStoreSections) {
+          const sid = entityId(sec);
+          const curRefs = parseStringList(sec.condition_refs);
+          const has = curRefs.includes(cid);
+          const want = wantSet.has(sid);
+          if (want !== has) {
+            const nextRefs = want ? [...curRefs, cid] : curRefs.filter((x) => x !== cid);
+            await endpoints.sections.save({ ...sec, condition_refs: nextRefs });
+          }
+        }
+      }
       showToast(
         isNew ? tr('Условие создано', 'Condition created') : tr('Условие сохранено', 'Condition saved'),
         'success',
@@ -194,7 +235,6 @@ export function ConditionModal({
     ['remote_subnet_lists', tr('Удалённые списки подсетей', 'Remote subnet lists'), 'https://.../subnets.txt'],
   ];
 
-  const storeSnap = appStore.getState().store;
   const inboundChoices = useMemo(() => getInboundServerChoices(storeSnap), [storeSnap]);
   const lanChoices = useMemo(() => getLanDeviceChoices(storeSnap), [storeSnap]);
   const trafficChoices = useMemo(() => getTrafficProtocolChoices(), []);
@@ -290,17 +330,27 @@ export function ConditionModal({
           </FormRow>
           <FormRow label={tr('Тип условия', 'Condition type')} desc={getFieldDesc('condition_type')}>
             <Select
-              value={ctype}
+              value={ctype === 'composite' ? 'all' : ctype}
               onChange={(val) => patch({ condition_type: val })}
               options={[
                 { value: 'atomic', label: tr('Атомарные условия', 'Atomic conditions') },
                 { value: 'all', label: tr('Составное булево правило (И / AND)', 'Composite boolean rule (AND)') },
                 { value: 'any', label: tr('Составное булево правило (ИЛИ / OR)', 'Composite boolean rule (OR)') },
                 { value: 'not', label: tr('Составное булево правило (НЕ / NOT)', 'Composite boolean rule (NOT)') },
-                { value: 'composite', label: tr('Составное булево правило (И / ИЛИ / НЕ)', 'Composite boolean rule (AND / OR / NOT)') },
               ]}
             />
           </FormRow>
+          {sectionChoices.length > 0 && (
+            <FormRow label={tr('Используется в секциях', 'Used in sections')} dataField="_target_sections">
+              <SearchableMultiSelect
+                values={targetSections}
+                choices={sectionChoices}
+                showChips
+                placeholder={tr('Выберите секции…', 'Select sections…')}
+                onChange={setTargetSections}
+              />
+            </FormRow>
+          )}
           {isComposite && (
             <>
               <FormRow label={tr('Входящие условия', 'Member conditions')} desc={getFieldDesc('children')}>
@@ -372,7 +422,18 @@ export function ConditionModal({
               onInput={(e) => patch({ exclude_domains: parseLineList((e.currentTarget as HTMLTextAreaElement).value) })}
             />
           </FormRow>
-          {listFields.map(([key, label, ph]) => rowLst(key, label, ph))}
+          {listFields.map(([key, label, ph]) =>
+            rowLst(
+              key,
+              label,
+              ph,
+              key === 'rule_set' || key === 'rule_set_with_subnets'
+                ? BUILT_IN_TRS_PRESETS
+                : key === 'domain_ip_lists'
+                  ? BUILT_IN_LST_PRESETS
+                  : undefined,
+            ),
+          )}
           <FormRow label={tr('IP-адреса и подсети назначения (CIDR)', 'Destination IPs and subnets (CIDR)')} desc={getFieldDesc('user_subnets')}>
             <textarea class="ty-textarea mono" rows={3} data-field="user_subnets" value={parseStringList(draft.user_subnets).join('\n')} placeholder="1.1.1.0/24" onInput={(e) => patch({ user_subnets: parseLineList((e.currentTarget as HTMLTextAreaElement).value) })} />
           </FormRow>
@@ -406,7 +467,7 @@ export function ConditionModal({
         <div class="ty-schema-form">
           {rowLst('client_ips', tr('IP-адреса и подсети устройств-источников', 'Source device IPs and subnets'), '192.168.1.50', lanChoices)}
           {rowLst('source_macs', tr('MAC-адреса устройств-источников', 'Source device MAC addresses'), 'AA:BB:CC:11:22:33')}
-          <FormRow label={tr('Транспортный протокол', 'Transport protocol')}>
+          <FormRow label={tr('Транспортный протокол', 'Transport protocol')} desc={getFieldDesc('l4_proto')}>
             <Select
               value={asString(draft.l4_proto)}
               onChange={(val) => patch({ l4_proto: val })}

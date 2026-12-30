@@ -153,7 +153,6 @@ export default function TelegramView(_props: ScreenProps) {
   const [diagChecks, setDiagChecks] = useState<DiagCheck[]>([]);
   const [diagUsername, setDiagUsername] = useState('');
   const [testMessage, setTestMessage] = useState('');
-  const [adminIdsTouched, setAdminIdsTouched] = useState(false);
   const [busy, setBusy] = useState(false);
 
   const loadStatus = useCallback(async () => {
@@ -299,7 +298,7 @@ export default function TelegramView(_props: ScreenProps) {
             ? true
             : tr('Admin ID должен быть числом', 'Admin ID must be numeric');
         }
-        if (adminIdsTouched && Array.isArray(val) && val.length === 0) {
+        if (Array.isArray(val) && val.length === 0) {
           return tr('Укажите хотя бы один Admin ID', 'At least one Admin ID is required');
         }
         return true;
@@ -490,6 +489,10 @@ export default function TelegramView(_props: ScreenProps) {
       type: 'switch',
       depends: isBotEnabled,
       label: tr('Прямой резервный канал', 'Direct Fallback'),
+      description: tr(
+        'Разрешить прямое соединение с Telegram API через WAN, если выбранный прокси-канал недоступен.',
+        'Allow direct WAN fallback to Telegram API when the selected proxy route is unavailable.',
+      ),
     },
     {
       key: 'webhook_secret',
@@ -497,12 +500,15 @@ export default function TelegramView(_props: ScreenProps) {
       secret: true,
       depends: isBotEnabled,
       label: tr('Секрет Webhook (опционально)', 'Webhook Secret (optional)'),
+      description: tr(
+        'Необязательный секретный заголовок для проверки входящих webhook-запросов Telegram.',
+        'Optional secret token header for verifying incoming Telegram webhook requests.',
+      ),
     },
   ];
 
   const handleFieldChange = (key: string, val: unknown) => {
     if (key === 'admin_ids' && Array.isArray(val)) {
-      setAdminIdsTouched(true);
       const nums = val
         .map((x) => Number(String(x).trim()))
         .filter((n) => Number.isFinite(n) && n !== 0);

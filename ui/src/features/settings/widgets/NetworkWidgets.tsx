@@ -164,8 +164,20 @@ function splitCsvList(raw: string): string[] {
 export function RoutingProfilesWidget() {
   const rawSections = useAppSelector((s) => s.store?.sections);
   const sectionChoices = Array.isArray(rawSections)
-    ? (rawSections as Array<{ id?: string; label?: string }>).filter(
-        (s) => s && typeof s.id === 'string',
+    ? (
+        rawSections as Array<{
+          id?: string;
+          label?: string;
+          action?: string;
+          enabled?: boolean | string;
+        }>
+      ).filter(
+        (s) =>
+          s &&
+          typeof s.id === 'string' &&
+          s.enabled !== false &&
+          s.enabled !== '0' &&
+          (!s.action || (s.action !== 'hosts' && s.action !== 'dns')),
       )
     : [];
 
@@ -500,21 +512,23 @@ export function RoutingProfilesWidget() {
                         <option value="whitelist_probe">{tr('Проверка белых списков', 'Whitelist probe')}</option>
                       </select>
                     </label>
-                    <label class="tachyon-auth-field">
-                      <span class="tachyon-auth-label">{tr('Интерфейсы триггера', 'Trigger interfaces')}</span>
-                      <input
-                        type="text"
-                        class="ty-input"
-                        aria-label={tr('Интерфейсы триггера', 'Trigger interfaces')}
-                        placeholder="wanb, wg0"
-                        value={(p.trigger_ifaces ?? []).join(', ')}
-                        onInput={(e) =>
-                          patchProfile(p.id, {
-                            trigger_ifaces: splitCsvList((e.currentTarget as HTMLInputElement).value),
-                          })
-                        }
-                      />
-                    </label>
+                    {p.trigger_mode === 'wan_iface' && (
+                      <label class="tachyon-auth-field">
+                        <span class="tachyon-auth-label">{tr('Интерфейсы триггера', 'Trigger interfaces')}</span>
+                        <input
+                          type="text"
+                          class="ty-input"
+                          aria-label={tr('Интерфейсы триггера', 'Trigger interfaces')}
+                          placeholder="wanb, wg0"
+                          value={(p.trigger_ifaces ?? []).join(', ')}
+                          onInput={(e) =>
+                            patchProfile(p.id, {
+                              trigger_ifaces: splitCsvList((e.currentTarget as HTMLInputElement).value),
+                            })
+                          }
+                        />
+                      </label>
+                    )}
                     <label class="tachyon-auth-field">
                       <span class="tachyon-auth-label">{tr('Переопределение стратегии', 'Strategy override')}</span>
                       <select
@@ -532,26 +546,28 @@ export function RoutingProfilesWidget() {
                         <option value="full_tunnel">{tr('Всё в туннель', 'Full tunnel')}</option>
                       </select>
                     </label>
-                    <label class="tachyon-auth-field">
-                      <span class="tachyon-auth-label">{tr('Секция туннеля', 'Default tunnel section')}</span>
-                      <select
-                        class="ty-select"
-                        aria-label={tr('Секция туннеля', 'Default tunnel section')}
-                        value={p.default_tunnel_section ?? ''}
-                        onChange={(e) =>
-                          patchProfile(p.id, {
-                            default_tunnel_section: (e.currentTarget as HTMLSelectElement).value,
-                          })
-                        }
-                      >
-                        <option value="">{tr('— Без переопределения —', '— Unchanged —')}</option>
-                        {sectionChoices.map((s) => (
-                          <option key={s.id} value={String(s.id)}>
-                            {s.label || s.id}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
+                    {p.routing_strategy_override === 'full_tunnel' && (
+                      <label class="tachyon-auth-field">
+                        <span class="tachyon-auth-label">{tr('Секция туннеля', 'Default tunnel section')}</span>
+                        <select
+                          class="ty-select"
+                          aria-label={tr('Секция туннеля', 'Default tunnel section')}
+                          value={p.default_tunnel_section ?? ''}
+                          onChange={(e) =>
+                            patchProfile(p.id, {
+                              default_tunnel_section: (e.currentTarget as HTMLSelectElement).value,
+                            })
+                          }
+                        >
+                          <option value="">{tr('— Без переопределения —', '— Unchanged —')}</option>
+                          {sectionChoices.map((s) => (
+                            <option key={s.id} value={String(s.id)}>
+                              {s.label || s.id}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    )}
                     <label class="tachyon-auth-field">
                       <span class="tachyon-auth-label">{tr('Сброс сессий', 'Kick connections')}</span>
                       <select
@@ -824,6 +840,10 @@ interface KeeneticPolicyItem {
 export function KeeneticPolicySelectWidget() {
   useDraft();
   const [policies, setPolicies] = useState<KeeneticPolicyItem[]>([]);
+  const [policyStatus, setPolicyStatus] = useState<string>('ok');
+  const [stale, setStale] = useState(false);
+  const [applyFailed, setApplyFailed] = useState(false);
+  const [removedIds, setRemovedIds] = useState<string[]>([]);
   const [loading, setLoading] = useState(false);
   const rawMode = String(draftStore.getField('settings', 'keenetic_policy_mode') ?? 'all');
   const mode = rawMode === 'selected' ? 'selected' : 'all';
@@ -838,8 +858,26 @@ export function KeeneticPolicySelectWidget() {
       setPolicies(
         Array.isArray(resp.policies) ? (resp.policies as KeeneticPolicyItem[]) : [],
       );
+      const rawStatus =
+        typeof resp.status === 'string' && resp.status.trim()
+          ? resp.status.trim()
+          : typeof resp.error === 'string' && resp.error.trim()
+            ? resp.error.trim()
+            : resp.ok === false
+              ? 'error'
+              : 'ok';
+      setPolicyStatus(rawStatus);
+      setStale(Boolean(resp.stale ?? (resp.cached && rawStatus !== 'ok')));
+      setApplyFailed(Boolean(resp.apply_failed));
+      setRemovedIds(
+        Array.isArray(resp.removed) ? resp.removed.map((x) => String(x)) : [],
+      );
     } catch {
       setPolicies([]);
+      setPolicyStatus('error');
+      setStale(false);
+      setApplyFailed(false);
+      setRemovedIds([]);
     } finally {
       setLoading(false);
     }
@@ -855,6 +893,77 @@ export function KeeneticPolicySelectWidget() {
       : [...selectedIds, id];
     draftStore.setField('settings', 'keenetic_policy_ids', next);
   };
+
+  const ready = policyStatus === 'ok';
+  const policyIdsSet = new Set(policies.map((p) => p.id));
+  const blockedIds = new Set(removedIds);
+  for (const id of selectedIds) {
+    if (ready && !policyIdsSet.has(id)) {
+      blockedIds.add(id);
+    }
+  }
+
+  const messages: string[] = [];
+  if (!ready) {
+    const errorMap: Record<string, string> = {
+      token_required: tr('Keenetic требует авторизацию.', 'Keenetic requires authentication.'),
+      access_denied: tr(
+        'Keenetic отклонил запрос. Проверьте права токена.',
+        'Keenetic rejected the request. Check token permissions.',
+      ),
+      invalid_token_file: tr(
+        'Не удалось прочитать файл токена.',
+        'Cannot read the token file.',
+      ),
+      invalid_response: tr(
+        'Keenetic вернул некорректный ответ.',
+        'Invalid response from Keenetic.',
+      ),
+      state_error: tr(
+        'Не удалось прочитать или сохранить список удалённых политик. Проверьте хранилище Tachyon.',
+        'Cannot read or save removed policies. Check Tachyon storage.',
+      ),
+    };
+    messages.push(
+      errorMap[policyStatus] ??
+        tr(
+          'Список недоступен. Проверьте RCI и обновите список.',
+          'Unable to read policies. Check RCI and refresh.',
+        ),
+    );
+    if (['token_required', 'access_denied', 'invalid_token_file'].includes(policyStatus)) {
+      messages.push(
+        tr(
+          'На роутере по SSH выполните tachyon keenetic-token, затем обновите список.',
+          'Run tachyon keenetic-token over SSH on the router, then refresh.',
+        ),
+      );
+    }
+    if (stale) {
+      messages.push(
+        tr(
+          'Предыдущий список доступен только для чтения.',
+          'Showing the previous list in read-only mode.',
+        ),
+      );
+    }
+  }
+  if (applyFailed) {
+    messages.push(
+      tr(
+        'Проверьте правила перехвата. Последнее применение завершилось ошибкой.',
+        'Last apply failed. Check interception rules.',
+      ),
+    );
+  }
+  if (ready && blockedIds.size > 0) {
+    messages.push(
+      tr(
+        'Политика исчезла. Сначала сохраните настройки без неё. Затем её можно выбрать заново.',
+        'A policy disappeared. Save without it before selecting it again.',
+      ),
+    );
+  }
 
   return (
     <div class="tachyon-settings-list-card" data-keenetic-policy-widget>
@@ -885,6 +994,12 @@ export function KeeneticPolicySelectWidget() {
         </button>
       </div>
 
+      {messages.length > 0 && (
+        <div class="tachyon-ipv6-warning-banner" role="status" data-keenetic-policy-warnings>
+          {messages.join(' ')}
+        </div>
+      )}
+
       {mode === 'selected' && (
         <>
           <div class="ty-muted" style={{ fontSize: '11.5px' }}>
@@ -893,7 +1008,7 @@ export function KeeneticPolicySelectWidget() {
               'Manual global exclusions remain in effect alongside selected policies.',
             )}
           </div>
-          {policies.length === 0 ? (
+          {policies.length === 0 && blockedIds.size === 0 ? (
             <span class="ty-muted" style={{ fontSize: '12px' }}>
               {tr('Политики Keenetic не обнаружены.', 'No Keenetic policies returned.')}
             </span>
@@ -908,7 +1023,7 @@ export function KeeneticPolicySelectWidget() {
                   <button
                     key={p.id}
                     type="button"
-                    disabled={!hasMark}
+                    disabled={!ready || (!hasMark && !active)}
                     class={`btn btn-sm ${active ? 'btn-primary' : ''}`}
                     onClick={() => togglePolicy(p.id)}
                   >
@@ -916,6 +1031,18 @@ export function KeeneticPolicySelectWidget() {
                   </button>
                 );
               })}
+              {Array.from(blockedIds)
+                .filter((id) => !policyIdsSet.has(id) && selectedIds.includes(id))
+                .map((id) => (
+                  <button
+                    key={id}
+                    type="button"
+                    class="btn btn-sm btn-danger"
+                    onClick={() => togglePolicy(id)}
+                  >
+                    {id} ({tr('исчезла', 'disappeared')})
+                  </button>
+                ))}
             </div>
           )}
         </>

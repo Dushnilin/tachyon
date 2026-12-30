@@ -67,6 +67,25 @@ function formatSha(sha?: string): string {
   return clean.length >= 7 ? clean.slice(0, 7) : clean;
 }
 
+const ANSI_ESCAPE_RE = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*[a-zA-Z]`, 'g');
+
+function cleanOperationError(raw: unknown): string {
+  let text = String(raw ?? '').replace(ANSI_ESCAPE_RE, '').trim();
+  if (text.includes('Near here') || /^[-=~_^]{3,}$/m.test(text)) {
+    text = text
+      .split('\n')
+      .filter(
+        (line) =>
+          !line.includes('Near here') &&
+          !/^[\s\-_^]+$/.test(line) &&
+          line.trim() !== '',
+      )
+      .join(' ')
+      .trim();
+  }
+  return text;
+}
+
 function formatElapsed(totalSeconds: number): string {
   const safe = Math.max(0, Math.floor(totalSeconds));
   const mins = Math.floor(safe / 60);
@@ -146,13 +165,17 @@ function UpdateProgressBody({
 
   const [statusText, setStatusText] = useState(
     hasSyncResult
-      ? String(
-          initialResult!.error ??
-            initialResult!.message ??
-            (syncOk
-              ? tr('Операция завершена', 'Operation complete')
-              : tr('Ошибка обновления', 'Update failed')),
-        )
+      ? (syncOk
+          ? String(
+              initialResult!.error ??
+                initialResult!.message ??
+                tr('Операция завершена', 'Operation complete'),
+            )
+          : cleanOperationError(
+              initialResult!.error ??
+                initialResult!.message ??
+                tr('Ошибка обновления', 'Update failed'),
+            ) || tr('Ошибка обновления', 'Update failed'))
       : initialMessage || tr('Операция запущена, ожидание журнала…', 'Operation started, waiting for logs…'),
   );
   const [phaseRaw, setPhaseRaw] = useState(hasSyncResult ? (syncOk ? 'completed' : 'failed') : 'starting');
@@ -368,14 +391,14 @@ function UpdateProgressBody({
           statusStr === 'error';
         setPhaseRaw(isFailed ? 'failed' : 'completed');
         setFailed(isFailed);
+        const rawMsg =
+          st.error ??
+          st.message ??
+          (isFailed
+            ? tr('Ошибка обновления', 'Update failed')
+            : tr('Операция завершена', 'Operation complete'));
         setStatusText(
-          String(
-            st.error ??
-              st.message ??
-              (isFailed
-                ? tr('Ошибка обновления', 'Update failed')
-                : tr('Операция завершена', 'Operation complete')),
-          ),
+          isFailed ? cleanOperationError(rawMsg) || tr('Ошибка обновления', 'Update failed') : String(rawMsg),
         );
         notifyComplete(!isFailed, st);
         if (!isFailed) {
@@ -447,14 +470,14 @@ function UpdateProgressBody({
             status === 'failed' || status === 'error' || resObj.ok === false;
           setPhaseRaw(isFailed ? 'failed' : 'completed');
           setFailed(isFailed);
+          const rawMsg =
+            resObj.error ??
+            resObj.message ??
+            (isFailed
+              ? tr('Ошибка обновления', 'Update failed')
+              : tr('Операция завершена', 'Operation complete'));
           setStatusText(
-            String(
-              resObj.error ??
-                resObj.message ??
-                (isFailed
-                  ? tr('Ошибка обновления', 'Update failed')
-                  : tr('Операция завершена', 'Operation complete')),
-            ),
+            isFailed ? cleanOperationError(rawMsg) || tr('Ошибка обновления', 'Update failed') : String(rawMsg),
           );
           notifyComplete(!isFailed, resObj);
           if (!isFailed) {
@@ -476,7 +499,8 @@ function UpdateProgressBody({
         setFailed(true);
         setPhaseRaw('failed');
         const msg =
-          err instanceof Error ? err.message : tr('Ошибка чтения статуса', 'Failed to read status');
+          cleanOperationError(err instanceof Error ? err.message : '') ||
+          tr('Ошибка чтения статуса', 'Failed to read status');
         setStatusText(msg);
         notifyComplete(false, { ok: false, error: msg });
       }
@@ -623,10 +647,13 @@ function UpdateProgressBody({
 
 export function openUpdateProgressModal(opts: UpdateProgressOptions): string {
   let modalId = '';
+  const compLabel = opts.componentTitle || opts.component;
   const defaultTitle =
     opts.action === 'check_update'
-      ? `${tr('Проверка обновлений…', 'Checking for updates…')}: ${opts.componentTitle || opts.component}`
-      : tr('Ход обновления', 'Update progress');
+      ? `${tr('Проверка обновлений…', 'Checking for updates…')}: ${compLabel}`
+      : opts.action === 'remove'
+        ? `${tr('Удаление', 'Removing')} ${compLabel}...`
+        : `${tr('Обновление', 'Updating')} ${compLabel}...`;
   modalId = openModal({
     title: opts.title ?? defaultTitle,
     size: 'md',

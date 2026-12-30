@@ -1,13 +1,13 @@
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { endpoints } from '../../api/endpoints';
 import type { JsonRecord } from '../../api/types';
 import { confirmDialog } from '../../components/ConfirmDialog';
-import { IconCopy, IconDownload, IconRefresh, IconTrash, IconUpload } from '../../components/Icons';
+import { IconCopy, IconDownload, IconExternalLink, IconRefresh, IconTrash, IconUpload } from '../../components/Icons';
 import { ModalActions } from '../../components/Modal';
 import { qrSvgDataUri } from '../../helpers/qr';
 import { tr } from '../../i18n';
 import { showToast } from '../../store/toastStore';
-import { asBool, asString } from '../dashboard/helpers';
+import { asBool, asNumber, asString } from '../dashboard/helpers';
 import { copyToClipboard, downloadTextFile } from './types';
 
 export interface DeviceEnrollModalProps {
@@ -30,6 +30,16 @@ export function DeviceEnrollModal({ onClose }: DeviceEnrollModalProps) {
   const [expectedPanelFp, setExpectedPanelFp] = useState('');
   const [trustedPanelPubKey, setTrustedPanelPubKey] = useState('');
   const [importAck, setImportAck] = useState<{ ackUri: string; ackJson: string } | null>(null);
+  const [autoPolling, setAutoPolling] = useState(false);
+  const pollTimerRef = useRef<number | null>(null);
+
+  const stopPolling = () => {
+    if (pollTimerRef.current !== null) {
+      window.clearInterval(pollTimerRef.current);
+      pollTimerRef.current = null;
+    }
+    setAutoPolling(false);
+  };
 
   const loadStatus = async () => {
     setLoading(true);
@@ -37,6 +47,9 @@ export function DeviceEnrollModal({ onClose }: DeviceEnrollModalProps) {
     try {
       const res = await endpoints.devices.enrollStatus();
       setStatus(res);
+      if (asBool(res.enrolled, false)) {
+        stopPolling();
+      }
       if (asString(res.device_name)) {
         setDeviceName((prev) => prev || asString(res.device_name));
       }
@@ -55,7 +68,39 @@ export function DeviceEnrollModal({ onClose }: DeviceEnrollModalProps) {
 
   useEffect(() => {
     void loadStatus();
+    return () => {
+      if (pollTimerRef.current !== null) {
+        window.clearInterval(pollTimerRef.current);
+        pollTimerRef.current = null;
+      }
+    };
   }, []);
+
+  useEffect(() => {
+    if (!autoPolling) return;
+    if (pollTimerRef.current !== null) {
+      window.clearInterval(pollTimerRef.current);
+    }
+    pollTimerRef.current = window.setInterval(() => {
+      void endpoints.devices
+        .enrollPoll({})
+        .then((res) => {
+          if (asBool(res.enrolled, false)) {
+            stopPolling();
+            setStartResult(null);
+            showToast(tr('Устройство успешно привязано', 'Device enrolled successfully'), 'success');
+            void loadStatus();
+          }
+        })
+        .catch(() => null);
+    }, 2500);
+    return () => {
+      if (pollTimerRef.current !== null) {
+        window.clearInterval(pollTimerRef.current);
+        pollTimerRef.current = null;
+      }
+    };
+  }, [autoPolling]);
 
   const enrolled = asBool(status?.enrolled, false);
   const pending = asBool(status?.pending, false) || Boolean(startResult);
@@ -63,12 +108,24 @@ export function DeviceEnrollModal({ onClose }: DeviceEnrollModalProps) {
     asString(startResult?.user_code) || asString(status?.pending_user_code);
   const deepLinkTg =
     asString(startResult?.deep_link_tg) || asString(status?.pending_deep_link_tg);
+  const pendingPanelFp =
+    asString(startResult?.panel_fp) || asString(status?.panel_fp);
   const qrPayload = deepLinkTg || userCode;
   const qrSrc = qrPayload ? qrSvgDataUri(qrPayload) : '';
 
-  const offlineQrSrc = asString(offlineResult?.request_uri)
-    ? qrSvgDataUri(asString(offlineResult?.request_uri))
-    : '';
+  const offlineReqUri = asString(offlineResult?.request_uri).trim();
+  const offlineReqJson =
+    typeof offlineResult?.request_json === 'string'
+      ? offlineResult.request_json
+      : offlineResult
+        ? JSON.stringify(offlineResult.request_json ?? offlineResult, null, 2)
+        : '';
+  const offlineQrSrc = offlineReqUri ? qrSvgDataUri(offlineReqUri) : '';
+
+  const lastSyncTs = asNumber(status?.last_sync_at, 0);
+  const lastSyncText = lastSyncTs
+    ? new Date(lastSyncTs * 1000).toLocaleString()
+    : tr('ещё не выполнялась', 'never');
 
   const handleStart = async () => {
     const trimmed = inviteUri.trim();
@@ -87,6 +144,7 @@ export function DeviceEnrollModal({ onClose }: DeviceEnrollModalProps) {
       }
       const res = await endpoints.devices.enrollStart(payload);
       setStartResult(res);
+      setAutoPolling(true);
       showToast(tr('Запрос на привязку создан', 'Enrollment request created'), 'success');
       await loadStatus();
     } catch (err) {
@@ -102,6 +160,7 @@ export function DeviceEnrollModal({ onClose }: DeviceEnrollModalProps) {
     try {
       const res = await endpoints.devices.enrollPoll({});
       if (asBool(res.enrolled, false)) {
+        stopPolling();
         setStartResult(null);
         showToast(tr('Устройство успешно привязано', 'Device enrolled successfully'), 'success');
       } else {
@@ -152,6 +211,7 @@ export function DeviceEnrollModal({ onClose }: DeviceEnrollModalProps) {
     setError('');
     try {
       await endpoints.devices.enrollDelete();
+      stopPolling();
       setStartResult(null);
       showToast(tr('Устройство отвязано', 'Device unlinked'), 'success');
       await loadStatus();
@@ -271,8 +331,12 @@ export function DeviceEnrollModal({ onClose }: DeviceEnrollModalProps) {
           </div>
           <div class="ty-device-card__meta">
             <span>{tr('ID устройства', 'Device ID')}: {asString(status?.device_id, '-')}</span>
+            <span>{tr('ID подписки', 'Subscription ID')}: {asString(status?.sub_id, '-')}</span>
             <span>{tr('Панель', 'Panel')}: {asString(status?.panel_url, '-')}</span>
             <span>{tr('Версия профиля', 'Profile version')}: {asString(status?.installed_version, '-')}</span>
+            <span>
+              {tr('Последняя синхронизация', 'Last sync')}: {lastSyncText} ({asString(status?.last_sync_channel, '-')})
+            </span>
             {asString(status?.panel_fp) && (
               <span class="mono" data-enroll-panel-fp="true">
                 {tr('Отпечаток панели', 'Panel fingerprint')}: {asString(status?.panel_fp)}
@@ -292,41 +356,41 @@ export function DeviceEnrollModal({ onClose }: DeviceEnrollModalProps) {
         </div>
       )}
 
+      <div class="ty-form-row">
+        <label class="ty-form-row__label" for="ty-enroll-name">
+          {tr('Имя устройства', 'Device name')}
+        </label>
+        <div class="ty-form-row__control">
+          <input
+            id="ty-enroll-name"
+            type="text"
+            class="ty-input"
+            value={deviceName}
+            placeholder="Home Router"
+            onInput={(ev) => setDeviceName((ev.currentTarget as HTMLInputElement).value)}
+          />
+        </div>
+      </div>
+
+      <div class="ty-form-row">
+        <label class="ty-form-row__label" for="ty-enroll-invite">
+          {tr('Invite URI или URL панели', 'Invite URI or panel URL')}
+        </label>
+        <div class="ty-form-row__control">
+          <input
+            id="ty-enroll-invite"
+            data-enroll-invite="true"
+            type="text"
+            class="ty-input mono"
+            value={inviteUri}
+            placeholder="tachyon://invite/... или https://panel.example.com"
+            onInput={(ev) => setInviteUri((ev.currentTarget as HTMLInputElement).value)}
+          />
+        </div>
+      </div>
+
       {tab === 'online' && (
         <div class="ty-stack">
-          <div class="ty-form-row">
-            <label class="ty-form-row__label" for="ty-enroll-name">
-              {tr('Имя устройства', 'Device name')}
-            </label>
-            <div class="ty-form-row__control">
-              <input
-                id="ty-enroll-name"
-                type="text"
-                class="ty-input"
-                value={deviceName}
-                placeholder="Home Router"
-                onInput={(ev) => setDeviceName((ev.currentTarget as HTMLInputElement).value)}
-              />
-            </div>
-          </div>
-
-          <div class="ty-form-row">
-            <label class="ty-form-row__label" for="ty-enroll-invite">
-              {tr('Invite URI или URL панели', 'Invite URI or panel URL')}
-            </label>
-            <div class="ty-form-row__control">
-              <input
-                id="ty-enroll-invite"
-                data-enroll-invite="true"
-                type="text"
-                class="ty-input mono"
-                value={inviteUri}
-                placeholder="tachyon://invite/... или https://panel.example.com"
-                onInput={(ev) => setInviteUri((ev.currentTarget as HTMLInputElement).value)}
-              />
-            </div>
-          </div>
-
           <div class="ty-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
             <button type="button" class="btn btn-primary" disabled={busy} onClick={() => void handleStart()}>
               {tr('Начать привязку', 'Start enrollment')}
@@ -346,27 +410,44 @@ export function DeviceEnrollModal({ onClose }: DeviceEnrollModalProps) {
               <div class="mono" style={{ fontSize: '20px', fontWeight: 700, letterSpacing: '0.08em' }}>
                 {userCode}
               </div>
+              {pendingPanelFp && (
+                <div class="mono" style={{ fontSize: '11.5px', opacity: 0.85 }} data-enroll-pending-fp="true">
+                  {tr('Отпечаток панели', 'Panel fingerprint')}: {pendingPanelFp}
+                </div>
+              )}
               {qrSrc && (
                 <div class="ty-qr-frame">
                   <img src={qrSrc} alt="QR" width={180} height={180} />
                 </div>
               )}
               {deepLinkTg && (
-                <button
-                  type="button"
-                  class="btn btn-sm"
-                  onClick={() => {
-                    void copyToClipboard(deepLinkTg).then((ok) =>
-                      showToast(
-                        ok ? tr('Ссылка скопирована', 'Link copied') : tr('Не удалось скопировать', 'Copy failed'),
-                        ok ? 'success' : 'error',
-                      ),
-                    );
-                  }}
-                >
-                  <IconCopy size={13} />
-                  <span>{tr('Копировать ссылку', 'Copy link')}</span>
-                </button>
+                <div class="ty-row" style={{ gap: '8px', flexWrap: 'wrap', justifyContent: 'center' }}>
+                  <a
+                    href={deepLinkTg}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="btn btn-sm btn-primary"
+                    data-enroll-open-tg="true"
+                  >
+                    <IconExternalLink size={13} />
+                    <span>{tr('Открыть Telegram', 'Open Telegram')}</span>
+                  </a>
+                  <button
+                    type="button"
+                    class="btn btn-sm"
+                    onClick={() => {
+                      void copyToClipboard(deepLinkTg).then((ok) =>
+                        showToast(
+                          ok ? tr('Ссылка скопирована', 'Link copied') : tr('Не удалось скопировать', 'Copy failed'),
+                          ok ? 'success' : 'error',
+                        ),
+                      );
+                    }}
+                  >
+                    <IconCopy size={13} />
+                    <span>{tr('Копировать ссылку', 'Copy link')}</span>
+                  </button>
+                </div>
               )}
             </div>
           )}
@@ -394,31 +475,52 @@ export function DeviceEnrollModal({ onClose }: DeviceEnrollModalProps) {
                   <img src={offlineQrSrc} alt="QR" width={180} height={180} />
                 </div>
               )}
-              <textarea
-                class="ty-textarea mono"
-                rows={4}
-                readOnly
-                value={
-                  typeof offlineResult.request_json === 'string'
-                    ? offlineResult.request_json
-                    : JSON.stringify(offlineResult.request_json ?? offlineResult, null, 2)
-                }
-              />
+              {offlineReqUri && (
+                <textarea
+                  class="ty-textarea mono"
+                  rows={3}
+                  readOnly
+                  data-enroll-req-uri="true"
+                  value={offlineReqUri}
+                />
+              )}
+              {offlineReqJson && (
+                <textarea
+                  class="ty-textarea mono"
+                  rows={4}
+                  readOnly
+                  value={offlineReqJson}
+                />
+              )}
               <div class="ty-row" style={{ gap: '6px', flexWrap: 'wrap' }}>
+                {offlineReqUri && (
+                  <button
+                    type="button"
+                    class="btn btn-sm"
+                    data-copy-enroll-req-uri="true"
+                    onClick={() =>
+                      void copyToClipboard(offlineReqUri).then((ok) =>
+                        showToast(
+                          ok ? tr('URI запроса скопирован', 'Request URI copied') : tr('Не удалось скопировать', 'Copy failed'),
+                          ok ? 'success' : 'error',
+                        ),
+                      )
+                    }
+                  >
+                    <IconCopy size={13} />
+                    <span>{tr('Копировать URI', 'Copy URI')}</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   class="btn btn-sm btn-primary"
                   data-download-enroll-req="true"
                   onClick={() => {
-                    const content =
-                      typeof offlineResult.request_json === 'string'
-                        ? offlineResult.request_json
-                        : JSON.stringify(offlineResult.request_json ?? offlineResult, null, 2);
-                    downloadTextFile('router-enroll.tachyon-req', content);
+                    downloadTextFile('router-enroll.tachyon-req', offlineReqJson || offlineReqUri);
                   }}
                 >
                   <IconDownload size={13} />
-                  <span>{tr('Скачать router-enroll.tachyon-req', 'Download router-enroll.tachyon-req')}</span>
+                  <span>{tr('Скачать .tachyon-req', 'Download .tachyon-req')}</span>
                 </button>
               </div>
             </div>
@@ -551,6 +653,21 @@ export function DeviceEnrollModal({ onClose }: DeviceEnrollModalProps) {
                 <div class="ty-stack" style={{ gap: '4px' }}>
                   <label class="ty-form-row__label">{tr('ACK JSON', 'ACK JSON')}</label>
                   <textarea class="ty-textarea mono" rows={4} readOnly value={importAck.ackJson} />
+                </div>
+              )}
+              {(importAck.ackJson || importAck.ackUri) && (
+                <div class="ty-row" style={{ gap: '6px', flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    class="btn btn-sm btn-primary"
+                    data-download-enroll-ack="true"
+                    onClick={() =>
+                      downloadTextFile('router-ack.tachyon-ack', importAck.ackJson || importAck.ackUri)
+                    }
+                  >
+                    <IconDownload size={13} />
+                    <span>{tr('Скачать .tachyon-ack', 'Download .tachyon-ack')}</span>
+                  </button>
                 </div>
               )}
             </div>

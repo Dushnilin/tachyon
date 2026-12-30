@@ -145,24 +145,41 @@ export function BalancerModal({ initial, allSections, onClose, onSaved }: Balanc
   const mode = asString(draft.mode, 'least_test');
   const isPriority = btype === 'priority';
   const currentId = entityId(draft);
-  const linkedSections = useMemo(() => {
-    if (isNew || !currentId || !Array.isArray(allSections)) return [];
-    return allSections.filter((sec) => parseStringList(sec.balancer_refs).includes(currentId));
-  }, [allSections, currentId, isNew]);
+  const storeSnap = appStore.getState().store;
+  const effectiveSections = useMemo(() => {
+    const list = Array.isArray(allSections) && allSections.length > 0 ? allSections : readStoreEntities(storeSnap).sections;
+    return list.filter((s) => Boolean(entityId(s)));
+  }, [allSections, storeSnap]);
+  const initialTargetSections = useMemo(
+    () =>
+      !isNew && currentId
+        ? effectiveSections
+            .filter((sec) => parseStringList(sec.balancer_refs).includes(currentId))
+            .map((sec) => entityId(sec))
+        : [],
+    [effectiveSections, currentId, isNew],
+  );
+  const [targetSections, setTargetSections] = useState<string[]>(initialTargetSections);
+  const sectionChoices = useMemo(
+    () => effectiveSections.map((sec) => ({ value: entityId(sec), label: entityLabel(sec) })),
+    [effectiveSections],
+  );
 
   const groupLevels = parseStringList(draft.outbound_group_levels);
   const tiers = normalizePriorityTiers(draft.priority_levels);
-  const storeSnap = appStore.getState().store;
   const poolChoices = useMemo(() => {
-    const { sources, groups } = readStoreEntities(storeSnap);
+    const { sources, groups, balancers } = readStoreEntities(storeSnap);
+    const grp = groups
+      .filter((g) => Boolean(entityId(g)))
+      .map((g) => ({ value: `group:${entityId(g)}`, label: `${tr('Группа', 'Group')}: ${entityLabel(g)}`, badge: tr('группа', 'group') }));
     const src = sources
       .filter((s) => Boolean(entityId(s)))
       .map((s) => ({ value: entityId(s), label: entityLabel(s), badge: asString(s.source_type) }));
-    const grp = groups
-      .filter((g) => Boolean(entityId(g)))
-      .map((g) => ({ value: `group:${entityId(g)}`, label: entityLabel(g), badge: tr('группа', 'group') }));
-    return [...grp, ...src];
-  }, [storeSnap]);
+    const urltestBals = balancers
+      .filter((b) => Boolean(entityId(b)) && entityId(b) !== currentId && asString(b.balancer_type, 'urltest').toLowerCase() !== 'priority')
+      .map((b) => ({ value: entityId(b), label: `${tr('Балансировщик', 'Balancer')}: ${entityLabel(b)}`, badge: 'urltest' }));
+    return [...grp, ...src, ...urltestBals, { value: 'direct', label: tr('Напрямую (direct — резерв)', 'Direct (fallback)'), badge: 'direct' }];
+  }, [storeSnap, currentId]);
 
   const handleSave = async () => {
     const name = asString(draft.name).trim();
@@ -195,6 +212,23 @@ export function BalancerModal({ initial, allSections, onClose, onSaved }: Balanc
       if (resp.ok === false) {
         setError(asString(resp.error, tr('Не удалось сохранить балансировщик', 'Failed to save balancer')));
         return;
+      }
+      const bid = entityId(payload);
+      const wantSet = new Set(targetSections);
+      const initSet = new Set(initialTargetSections);
+      const changed =
+        wantSet.size !== initSet.size || [...wantSet].some((id) => !initSet.has(id));
+      if (changed && bid) {
+        for (const sec of effectiveSections) {
+          const sid = entityId(sec);
+          const curRefs = parseStringList(sec.balancer_refs);
+          const has = curRefs.includes(bid);
+          const want = wantSet.has(sid);
+          if (want !== has) {
+            const nextRefs = want ? [...curRefs, bid] : curRefs.filter((x) => x !== bid);
+            await endpoints.sections.save({ ...sec, balancer_refs: nextRefs });
+          }
+        }
       }
       showToast(
         isNew ? tr('Балансировщик создан', 'Balancer created') : tr('Балансировщик сохранён', 'Balancer saved'),
@@ -282,19 +316,22 @@ export function BalancerModal({ initial, allSections, onClose, onSaved }: Balanc
           </FormRow>
         )}
 
-        {!isPriority && mode === 'sticky' && (
-          <FormRow label={tr('Ключ привязки (Sticky Hash)', 'Sticky Hash key')} desc={getFieldDesc('sticky_hash')}>
-            <Select
-              value={asString(draft.sticky_hash)}
-              onChange={(val) => patch({ sticky_hash: val })}
-              options={[
-                { value: '', label: tr('По умолчанию', 'Default') },
-                { value: 'source_ip', label: tr('IP клиента (LAN)', 'Client IP (LAN)') },
-                { value: 'domain', label: tr('Домен', 'Domain') },
-                { value: 'dest_ip', label: tr('IP назначения', 'Destination IP') },
-                { value: 'dest_port', label: tr('Порт назначения', 'Destination port') },
-                { value: 'process', label: tr('Локальный процесс', 'Local process') },
+        {!isPriority && (mode === 'sticky' || mode === 'round_robin') && (
+          <FormRow label={tr('Ключ привязки (Sticky Hash)', 'Sticky Hash components')} desc={getFieldDesc('sticky_hash')} dataField="sticky_hash">
+            <SearchableMultiSelect
+              values={parseStringList(draft.sticky_hash)}
+              choices={[
+                { value: 'source_ip', label: tr('IP клиента (source_ip)', 'Client LAN IP (source_ip)') },
+                { value: 'destination_ip', label: tr('IP назначения (destination_ip)', 'Destination IP (destination_ip)') },
+                { value: 'domain', label: tr('Домен eTLD+1 (domain)', 'Registrable domain (domain)') },
+                { value: 'destination_port', label: tr('Порт назначения (destination_port)', 'Destination port (destination_port)') },
+                { value: 'source_port', label: tr('Порт источника (source_port)', 'Source port (source_port)') },
+                { value: 'protocol', label: tr('Протокол (protocol)', 'Protocol (protocol)') },
               ]}
+              showChips
+              allowCustom
+              placeholder={tr('По умолчанию', 'Default')}
+              onChange={(next) => patch({ sticky_hash: next.join(',') })}
             />
           </FormRow>
         )}
@@ -390,31 +427,30 @@ export function BalancerModal({ initial, allSections, onClose, onSaved }: Balanc
             }}
           />
         </FormRow>
-        <FormRow label={tr('Интервал проверки', 'Check interval')} desc={getFieldDesc('check_interval')}>
-          <input
-            type="number"
-            min={5}
-            class="ty-input ty-tabnum"
-            data-field="check_interval"
-            value={asNumber(draft.check_interval, 180)}
-            onInput={(e) => patch({ check_interval: Number((e.currentTarget as HTMLInputElement).value) || 180 })}
-          />
-        </FormRow>
-        <FormRow label={tr('Случайный разброс интервала проверки (Jitter)', 'Check interval jitter (seconds)')} desc={getFieldDesc('check_interval_jitter')}>
-          <input
-            type="number"
-            min={0}
-            class="ty-input ty-tabnum"
-            data-field="check_interval_jitter"
-            value={asNumber(draft.check_interval_jitter, 0)}
-            onInput={(e) =>
-              patch({ check_interval_jitter: Math.max(0, Math.floor(Number((e.currentTarget as HTMLInputElement).value) || 0)) })
-            }
-          />
-        </FormRow>
-
         {!isPriority ? (
           <>
+            <FormRow label={tr('Интервал проверки', 'Check interval')} desc={getFieldDesc('check_interval')}>
+              <input
+                type="number"
+                min={5}
+                class="ty-input ty-tabnum"
+                data-field="check_interval"
+                value={asNumber(draft.check_interval, 180)}
+                onInput={(e) => patch({ check_interval: Number((e.currentTarget as HTMLInputElement).value) || 180 })}
+              />
+            </FormRow>
+            <FormRow label={tr('Случайный разброс интервала проверки (Jitter)', 'Check interval jitter (seconds)')} desc={getFieldDesc('check_interval_jitter')}>
+              <input
+                type="number"
+                min={0}
+                class="ty-input ty-tabnum"
+                data-field="check_interval_jitter"
+                value={asNumber(draft.check_interval_jitter, 0)}
+                onInput={(e) =>
+                  patch({ check_interval_jitter: Math.max(0, Math.floor(Number((e.currentTarget as HTMLInputElement).value) || 0)) })
+                }
+              />
+            </FormRow>
             {rowTxt('urltest_active_check_interval', tr('Интервал активной проверки', 'Active check interval'), tr('Отключено (например: 10s)', 'Disabled (e.g. 10s)'))}
             <FormRow label={tr('Допуск задержки (мс)', 'Tolerance (ms)')} desc={getFieldDesc('tolerance')}>
               <input type="number" min={0} class="ty-input ty-tabnum" data-field="tolerance" value={asNumber(draft.tolerance, 50)} onInput={(e) => patch({ tolerance: Number((e.currentTarget as HTMLInputElement).value) || 0 })} />
@@ -433,8 +469,15 @@ export function BalancerModal({ initial, allSections, onClose, onSaved }: Balanc
             {rowTxt('recovery_check_interval', tr('Интервал проверки восстановления', 'Recovery check interval'), '30s')}
             {rowSw('pick_fastest', tr('Выбирать самый быстрый узел', 'Pick fastest node'))}
             {rowSw('switch_to_faster_same_priority', tr('Выбирать самый быстрый сервер внутри активной ступени', 'Pick fastest server in active tier'))}
-            {rowTxt('fastest_check_interval', tr('Интервал поиска более быстрого сервера', 'Fastest server check interval'), '30s')}
-            <FormRow label={tr('Общие уровни приоритета (группы / источники / серверы)', 'Shared priority tiers (groups / sources / servers)')}>
+            {asBool(draft.switch_to_faster_same_priority, false) && (
+              <>
+                {rowTxt('fastest_check_interval', tr('Интервал поиска более быстрого сервера', 'Fastest server check interval'), '30s')}
+                <FormRow label={tr('Допуск задержки (мс)', 'Tolerance (ms)')} desc={getFieldDesc('tolerance')}>
+                  <input type="number" min={0} class="ty-input ty-tabnum" data-field="tolerance" value={asNumber(draft.tolerance, 50)} onInput={(e) => patch({ tolerance: Number((e.currentTarget as HTMLInputElement).value) || 0 })} />
+                </FormRow>
+              </>
+            )}
+            <FormRow label={tr('Общие уровни приоритета (группы / источники / серверы)', 'Shared priority tiers (groups / sources / servers)')} desc={getFieldDesc('outbound_group_levels')}>
               <div class="ty-stack" style={{ gap: '6px' }} data-field="outbound_group_levels">
                 {groupLevels.map((lvl, idx) => (
                   <div key={`${lvl}-${idx}`} class="ty-priority-tier">
@@ -491,7 +534,7 @@ export function BalancerModal({ initial, allSections, onClose, onSaved }: Balanc
                 </div>
               </div>
             </FormRow>
-            <FormRow label={tr('Правила ступеней приоритета', 'Priority tier rules')}>
+            <FormRow label={tr('Правила ступеней приоритета', 'Priority tier rules')} desc={getFieldDesc('priority_levels')}>
               <div class="ty-stack" style={{ gap: '6px' }} data-field="priority_levels">
                 <div class="ty-row" style={{ justifyContent: 'flex-end' }}>
                   <button
@@ -671,7 +714,7 @@ export function BalancerModal({ initial, allSections, onClose, onSaved }: Balanc
         </FormRow>
         {rowTxt('early_abort_quarantine', tr('Длительность карантина узла', 'Node quarantine duration'), '5m')}
         {rowSw('interrupt_exist_connections', tr('Разрывать текущие соединения при переключении', 'Interrupt existing connections on switch'))}
-        <FormRow label={tr('Режим фильтров', 'Filter mode')}>
+        <FormRow label={tr('Режим фильтров', 'Filter mode')} desc={getFieldDesc('filter_mode')}>
           <Select
             value={asString(draft.filter_mode, 'disabled') || 'disabled'}
             onChange={(val) => patch({ filter_mode: val })}
@@ -704,7 +747,7 @@ export function BalancerModal({ initial, allSections, onClose, onSaved }: Balanc
                   </FormRow>
                 ))}
               {showInc && (
-                <FormRow label={tr('Включить по Regex', 'Include by Regex')}>
+                <FormRow label={tr('Включить по Regex', 'Include by Regex')} desc={getFieldDesc('include_name_regex')}>
                   <input
                     type="text"
                     class="ty-input mono"
@@ -714,7 +757,7 @@ export function BalancerModal({ initial, allSections, onClose, onSaved }: Balanc
                 </FormRow>
               )}
               {showExc && (
-                <FormRow label={tr('Исключить по Regex', 'Exclude by Regex')}>
+                <FormRow label={tr('Исключить по Regex', 'Exclude by Regex')} desc={getFieldDesc('exclude_name_regex')}>
                   <input
                     type="text"
                     class="ty-input mono"
@@ -728,19 +771,13 @@ export function BalancerModal({ initial, allSections, onClose, onSaved }: Balanc
         })()}
         <FormRow label={tr('Используется в секциях', 'Used in sections')}>
           <div data-field="_target_sections">
-            {linkedSections.length > 0 ? (
-              <div class="tachyon-studio-card__chips">
-                {linkedSections.map((sec) => (
-                  <span key={entityId(sec)} class="tachyon-studio-chip tachyon-studio-chip--source">
-                    {entityLabel(sec)}
-                  </span>
-                ))}
-              </div>
-            ) : (
-              <span class="ty-muted" style={{ fontSize: '12px' }}>
-                {tr('Пока не привязан к секциям', 'Not linked to any section yet')}
-              </span>
-            )}
+            <SearchableMultiSelect
+              values={targetSections}
+              choices={sectionChoices}
+              showChips
+              placeholder={tr('Пока не привязан к секциям', 'Not linked to any section yet')}
+              onChange={setTargetSections}
+            />
           </div>
         </FormRow>
       </div>

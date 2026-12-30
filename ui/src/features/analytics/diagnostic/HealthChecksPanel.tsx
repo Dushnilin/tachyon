@@ -107,9 +107,9 @@ export function HealthChecksPanel({
         onRunChecks: () => runChecksRef.current(),
         onOpenDoctor,
         onOpenAiDoctor,
-        onQuickFix: (fixId, label) => {
-          void handleQuickFix(fixId, label).then(() => runChecksRef.current());
-        },
+        onQuickFix: ((fixId: string, label?: string, riskTier = 'safe') => {
+          void handleQuickFix(fixId, label, riskTier).then(() => runChecksRef.current());
+        }) as (fixId: string, label?: string) => void,
       });
     },
     [running, onOpenDoctor, onOpenAiDoctor, handleQuickFix],

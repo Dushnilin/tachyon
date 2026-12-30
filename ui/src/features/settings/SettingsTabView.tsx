@@ -108,6 +108,9 @@ function normalizeSettingsValues(raw: Record<string, unknown>): Record<string, u
   if (!cfgPath || cfgPath === '/etc/tachyon-core/config.json') {
     next.core_config_path = '/etc/tachyon/tachyon.yaml';
   }
+  if (String(next.log_level ?? '').trim().toLowerCase() === 'panic') {
+    next.log_level = 'fatal';
+  }
   return next;
 }
 
@@ -190,7 +193,7 @@ function DnsSpeedBindings({
 }: {
   subTab: SettingsSubTab;
   values: Record<string, unknown>;
-  sections: Array<{ id: string; label: string; action?: string }>;
+  sections: Array<{ id: string; label: string; action?: string; enabled?: boolean }>;
   interfaces: string[];
   clashUiUrl: string;
   isFullAvailable: boolean;
@@ -215,7 +218,7 @@ function DnsSpeedBindings({
   const getSelection = useCallback(() => {
     const cur = draftStore.getScopeValues('settings');
     return {
-      protocol: String(cur.dns_type ?? 'doh').toLowerCase(),
+      protocol: String(cur.dns_type ?? 'udp').toLowerCase(),
       servers: asStringArray(cur.dns_servers),
       bootstrap_servers: asStringArray(cur.bootstrap_dns_servers),
       udp_servers: asStringArray(cur.dns_fallback_servers),
@@ -223,7 +226,7 @@ function DnsSpeedBindings({
   }, []);
 
   const dnsSpeed = useDnsSpeedTestController(getSelection);
-  const protocol = String(values.dns_type ?? 'doh').toLowerCase();
+  const protocol = String(values.dns_type ?? 'udp').toLowerCase();
   const canRun =
     isDnsSpeedProtocolSupported(protocol) ||
     asStringArray(values.dns_fallback_servers).length > 0;
@@ -311,11 +314,17 @@ export default function SettingsTabView({ navKey }: ScreenProps) {
       .then((resp) => {
         if (!active) return;
         const list = Array.isArray(resp.interfaces)
-          ? (resp.interfaces as Array<string | { name?: string }>)
+          ? (resp.interfaces as Array<string | { name?: string; interface?: string }>)
           : [];
         const names = list
-          .map((item) => (typeof item === 'string' ? item : String(item?.name ?? '')))
-          .filter(Boolean);
+          .map((item) =>
+            typeof item === 'string'
+              ? item
+              : String(item?.name ?? item?.interface ?? ''),
+          )
+          .filter(
+            (n) => Boolean(n) && n !== 'lo' && n !== 'loopback' && !n.startsWith('@'),
+          );
         if (names.length > 0) setInterfaces(Array.from(new Set(names)));
         setLanClients(extractLanClientChoices(resp));
       })
@@ -331,7 +340,7 @@ export default function SettingsTabView({ navKey }: ScreenProps) {
           id?: string;
           label?: string;
           action?: string;
-          enabled?: boolean;
+          enabled?: boolean | string;
           fail_policy?: string;
         }>)
       : [];
@@ -342,9 +351,14 @@ export default function SettingsTabView({ navKey }: ScreenProps) {
         label: String(s.label ?? s.id),
         action: s.action ? String(s.action) : undefined,
         failPolicy: s.fail_policy ? String(s.fail_policy).toLowerCase() : '',
-        enabled: s.enabled !== false,
+        enabled: s.enabled !== false && s.enabled !== '0',
       }));
   }, [rawSections]);
+
+  const enabledSections = useMemo(
+    () => sections.filter((s) => s.enabled),
+    [sections],
+  );
 
   const failClosedSections = useMemo(
     () =>
@@ -519,7 +533,7 @@ export default function SettingsTabView({ navKey }: ScreenProps) {
   const nonDnsFields = useMemo(() => {
     if (subTab === 'dns') return [];
     const ctx: SettingsSchemaContext = {
-      sections,
+      sections: enabledSections,
       interfaces,
       clashUiUrl,
       isFullAvailable,
@@ -532,8 +546,49 @@ export default function SettingsTabView({ navKey }: ScreenProps) {
       capabilities,
       failClosedSections,
     };
-    return buildSettingsFields(ALL_SETTINGS_SCHEMAS[subTab], ctx);
-  }, [subTab, sections, interfaces, clashUiUrl, isFullAvailable, isKeenetic, isEntware, uiMode, values.keenetic_policy_mode, values.smart_detect_mode, lanClients, capabilities, failClosedSections]);
+    const built = buildSettingsFields(ALL_SETTINGS_SCHEMAS[subTab], ctx);
+    if (subTab !== 'network') return built;
+    const savedMonitored = asStringArray(values.badwan_monitored_interfaces);
+    const savedPrimary = String(values.wan_failover_primary ?? '').trim();
+    const savedBackup = String(values.wan_failover_backup ?? '').trim();
+    return built.map((field) => {
+      if (field.key === 'badwan_monitored_interfaces' && field.choices && savedMonitored.length > 0) {
+        const existing = new Set(field.choices.map((c) => c.value));
+        const extra = savedMonitored
+          .filter((v) => !existing.has(v))
+          .map((v) => ({ value: v, label: v }));
+        return extra.length > 0 ? { ...field, choices: [...field.choices, ...extra] } : field;
+      }
+      if (field.key === 'wan_failover_primary' && field.options && savedPrimary) {
+        if (!field.options.some((o) => o.value === savedPrimary)) {
+          return { ...field, options: [...field.options, { value: savedPrimary, label: savedPrimary }] };
+        }
+      }
+      if (field.key === 'wan_failover_backup' && field.options && savedBackup) {
+        if (!field.options.some((o) => o.value === savedBackup)) {
+          return { ...field, options: [...field.options, { value: savedBackup, label: savedBackup }] };
+        }
+      }
+      return field;
+    });
+  }, [
+    subTab,
+    enabledSections,
+    interfaces,
+    clashUiUrl,
+    isFullAvailable,
+    isKeenetic,
+    isEntware,
+    uiMode,
+    values.keenetic_policy_mode,
+    values.smart_detect_mode,
+    values.badwan_monitored_interfaces,
+    values.wan_failover_primary,
+    values.wan_failover_backup,
+    lanClients,
+    capabilities,
+    failClosedSections,
+  ]);
 
   const showFailClosedBanner =
     failClosedSections.length > 0 &&
@@ -574,7 +629,7 @@ export default function SettingsTabView({ navKey }: ScreenProps) {
         <DnsSpeedBindings
           subTab={subTab}
           values={values}
-          sections={sections}
+          sections={enabledSections}
           interfaces={interfaces}
           clashUiUrl={clashUiUrl}
           isFullAvailable={isFullAvailable}

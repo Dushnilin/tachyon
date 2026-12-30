@@ -23,6 +23,7 @@ import {
   getDiagnosticsModalOptions,
   setDiagnosticsModalOptions,
   subscribeDiagnosticsModal,
+  type DiagnosticCheckCardModel,
   type DiagnosticsModalOptions,
 } from '../diagnostic/diagnosticsModalState';
 
@@ -90,7 +91,9 @@ function DiagnosticsModalContent({ modalId }: { modalId: string }) {
   const progressPct = summaryTotal > 0 ? Math.round((completedCount / Math.max(1, summaryTotal)) * 100) : 0;
 
   const bannerState = running ? 'running' : errs > 0 ? 'error' : warns > 0 ? 'warn' : 'ok';
-  const ordered = checks;
+  const severityRank = (s: DiagnosticCheckCardModel['status']) =>
+    s === 'error' ? 0 : s === 'warn' ? 1 : s === 'idle' ? 2 : 3;
+  const ordered = running ? checks : [...checks].sort((a, b) => severityRank(a.status) - severityRank(b.status));
 
   const collapsible = checks.filter((c) => c.items.length > 0 && c.status !== 'idle' && c.status !== 'skipped');
   const allExpanded = collapsible.length > 0 && collapsible.every((c) => Boolean(expanded[c.id]));
@@ -159,20 +162,30 @@ function DiagnosticsModalContent({ modalId }: { modalId: string }) {
             <IconCopy size={12} />
             {tr('Скопировать отчёт', 'Copy report')}
           </button>
-          {hasIssues && (snap?.onOpenAiDoctor || snap?.onOpenDoctor) && (
+          {hasIssues && snap?.onOpenDoctor && (
             <button
               type="button"
               class="btn btn-primary btn-sm"
               onClick={() => {
                 closeModal(modalId);
-                if (snap.onOpenAiDoctor) snap.onOpenAiDoctor();
-                else snap.onOpenDoctor?.(true);
+                snap.onOpenDoctor?.(true);
               }}
             >
               <IconWrench size={12} />
-              {snap.onOpenAiDoctor
-                ? tr('Запустить AI-доктора', 'Run AI Doctor')
-                : tr('Запустить восстановление', 'Run doctor repair')}
+              {tr('Автоисправление', 'Auto-repair')}
+            </button>
+          )}
+          {hasIssues && snap?.onOpenAiDoctor && (
+            <button
+              type="button"
+              class="btn btn-sm"
+              onClick={() => {
+                closeModal(modalId);
+                snap.onOpenAiDoctor?.();
+              }}
+            >
+              <IconWrench size={12} />
+              {tr('ИИ-доктор', 'AI Doctor')}
             </button>
           )}
         </div>
@@ -194,7 +207,16 @@ function DiagnosticsModalContent({ modalId }: { modalId: string }) {
               isOpen={isOpen}
               running={running}
               onToggle={(hasItems) => hasItems && setExpanded((prev) => ({ ...prev, [c.id]: !isOpen }))}
-              onQuickFix={snap?.onQuickFix ? (id, label) => snap.onQuickFix?.(id, label) : undefined}
+              onQuickFix={
+                snap?.onQuickFix
+                  ? (id, label, riskTier) =>
+                      (snap.onQuickFix as ((fixId: string, label?: string, riskTier?: string) => void) | undefined)?.(
+                        id,
+                        label,
+                        riskTier,
+                      )
+                  : undefined
+              }
             />
           );
         })}
@@ -241,21 +263,34 @@ function openTextModal(
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
     const preRef = useRef<HTMLPreElement | null>(null);
+    const initialScrollPendingRef = useRef(Boolean(opts.useSwitch));
+    const stickToBottomRef = useRef(Boolean(opts.useSwitch));
     const selActive = () => Boolean(opts.useSwitch && typeof window !== 'undefined' && window.getSelection?.()?.toString());
     const load = useCallback(async (m = masked) => {
       if (selActive()) return;
       try {
+        const pre = preRef.current;
+        stickToBottomRef.current =
+          Boolean(opts.useSwitch) &&
+          (initialScrollPendingRef.current ||
+            !pre ||
+            pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 16);
         const next = await fetcher(m);
         if (selActive()) return;
+        initialScrollPendingRef.current = false;
         setText(next);
         setError(null);
-        if (opts.useSwitch && preRef.current) preRef.current.scrollTop = preRef.current.scrollHeight;
       } catch (err) {
         setError(extractErrorMessage(err, tr('Ошибка', 'Error')));
       } finally {
         setLoading(false);
       }
     }, [masked]);
+    useEffect(() => {
+      if (stickToBottomRef.current && preRef.current) {
+        preRef.current.scrollTop = preRef.current.scrollHeight;
+      }
+    }, [text]);
     useEffect(() => {
       void load(masked);
     }, [masked, load]);

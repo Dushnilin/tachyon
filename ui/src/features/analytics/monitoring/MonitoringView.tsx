@@ -500,6 +500,27 @@ export default function MonitoringView(_props: ScreenProps) {
       const matched = Number(preview.matched ?? 0);
       const sample = asArray(preview.sample).map(asRecord);
       setClosingFiltered(false);
+      if (matched === 0) {
+        showToast(
+          tr('Нет активных соединений ядра по текущему фильтру', 'No active core connections matched the filter'),
+          'info',
+        );
+        return;
+      }
+
+      const filterParts = [
+        asString(basePayload.client_ip) && `IP=${asString(basePayload.client_ip)}`,
+        asString(basePayload.host) && `${tr('Хост', 'Host')}=${asString(basePayload.host)}`,
+        asString(basePayload.outbound) && `${tr('Выход', 'Outbound')}=${asString(basePayload.outbound)}`,
+        asString(basePayload.section) && `${tr('Секция', 'Section')}=${asString(basePayload.section)}`,
+      ].filter(Boolean);
+      if (filterParts.length === 0) {
+        if (deviceFilters.length > 0) filterParts.push(`IP=${deviceFilters.join(',')}`);
+        if (srcIpFilter.trim()) filterParts.push(`IP=${srcIpFilter.trim()}`);
+        if (dstFilter.trim()) filterParts.push(`${tr('Хост', 'Host')}=${dstFilter.trim()}`);
+        if (search.trim()) filterParts.push(`${tr('Хост', 'Host')}=${search.trim()}`);
+        if (routeFilters.length > 0) filterParts.push(`${tr('Выход', 'Outbound')}=${routeFilters.join(',')}`);
+      }
 
       const modalId = 'monitoring-close-filtered-preview';
       openModal({
@@ -514,6 +535,11 @@ export default function MonitoringView(_props: ScreenProps) {
                 `This will close ${matched} core connection(s). Proceed?`,
               )}
             </div>
+            {filterParts.length > 0 && (
+              <div class="ty-muted" style={{ fontSize: '12px', fontVariantNumeric: 'tabular-nums' }}>
+                {tr('Фильтры', 'Filters')}: {filterParts.join(', ')}
+              </div>
+            )}
             {sample.length > 0 && (
               <div class="ty-table-scroll" style={{ maxHeight: '240px' }}>
                 <table class="ty-table" style={{ fontSize: '12px' }}>

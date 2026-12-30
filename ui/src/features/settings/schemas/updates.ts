@@ -190,6 +190,7 @@ export const UPDATES_SCHEMA: readonly SettingsFieldSpec[] = [
     labelRu: 'Разрешенные компоненты для автообновления',
     labelEn: 'Eligible components for auto-update',
     dynamicDesc: () => tr('Компоненты, разрешённые для автообновления.', 'Components allowed to auto-update.'),
+    defaultValue: ['all'],
     showChips: true,
     choices: [
       { value: 'all', labelRu: 'Все компоненты', labelEn: 'All components' },
@@ -250,6 +251,12 @@ export const UPDATES_SCHEMA: readonly SettingsFieldSpec[] = [
     dynamicOptions: (ctx) =>
       tunnelSectionSelectOptions(ctx, { labelRu: '— Выберите секцию —', labelEn: '— Select section —' }),
     depends: (values) => isTruthy(values.download_lists_via_proxy),
+    validate: (value, values) => {
+      if (isTruthy(values.download_lists_via_proxy) && !String(value ?? '').trim()) {
+        return tr('Выберите секцию для загрузки списков', 'Select a section for downloading lists');
+      }
+      return true;
+    },
   },
   {
     uciKey: 'download_components_via_proxy',
@@ -267,5 +274,11 @@ export const UPDATES_SCHEMA: readonly SettingsFieldSpec[] = [
     dynamicOptions: (ctx) =>
       tunnelSectionSelectOptions(ctx, { labelRu: '— Выберите секцию —', labelEn: '— Select section —' }),
     depends: (values) => isTruthy(values.download_components_via_proxy),
+    validate: (value, values) => {
+      if (isTruthy(values.download_components_via_proxy) && !String(value ?? '').trim()) {
+        return tr('Выберите секцию для загрузки компонентов', 'Select a section for downloading components');
+      }
+      return true;
+    },
   },
 ];

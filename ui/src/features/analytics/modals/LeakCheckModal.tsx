@@ -135,6 +135,17 @@ function LeakCheckModalContent({ modalId }: { modalId: string }) {
     const proto = asString(s.protocol);
     return !tag.startsWith('dns-health-') && ['https', 'tls', 'quic', 'h3', 'udp', 'tcp'].includes(proto) && asString(s.server) !== '127.0.0.1';
   });
+  const dnsVerdict = asString(dnsLeak.verdict);
+  const dnsLeaked = asBool(dnsLeak.leaked ?? dnsLeak.dns_leaked, false);
+  const dnsBannerTone =
+    dnsVerdict === 'plaintext_observed' || (proxyDns.length > 0 && dnsLeaked)
+      ? 'is-warn'
+      : proxyDns.length > 0 && dnsVerdict !== 'inconclusive'
+        ? 'is-ok'
+        : '';
+  const wanCapStatus = asString(wanCap.status);
+  const dohStatus = asString(dohProbe.status);
+  const routerVerifyDisabled = asBool(dohProbe.router_verification_disabled, false);
 
   return (
     <div class="ty-stack ty-g12">
@@ -142,7 +153,13 @@ function LeakCheckModalContent({ modalId }: { modalId: string }) {
         <span class="ty-muted" style={{ fontSize: '12px', flex: '1 1 280px' }}>
           {tr('Проверка публичного IP и DNS через прямой WAN и прокси.', 'Check public IP and DNS via direct WAN and proxy.')}
         </span>
-        <label class="ty-fuzzer-chip">
+        <label
+          class="ty-fuzzer-chip"
+          title={tr(
+            'Plus проверяет DNS роутера, ищет незашифрованные тестовые запросы на WAN и проверяет независимое DoH/TLS-соединение. Выберите режим и перезапустите тест.',
+            'Plus tests router DNS, looks for unencrypted test queries on WAN and checks an independent DoH/TLS connection. Select the mode and re-run the test.',
+          )}
+        >
           <input type="checkbox" disabled={running} checked={plus} onChange={(e) => handleTogglePlus((e.currentTarget as HTMLInputElement).checked)} />
           <span>{tr('Режим Plus', 'Plus mode')}</span>
         </label>
@@ -225,14 +242,16 @@ function LeakCheckModalContent({ modalId }: { modalId: string }) {
               <IconSearch size={14} />
               {tr('Анализ вышестоящих DNS-резолверов', 'DNS Upstream Resolver Analysis')}
             </b>
-            <div class={`tachyon-health-card ${asBool(dnsLeak.leaked ?? dnsLeak.dns_leaked, false) || asString(dnsLeak.verdict) === 'plaintext_observed' ? 'is-warn' : proxyDns.length > 0 ? 'is-ok' : ''}`} style={{ fontSize: '12px' }}>
-              {asString(dnsLeak.verdict) === 'plaintext_observed'
+            <div class={`tachyon-health-card ${dnsBannerTone}`} style={{ fontSize: '12px' }}>
+              {dnsVerdict === 'plaintext_observed'
                 ? tr('Замечены открытые DNS-запросы на WAN.', 'Plaintext DNS observed on WAN.')
                 : proxyDns.length === 0
                   ? tr('DNS через прокси не зафиксированы.', 'No proxy DNS captured.')
-                  : asBool(dnsLeak.leaked ?? dnsLeak.dns_leaked, false)
+                  : dnsLeaked
                     ? tr('Резолвер совпадает с WAN DNS.', 'Resolver matches WAN DNS.')
-                    : tr('Совпадений с WAN DNS не найдено.', 'No WAN DNS match observed.')}
+                    : dnsVerdict === 'inconclusive'
+                      ? tr('Владелец резолвера не подтверждён. Надёжный вердикт об утечке невозможен.', 'Resolver ownership is not confirmed. No reliable leak verdict can be made.')
+                      : tr('Совпадений с WAN DNS не найдено. Владение резолвером не подтверждает шифрование DNS.', 'No configured WAN DNS address was observed in the proxy probe. Resolver ownership does not verify DNS encryption.')}
             </div>
             <div class="tbl-wrap">
               <table class="ty-table ty-f12">
@@ -249,19 +268,29 @@ function LeakCheckModalContent({ modalId }: { modalId: string }) {
                   {dnsRows.length === 0 ? (
                     <tr><td colSpan={5} style={{ textAlign: 'center', padding: '14px' }} class="ty-muted">{tr('Резолверы не зафиксированы', 'No DNS resolvers recorded')}</td></tr>
                   ) : (
-                    dnsRows.map((s, idx) => (
-                      <tr key={`${asString(s.ip)}-${idx}`}>
-                        <td><code>{asString(s.ip, '—')}</code></td>
-                        <td>{asString(s.country, '—')}</td>
-                        <td>{asString(s.isp || s.organization || s.type, '—')}</td>
-                        <td class="ty-tc">
-                          <span class={`badge ${asBool(s.is_isp, false) ? 'badge-warn' : asString(s.verdict) === 'unknown' ? 'badge-off' : 'badge-ok'}`}>
-                            {asBool(s.is_isp, false) ? tr('Провайдер / WAN', 'ISP / WAN') : asString(s.verdict) === 'unknown' ? tr('Не подтверждён', 'Unconfirmed') : asBool(s.is_public, false) ? tr('Публичный DNS', 'Public DNS') : tr('Безопасно', 'Safe')}
-                          </span>
-                        </td>
-                        <td class="ty-muted ty-f115">{asString(s._path)}</td>
-                      </tr>
-                    ))
+                    dnsRows.map((s, idx) => {
+                      const sVerdict = asString(s.verdict);
+                      const isUnconfirmed = sVerdict === 'unknown' || sVerdict === 'shared';
+                      return (
+                        <tr key={`${asString(s.ip)}-${idx}`}>
+                          <td><code>{asString(s.ip, '—')}</code></td>
+                          <td>{asString(s.country, '—')}</td>
+                          <td>{asString(s.isp || s.organization || s.type, '—')}</td>
+                          <td class="ty-tc">
+                            <span class={`badge ${asBool(s.is_isp, false) ? 'badge-warn' : isUnconfirmed ? 'badge-off' : 'badge-ok'}`}>
+                              {asBool(s.is_isp, false)
+                                ? (sVerdict ? 'WAN DNS' : tr('Провайдер / WAN', 'ISP / WAN'))
+                                : isUnconfirmed
+                                  ? tr('Не подтверждён', 'UNCONFIRMED')
+                                  : asBool(s.is_public, false)
+                                    ? tr('Публичный DNS', 'PUBLIC DNS')
+                                    : tr('Безопасно', 'SAFE')}
+                            </span>
+                          </td>
+                          <td class="ty-muted ty-f115">{asString(s._path)}</td>
+                        </tr>
+                      );
+                    })
                   )}
                 </tbody>
               </table>
@@ -271,15 +300,45 @@ function LeakCheckModalContent({ modalId }: { modalId: string }) {
               <div class="ty-stack" style={{ gap: '8px', borderTop: '1px solid var(--border)', paddingTop: '8px' }}>
                 <b class="ty-f125">{tr('Plus: транспорт DNS роутера', 'Plus: router DNS and configured transport')}</b>
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '8px' }}>
-                  <div class={`tachyon-health-card ${asString(wanCap.status) === 'plaintext_observed' ? 'is-warn' : ''}`} style={{ flexDirection: 'column', alignItems: 'flex-start', fontSize: '12px' }}>
+                  <div class={`tachyon-health-card ${wanCapStatus === 'plaintext_observed' ? 'is-warn' : ''}`} style={{ flexDirection: 'column', alignItems: 'flex-start', gap: '4px', fontSize: '12px' }}>
                     <strong>{tr('Открытый DNS на WAN', 'Unencrypted DNS on WAN')}</strong>
-                    <span class="ty-muted">{asString(wanCap.interface, '—')} · {asNumber(wanCap.queries, 0)} {tr('запр.', 'queries')} ({asString(wanCap.status, tr('н/д', 'n/a'))})</span>
+                    <span class="ty-muted">
+                      {wanCapStatus === 'plaintext_observed'
+                        ? tr('Тестовые DNS-запросы были замечены в открытом виде на выбранном интерфейсе WAN.', 'Test DNS queries were observed unencrypted on the selected WAN interface.')
+                        : wanCapStatus === 'not_observed'
+                          ? tr('Тестовые DNS-имена на порту 53 WAN не зафиксированы. Само по себе это не доказывает шифрование или отсутствие других утечек.', 'No test DNS names were observed on WAN port 53. This alone does not prove encryption or absence of other leaks.')
+                          : tr('Захват пакетов недоступен или неполон; открытый DNS не удалось проверить.', 'Packet capture is unavailable or incomplete; unencrypted DNS could not be checked.')}
+                    </span>
+                    <span class="ty-muted">{tr('Интерфейс', 'Interface')}: {asString(wanCap.interface, '—')} · {asNumber(wanCap.queries, 0)} {tr('запр.', 'queries')}</span>
                   </div>
-                  <div class={`tachyon-health-card ${asString(dohProbe.status) === 'verified' ? 'is-ok' : ''}`} style={{ flexDirection: 'column', alignItems: 'flex-start', fontSize: '12px' }}>
+                  <div class={`tachyon-health-card ${dohStatus === 'verified' && !routerVerifyDisabled ? 'is-ok' : ''}`} style={{ flexDirection: 'column', alignItems: 'flex-start', gap: '4px', fontSize: '12px' }}>
                     <strong>{tr('Независимая проба DoH/TLS', 'Independent DoH/TLS probe')}</strong>
-                    <span class="ty-muted">{asString(dohProbe.server, '—')} ({asString(dohProbe.status, 'n/a')})</span>
+                    <span class="ty-muted">
+                      {dohStatus === 'verified'
+                        ? tr('Получен реальный DNS-ответ по HTTPS с проверкой сертификата.', 'A real DNS answer was received over HTTPS with certificate validation.')
+                        : dohStatus === 'unsupported'
+                          ? tr('TLS-проба поддерживает активный DoH-сервер; другие протоколы DNS не проверяются.', 'TLS probe supports the active DoH server; other DNS protocols are not verified.')
+                          : tr('TLS-сертификат или ответ DNS не удалось подтвердить.', 'The TLS certificate or DNS answer could not be verified.')}
+                    </span>
+                    <span class="ty-muted">{asString(dohProbe.server, '—')} ({dohStatus || 'n/a'})</span>
+                    {routerVerifyDisabled && (
+                      <div class="tachyon-health-card is-warn" style={{ width: '100%', padding: '6px 8px', fontSize: '11.5px', boxSizing: 'border-box' }}>
+                        {tr('Проверка TLS отключена в конфигурации DNS роутера. Независимая проба не меняет эту настройку.', 'TLS verification is disabled in the router DNS configuration. The independent probe does not change this setting.')}
+                      </div>
+                    )}
                   </div>
                 </div>
+                <p class="ty-muted ty-f12" style={{ margin: 0 }}>
+                  {asString(dnsLeak.router_dns_status) === 'observed'
+                    ? tr('DNS-запросы роутера были зафиксированы тестовым сервисом.', 'Router DNS queries were observed by the test service.')
+                    : tr('Наблюдения за DNS роутера недоступны. Это не означает, что соединение безопасно.', 'Router DNS observations are unavailable. This does not mean the connection is safe.')}
+                </p>
+                <p class="ty-muted ty-f115" style={{ margin: 0 }}>
+                  {tr(
+                    'Пути HTTP-проб не доказывают маршрутизацию DNS-пакетов. Транспорт ниже взят из сгенерированной конфигурации. Шифрование ядра в сети не проверяется независимой DoH-пробой.',
+                    'HTTP probe paths do not prove DNS packet routing. Transport below is taken from the generated configuration. Engine encryption on the wire is not verified by the independent DoH probe.',
+                  )}
+                </p>
                 {configuredDns.length > 0 && (
                   <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '8px' }}>
                     {configuredDns.map((s) => (
@@ -287,11 +346,21 @@ function LeakCheckModalContent({ modalId }: { modalId: string }) {
                         <strong>{asString(s.tag)}</strong>
                         <div>{asString(s.server, '—')} · {asString(s.protocol).toUpperCase()}</div>
                         <div class="ty-muted">{asBool(s.encrypted, false) ? tr('Шифрованный транспорт', 'Encrypted protocol') : tr('Шифрование не подтверждено', 'Encryption not confirmed')}</div>
-                        {asString(s.detour) && <div class="ty-muted">detour: {asString(s.detour)}</div>}
+                        <div class="ty-muted">
+                          {asString(s.detour)
+                            ? `${tr('Заданный detour', 'Configured detour')}: ${asString(s.detour)}`
+                            : tr('Явный detour для DNS не задан; действует стандартная маршрутизация', 'No explicit DNS detour; default routing applies')}
+                        </div>
                       </div>
                     ))}
                   </div>
                 )}
+                <p class="ty-muted ty-f115" style={{ margin: 0 }}>
+                  {tr(
+                    'Незашифрованный bootstrap DNS сам по себе не доказывает утечку DNS. Secure DNS в браузере может использовать другой резолвер.',
+                    'Unencrypted bootstrap DNS alone is not proof of a DNS leak. Browser Secure DNS may use a different resolver.',
+                  )}
+                </p>
               </div>
             )}
           </section>

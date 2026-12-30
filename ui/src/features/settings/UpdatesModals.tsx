@@ -55,6 +55,8 @@ function renderReleaseMarkdown(body: string): ComponentChildren {
   const lines = body.split(/\r?\n/);
   const nodes: ComponentChildren[] = [];
   let bullets: ComponentChildren[] = [];
+  let inCodeBlock = false;
+  let codeLines: string[] = [];
   let keyIdx = 0;
 
   const flushBullets = () => {
@@ -68,15 +70,63 @@ function renderReleaseMarkdown(body: string): ComponentChildren {
     }
   };
 
+  const flushCodeBlock = () => {
+    if (codeLines.length > 0) {
+      nodes.push(
+        <pre
+          key={`pre-${keyIdx++}`}
+          class="mono"
+          style={{
+            margin: '4px 0',
+            padding: '8px 10px',
+            borderRadius: '6px',
+            background: 'var(--hover)',
+            overflowX: 'auto',
+            fontSize: '12px',
+            whiteSpace: 'pre-wrap',
+            wordBreak: 'break-word',
+          }}
+        >
+          {codeLines.join('\n')}
+        </pre>,
+      );
+      codeLines = [];
+    }
+  };
+
   for (const rawLine of lines) {
     const trimmed = rawLine.trim();
+    if (trimmed.startsWith('```')) {
+      flushBullets();
+      if (inCodeBlock) {
+        flushCodeBlock();
+        inCodeBlock = false;
+      } else {
+        inCodeBlock = true;
+      }
+      continue;
+    }
+    if (inCodeBlock) {
+      codeLines.push(rawLine);
+      continue;
+    }
     if (!trimmed) {
       flushBullets();
       continue;
     }
-    if (/^#{1,3}\s+/.test(trimmed)) {
+    if (/^(-{3,}|\*{3,})$/.test(trimmed)) {
       flushBullets();
-      const text = trimmed.replace(/^#{1,3}\s+/, '');
+      nodes.push(
+        <hr
+          key={`hr-${keyIdx++}`}
+          style={{ border: 'none', borderTop: '1px solid var(--border)', margin: '6px 0' }}
+        />,
+      );
+      continue;
+    }
+    if (/^#{1,4}\s+/.test(trimmed)) {
+      flushBullets();
+      const text = trimmed.replace(/^#{1,4}\s+/, '');
       nodes.push(
         <div key={`h-${keyIdx++}`} style={{ fontWeight: 600, fontSize: '13.5px', marginTop: '6px' }}>
           {renderInlineMarkdown(text)}
@@ -84,10 +134,11 @@ function renderReleaseMarkdown(body: string): ComponentChildren {
       );
       continue;
     }
-    if (/^[-*]\s+/.test(trimmed)) {
+    const bulletMatch = /^(?:[-*•]|\d+\.)\s+(.+)$/.exec(trimmed);
+    if (bulletMatch) {
       bullets.push(
         <li key={`li-${keyIdx++}`} style={{ fontSize: '12.5px', lineHeight: 1.45 }}>
-          {renderInlineMarkdown(trimmed.replace(/^[-*]\s+/, ''))}
+          {renderInlineMarkdown(bulletMatch[1])}
         </li>,
       );
       continue;
@@ -100,53 +151,148 @@ function renderReleaseMarkdown(body: string): ComponentChildren {
     );
   }
   flushBullets();
+  flushCodeBlock();
   return <div class="ty-stack" style={{ gap: '6px' }}>{nodes}</div>;
 }
 
+function normalizeReleaseTag(tag: string): string {
+  return tag.trim().replace(/^v/i, '').toLowerCase();
+}
+
+function ReleaseNotesBody({
+  component,
+  title,
+  tag,
+  initialBody,
+  releaseUrl,
+  onClose,
+}: {
+  component?: string;
+  title: string;
+  tag: string;
+  initialBody: string;
+  releaseUrl?: string;
+  onClose: () => void;
+}) {
+  const initialTrimmed = initialBody.trim();
+  const needsFetch = !initialTrimmed || initialTrimmed.endsWith('\n...');
+  const [notes, setNotes] = useState(initialTrimmed);
+  const [loading, setLoading] = useState(needsFetch);
+
+  useEffect(() => {
+    if (!needsFetch) return;
+    let active = true;
+    const comp = component || (title.toLowerCase().includes('core') ? 'tachyon-core' : 'tachyon');
+    const reqNorm = normalizeReleaseTag(tag);
+    const loadFullNotes = async () => {
+      try {
+        let matchedBody = '';
+        for (let page = 1; page <= 5; page++) {
+          const resp = await endpoints.components.releases({ component: comp, count: 5, page });
+          const list = Array.isArray(resp) ? (resp as ReleaseEntry[]) : [];
+          if (list.length === 0) break;
+          const exact = reqNorm
+            ? list.find((r) => normalizeReleaseTag(String(r.tag ?? r.version ?? '')) === reqNorm)
+            : list[0];
+          if (exact?.body) {
+            matchedBody = String(exact.body).trim();
+            break;
+          }
+          if (list.length < 5) break;
+        }
+        if (active && matchedBody) {
+          setNotes(matchedBody);
+        }
+      } catch {
+        // Keep fallback initialBody if fetch fails
+      } finally {
+        if (active) setLoading(false);
+      }
+    };
+    void loadFullNotes();
+    return () => {
+      active = false;
+    };
+  }, [component, title, tag, needsFetch]);
+
+  return (
+    <div class="ty-stack" data-release-notes-modal>
+      <div class="ty-row" style={{ justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+        <span class="ty-muted" style={{ fontSize: '12px' }}>
+          {tr('Что нового', "What's new")}
+        </span>
+        <button
+          type="button"
+          class="btn btn-sm"
+          data-release-notes-copy
+          disabled={!notes}
+          onClick={() => void copyToClipboard(notes, 'Описание скопировано', 'Release notes copied')}
+        >
+          {tr('Копировать', 'Copy')}
+        </button>
+      </div>
+      <div
+        style={{
+          maxHeight: '360px',
+          overflow: 'auto',
+          padding: '10px 12px',
+          borderRadius: 'var(--r-btn)',
+          border: '1px solid var(--border)',
+          background: 'var(--bg)',
+        }}
+      >
+        {loading && !notes ? (
+          <span class="ty-muted" style={{ fontSize: '12.5px' }}>
+            {tr('Загрузка описания релиза…', 'Loading release notes…')}
+          </span>
+        ) : notes ? (
+          renderReleaseMarkdown(notes)
+        ) : (
+          <span class="ty-muted" style={{ fontSize: '12.5px' }}>
+            {tr('Описание релиза отсутствует.', 'No release notes provided.')}
+          </span>
+        )}
+      </div>
+      <ModalActions>
+        {releaseUrl && isSafeUrl(releaseUrl) && (
+          <a
+            href={releaseUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            class="btn"
+            style={{ marginRight: 'auto' }}
+          >
+            {tr('Открыть на GitHub', 'Open on GitHub')}
+          </a>
+        )}
+        <button type="button" class="btn btn-primary" onClick={onClose}>
+          {tr('Закрыть', 'Close')}
+        </button>
+      </ModalActions>
+    </div>
+  );
+}
+
 export function openReleaseNotesModal(opts: {
+  component?: string;
   title: string;
   tag: string;
   body: string;
   releaseUrl?: string;
 }): string {
   let modalId = '';
-  const bodyText = opts.body.trim();
   modalId = openModal({
     title: `${opts.title} ${opts.tag}`,
     size: 'lg',
     content: (
-      <div class="ty-stack" data-release-notes-modal>
-        <div
-          style={{
-            maxHeight: '360px',
-            overflow: 'auto',
-            padding: '10px 12px',
-            borderRadius: 'var(--r-btn)',
-            border: '1px solid var(--border)',
-            background: 'var(--bg)',
-          }}
-        >
-          {bodyText
-            ? renderReleaseMarkdown(bodyText)
-            : <span class="ty-muted" style={{ fontSize: '12.5px' }}>{tr('Описание релиза отсутствует.', 'No release notes provided.')}</span>}
-        </div>
-        <ModalActions>
-          {opts.releaseUrl && isSafeUrl(opts.releaseUrl) && (
-            <a
-              href={opts.releaseUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              class="btn"
-              style={{ marginRight: 'auto' }}
-            >
-              {tr('Открыть на GitHub', 'Open on GitHub')}
-            </a>
-          )}
-          <button type="button" class="btn btn-primary" onClick={() => closeModal(modalId)}>
-            {tr('Закрыть', 'Close')}
-          </button>
-        </ModalActions>
-      </div>
+      <ReleaseNotesBody
+        component={opts.component}
+        title={opts.title}
+        tag={opts.tag}
+        initialBody={opts.body}
+        releaseUrl={opts.releaseUrl}
+        onClose={() => closeModal(modalId)}
+      />
     ),
   });
   return modalId;
@@ -336,6 +482,7 @@ function VersionPickerBody({
                       aria-label={tr('Описание релиза', 'Release notes')}
                       onClick={() =>
                         openReleaseNotesModal({
+                          component,
                           title,
                           tag: tag || ver,
                           body: String(rel.body ?? ''),

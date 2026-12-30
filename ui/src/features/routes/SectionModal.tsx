@@ -16,12 +16,16 @@ import { validateDnsServer } from '../settings/schemas/types';
 import { DesyncFields } from './DesyncFields';
 import { getFieldDesc } from './fieldDescs';
 import {
+  BUILT_IN_LST_PRESETS,
+  BUILT_IN_TRS_PRESETS,
   COMMON_COUNTRY_CHOICES,
   DSCP_CHOICES,
   GEOIP_COUNTRY_CHOICES,
   HEALTH_URL_MAP,
   HEALTH_URL_PRESETS,
   PORT_PRESET_MAP,
+  PROTOCOL_FILTER_CHOICES,
+  READY_NETWORK_INTERFACE_PRESETS,
   entityId,
   entityLabel,
   getClashModeChoices,
@@ -118,7 +122,22 @@ function defaultRoutingProfileChoices(): ProfileChoice[] {
 const DROPPED_KEYS = 'routed_dns_server excluded_domains dns_server mode_overrides_json rule_set geoip_country ip_cidr access_token sni bypass_method preferred_server use_inline_ruleset client_ips name action_mode source_refs dns_query_mode selected_node_tag tailscale_exit_node group_members check_interval tolerance testing_url idle_timeout interrupt_exist_connections override_priority_levels selector_amnezia_configs outbound_jsons priority_group subscription_url openvpn_config server server_port amnezia_conf_text warp_device_id'.split(' ');
 
 const INLINE_PROTOS = 'awg warp openvpn anytls snell mieru naive masque shadowtls trusttunnel tewfai csqtt wdtt openconnect'.split(' ');
-const ICON_DOMAINS = 'youtube.com discord.com telegram.org chatgpt.com claude.ai instagram.com twitch.tv x.com netflix.com spotify.com'.split(' ');
+const ICON_DOMAINS = 'svg youtube.com discord.com telegram.org instagram.com x.com tiktok.com chatgpt.com claude.ai spotify.com twitch.tv netflix.com store.steampowered.com roblox.com github.com rutracker.org cloudflare.com google.com'.split(' ');
+
+function swapListItems(arr: string[], idx: number, dir: -1 | 1): string[] {
+  const nextIdx = idx + dir;
+  if (nextIdx < 0 || nextIdx >= arr.length) return arr;
+  const copy = [...arr];
+  [copy[idx], copy[nextIdx]] = [copy[nextIdx], copy[idx]];
+  return copy;
+}
+
+function normalizeGitHubRawUrl(raw: string): string {
+  return raw
+    .trim()
+    .replace(/^https?:\/\/github\.com\/([^/]+)\/([^/]+)\/blob\/(.+)$/, 'https://raw.githubusercontent.com/$1/$2/$3')
+    .replace(/^https?:\/\/github\.com\/([^/]+)\/([^/]+)\/raw\/(.+)$/, 'https://raw.githubusercontent.com/$1/$2/$3');
+}
 
 export function SectionModal({
   initial,
@@ -140,6 +159,9 @@ export function SectionModal({
   });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  const [hostsUpdating, setHostsUpdating] = useState(false);
+  const [newHostsUrl, setNewHostsUrl] = useState('');
+  const [newGroupLevel, setNewGroupLevel] = useState('');
   const [modeOverrides, setModeOverrides] = useState<ModeOverrideEntry[]>(() =>
     parseModeOverrides(initial?.mode_overrides),
   );
@@ -173,10 +195,11 @@ export function SectionModal({
     const base: JsonRecord = initial ? { ...initial } : {};
     const action = sectionActionValue(base);
     const out: JsonRecord = { ...base };
-    for (const k of 'description icon_domain prefix_text condition_expression section_health_url fail_policy outbound_detour_section ipv6_support bind_interface desync_fooling desync_fake_sni desync_fake_payload nfqws2_opt fptn_access_token fptn_sni dns_hosts dns_detour_section fptn_preferred_server desync_udp_fake_payload desync_udp_out_range desync_opts fail_policy_expected_status packet_encoding override_address udp_timeout mixed_proxy_username mixed_proxy_password'.split(' ')) out[k] = asString(base[k], '');
+    for (const k of 'description icon_domain prefix_text condition_expression section_health_url fail_policy outbound_detour_section ipv6_support bind_interface desync_fooling desync_fake_sni desync_fake_payload nfqws2_opt fptn_access_token fptn_sni dns_hosts dns_detour_section fptn_preferred_server desync_udp_fake_payload desync_udp_out_range desync_opts fail_policy_expected_status packet_encoding override_address udp_timeout mixed_proxy_username mixed_proxy_password dashboard_filter_mode dashboard_detect_server_country'.split(' ')) out[k] = asString(base[k], '');
     for (const k of 'mixed_proxy_port desync_fake_ttl desync_repeats desync_split_delay_ms desync_seqovl desync_wsize desync_udp_repeats desync_udp_fake_ttl desync_udplen fail_policy_timeout fail_policy_threshold fail_policy_recover_threshold fail_policy_cooldown fail_policy_check_interval fail_policy_recover_interval override_port'.split(' ')) out[k] = asNumber(base[k], 0);
-    for (const k of 'hidden selector_auto_failover outbound_detour_enabled mixed_proxy_enabled routed_dns_enabled routed_dns_use_global dns_use_wan disable_fakeip desync_tlsrec_first desync_host_fake desync_syndata desync_ipfrag hosts_list_auto_update dns_detour_enabled sort_by_latency resolve_real_ip_for_routing match_all mixed_proxy_auth_enabled'.split(' ')) out[k] = asBool(base[k], false);
-    for (const k of 'condition_refs outbound_source_refs balancer_refs outbound_group_refs outbound_group_levels routed_dns_servers dns_servers domains ports hosts_list_urls fail_policy_urls community_lists domain_ip_lists global_rules user_domains source_ip_cidr excluded_ips exclude_subnets dscp default_interface_address interface_address protocol excluded_protocol source_inbounds server_domain_rules anycast_ip_overrides source_hostnames source_policies clash_modes section_include_prefixes section_exclude_prefixes section_include_countries section_exclude_countries section_include_regex section_exclude_regex interfaces desync_sni_pool'.split(' ')) out[k] = parseStringList(base[k]);
+    for (const k of 'hidden selector_auto_failover outbound_detour_enabled mixed_proxy_enabled routed_dns_enabled routed_dns_use_global dns_use_wan disable_fakeip desync_tlsrec_first desync_host_fake desync_syndata desync_ipfrag hosts_list_auto_update dns_detour_enabled sort_by_latency resolve_real_ip_for_routing match_all mixed_proxy_auth_enabled dashboard_hide_na_servers'.split(' ')) out[k] = asBool(base[k], false);
+    for (const k of 'condition_refs outbound_source_refs balancer_refs outbound_group_refs outbound_group_levels routed_dns_servers dns_servers domains ports hosts_list_urls hosts_list_disabled fail_policy_urls community_lists domain_ip_lists global_rules user_domains source_ip_cidr excluded_ips exclude_subnets source_macs dscp default_interface_address interface_address protocol excluded_protocol source_inbounds server_domain_rules anycast_ip_overrides source_hostnames source_policies clash_modes section_include_prefixes section_exclude_prefixes section_include_countries section_exclude_countries section_include_regex section_exclude_regex interfaces desync_sni_pool dashboard_include_countries dashboard_exclude_countries dashboard_include_protocols dashboard_exclude_protocols dashboard_include_outbounds dashboard_exclude_outbounds dashboard_include_regex dashboard_exclude_regex'.split(' ')) out[k] = parseStringList(base[k]);
+    const defaultGeoipMode = action === 'bypass' || action === 'block' ? 'include' : 'exclude';
     return {
       ...out,
       id: entityId(base) || makeId('sec'),
@@ -201,7 +224,7 @@ export function SectionModal({
       fptn_bypass_method: asString(base.fptn_bypass_method, 'obfuscation'),
       fail_policy: asString(base.fail_policy, 'keep') || 'keep',
       fail_policy_check_direct: base.fail_policy_check_direct === undefined ? true : asBool(base.fail_policy_check_direct, true),
-      geoip_mode: asString(base.geoip_mode, 'include'),
+      geoip_mode: asString(base.geoip_mode, '') || defaultGeoipMode,
       geoip_codes: parseStringList(base.geoip_codes ?? base.geoip_country),
       community_subnets: base.community_subnets === undefined ? true : asBool(base.community_subnets, true),
       rule_set_urls: parseStringList(base.rule_set_urls ?? base.rule_set),
@@ -246,6 +269,19 @@ export function SectionModal({
     const map = DNS_SERVER_CHOICES_BY_PROTOCOL[dnsProtocol] ?? DNS_SERVER_CHOICES_BY_PROTOCOL.udp;
     return Object.entries(map).map(([value, label]) => ({ value, label }));
   }, [dnsProtocol]);
+  const routedDnsProtocol = asString(draft.routed_dns_type, 'udp').toLowerCase();
+  const routedDnsPresetMap = useMemo(
+    () => DNS_SERVER_CHOICES_BY_PROTOCOL[routedDnsProtocol] ?? DNS_SERVER_CHOICES_BY_PROTOCOL.udp,
+    [routedDnsProtocol],
+  );
+  const trsPresetMap = useMemo(() => {
+    if (action !== 'dns') return BUILT_IN_TRS_PRESETS;
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(BUILT_IN_TRS_PRESETS)) {
+      if (!k.endsWith('/geoip_ru.trs')) out[k] = v;
+    }
+    return out;
+  }, [action]);
   const handleDnsTypeChange = (nextType: string) => {
     const nextPatch: JsonRecord = { dns_type: nextType };
     if (!asBool(draft.dns_use_wan, false)) {
@@ -283,17 +319,20 @@ export function SectionModal({
     });
   };
 
-  const logicPreview = useMemo(() => {
-    const condMap = new Map(conditions.map((c) => [entityId(c), entityLabel(c)]));
+  const { logicPreview, andConflictWarning } = useMemo(() => {
+    const condMap = new Map(conditions.map((c) => [entityId(c), c]));
     const refs = parseStringList(draft.condition_refs);
     const expr = asString(draft.condition_expression).trim();
-    const op = asString(draft.condition_operator, 'or').toUpperCase();
+    const op = asString(draft.condition_operator, 'or').toLowerCase();
     const parts: string[] = [];
     if (expr) {
       parts.push(expr);
     } else if (refs.length > 0) {
-      const labels = refs.map((r) => condMap.get(r) || r);
-      parts.push(op === 'NOT' ? `NOT (${labels.join(' OR ')})` : labels.join(` ${op} `));
+      const labels = refs.map((r) => {
+        const c = condMap.get(r);
+        return c ? entityLabel(c) : r;
+      });
+      parts.push(op === 'not' ? `NOT (${labels.join(' OR ')})` : labels.join(` ${op.toUpperCase()} `));
     }
     const doms = parseStringList(draft.domains);
     if (doms.length) parts.push(`${tr('Домены', 'Domains')}: ${doms.slice(0, 4).join(', ')}${doms.length > 4 ? '…' : ''}`);
@@ -301,8 +340,43 @@ export function SectionModal({
     if (lists.length) parts.push(`${tr('Списки', 'Lists')}: ${lists.join(', ')}`);
     const geo = parseStringList(draft.geoip_codes);
     if (geo.length) parts.push(`GeoIP: ${geo.join(', ').toUpperCase()}`);
-    return parts.join(' • ');
-  }, [conditions, draft.condition_refs, draft.condition_operator, draft.condition_expression, draft.domains, draft.community_lists, draft.geoip_codes]);
+
+    const hasSourceKeys = (rec: JsonRecord) =>
+      parseStringList(rec.source_ip_cidr ?? rec.client_ips).length > 0 ||
+      parseStringList(rec.fully_routed_ips).length > 0 ||
+      parseStringList(rec.source_macs).length > 0 ||
+      parseStringList(rec.source_policies).length > 0 ||
+      parseStringList(rec.source_hostnames).length > 0 ||
+      parseStringList(rec.source_inbounds).length > 0;
+    const hasDestKeys = (rec: JsonRecord) =>
+      parseStringList(rec.domains).length > 0 ||
+      parseStringList(rec.user_domains).length > 0 ||
+      parseStringList(rec.user_subnets ?? rec.ip_cidr).length > 0 ||
+      parseStringList(rec.community_lists).length > 0 ||
+      parseStringList(rec.rule_set_urls ?? rec.rule_set).length > 0 ||
+      parseStringList(rec.domain_ip_lists).length > 0 ||
+      parseStringList(rec.geoip_codes).length > 0;
+
+    const linkedConds = refs.map((r) => condMap.get(r)).filter((c): c is JsonRecord => Boolean(c));
+    const hasSource = linkedConds.some(hasSourceKeys) || hasSourceKeys(draft);
+    const hasDest = linkedConds.some(hasDestKeys) || hasDestKeys(draft);
+    const isAndMode =
+      linkedConds.length >= 2
+        ? expr
+          ? /\bAND\b/i.test(expr)
+          : op === 'and'
+        : op === 'not'
+          ? false
+          : hasSourceKeys(draft) && hasDestKeys(draft);
+
+    return {
+      logicPreview: parts.join(' • '),
+      andConflictWarning: hasSource && hasDest && isAndMode,
+    };
+  }, [
+    conditions,
+    draft,
+  ]);
 
   const handleSave = async () => {
     const label = asString(draft.label).trim();
@@ -368,7 +442,7 @@ export function SectionModal({
         mode_overrides: parsedModeOverrides,
       };
       for (const k of 'mixed_proxy_port desync_fake_ttl desync_repeats desync_split_delay_ms desync_seqovl desync_wsize desync_udp_repeats desync_udp_fake_ttl desync_udplen'.split(' ')) payload[k] = Number(draft[k]) || 0;
-      for (const k of 'desync_sni_pool global_rules default_interface_address interface_address section_include_regex section_exclude_regex routed_dns_servers dns_servers exclude_domains rule_set_urls geoip_codes user_subnets'.split(' ')) payload[k] = parseStringList(draft[k]);
+      for (const k of 'desync_sni_pool global_rules default_interface_address interface_address section_include_regex section_exclude_regex routed_dns_servers dns_servers exclude_domains rule_set_urls geoip_codes user_subnets hosts_list_disabled source_macs dashboard_include_countries dashboard_exclude_countries dashboard_include_protocols dashboard_exclude_protocols dashboard_include_outbounds dashboard_exclude_outbounds dashboard_include_regex dashboard_exclude_regex'.split(' ')) payload[k] = parseStringList(draft[k]);
       for (const dropped of DROPPED_KEYS) delete payload[dropped];
       for (const k of Object.keys(payload)) {
         if (k.startsWith('awg_')) delete payload[k];
@@ -425,6 +499,7 @@ export function SectionModal({
     ],
     devices: [
       ['source_ip_cidr', tr('Подсети источников (CIDR)', 'Source IP CIDR'), '192.168.1.50', true],
+      ['source_macs', tr('MAC-адреса устройств-источников', 'Source device MAC addresses'), 'AA:BB:CC:11:22:33'],
       ['fully_routed_ips', tr('Полностью маршрутизируемые IP / хосты', 'Fully routed IPs / hosts'), '192.168.1.50', true],
       ['excluded_ips', tr('Исключённые IP клиентов', 'Excluded client IPs'), '192.168.1.10', true],
       ['exclude_subnets', tr('Исключённые подсети', 'Excluded subnets'), '141.0.184.86/32'],
@@ -480,8 +555,17 @@ export function SectionModal({
     const map: Record<string, string> = {};
     for (const g of groups) map[`group:${entityId(g)}`] = `${tr('Группа', 'Group')}: ${entityLabel(g)}`;
     for (const s of sources) map[entityId(s)] = entityLabel(s);
+    map.direct = tr('Напрямую (direct — резерв)', 'Direct (fallback)');
     return map;
   }, [groups, sources]);
+  const ifaceChoicesMap = useMemo(
+    () => ({ ...READY_NETWORK_INTERFACE_PRESETS, ...netIfaces.choices }),
+    [netIfaces.choices],
+  );
+  const dashFilterMode = asString(draft.dashboard_filter_mode, '').toLowerCase();
+  const showDashInc = dashFilterMode === 'include' || dashFilterMode === 'mixed';
+  const showDashExc = dashFilterMode === 'exclude' || dashFilterMode === 'mixed';
+  const groupLevelsList = parseStringList(draft.outbound_group_levels);
 
   const rowTxt = (k: string, lbl: string, ph?: string, cls = '', type = 'text', df?: string) => (
     <FormRow key={k} label={lbl} desc={getFieldDesc(k)}>
@@ -663,10 +747,172 @@ export function SectionModal({
             <>
               {rowSw('hosts_list_auto_update', tr('Автообновление списков hosts', 'Auto-update hosts lists'))}
               {rowTxt('hosts_list_update_interval', tr('Интервал обновления списков hosts', 'Hosts list update interval'), '24h', 'mono')}
-              <FormRow label={tr('Записи hosts', 'Hosts entries')}>
-                <textarea class="ty-input mono" rows={3} value={asString(draft.dns_hosts)} placeholder="1.2.3.4 example.com" onInput={(e) => patch({ dns_hosts: (e.currentTarget as HTMLTextAreaElement).value })} />
+              <FormRow label={tr('Записи hosts', 'Hosts entries')} desc={getFieldDesc('dns_hosts')}>
+                <div class="ty-stack" style={{ gap: '6px' }}>
+                  <textarea
+                    class="ty-input mono"
+                    rows={6}
+                    data-field="dns_hosts"
+                    value={asString(draft.dns_hosts)}
+                    placeholder="1.2.3.4 example.com&#10;||ads.example.com^"
+                    onInput={(e) => patch({ dns_hosts: (e.currentTarget as HTMLTextAreaElement).value })}
+                  />
+                  <div class="ty-row" style={{ gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
+                    <button
+                      type="button"
+                      class="btn btn-sm"
+                      onClick={() => {
+                        const lines = asString(draft.dns_hosts).split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+                        const comments = lines.filter((l) => l.startsWith('#') || l.startsWith('!'));
+                        const records = lines.filter((l) => !l.startsWith('#') && !l.startsWith('!')).sort();
+                        patch({ dns_hosts: [...comments, ...records].join('\n') });
+                      }}
+                    >
+                      {tr('Сортировать', 'Sort')}
+                    </button>
+                    <button
+                      type="button"
+                      class="btn btn-sm"
+                      onClick={() => {
+                        const lines = asString(draft.dns_hosts)
+                          .split(/\r?\n/)
+                          .map((l) => l.trim())
+                          .filter((l) => l && !l.startsWith('#') && !l.startsWith('!'));
+                        patch({ dns_hosts: lines.join('\n') });
+                      }}
+                    >
+                      {tr('Убрать комментарии', 'Clean comments')}
+                    </button>
+                    <label class="btn btn-sm" style={{ cursor: 'pointer' }}>
+                      {tr('Импорт .hosts', 'Import .hosts')}
+                      <input
+                        type="file"
+                        accept=".hosts,.txt,.list"
+                        hidden
+                        onChange={(e) => {
+                          const inp = e.currentTarget as HTMLInputElement;
+                          const file = inp.files?.[0];
+                          if (file) {
+                            void file.text().then((txt) => {
+                              const prev = asString(draft.dns_hosts).trim();
+                              patch({ dns_hosts: prev ? `${prev}\n${txt.trim()}` : txt.trim() });
+                            });
+                          }
+                          inp.value = '';
+                        }}
+                      />
+                    </label>
+                    <span class="ty-muted ty-tabnum" style={{ marginLeft: 'auto', fontSize: '12px' }}>
+                      {tr('Записей:', 'Records:')}{' '}
+                      {asString(draft.dns_hosts)
+                        .split(/\r?\n/)
+                        .filter((l) => {
+                          const t = l.trim();
+                          return Boolean(t) && !t.startsWith('#') && !t.startsWith('!');
+                        }).length}
+                    </span>
+                  </div>
+                </div>
               </FormRow>
-              {rowLines('hosts_list_urls', tr('Ссылки на списки hosts', 'Hosts list URLs'), 2)}
+              <FormRow label={tr('Ссылки на списки hosts', 'Hosts list URLs')} dataField="hosts_list_urls">
+                <div class="ty-stack" style={{ gap: '6px' }}>
+                  {parseStringList(draft.hosts_list_urls).map((url, idx) => {
+                    const disabledList = parseStringList(draft.hosts_list_disabled);
+                    const isOff = disabledList.includes(url);
+                    return (
+                      <div key={`${url}-${idx}`} class="ty-row" style={{ gap: '6px', alignItems: 'center' }}>
+                        <input
+                          type="checkbox"
+                          checked={!isOff}
+                          aria-label={tr('Включить список', 'Enable list')}
+                          onChange={(e) => {
+                            const checked = (e.currentTarget as HTMLInputElement).checked;
+                            const nextDisabled = checked
+                              ? disabledList.filter((x) => x !== url)
+                              : [...disabledList, url];
+                            patch({ hosts_list_disabled: nextDisabled });
+                          }}
+                        />
+                        <span
+                          class="mono"
+                          style={{
+                            flex: 1,
+                            fontSize: '12px',
+                            wordBreak: 'break-all',
+                            textDecoration: isOff ? 'line-through' : 'none',
+                            opacity: isOff ? 0.6 : 1,
+                          }}
+                        >
+                          {url}
+                        </span>
+                        <button
+                          type="button"
+                          class="btn btn-sm btn-danger"
+                          aria-label={tr('Удалить', 'Remove')}
+                          onClick={() => {
+                            const urls = parseStringList(draft.hosts_list_urls).filter((_, i) => i !== idx);
+                            patch({
+                              hosts_list_urls: urls,
+                              hosts_list_disabled: disabledList.filter((x) => x !== url),
+                            });
+                          }}
+                        >
+                          ×
+                        </button>
+                      </div>
+                    );
+                  })}
+                  <div class="ty-row" style={{ gap: '6px' }}>
+                    <input
+                      type="text"
+                      class="ty-input mono"
+                      style={{ flex: 1 }}
+                      placeholder="https://raw.githubusercontent.com/.../hosts"
+                      value={newHostsUrl}
+                      onInput={(e) => setNewHostsUrl((e.currentTarget as HTMLInputElement).value)}
+                    />
+                    <button
+                      type="button"
+                      class="btn btn-sm"
+                      onClick={() => {
+                        const norm = normalizeGitHubRawUrl(newHostsUrl);
+                        if (!norm) return;
+                        const cur = parseStringList(draft.hosts_list_urls);
+                        if (!cur.includes(norm)) patch({ hosts_list_urls: [...cur, norm] });
+                        setNewHostsUrl('');
+                      }}
+                    >
+                      +
+                    </button>
+                    {parseStringList(draft.hosts_list_urls).length > 0 && (
+                      <button
+                        type="button"
+                        class="btn btn-sm"
+                        disabled={hostsUpdating}
+                        onClick={() => {
+                          setHostsUpdating(true);
+                          void endpoints.dns
+                            .updateHosts()
+                            .then((resp) => {
+                              showToast(
+                                resp.ok === false
+                                  ? asString(resp.error, tr('Ошибка обновления списков', 'List update failed'))
+                                  : tr('Списки hosts обновлены', 'Hosts lists updated'),
+                                resp.ok === false ? 'error' : 'success',
+                              );
+                            })
+                            .catch((err) =>
+                              showToast(err instanceof Error ? err.message : String(err), 'error'),
+                            )
+                            .finally(() => setHostsUpdating(false));
+                        }}
+                      >
+                        {hostsUpdating ? tr('Обновление…', 'Updating…') : tr('Обновить списки', 'Update lists')}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </FormRow>
             </>
           )}
 
@@ -727,7 +973,8 @@ export function SectionModal({
               ))}
               {rowTxt('fail_policy_expected_status', tr('Ожидаемые HTTP-коды ответа', 'Expected HTTP status'), '200,204', 'mono', 'text', 'fail_policy_expected_status')}
               {rowLst('fail_policy_urls', tr('URL проверки политики отказа', 'Fail policy check URLs'), 'https://www.gstatic.com/generate_204', HEALTH_URL_MAP)}
-              {rowSw('fail_policy_check_direct', tr('Проверять прямое соединение WAN', 'Check direct WAN connectivity'))}
+              {asString(draft.fail_policy) === 'direct' &&
+                rowSw('fail_policy_check_direct', tr('Проверять прямое соединение WAN', 'Check direct WAN connectivity'))}
             </div>
           )}
           {rowSel('ipv6_support', tr('IPv6 в секции', 'Section IPv6'), [
@@ -743,6 +990,51 @@ export function SectionModal({
           ])}
           {rowSw('sort_by_latency', tr('Сортировать по задержке', 'Sort by latency'))}
           {rowSw('resolve_real_ip_for_routing', tr('Разрешать реальный IP для маршрутизации', 'Resolve real IP for routing'))}
+          {(FILTER_CAPABLE_RE.test(action) || action === 'fptn') && (
+            <details
+              data-dashboard-server-filter
+              style={{ border: '1px solid var(--border)', borderRadius: 'var(--r-btn)', padding: '6px 10px' }}
+            >
+              <summary style={{ cursor: 'pointer', fontSize: '12.5px', fontWeight: 500 }}>
+                {tr('Фильтр серверов на дашборде', 'Dashboard server filter')}
+              </summary>
+              <div class="ty-schema-form" style={{ marginTop: '8px' }}>
+                {rowSel('dashboard_filter_mode', tr('Серверы на дашборде', 'Servers on dashboard'), [
+                  { value: '', label: tr('По умолчанию (наследовать)', 'Default (inherit)') },
+                  { value: 'inherit', label: tr('Наследовать', 'Inherit') },
+                  { value: 'include', label: tr('Включить', 'Include') },
+                  { value: 'exclude', label: tr('Исключить', 'Exclude') },
+                  { value: 'mixed', label: tr('Смешанный', 'Mixed') },
+                ])}
+                {(showDashInc || showDashExc) &&
+                  rowSel('dashboard_detect_server_country', tr('Определять страну сервера', 'Detect server country'), [
+                    { value: '', label: tr('По умолчанию', 'Default') },
+                    { value: 'flag_emoji', label: tr('По эмодзи флага', 'Flag emoji') },
+                    { value: 'auto', label: tr('Автоматически', 'Auto') },
+                    { value: 'prefix', label: tr('По префиксу', 'By prefix') },
+                    { value: 'name', label: tr('По имени', 'By name') },
+                    { value: 'disabled', label: tr('Отключено', 'Disabled') },
+                  ])}
+                {rowSw('dashboard_hide_na_servers', tr('Скрыть N/A серверы на дашборде', 'Hide N/A servers on dashboard'))}
+                {showDashInc && (
+                  <>
+                    {rowMulti('dashboard_include_countries', tr('Включить страны (дашборд)', 'Include countries (dashboard)'), COMMON_COUNTRY_CHOICES, undefined, true)}
+                    {rowMulti('dashboard_include_protocols', tr('Включить протоколы (дашборд)', 'Include protocols (dashboard)'), PROTOCOL_FILTER_CHOICES, undefined, true)}
+                    {rowLst('dashboard_include_outbounds', tr('Включить серверы (дашборд)', 'Include servers (dashboard)'), 'NL-1')}
+                    {rowLst('dashboard_include_regex', tr('Включить по Regex (дашборд)', 'Include by Regex (dashboard)'), '^DE|NL')}
+                  </>
+                )}
+                {showDashExc && (
+                  <>
+                    {rowMulti('dashboard_exclude_countries', tr('Исключить страны (дашборд)', 'Exclude countries (dashboard)'), COMMON_COUNTRY_CHOICES, undefined, true)}
+                    {rowMulti('dashboard_exclude_protocols', tr('Исключить протоколы (дашборд)', 'Exclude protocols (dashboard)'), PROTOCOL_FILTER_CHOICES, undefined, true)}
+                    {rowLst('dashboard_exclude_outbounds', tr('Исключить серверы (дашборд)', 'Exclude servers (dashboard)'), 'RU-1')}
+                    {rowLst('dashboard_exclude_regex', tr('Исключить по Regex (дашборд)', 'Exclude by Regex (dashboard)'), '\\|WL\\|')}
+                  </>
+                )}
+              </div>
+            </details>
+          )}
         </div>
       )}
 
@@ -756,15 +1048,30 @@ export function SectionModal({
           ], 'or')}
           {rowTxt('condition_expression', tr('Логическая формула условий (опционально)', 'Logical condition expression (optional)'), 'cond_a AND NOT cond_b', 'mono')}
           <FormRow label={tr('Скомпилированная логика условия', 'Compiled condition logic')}>
-            <div
-              class="ty-muted mono"
-              data-section-logic-preview
-              style={{ fontSize: '11.5px', padding: '6px 8px', borderRadius: 'var(--r-btn)', border: '1px solid var(--border)', background: 'var(--bg)' }}
-            >
-              {logicPreview || tr('Нет привязанных условий', 'No linked conditions')}
+            <div class="ty-stack" style={{ gap: '6px' }}>
+              <div
+                class="ty-muted mono"
+                data-section-logic-preview
+                style={{ fontSize: '11.5px', padding: '6px 8px', borderRadius: 'var(--r-btn)', border: '1px solid var(--border)', background: 'var(--bg)' }}
+              >
+                {logicPreview || tr('Нет привязанных условий', 'No linked conditions')}
+              </div>
+              {andConflictWarning && (
+                <div
+                  role="alert"
+                  data-section-logic-warning
+                  class="badge badge-warning"
+                  style={{ whiteSpace: 'normal', fontSize: '11.5px', lineHeight: 1.35 }}
+                >
+                  {tr(
+                    'Внимание: в режиме И (AND) одновременно активны условие источника (устройство / IP / MAC) и условие назначения (домены / подсети / списки). Правило сработает ТОЛЬКО для трафика выбранного устройства и не затронет остальных клиентов. Выберите ИЛИ (OR), чтобы маршрутизировать и устройство, и домены.',
+                    'Warning: in AND mode, both a source condition (device / IP / MAC) and a destination condition (domains / subnets / lists) are active. The rule will match ONLY traffic from the selected device and will not apply to other clients. Select OR to route both.',
+                  )}
+                </div>
+              )}
             </div>
           </FormRow>
-          {rowSel('geoip_mode', tr('Режим GeoIP', 'GeoIP mode'), getGeoipModeOptions(), 'include')}
+          {rowSel('geoip_mode', tr('Режим GeoIP', 'GeoIP mode'), getGeoipModeOptions(), action === 'bypass' || action === 'block' ? 'include' : 'exclude')}
           {rowMulti('geoip_codes', tr('Коды GeoIP', 'GeoIP codes'), GEOIP_COUNTRY_CHOICES, tr('Код страны (например: ru, us, de)', 'Country code (e.g. ru, us, de)'), true, 'geoip_codes')}
           {rowLines('domains', tr('Домены', 'Domains'), 5, 'example.com\nsub.example.org')}
           {showUserDomains && rowLines('user_domains', tr('Автоопределённые домены', 'Auto-detected domains'), 3, 'example.com')}
@@ -773,7 +1080,14 @@ export function SectionModal({
             <CommunityListPicker values={parseStringList(draft.community_lists)} onChange={(next) => patch({ community_lists: next })} />
           </FormRow>
           {rowSw('community_subnets', tr('Маршрутизировать подсети из списков сообщества', 'Route subnets from community lists'), true)}
-          {condListGroups.lists.map(([k, label, ph]) => rowLst(k, label, ph))}
+          {condListGroups.lists.map(([k, label, ph]) =>
+            rowLst(
+              k,
+              label,
+              ph,
+              k === 'rule_set_urls' ? trsPresetMap : k === 'domain_ip_lists' ? BUILT_IN_LST_PRESETS : undefined,
+            ),
+          )}
           {condListGroups.devices.map(([k, label, ph, useLan]) => rowLst(k, label, ph, useLan ? lanChoices : undefined))}
           {rowLines('exclude_domains', tr('Исключённые домены', 'Excluded domains'), 3, 'example.com')}
           {rowSw('match_all', tr('Маршрутизировать весь трафик (глобальное правило)', 'Route all traffic (global rule)'))}
@@ -784,7 +1098,7 @@ export function SectionModal({
               {!asBool(draft.routed_dns_use_global, false) && (
                 <>
                   {rowSel('routed_dns_type', tr('Протокол маршрутизированного DNS', 'Routed DNS protocol'), mapPairs('udp:UDP;dot:DoT;doh:DoH;doq:DoQ'), 'udp')}
-                  {rowLst('routed_dns_servers', tr('Серверы маршрутизированного DNS', 'Routed DNS servers'), '1.1.1.1 / https://dns.google/dns-query')}
+                  {rowLst('routed_dns_servers', tr('Серверы маршрутизированного DNS', 'Routed DNS servers'), '1.1.1.1 / https://dns.google/dns-query', routedDnsPresetMap)}
                 </>
               )}
             </>
@@ -807,6 +1121,11 @@ export function SectionModal({
             <div style={{ fontSize: '12.5px', fontWeight: 500 }}>
               {tr('Поведение в сценариях (Резерв / Белые списки)', 'Scenario overrides (Fallback / Allowlists)')}
             </div>
+            {getFieldDesc('mode_overrides_json') && (
+              <div class="ty-form-row__desc" style={{ marginTop: 0 }}>
+                {getFieldDesc('mode_overrides_json')}
+              </div>
+            )}
             {profileChoices.map((profile) => {
               const cur = modeOverrides.find((o) => o.mode === profile.id);
               const behavior = cur?.behavior ?? 'inherit';
@@ -847,7 +1166,69 @@ export function SectionModal({
           {rowMulti('outbound_source_refs', tr('Подключения из пула (по порядку приоритета)', 'Pool connections (in priority order)'), sourceChoices, tr('Выберите источники…', 'Select sources…'))}
           {rowMulti('balancer_refs', tr('Балансировщики (URLTest / Priority)', 'Balancers (URLTest / Priority)'), balancerChoices, tr('Выберите балансировщики…', 'Select balancers…'))}
           {rowMulti('outbound_group_refs', tr('Группы серверов из пула (опционально)', 'Pool server groups (optional)'), groupChoices, tr('Выберите группы…', 'Select groups…'))}
-          {parseStringList(draft.outbound_group_levels).length > 0 && rowLst('outbound_group_levels', tr('Ступени приоритета (группы / источники / серверы)', 'Priority tiers (groups / sources / servers)'), 'lvl1:src_sub_1', groupLevelChoices)}
+          {(groupLevelsList.length > 0 || selMode === 'priority_failover') && (
+            <FormRow label={tr('Ступени приоритета (группы / источники / серверы)', 'Priority tiers (groups / sources / servers)')} desc={getFieldDesc('outbound_group_levels')} dataField="outbound_group_levels">
+              <div class="ty-stack" style={{ gap: '6px' }}>
+                {groupLevelsList.map((lvl, idx) => (
+                  <div key={`${lvl}-${idx}`} class="ty-priority-tier">
+                    <span class="mono" style={{ fontSize: '12px', flex: 1 }}>{groupLevelChoices[lvl] ?? lvl}</span>
+                    <button
+                      type="button"
+                      class="btn btn-sm"
+                      disabled={idx === 0}
+                      aria-label={tr('Выше', 'Move up')}
+                      onClick={() => patch({ outbound_group_levels: swapListItems(groupLevelsList, idx, -1) })}
+                    >
+                      ↑
+                    </button>
+                    <button
+                      type="button"
+                      class="btn btn-sm"
+                      disabled={idx === groupLevelsList.length - 1}
+                      aria-label={tr('Ниже', 'Move down')}
+                      onClick={() => patch({ outbound_group_levels: swapListItems(groupLevelsList, idx, 1) })}
+                    >
+                      ↓
+                    </button>
+                    <button
+                      type="button"
+                      class="btn btn-sm btn-danger"
+                      onClick={() => patch({ outbound_group_levels: groupLevelsList.filter((_, i) => i !== idx) })}
+                    >
+                      ×
+                    </button>
+                  </div>
+                ))}
+                <div class="ty-row" style={{ gap: '6px' }}>
+                  <input
+                    type="text"
+                    class="ty-input mono"
+                    list="ty-sec-lvl-choices"
+                    value={newGroupLevel}
+                    placeholder="group:grp_eu / src_sub_1 / direct"
+                    onInput={(e) => setNewGroupLevel((e.currentTarget as HTMLInputElement).value)}
+                  />
+                  <datalist id="ty-sec-lvl-choices">
+                    {Object.entries(groupLevelChoices).map(([val, lbl]) => (
+                      <option key={val} value={val}>{lbl}</option>
+                    ))}
+                  </datalist>
+                  <button
+                    type="button"
+                    class="btn btn-sm"
+                    onClick={() => {
+                      const v = newGroupLevel.trim();
+                      if (!v || groupLevelsList.includes(v)) return;
+                      patch({ outbound_group_levels: [...groupLevelsList, v] });
+                      setNewGroupLevel('');
+                    }}
+                  >
+                    + {tr('Добавить', 'Add')}
+                  </button>
+                </div>
+              </div>
+            </FormRow>
+          )}
           <FormRow label={tr('Режим работы нескольких подключений в секции', 'Multi-connection selection mode')} desc={getFieldDesc('section_selection_mode')}>
             <Select
               value={selMode}
@@ -900,7 +1281,7 @@ export function SectionModal({
                   {rowLst('section_exclude_regex', tr('Исключить по Regex', 'Exclude by Regex'), '\\|WL\\| / Bypass')}
                 </>
               )}
-              {rowLst('interfaces', tr('Интерфейсы', 'Interfaces'), 'wg0 / awg0 / tun0', netIfaces.choices)}
+              {rowLst('interfaces', tr('Интерфейсы', 'Interfaces'), 'wg0 / awg0 / tun0', ifaceChoicesMap)}
             </>
           )}
         </div>
@@ -923,7 +1304,7 @@ export function SectionModal({
               {rowSw('mixed_proxy_enabled', tr('Включить смешанный прокси', 'Enable mixed proxy'))}
               {asBool(draft.mixed_proxy_enabled, false) && (
                 <>
-                  <FormRow label={tr('Порт смешанного прокси', 'Mixed proxy port')}>
+                  <FormRow label={tr('Порт смешанного прокси', 'Mixed proxy port')} desc={getFieldDesc('mixed_proxy_port')}>
                     <input type="number" min={0} max={65535} class="ty-input ty-tabnum" value={asNumber(draft.mixed_proxy_port, 0) || ''} onInput={(e) => patch({ mixed_proxy_port: Number((e.currentTarget as HTMLInputElement).value) || 0 })} />
                   </FormRow>
                   {rowSw('mixed_proxy_auth_enabled', tr('Включить аутентификацию смешанного прокси', 'Enable mixed proxy authentication'))}

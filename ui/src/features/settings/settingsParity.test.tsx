@@ -1004,7 +1004,7 @@ describe('Settings 9 tabs (100% parity + widgets + Updates + Telegram)', () => {
       ) as HTMLButtonElement).click();
     });
     await flushPromises();
-    expect(pairSpy).toHaveBeenCalledWith({ tv_code: '123-456-789' });
+    expect(pairSpy).toHaveBeenCalledWith({ tv_code: '123456789' });
 
     // SmartDetectDomainsWidget: reads detected_domains
     vi.spyOn(endpoints.smartDetect, 'status').mockResolvedValue({
@@ -2118,14 +2118,14 @@ describe('Settings 9 tabs (100% parity + widgets + Updates + Telegram)', () => {
     expect(advRoot.querySelector('.card-title')?.textContent?.trim()).toBe('Система и бэкап');
     appStore.setState({ uiMode: 'advanced' });
 
-    // #108: Full-Cone NAT visible on tproxy, ebpf, and tun (hidden on socks)
+    // beta.8 parity: tun_endpoint_independent_nat is restricted to tun mode only
     draftStore.setField('settings', 'proxy_mode', 'tproxy');
     const netRoot = mount(<SettingsTabView navKey="settings:network" />);
     await flushPromises();
-    expect(netRoot.querySelector('[data-field-key="tun_endpoint_independent_nat"]')).not.toBeNull();
+    expect(netRoot.querySelector('[data-field-key="tun_endpoint_independent_nat"]')).toBeNull();
     act(() => draftStore.setField('settings', 'proxy_mode', 'ebpf'));
     await flushPromises();
-    expect(netRoot.querySelector('[data-field-key="tun_endpoint_independent_nat"]')).not.toBeNull();
+    expect(netRoot.querySelector('[data-field-key="tun_endpoint_independent_nat"]')).toBeNull();
     act(() => draftStore.setField('settings', 'proxy_mode', 'tun'));
     await flushPromises();
     expect(netRoot.querySelector('[data-field-key="tun_endpoint_independent_nat"]')).not.toBeNull();
@@ -2238,5 +2238,479 @@ describe('Settings 9 tabs (100% parity + widgets + Updates + Telegram)', () => {
       categories: ['sections'],
       mode: 'merge',
     });
+  });
+
+  it('v2.0.5-beta.8 parity: schemas, interface/section filtering, Watchdog depends, widgets, Transfer Code modals, Diff restore, Adaptive core_supported, ListUpdate close, and Telegram', async () => {
+    const {
+      KeeneticPolicySelectWidget,
+    } = await import('./widgets/NetworkWidgets');
+    const { StreamPanelWidget } = await import('./widgets/ServiceWidgets');
+    const {
+      AdaptiveCheckpointWidget,
+      UpdateListsNowWidget,
+    } = await import('./widgets/SystemWidgets');
+
+    // 1. SettingsTabView: disabled sections filtered, interfaces filtered (lo/loopback/@*), log_level panic->fatal, dns_type fallback udp
+    seedBaseStore({
+      dns_type: undefined,
+      log_level: 'panic',
+      enable_badwan_interface_monitoring: true,
+      badwan_monitored_interfaces: ['lan'],
+      wan_failover_enabled: true,
+      wan_failover_primary: 'wan',
+      wan_failover_backup: 'wan2',
+      routing_strategy: 'full_tunnel',
+    });
+    const curState = appStore.getState();
+    const mixedSections = [
+      { id: 'sec_ok', label: 'Tunnel OK', action: 'proxy', enabled: true },
+      { id: 'sec_dis_bool', label: 'Disabled Bool', action: 'proxy', enabled: false },
+      { id: 'sec_dis_str', label: 'Disabled Str', action: 'proxy', enabled: '0' },
+      { id: 'sec_hosts', label: 'Hosts', action: 'hosts', enabled: true },
+    ];
+    appStore.setState({
+      store: { ...(curState.store ?? {}), sections: mixedSections },
+    });
+
+    vi.spyOn(endpoints.devices, 'networkInterfaces').mockResolvedValue({
+      interfaces: [
+        { name: 'lo' },
+        { name: 'loopback' },
+        { name: '@wan6' },
+        { name: 'br-lan' },
+        { name: 'lan' },
+        { name: 'wan' },
+        { name: 'eth1' },
+      ],
+      clients: [{ ip: '192.168.1.77', mac: 'AA:BB:CC:DD:EE:77', hostname: 'ps5' }],
+    });
+    vi.spyOn(endpoints.routingProfiles, 'list').mockResolvedValue({ ok: true, profiles: [] });
+
+    const netRoot = mount(<SettingsTabView navKey="settings:network" />);
+    await flushPromises(8);
+
+    const defTunnelOpts = Array.from(
+      (netRoot.querySelector('#ty-field-default_tunnel_section') as HTMLSelectElement).options,
+    ).map((o) => o.value);
+    expect(defTunnelOpts).toContain('sec_ok');
+    expect(defTunnelOpts).not.toContain('sec_dis_bool');
+    expect(defTunnelOpts).not.toContain('sec_dis_str');
+    expect(defTunnelOpts).not.toContain('sec_hosts');
+
+    const wanPrimaryOpts = Array.from(
+      (netRoot.querySelector('#ty-field-wan_failover_primary') as HTMLSelectElement).options,
+    ).map((o) => o.value);
+    expect(wanPrimaryOpts).toContain('wan');
+    expect(wanPrimaryOpts).toContain('eth1');
+    expect(wanPrimaryOpts).not.toContain('lo');
+    expect(wanPrimaryOpts).not.toContain('loopback');
+    expect(wanPrimaryOpts).not.toContain('@wan6');
+    expect(wanPrimaryOpts).not.toContain('br-lan');
+
+    // badwan_monitored_interfaces preserves saved 'lan' while excluding br-lan/lo/@wan6
+    const badwanRow = netRoot.querySelector('[data-field-key="badwan_monitored_interfaces"]')!;
+    expect(badwanRow.textContent).toContain('lan');
+    expect(badwanRow.textContent).not.toContain('br-lan');
+
+    // game_console_ips gets LAN device choices
+    act(() => draftStore.setField('settings', 'game_console_optimizer', true));
+    await flushPromises();
+    const consoleSpec = ALL_SETTINGS_SCHEMAS.network.find((f) => f.uciKey === 'game_console_ips')!;
+    expect(
+      consoleSpec.dynamicDynlistChoices?.({
+        sections: [],
+        interfaces: [],
+        clashUiUrl: '',
+        lanClients: { '192.168.1.77': '192.168.1.77 — ps5' },
+      }),
+    ).toEqual({ '192.168.1.77': '192.168.1.77 — ps5' });
+
+    const natSpec = ALL_SETTINGS_SCHEMAS.network.find(
+      (f) => f.uciKey === 'tun_endpoint_independent_nat',
+    )!;
+    expect(natSpec.labelEn).toBe('Endpoint-independent NAT (Full Cone)');
+
+    const advRoot = mount(<SettingsTabView navKey="settings:advanced" />);
+    await flushPromises();
+    expect((advRoot.querySelector('#ty-field-log_level') as HTMLSelectElement).value).toBe('fatal');
+
+    // dns_type fallback to 'udp' when unset
+    const speedStartSpy = vi
+      .spyOn(endpoints.dns, 'speedTestStart')
+      .mockResolvedValue({ ok: true, id: 'job-udp' });
+    vi.spyOn(endpoints.dns, 'speedTestStatus').mockResolvedValue({
+      ok: true,
+      id: '',
+      running: false,
+      domains: TWELVE_DOMAINS,
+      results: [],
+    });
+    const dnsRoot = mount(<SettingsTabView navKey="settings:dns" />);
+    await flushPromises();
+    const runDnsBtn = Array.from(dnsRoot.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Протестировать скорость DNS'),
+    ) as HTMLButtonElement;
+    act(() => runDnsBtn.click());
+    await flushPromises(6);
+    expect(speedStartSpy).toHaveBeenCalledWith(expect.objectContaining({ protocol: 'udp' }));
+
+    // 2. Schema validators: dns, services, updates, ai, advanced
+    const fallbackDns = ALL_SETTINGS_SCHEMAS.dns.find((f) => f.uciKey === 'dns_fallback_server')!;
+    expect(fallbackDns.validate?.(['bad host!'], {})).not.toBe(true);
+    expect(fallbackDns.validate?.(['https://1.1.1.1/dns-query'], {})).not.toBe(true);
+    expect(fallbackDns.validate?.(['1.1.1.1'], {})).toBe(true);
+
+    const rewriteTtl = ALL_SETTINGS_SCHEMAS.dns.find((f) => f.uciKey === 'dns_rewrite_ttl')!;
+    expect(rewriteTtl.min).toBe(0);
+    expect(rewriteTtl.validate?.('0', {})).toBe(true);
+    expect(rewriteTtl.validate?.('-1', {})).not.toBe(true);
+
+    const fakeipExcl = ALL_SETTINGS_SCHEMAS.dns.find((f) => f.uciKey === 'fakeip_exclude')!;
+    expect(fakeipExcl.validate?.(['invalid host!'], {})).not.toBe(true);
+    expect(fakeipExcl.validate?.(['example.com', '192.168.0.0/16', 'fe80::/10'], {})).toBe(true);
+
+    const dnsDetour = ALL_SETTINGS_SCHEMAS.dns.find((f) => f.uciKey === 'dns_detour_section')!;
+    expect(dnsDetour.validate?.('', { dns_detour_enabled: true })).not.toBe(true);
+    expect(dnsDetour.validate?.('sec_ok', { dns_detour_enabled: true })).toBe(true);
+
+    const p2pPorts = ALL_SETTINGS_SCHEMAS.services.find((f) => f.uciKey === 'p2p_ports')!;
+    expect(p2pPorts.validate?.('tcp:6881,udp:6881-6889,udp', {})).toBe(true);
+    expect(p2pPorts.validate?.('tcp:70000', {})).not.toBe(true);
+    expect(p2pPorts.validate?.('udp:9000-8000', {})).not.toBe(true);
+    expect(p2pPorts.validate?.('icmp:123', {})).not.toBe(true);
+
+    const autoTargets = ALL_SETTINGS_SCHEMAS.updates.find(
+      (f) => f.uciKey === 'component_auto_update_targets',
+    )!;
+    expect(autoTargets.defaultValue).toEqual(['all']);
+
+    const dlListsSec = ALL_SETTINGS_SCHEMAS.updates.find(
+      (f) => f.uciKey === 'download_lists_via_proxy_section',
+    )!;
+    expect(dlListsSec.validate?.('', { download_lists_via_proxy: true })).not.toBe(true);
+    const dlCompSec = ALL_SETTINGS_SCHEMAS.updates.find(
+      (f) => f.uciKey === 'download_components_via_proxy_section',
+    )!;
+    expect(dlCompSec.validate?.('', { download_components_via_proxy: true })).not.toBe(true);
+
+    for (const k of [
+      'ai_proxy_health_interval',
+      'ai_proxy_health_fail_threshold',
+      'ai_proxy_health_url',
+      'ai_dns_interval',
+      'ai_metrics_retention_hours',
+      'ai_anomaly_reconnect_threshold',
+    ]) {
+      const f = ALL_SETTINGS_SCHEMAS.ai.find((x) => x.uciKey === k)!;
+      expect(
+        f.depends?.({
+          enable_watchdog: false,
+          ai_proxy_health_enabled: true,
+          ai_dns_continuous_enabled: true,
+          ai_metrics_enabled: true,
+          ai_anomaly_detection_enabled: true,
+        }),
+        `${k} must require enable_watchdog`,
+      ).toBe(false);
+    }
+
+    const cpDir = ALL_SETTINGS_SCHEMAS.advanced.find((f) => f.uciKey === 'adaptive_checkpoint_dir')!;
+    expect(cpDir.validate?.('relative/dir', {})).not.toBe(true);
+    expect(cpDir.validate?.('/mnt/../etc', {})).not.toBe(true);
+    expect(cpDir.validate?.('/mnt/usb/tachyon-adaptive', {})).toBe(true);
+
+    const warpSec = ALL_SETTINGS_SCHEMAS.advanced.find((f) => f.uciKey === 'warp_proxy_section')!;
+    const warpOpts = warpSec.dynamicOptions!({
+      sections: [
+        { id: 's1', label: 'Enabled', action: 'proxy', enabled: true } as never,
+        { id: 's2', label: 'Disabled', action: 'proxy', enabled: false } as never,
+      ],
+      interfaces: [],
+      clashUiUrl: '',
+    });
+    expect(warpOpts.some((o) => o.value === 's1')).toBe(true);
+    expect(warpOpts.some((o) => o.value === 's2')).toBe(false);
+
+    // 3. RoutingProfilesWidget conditional trigger_ifaces / default_tunnel_section & hosts/dns filter
+    vi.spyOn(endpoints.routingProfiles, 'list').mockResolvedValue({
+      ok: true,
+      profiles: [
+        {
+          id: 'p_edit',
+          name: 'Editable',
+          trigger_mode: 'manual',
+          routing_strategy_override: 'split',
+        },
+      ],
+    });
+    const rpRoot = mount(<RoutingProfilesWidget />);
+    await flushPromises();
+    const editBtn = Array.from(rpRoot.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Настроить'),
+    ) as HTMLButtonElement;
+    act(() => editBtn.click());
+    await flushPromises();
+    expect(rpRoot.querySelector('input[aria-label="Интерфейсы триггера"]')).toBeNull();
+    expect(rpRoot.querySelector('select[aria-label="Секция туннеля"]')).toBeNull();
+
+    const trigSel = rpRoot.querySelector('select[aria-label="Триггер активации"]') as HTMLSelectElement;
+    const stratSel = rpRoot.querySelector('select[aria-label="Переопределение стратегии"]') as HTMLSelectElement;
+    act(() => {
+      trigSel.value = 'wan_iface';
+      trigSel.dispatchEvent(new Event('change', { bubbles: true }));
+      stratSel.value = 'full_tunnel';
+      stratSel.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await flushPromises();
+    expect(rpRoot.querySelector('input[aria-label="Интерфейсы триггера"]')).not.toBeNull();
+    const tunSecSel = rpRoot.querySelector('select[aria-label="Секция туннеля"]') as HTMLSelectElement;
+    expect(tunSecSel).not.toBeNull();
+    expect(Array.from(tunSecSel.options).some((o) => o.value === 'sec_hosts')).toBe(false);
+
+    // 4. KeeneticPolicySelectWidget detailed errors
+    vi.spyOn(endpoints.keenetic, 'policies').mockResolvedValue({
+      ok: false,
+      status: 'token_required',
+      stale: true,
+      apply_failed: true,
+      policies: [],
+    });
+    const kpRoot = mount(<KeeneticPolicySelectWidget />);
+    await flushPromises();
+    expect(kpRoot.textContent).toContain('Keenetic требует авторизацию');
+    expect(kpRoot.textContent).toContain('Предыдущий список доступен только для чтения');
+    expect(kpRoot.textContent).toContain('Последнее применение завершилось ошибкой');
+
+    // 5. StreamPanelWidget intro, player URL label, NAND hint, range validation
+    vi.spyOn(endpoints.stream, 'status').mockResolvedValue({
+      ok: true,
+      running: true,
+      port: 8090,
+      settings: { cache_size_mb: 32 },
+    });
+    const streamSaveSpy = vi.spyOn(endpoints.stream, 'saveSettings').mockResolvedValue({ ok: true });
+    const streamRoot = mount(
+      <>
+        <StreamPanelWidget />
+        <ToastHost />
+      </>,
+    );
+    await flushPromises();
+    expect(streamRoot.textContent).toContain('Lampa · Num · Kodi · VLC · DLNA');
+    expect(streamRoot.textContent).toContain('URL плеера (Lampa / TorrServe / Kodi):');
+    expect(streamRoot.textContent).toContain('NAND');
+    const portInput = streamRoot.querySelector('input[type="number"]') as HTMLInputElement;
+    act(() => {
+      portInput.value = '99999';
+      portInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    const streamSaveBtn = Array.from(streamRoot.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Сохранить настройки'),
+    ) as HTMLButtonElement;
+    act(() => streamSaveBtn.click());
+    await flushPromises();
+    expect(streamSaveSpy).not.toHaveBeenCalled();
+
+    // 6. TvSkipPanelWidget: intro, totals, channel_name/last_error, fallback TV code button, invalid code rejection
+    vi.spyOn(endpoints.tvSkip, 'status').mockResolvedValue({
+      ok: true,
+      running: true,
+      total_skipped_segments: 7,
+      total_skipped_ads: 3,
+      devices: [
+        {
+          id: 'tv1',
+          name: 'Living Room',
+          connected: true,
+          channel_name: 'TechChannel',
+          last_error: 'timeout',
+        },
+      ],
+    });
+    vi.spyOn(endpoints.tvSkip, 'discover').mockResolvedValue({
+      ok: true,
+      devices: [{ name: 'Bedroom TV', ip: '192.168.1.99' }],
+    });
+    const tvPairSpy = vi.spyOn(endpoints.tvSkip, 'pair').mockResolvedValue({ ok: true });
+    const tvRoot = mount(<TvSkipPanelWidget />);
+    await flushPromises();
+    expect(tvRoot.textContent).toContain('YouTube на ТВ → Настройки → Связать по ТВ-коду');
+    expect(tvRoot.textContent).toContain('Пропущено сегментов: 7 · реклам: 3');
+    expect(tvRoot.textContent).toContain('TechChannel');
+    expect(tvRoot.textContent).toContain('timeout');
+    const discBtn = Array.from(tvRoot.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Найти ТВ в LAN'),
+    ) as HTMLButtonElement;
+    act(() => discBtn.click());
+    await flushPromises();
+    expect(tvRoot.textContent).toContain('Использовать ТВ-код');
+    const codeInput = tvRoot.querySelector('input') as HTMLInputElement;
+    act(() => {
+      codeInput.value = '12345';
+      codeInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    const pairBtn = Array.from(tvRoot.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Привязать ТВ'),
+    ) as HTMLButtonElement;
+    act(() => pairBtn.click());
+    await flushPromises();
+    expect(tvPairSpy).not.toHaveBeenCalled();
+
+    // SmartDetectSectionsWidget excludes hosts and reject
+    appStore.setState({
+      store: {
+        sections: [
+          { id: 'sec_ok', label: 'Tunnel OK', action: 'proxy' },
+          { id: 'sec_hosts', label: 'Hosts', action: 'hosts' },
+          { id: 'sec_reject', label: 'Reject', action: 'reject' },
+        ],
+      },
+    });
+    const sdSecRoot = mount(<SmartDetectSectionsWidget />);
+    expect(sdSecRoot.textContent).toContain('Tunnel OK');
+    expect(sdSecRoot.textContent).not.toContain('Hosts');
+    expect(sdSecRoot.textContent).not.toContain('Reject');
+
+    // 7. SystemWidgets: Copy/Paste Transfer Code modals, Diff restore, Adaptive core_supported, ListUpdate mid-run close
+    vi.spyOn(endpoints.snapshots, 'list').mockResolvedValue({
+      success: true,
+      snapshots: [{ file: 's1.json', name: 'Base' }],
+    });
+    const expSpy = vi.spyOn(endpoints.snapshots, 'exportSnapshot').mockResolvedValue({
+      success: true,
+      scope: 'routes',
+      code: 'tachyon://rs2/routes/12345678/abc',
+      counts: { sections: 2, servers: 4 },
+    });
+    const impSpy = vi.spyOn(endpoints.snapshots, 'importSnapshot').mockResolvedValue({
+      success: true,
+      scope: 'template',
+      template: true,
+      counts: { sections: 2, servers: 0 },
+    });
+    vi.spyOn(endpoints.snapshots, 'diff').mockResolvedValue({
+      success: true,
+      name: 'Base',
+      has_changes: false,
+      added_count: 0,
+      removed_count: 0,
+      diff: '',
+    });
+
+    const snapHost = mount(
+      <>
+        <SnapshotsWidget />
+        <ModalHost />
+        <ToastHost />
+      </>,
+    );
+    await flushPromises();
+
+    // Copy Transfer Code modal
+    const copyCodeBtn = Array.from(snapHost.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Копировать код переноса'),
+    ) as HTMLButtonElement;
+    act(() => copyCodeBtn.click());
+    await flushPromises();
+    expect(expSpy).toHaveBeenCalledWith({ target: 'code:routes' });
+    const copyModal = document.querySelector('[data-copy-transfer-modal]')!;
+    expect(copyModal).not.toBeNull();
+    expect(copyModal.textContent).toContain('Секции: 2');
+    const fullRadio = copyModal.querySelector('input[value="full"]') as HTMLInputElement;
+    act(() => {
+      fullRadio.checked = true;
+      fullRadio.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await flushPromises();
+    expect(expSpy).toHaveBeenCalledWith({ target: 'code:full' });
+    closeAllModals();
+
+    // Paste Transfer Code modal
+    const pasteCodeBtn = Array.from(snapHost.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Вставить код переноса'),
+    ) as HTMLButtonElement;
+    act(() => pasteCodeBtn.click());
+    await flushPromises();
+    const pasteModal = document.querySelector('[data-paste-transfer-modal]')!;
+    expect(pasteModal).not.toBeNull();
+    const pasteArea = pasteModal.querySelector('textarea') as HTMLTextAreaElement;
+    act(() => {
+      pasteArea.value = 'tachyon://rs2/template/12345678/abc';
+      pasteArea.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    const previewBtn = Array.from(pasteModal.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Предпросмотр кода'),
+    ) as HTMLButtonElement;
+    act(() => previewBtn.click());
+    await flushPromises();
+    expect(impSpy).toHaveBeenCalledWith({ spec: 'code-inspect:tachyon://rs2/template/12345678/abc' });
+    expect(pasteModal.textContent).toContain('Шаблон без подписок и ключей');
+    closeAllModals();
+
+    // Diff modal: empty diff message, masked note, Restore button
+    const diffBtn = Array.from(snapHost.querySelectorAll('button')).find((b) =>
+      b.textContent?.trim() === 'Diff',
+    ) as HTMLButtonElement;
+    act(() => diffBtn.click());
+    await flushPromises();
+    const diffModal = document.querySelector('[data-snapshot-diff-modal]')!;
+    expect(diffModal.textContent).toContain('Секреты и ключи скрыты как ***');
+    expect(diffModal.textContent).toContain('Отличий от активной конфигурации нет (секреты скрыты).');
+    expect(
+      Array.from(diffModal.querySelectorAll('button')).some((b) =>
+        b.textContent?.includes('Восстановить'),
+      ),
+    ).toBe(true);
+    closeAllModals();
+
+    // AdaptiveCheckpointWidget core_supported === false
+    vi.spyOn(endpoints.diagnostics, 'desyncCheckpointStatus').mockResolvedValue({
+      ok: true,
+      core_supported: false,
+      unavailable_reason: 'Requires tachyon-core >= 1.10',
+    });
+    const cpRoot = mount(<AdaptiveCheckpointWidget />);
+    await flushPromises();
+    expect(cpRoot.textContent).toContain('Requires tachyon-core >= 1.10');
+    const cpSaveBtn = Array.from(cpRoot.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Сохранить сейчас'),
+    ) as HTMLButtonElement;
+    expect(cpSaveBtn.disabled).toBe(true);
+
+    // ListUpdateProgressBody allows closing mid-run with background toast
+    vi.spyOn(endpoints.updates, 'updateLists').mockImplementation(() => new Promise(() => {}));
+    const listsHost = mount(
+      <>
+        <UpdateListsNowWidget />
+        <ModalHost />
+        <ToastHost />
+      </>,
+    );
+    const updListsBtn = listsHost.querySelector('button') as HTMLButtonElement;
+    act(() => updListsBtn.click());
+    await flushPromises();
+    const updModal = document.querySelector('[data-list-update-progress-modal]')!;
+    const closeUpdBtn = updModal.querySelector('button') as HTMLButtonElement;
+    expect(closeUpdBtn.disabled).toBe(false);
+    act(() => closeUpdBtn.click());
+    await flushPromises();
+    expect(getToasts().some((t) => t.message.includes('Обновление списков продолжится в фоне'))).toBe(true);
+
+    // 8. TelegramView enforces non-empty admin_ids immediately & has descriptions on bot_direct_fallback / webhook_secret
+    seedBaseStore();
+    draftStore.setField('telegram', 'enabled', true);
+    draftStore.setField('telegram', 'admin_ids', []);
+    vi.spyOn(endpoints.telegram, 'status').mockResolvedValue({ ok: true, running: false, configured: true });
+    const tgRoot = mount(<TelegramView navKey="telegram" />);
+    await flushPromises();
+    expect(tgRoot.querySelector('[data-field-key="admin_ids"] [role="alert"]')?.textContent).toContain(
+      'Укажите хотя бы один Admin ID',
+    );
+    expect(tgRoot.querySelector('[data-field-key="bot_direct_fallback"]')?.textContent).toContain(
+      'Telegram API',
+    );
+    expect(tgRoot.querySelector('[data-field-key="webhook_secret"]')?.textContent).toContain(
+      'webhook',
+    );
   });
 });

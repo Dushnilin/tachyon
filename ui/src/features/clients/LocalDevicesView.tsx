@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useState } from 'preact/hooks';
 import { endpoints } from '../../api/endpoints';
 import type { JsonRecord } from '../../api/types';
+import { FormRow, SwitchRow } from '../../components/FormRow';
 import { IconEdit, IconGlobe, IconLayout, IconList, IconQrCode, IconRefresh, IconZap } from '../../components/Icons';
 import { ModalActions } from '../../components/Modal';
-import { Switch } from '../../components/Switch';
 import { tr } from '../../i18n';
 import type { ScreenProps } from '../../shell/screenRegistry';
 import { useAppSelector } from '../../store/appStore';
@@ -30,9 +30,10 @@ function DeviceMetaModal({
   onClose: () => void;
   onSaved: () => void;
 }) {
+  const hasMac = Boolean(device.mac.trim());
   const [customName, setCustomName] = useState(device.customName);
   const [note, setNote] = useState(device.note);
-  const [staticLease, setStaticLease] = useState(device.staticLease);
+  const [staticLease, setStaticLease] = useState(hasMac ? device.staticLease : false);
   const [saving, setSaving] = useState(false);
 
   const handleSave = async () => {
@@ -43,7 +44,7 @@ function DeviceMetaModal({
         mac: device.mac,
         custom_name: customName.trim(),
         note: note.trim(),
-        static_lease: staticLease,
+        static_lease: hasMac ? staticLease : false,
       });
       showToast(tr('Параметры устройства сохранены', 'Device settings saved'), 'success');
       onSaved();
@@ -57,16 +58,30 @@ function DeviceMetaModal({
 
   return (
     <div class="ty-stack">
-      {([
-        ['ty-dev-custom-name', tr('Имя', 'Name'), <input id="ty-dev-custom-name" type="text" class="ty-input" value={customName} placeholder={device.hostname || device.ip} onInput={(e) => setCustomName((e.currentTarget as HTMLInputElement).value)} />],
-        ['ty-dev-note', tr('Заметка', 'Note'), <textarea id="ty-dev-note" class="ty-textarea" rows={2} value={note} onInput={(e) => setNote((e.currentTarget as HTMLTextAreaElement).value)} />],
-        ['ty-dev-static-lease', tr('Статический DHCP', 'Static DHCP lease'), <Switch id="ty-dev-static-lease" checked={staticLease} onChange={setStaticLease} />],
-      ] as const).map(([id, lbl, ctrl]) => (
-        <div key={id} class={`ty-form-row${id === 'ty-dev-static-lease' ? ' ty-form-row--switch' : ''}`}>
-          <label class="ty-form-row__label" for={id}>{lbl}</label>
-          <div class="ty-form-row__control">{ctrl}</div>
-        </div>
-      ))}
+      <FormRow htmlFor="ty-dev-custom-name" label={tr('Имя', 'Name')}>
+        <input id="ty-dev-custom-name" type="text" class="ty-input" value={customName} placeholder={device.hostname || device.ip} onInput={(e) => setCustomName((e.currentTarget as HTMLInputElement).value)} />
+      </FormRow>
+      <FormRow htmlFor="ty-dev-note" label={tr('Заметка', 'Note')}>
+        <textarea id="ty-dev-note" class="ty-textarea" rows={2} value={note} onInput={(e) => setNote((e.currentTarget as HTMLTextAreaElement).value)} />
+      </FormRow>
+      <SwitchRow
+        id="ty-dev-static-lease"
+        label={tr('Статический DHCP', 'Static DHCP lease')}
+        desc={
+          hasMac
+            ? tr(
+                'Закрепляет текущий IP-адрес за MAC-адресом устройства в DHCP-сервере (dnsmasq).',
+                'Reserves the current IP address for this device MAC address in the DHCP server (dnsmasq).',
+              )
+            : tr(
+                'Требуется MAC-адрес устройства для создания статической DHCP-привязки.',
+                'Device MAC address is required to create a static DHCP reservation.',
+              )
+        }
+        checked={staticLease}
+        disabled={!hasMac}
+        onChange={setStaticLease}
+      />
       <ModalActions>
         <button type="button" class="btn" onClick={onClose}>{tr('Отмена', 'Cancel')}</button>
         <button type="button" class="btn btn-primary" disabled={saving} onClick={() => void handleSave()}>{tr('Сохранить', 'Save')}</button>

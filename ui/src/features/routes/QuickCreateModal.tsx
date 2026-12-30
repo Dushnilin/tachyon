@@ -105,14 +105,14 @@ export const CONDITION_QUICK_TEMPLATES: readonly QuickCreateTemplate[] = toQuick
 export const BALANCER_QUICK_TEMPLATES: readonly QuickCreateTemplate[] = toQuickTemplates([
   ['urltest', 'URLTest', '', 'Самый быстрый узел по пингу', 'Lowest-latency alive node', 'zap', { ...URLTEST_BASE, mode: 'least_test', interrupt_exist_connections: true }],
   ['stability', 'Stability', '', 'EWMA RTT, джиттер и потери', 'EWMA RTT, jitter & loss score', 'activity', { ...URLTEST_BASE, mode: 'stability', check_interval: 120, interrupt_exist_connections: false }],
-  ['sticky', 'Sticky Flow', '', 'Привязка сессий HRW к IP', 'HRW session-to-IP affinity', 'compass', { ...URLTEST_BASE, mode: 'sticky', sticky_hash: 'source_ip,domain', balancer_pool: ['4'], tolerance: 80, interrupt_exist_connections: false }],
-  ['least_load', 'Least Load', '', 'Активные потоки × RTT', 'Active streams × RTT', 'activity', { ...URLTEST_BASE, mode: 'least_load', balancer_pool: ['4'], tolerance: 80, interrupt_exist_connections: false }],
-  ['weighted', 'Weighted', '', 'Smooth WRR по 1/RTT²', 'Smooth WRR by 1/RTT²', 'activity', { ...URLTEST_BASE, mode: 'weighted', balancer_pool: ['4'], tolerance: 80, interrupt_exist_connections: false }],
+  ['sticky', 'Sticky Flow', '', 'Привязка сессий HRW к IP', 'HRW session-to-IP affinity', 'compass', { ...URLTEST_BASE, mode: 'sticky', sticky_hash: 'source_ip,domain', balancer_pool: [], tolerance: 80, interrupt_exist_connections: false }],
+  ['least_load', 'Least Load', '', 'Активные потоки × RTT', 'Active streams × RTT', 'activity', { ...URLTEST_BASE, mode: 'least_load', balancer_pool: [], tolerance: 80, interrupt_exist_connections: false }],
+  ['weighted', 'Weighted', '', 'Smooth WRR по 1/RTT²', 'Smooth WRR by 1/RTT²', 'activity', { ...URLTEST_BASE, mode: 'weighted', balancer_pool: [], tolerance: 80, interrupt_exist_connections: false }],
   ['passive', 'Passive Circuit Breaker', '', 'Карантин при ранних обрывах', 'Early-abort quarantine', 'shield', { ...URLTEST_BASE, mode: 'passive', interrupt_exist_connections: true }],
-  ['hedged', 'Hedged', '', 'Параллельный резерв', 'Happy Eyeballs backup dial', 'rocket', { ...URLTEST_BASE, mode: 'hedged', balancer_pool: ['3'], tolerance: 60, interrupt_exist_connections: false }],
-  ['throughput', 'Throughput', '', 'По пиковой скорости', 'Peak measured bandwidth', 'rocket', { ...URLTEST_BASE, mode: 'throughput', balancer_pool: ['4'], tolerance: 80, interrupt_exist_connections: false }],
-  ['quota', 'Quota', '', 'Лимит трафика в МиБ', 'Per-node MiB traffic cap', 'cloud', { ...URLTEST_BASE, mode: 'quota', quota_mib: 10240, balancer_pool: ['4'], tolerance: 80, interrupt_exist_connections: true }],
-  ['round_robin', 'Round-Robin', '', 'Циклический перебор пула', 'Cycle healthy pool nodes', 'refresh', { ...URLTEST_BASE, mode: 'round_robin', balancer_pool: ['4'], tolerance: 80, interrupt_exist_connections: false }],
+  ['hedged', 'Hedged', '', 'Параллельный резерв', 'Happy Eyeballs backup dial', 'rocket', { ...URLTEST_BASE, mode: 'hedged', balancer_pool: [], tolerance: 60, interrupt_exist_connections: false }],
+  ['throughput', 'Throughput', '', 'По пиковой скорости', 'Peak measured bandwidth', 'rocket', { ...URLTEST_BASE, mode: 'throughput', balancer_pool: [], tolerance: 80, interrupt_exist_connections: false }],
+  ['quota', 'Quota', '', 'Лимит трафика в МиБ', 'Per-node MiB traffic cap', 'cloud', { ...URLTEST_BASE, mode: 'quota', quota_mib: 10240, balancer_pool: [], tolerance: 80, interrupt_exist_connections: true }],
+  ['round_robin', 'Round-Robin', '', 'Циклический перебор пула', 'Cycle healthy pool nodes', 'refresh', { ...URLTEST_BASE, mode: 'round_robin', balancer_pool: [], tolerance: 80, interrupt_exist_connections: false }],
   ['failover', 'Failover', '', 'Удерживает узел до отказа', 'Pin current until failure', 'lock', { ...URLTEST_BASE, mode: 'failover', check_interval: 60, tolerance: 100, interrupt_exist_connections: true }],
   ['priority', 'Priority', '', 'Каскадный резерв по уровням', 'Tiered failover cascade', 'shield', { enabled: true, balancer_type: 'priority', mode: 'priority', check_interval: 30, pick_fastest: true, interrupt_exist_connections: true }],
 ]);
@@ -126,12 +126,32 @@ export interface QuickCreateModalOptions {
   onConfirm: (draft: JsonRecord, tpl: QuickCreateTemplate, name: string) => void;
 }
 
+const PROXY_LINK_RE = /^(?:vless|vmess|trojan|ss|ssr|hysteria2|hy2|tuic|anytls|naive\+(?:https|quic|h2|h3)|mieru|snell|trusttunnel|tewfai|socks5?|http):\/\//i;
+const SUB_URL_RE = /^https?:\/\/\S+/i;
+
+function extractNameFromLink(raw: string): string {
+  const hash = raw.indexOf('#');
+  if (hash >= 0) {
+    try {
+      const frag = decodeURIComponent(raw.slice(hash + 1)).trim();
+      if (frag) return frag;
+    } catch {
+      const frag = raw.slice(hash + 1).trim();
+      if (frag) return frag;
+    }
+  }
+  const m = raw.match(/^[a-z0-9+.-]+:\/\/(?:[^@/?#]+@)?([^:/?#]+)/i);
+  return m?.[1] || raw;
+}
+
 function QuickCreateBody({ opts }: { opts: QuickCreateModalOptions }) {
   const [name, setName] = useState('');
   const [query, setQuery] = useState('');
   const [selectedId, setSelectedId] = useState(opts.templates[0]?.id ?? '');
   const [dnsUseWan, setDnsUseWan] = useState(false);
   const [error, setError] = useState('');
+  const [detectedSubUrl, setDetectedSubUrl] = useState('');
+  const [detectedProxyLink, setDetectedProxyLink] = useState('');
 
   const q = query.trim().toLowerCase();
   const visible = q
@@ -139,6 +159,25 @@ function QuickCreateBody({ opts }: { opts: QuickCreateModalOptions }) {
     : opts.templates;
   const selected = opts.templates.find((t) => t.id === selectedId) ?? opts.templates[0];
   const isDns = opts.entity === 'section' && selected?.id === 'dns';
+
+  const handleNameInput = (raw: string) => {
+    setName(raw);
+    if (error) setError('');
+    if (opts.entity !== 'outbound_source') return;
+    const trimmed = raw.trim();
+    if (PROXY_LINK_RE.test(trimmed)) {
+      setDetectedProxyLink(trimmed);
+      setDetectedSubUrl('');
+      if (opts.templates.some((t) => t.id === 'proxy_links')) setSelectedId('proxy_links');
+    } else if (SUB_URL_RE.test(trimmed)) {
+      setDetectedSubUrl(trimmed);
+      setDetectedProxyLink('');
+      if (opts.templates.some((t) => t.id === 'subscription')) setSelectedId('subscription');
+    } else {
+      setDetectedProxyLink('');
+      setDetectedSubUrl('');
+    }
+  };
 
   const handleConfirm = () => {
     const cleanName = name.trim();
@@ -148,13 +187,29 @@ function QuickCreateBody({ opts }: { opts: QuickCreateModalOptions }) {
     }
     if (!selected) return;
     const draft: JsonRecord = { ...selected.draft };
-    draft[opts.entity === 'section' || opts.entity === 'server' ? 'label' : 'name'] = cleanName;
+    const finalName =
+      opts.entity === 'outbound_source' && detectedProxyLink
+        ? extractNameFromLink(detectedProxyLink)
+        : opts.entity === 'outbound_source' && detectedSubUrl
+          ? (() => {
+              try {
+                return new URL(detectedSubUrl).hostname || cleanName;
+              } catch {
+                return cleanName;
+              }
+            })()
+          : cleanName;
+    draft[opts.entity === 'section' || opts.entity === 'server' ? 'label' : 'name'] = finalName;
+    if (opts.entity === 'outbound_source') {
+      if (detectedProxyLink && selected.id === 'proxy_links') draft.proxy_links = [detectedProxyLink];
+      if (detectedSubUrl && selected.id === 'subscription') draft.subscription_urls = [detectedSubUrl];
+    }
     if (isDns && dnsUseWan) {
       draft.dns_use_wan = true;
       draft.dns_type = 'udp';
     }
     closeModal(opts.id);
-    opts.onConfirm(draft, selected, cleanName);
+    opts.onConfirm(draft, selected, finalName);
   };
 
   return (
@@ -167,7 +222,7 @@ function QuickCreateBody({ opts }: { opts: QuickCreateModalOptions }) {
           data-quick-create-name
           value={name}
           placeholder={opts.placeholder}
-          onInput={(ev) => { setName((ev.currentTarget as HTMLInputElement).value); if (error) setError(''); }}
+          onInput={(ev) => handleNameInput((ev.currentTarget as HTMLInputElement).value)}
           onKeyDown={(ev) => { if (ev.key === 'Enter') { ev.preventDefault(); handleConfirm(); } }}
         />
         {error && <div class="tachyon-studio-create__error" role="alert">{error}</div>}
@@ -273,7 +328,14 @@ export const openQuickCreateOutboundModal = (onPick: (draft: JsonRecord) => void
       draft:
         c.value === 'cs2_udp_desync'
           ? { enabled: true, source_type: 'desync', desync_preset: 'gt1' }
-          : { source_type: c.value },
+          : c.value === 'tailscale'
+            ? {
+                source_type: 'tailscale',
+                tailscale_control_url: 'https://controlplane.tailscale.com',
+                tailscale_accept_routes: true,
+                tailscale_accept_dns: true,
+              }
+            : { source_type: c.value },
     };
   });
   openQuickCreateModal({ id: 'quick-create-outbound', title: tr('Выбор типа подключения', 'Select Outbound Type'), entity: 'outbound_source', placeholder: 'Main Sub, EU VLESS', templates, onConfirm: (d) => onPick(d) });

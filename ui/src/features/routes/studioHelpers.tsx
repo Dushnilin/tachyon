@@ -143,6 +143,8 @@ export interface ParsedSourceNode {
   tag: string;
   protocol: string;
   transport: string;
+  security: string;
+  port: string;
   country: string;
   link: string;
 }
@@ -158,7 +160,18 @@ function parseLinkNode(raw: string, idx: number): ParsedSourceNode {
       tag = raw.slice(hash + 1) || tag;
     }
   }
-  return { tag, protocol: m ? m[1].toUpperCase() : 'NODE', transport: '', country: '', link: raw };
+  const hostPort = raw.match(/@[^/?#]+:(\d+)/) ?? raw.match(/:\/\/[^/?#]+:(\d+)/);
+  const secMatch = raw.match(/[?&]security=([^&#]+)/i);
+  const typeMatch = raw.match(/[?&]type=([^&#]+)/i);
+  return {
+    tag,
+    protocol: m ? m[1].toUpperCase() : 'NODE',
+    transport: typeMatch ? typeMatch[1].toUpperCase() : '',
+    security: secMatch ? secMatch[1].toUpperCase() : '',
+    port: hostPort ? hostPort[1] : '',
+    country: '',
+    link: raw,
+  };
 }
 
 export function extractSourceNodes(src: JsonRecord): ParsedSourceNode[] {
@@ -173,10 +186,20 @@ export function extractSourceNodes(src: JsonRecord): ParsedSourceNode[] {
     if (!raw || typeof raw !== 'object') continue;
     const r = raw as JsonRecord;
     const trRec = r.transport && typeof r.transport === 'object' ? (r.transport as JsonRecord) : null;
+    const tlsRec = r.tls && typeof r.tls === 'object' ? (r.tls as JsonRecord) : null;
+    const realityRec = tlsRec?.reality && typeof tlsRec.reality === 'object' ? (tlsRec.reality as JsonRecord) : null;
+    const secVal = realityRec?.enabled
+      ? 'REALITY'
+      : tlsRec?.enabled
+        ? 'TLS'
+        : asString(r.security, '').toUpperCase();
+    const portNum = asNumber(r.server_port ?? r.port, 0);
     out.push({
       tag: asString(r.tag || r.name || r.label || r.server, `#${i + 1}`),
       protocol: asString(r.type || r.protocol, 'NODE').toUpperCase(),
       transport: asString(trRec?.type || r.network || r.transport).toUpperCase(),
+      security: secVal,
+      port: portNum > 0 ? String(portNum) : '',
       country: asString(r.country || r.country_flag).toUpperCase(),
       link: asString(r.link || r.url || r.uri),
     });
@@ -197,6 +220,31 @@ export function formatSubTrafficSummary(src: JsonRecord): string | null {
   return `${prettyBytes(used)} / ${tot <= 0 ? tr('Безлимит (∞)', 'Unlimited (∞)') : prettyBytes(tot)}`;
 }
 
+function portMatchesGroupSpec(portStr: string, specs: string[]): boolean {
+  const p = Number(portStr);
+  if (!portStr || !Number.isFinite(p)) return false;
+  return specs.some((spec) => {
+    const s = spec.trim();
+    const m = s.match(/^(\d+)\s*-\s*(\d+)$/);
+    if (m) {
+      const lo = Number(m[1]);
+      const hi = Number(m[2]);
+      return p >= Math.min(lo, hi) && p <= Math.max(lo, hi);
+    }
+    return Number(s) === p;
+  });
+}
+
+function compileOptRegex(raw: string): RegExp | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    return new RegExp(trimmed, 'i');
+  } catch {
+    return null;
+  }
+}
+
 export function matchGroupNodes(grp: JsonRecord, sources: JsonRecord[]): ParsedSourceNode[] {
   const refs = new Set([
     ...parseStringList(grp.source_refs),
@@ -204,28 +252,55 @@ export function matchGroupNodes(grp: JsonRecord, sources: JsonRecord[]): ParsedS
     ...parseStringList(grp.backup_refs),
   ]);
   const pool = refs.size > 0 ? sources.filter((s) => refs.has(entityId(s))) : sources;
-  const inc = parseStringList(grp.include_country_flags).map((x) => x.toUpperCase());
-  const exc = parseStringList(grp.exclude_country_flags).map((x) => x.toUpperCase());
-  const protos = parseStringList(grp.include_protocols).map((x) => x.toUpperCase());
-  const prefs = parseStringList(grp.include_prefixes).map((x) => x.toLowerCase());
-  const rxRaw = asString(grp.include_name_regex).trim();
-  let rx: RegExp | null = null;
-  if (rxRaw) {
-    try {
-      rx = new RegExp(rxRaw, 'i');
-    } catch {
-      rx = null;
-    }
-  }
+  const fm = asString(grp.filter_mode, 'include').toLowerCase();
+  const applyInc = fm === 'include' || fm === 'mixed';
+  const applyExc = fm === 'exclude' || fm === 'mixed';
+
+  const incCountries = parseStringList(grp.include_country_flags).map((x) => x.toUpperCase());
+  const excCountries = parseStringList(grp.exclude_country_flags).map((x) => x.toUpperCase());
+  const incSrv = new Set(parseStringList(grp.include_servers).map((x) => x.toLowerCase()));
+  const excSrv = new Set(parseStringList(grp.exclude_servers).map((x) => x.toLowerCase()));
+  const incProto = parseStringList(grp.include_protocols).map((x) => x.toUpperCase());
+  const excProto = parseStringList(grp.exclude_protocols).map((x) => x.toUpperCase());
+  const incTrans = parseStringList(grp.include_transports).map((x) => x.toUpperCase());
+  const excTrans = parseStringList(grp.exclude_transports).map((x) => x.toUpperCase());
+  const incSec = parseStringList(grp.include_security_types).map((x) => x.toUpperCase());
+  const excSec = parseStringList(grp.exclude_security_types).map((x) => x.toUpperCase());
+  const incPorts = parseStringList(grp.include_ports);
+  const excPorts = parseStringList(grp.exclude_ports);
+  const incPrefs = parseStringList(grp.include_prefixes).map((x) => x.toLowerCase());
+  const excPrefs = parseStringList(grp.exclude_prefixes).map((x) => x.toLowerCase());
+  const incRx = compileOptRegex(asString(grp.include_name_regex));
+  const excRx = compileOptRegex(asString(grp.exclude_name_regex));
+
   const out: ParsedSourceNode[] = [];
   for (const s of pool) {
+    const srcPfx = asString(s.node_prefix).trim().toLowerCase();
     for (const n of extractSourceNodes(s)) {
-      const hay = `${n.tag} ${n.country}`.toUpperCase();
-      if (inc.length && !inc.some((f) => n.country === f || hay.includes(f))) continue;
-      if (exc.length && exc.some((f) => n.country === f || hay.includes(f))) continue;
-      if (protos.length && !protos.includes(n.protocol)) continue;
-      if (prefs.length && !prefs.some((p) => n.tag.toLowerCase().includes(p))) continue;
-      if (rx && !rx.test(n.tag)) continue;
+      if (fm !== 'disabled') {
+        const hay = `${n.tag} ${n.country}`.toUpperCase();
+        const tagLow = n.tag.toLowerCase();
+        if (applyInc) {
+          if (incSrv.size && !incSrv.has(tagLow)) continue;
+          if (incCountries.length && !incCountries.some((f) => n.country === f || hay.includes(f))) continue;
+          if (incProto.length && !incProto.includes(n.protocol)) continue;
+          if (incTrans.length && (!n.transport || !incTrans.includes(n.transport))) continue;
+          if (incSec.length && (!n.security || !incSec.includes(n.security))) continue;
+          if (incPorts.length && !portMatchesGroupSpec(n.port, incPorts)) continue;
+          if (incPrefs.length && !incPrefs.some((p) => tagLow.includes(p) || (srcPfx && srcPfx === p))) continue;
+          if (incRx && !incRx.test(n.tag)) continue;
+        }
+        if (applyExc) {
+          if (excSrv.size && excSrv.has(tagLow)) continue;
+          if (excCountries.length && excCountries.some((f) => n.country === f || hay.includes(f))) continue;
+          if (excProto.length && excProto.includes(n.protocol)) continue;
+          if (excTrans.length && n.transport && excTrans.includes(n.transport)) continue;
+          if (excSec.length && n.security && excSec.includes(n.security)) continue;
+          if (excPorts.length && portMatchesGroupSpec(n.port, excPorts)) continue;
+          if (excPrefs.length && excPrefs.some((p) => tagLow.includes(p) || (srcPfx && srcPfx === p))) continue;
+          if (excRx && excRx.test(n.tag)) continue;
+        }
+      }
       out.push(n);
     }
   }
@@ -241,10 +316,21 @@ export function summarizeOutboundGroup(grp: JsonRecord, sources: JsonRecord[]): 
   }
   const pairs: Array<[string, string]> = [
     [tr('Страны', 'Countries'), parseStringList(grp.include_country_flags).join(',')],
-    [tr('Исключены', 'Excluded'), parseStringList(grp.exclude_country_flags).join(',')],
+    [tr('Искл. страны', 'Excl. countries'), parseStringList(grp.exclude_country_flags).join(',')],
     [tr('Протоколы', 'Protocols'), parseStringList(grp.include_protocols).join(',')],
+    [tr('Искл. протоколы', 'Excl. protocols'), parseStringList(grp.exclude_protocols).join(',')],
+    [tr('Транспорты', 'Transports'), parseStringList(grp.include_transports).join(',')],
+    [tr('Искл. транспорты', 'Excl. transports'), parseStringList(grp.exclude_transports).join(',')],
+    [tr('Защита', 'Security'), parseStringList(grp.include_security_types).join(',')],
+    [tr('Искл. защита', 'Excl. security'), parseStringList(grp.exclude_security_types).join(',')],
+    [tr('Порты', 'Ports'), parseStringList(grp.include_ports).join(',')],
+    [tr('Искл. порты', 'Excl. ports'), parseStringList(grp.exclude_ports).join(',')],
+    [tr('Серверы', 'Servers'), parseStringList(grp.include_servers).join(',')],
+    [tr('Искл. серверы', 'Excl. servers'), parseStringList(grp.exclude_servers).join(',')],
     [tr('Префиксы', 'Prefixes'), parseStringList(grp.include_prefixes).join(',')],
-    ['Regex', asString(grp.include_name_regex).trim()],
+    [tr('Искл. префиксы', 'Excl. prefixes'), parseStringList(grp.exclude_prefixes).join(',')],
+    ['Regex +', asString(grp.include_name_regex).trim()],
+    ['Regex -', asString(grp.exclude_name_regex).trim()],
   ];
   for (const [k, v] of pairs) if (v) parts.push(`${k}: ${v}`);
   return parts;
@@ -567,7 +653,12 @@ function TicketModal({ id }: { id: string }) {
         if (!val) return setInfo(asString(res.error, tr('Ошибка', 'Error')));
         setOut(val);
         const c = (res.counts as JsonRecord | undefined) ?? {};
-        setInfo(`${asNumber(c.subscriptions, 0)} / ${asNumber(c.nodes, 0)} / ${asNumber(c.trs_lists, 0)}`);
+        setInfo(
+          tr(
+            `Подписки: ${asNumber(c.subscriptions, 0)}, узлы: ${asNumber(c.nodes, 0)}, списки: ${asNumber(c.trs_lists, 0)}`,
+            `Subscriptions: ${asNumber(c.subscriptions, 0)}, nodes: ${asNumber(c.nodes, 0)}, lists: ${asNumber(c.trs_lists, 0)}`,
+          ),
+        );
         try {
           setQr(qrSvgDataUri(val));
         } catch {
@@ -596,7 +687,15 @@ function TicketModal({ id }: { id: string }) {
   return (
     <div class="tachyon-studio-create" data-transfer-ticket-modal>
       <div class="ty-muted" style={{ fontSize: '12px' }}>{info}</div>
-      {qr && <img src={qr} alt="QR" width={156} height={156} style={{ alignSelf: 'center' }} />}
+      {qr && (
+        <img
+          src={qr}
+          alt="QR"
+          width={220}
+          height={220}
+          style={{ alignSelf: 'center', background: '#ffffff', padding: '8px', borderRadius: '8px' }}
+        />
+      )}
       <textarea class="ty-textarea mono" rows={3} readOnly value={out} />
       <button type="button" class="btn btn-sm" disabled={!out} onClick={() => { void navigator.clipboard?.writeText(out); showToast(tr('Скопировано', 'Copied'), 'success'); }}>
         {tr('Копировать', 'Copy')}

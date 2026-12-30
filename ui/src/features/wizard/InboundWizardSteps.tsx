@@ -580,14 +580,16 @@ export function InboundWizardSteps({
               <span class="ty-wizard__label">{tr('Маршрутизация клиентов', 'Client routing')}</span>
               <select
                 class="ty-select"
-                value={routingMode}
+                value={routingMode === 'section' && existingSections.length === 0 ? 'rules' : routingMode}
                 onChange={(e) =>
                   setRoutingMode((e.currentTarget as HTMLSelectElement).value as 'rules' | 'direct' | 'section')
                 }
               >
                 <option value="rules">{tr('По правилам роутера (rules)', 'Router rules (rules)')}</option>
                 <option value="direct">{tr('Напрямую через WAN (direct)', 'Direct WAN (direct)')}</option>
-                <option value="section">{tr('В выбранную секцию (section)', 'Target section (section)')}</option>
+                {existingSections.length > 0 && (
+                  <option value="section">{tr('В выбранную секцию (section)', 'Target section (section)')}</option>
+                )}
               </select>
             </label>
             {routingMode === 'section' && (

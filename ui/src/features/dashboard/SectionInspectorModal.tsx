@@ -31,6 +31,7 @@ export interface SectionInspectorModalProps {
   onOpenCondition?: (condId: string) => void;
   onEditSection?: (section: DashboardSectionItem) => void;
   onOpenRoutes: () => void;
+  onSwitchSection?: (section: DashboardSectionItem) => void;
 }
 
 function SectionInspectorModalBody({
@@ -53,6 +54,7 @@ function SectionInspectorModalBody({
   onOpenCondition,
   onEditSection,
   onOpenRoutes,
+  onSwitchSection,
 }: SectionInspectorModalProps) {
   const [activeId, setActiveId] = useState(initialSectionId);
   const current = sections.find((s) => s.id === activeId) ?? sections[0];
@@ -71,7 +73,10 @@ function SectionInspectorModalBody({
               key={sec.id}
               type="button"
               class={`tachyon-sec-modal__switch-pill${sec.id === current.id ? ' is-active' : ''}`}
-              onClick={() => setActiveId(sec.id)}
+              onClick={() => {
+                setActiveId(sec.id);
+                onSwitchSection?.(sec);
+              }}
             >
               {sec.label}
             </button>
@@ -151,10 +156,24 @@ function SectionInspectorModalBody({
 
 export function openSectionInspectorModal(props: SectionInspectorModalProps): void {
   const sec = props.sections.find((s) => s.id === props.initialSectionId) ?? props.sections[0];
+  const renderModalContent = (sectionId: string) => (
+    <SectionInspectorModalBody
+      {...props}
+      initialSectionId={sectionId}
+      onSwitchSection={(nextSec) => {
+        openModal({
+          id: 'section-inspector',
+          title: nextSec.label || tr('Секция маршрутизации', 'Routing Section'),
+          size: 'xl',
+          content: renderModalContent(nextSec.id),
+        });
+      }}
+    />
+  );
   openModal({
     id: 'section-inspector',
     title: sec ? `${sec.label}` : tr('Секция маршрутизации', 'Routing Section'),
     size: 'xl',
-    content: <SectionInspectorModalBody {...props} />,
+    content: renderModalContent(props.initialSectionId),
   });
 }

@@ -1729,16 +1729,18 @@ describe('Analytics: DiagnosticView & MonitoringView', () => {
     closeAllModals();
     await flushPromises(2);
 
-    // Service Check modal (mode toggle, 5 KPI cards, 7-col progressive table, route_mismatch)
+    // Service Check modal (auto-runs on open, mode toggle, 5 KPI cards, 7-col progressive table, route_mismatch)
     clickButton(host, /Проверить сервисы/i);
     const svcDialog = await waitForDialog(host);
-    await flushPromises(10);
+    await flushPromises(12);
     expect(svcDialog.querySelectorAll('thead th').length).toBe(7);
     expect(svcDialog.textContent).toContain('www.youtube.com');
-    clickButton(svcDialog, /Проверить все/i);
-    await flushPromises(12);
+    expect(svcDialog.textContent).toContain('Фильтр по секции:');
     expect(svcDialog.textContent).toContain('198.18.0.15');
     expect(svcDialog.textContent).toContain('мимо прокси');
+    clickButton(svcDialog, /Проверить (?:все|снова)/i);
+    await flushPromises(12);
+    expect(svcDialog.textContent).toContain('198.18.0.15');
     closeAllModals();
     await flushPromises(2);
 
@@ -2438,7 +2440,7 @@ describe('Analytics: DiagnosticView & MonitoringView', () => {
     expect(root.textContent).toContain('42 ms');
     expect(root.textContent).toContain('Выбран');
 
-    // DnsBenchmarkModal opens idle without auto-start
+    // DnsBenchmarkModal auto-starts when status shows no active or finished run
     const { openDnsBenchmarkModal } = await import('./modals/DnsBenchmarkModal');
     act(() => {
       openDnsBenchmarkModal();
@@ -2446,12 +2448,11 @@ describe('Analytics: DiagnosticView & MonitoringView', () => {
     const dlg = await waitForDialog(root);
     await flushPromises(8);
     expect(dlg.getAttribute('aria-label')).toBe('Tachyon: Бенчмарк и автоподбор DNS');
-    expect(dlg.textContent).toContain('Готов к тестированию DNS провайдеров');
-    expect(dlg.textContent).toContain('Начать тест');
-    expect(fetchMock).not.toHaveBeenCalledWith(
+    expect(fetchMock).toHaveBeenCalledWith(
       '/api/dns/benchmark/start',
-      expect.anything(),
+      expect.objectContaining({ method: 'POST' }),
     );
+    expect(dlg.textContent).toContain('Начать тест');
     closeAllModals();
   });
 
@@ -3142,6 +3143,387 @@ describe('Phase 4 Doctor, AI Doctor, AI Chat and Markdown', () => {
     clickButton(dlg, /Очистить/i);
     await flushPromises(6);
     expect(cleared).toBe(true);
+    closeAllModals();
+  });
+});
+
+describe('v2.0.5-beta.8 parity fixes for Diagnostic & Monitoring modals', () => {
+  beforeEach(async () => {
+    await initI18n('ru');
+    localStorage.clear();
+    seedAppStore();
+  });
+
+  afterEach(() => {
+    closeAllModals();
+    for (const toast of [...getToasts()]) {
+      dismissToast(toast.id);
+    }
+    while (mountedRoots.length > 0) {
+      const el = mountedRoots.pop()!;
+      render(null, el);
+      el.remove();
+    }
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it('AddressesModal shows probing indicator and empty results message', async () => {
+    let resolveCheck!: (res: Response) => void;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.startsWith('/api/diagnostics/address-check')) {
+          return new Promise<Response>((resolve) => {
+            resolveCheck = resolve;
+          });
+        }
+        return Promise.resolve(jsonResponse({ ok: true, counters: {}, addresses: [] }));
+      }),
+    );
+
+    const { openAddressesModal } = await import('./modals/AddressesModal');
+    const host = mount(<ModalHost />);
+    act(() => openAddressesModal());
+    const dlg = await waitForDialog(host);
+    await flushPromises(6);
+
+    const hostInput = dlg.querySelector('input[placeholder="rr1---sn.googlevideo.com"]') as HTMLInputElement;
+    setInputValue(hostInput, 'empty.example');
+    clickButton(dlg, /^Проверить$/);
+    await flushPromises(2);
+    expect(dlg.textContent).toContain('Выполняется TCP/TLS-проверка...');
+
+    resolveCheck(jsonResponse({ ok: true, results: [] }));
+    await flushPromises(6);
+    expect(dlg.textContent).toContain('Адреса не возвращены');
+  });
+
+  it('LeakCheckModal handles inconclusive, shared, disabled TLS verification, and empty detour', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.startsWith('/api/diagnostics/leak-check/start')) {
+          return jsonResponse({
+            data: {
+              mode: 'plus',
+              ip_leak: { proxy_online: true, direct_ip: '1.1.1.1', proxy_ip: '2.2.2.2' },
+              dns_leak: {
+                verdict: 'inconclusive',
+                dns_leaked: false,
+                router_dns_status: 'unavailable',
+                dns_servers: [{ ip: '9.9.9.9', verdict: 'shared', is_public: true }],
+                wan_dns_capture: { interface: 'eth0', queries: 0, status: 'not_observed' },
+                doh_tls_probe: { server: 'https://dns.quad9.net/dns-query', status: 'verified', router_verification_disabled: true },
+                configured_dns: [{ tag: 'dns-main', server: 'dns.quad9.net', protocol: 'https', encrypted: true }],
+              },
+            },
+          });
+        }
+        return jsonResponse({ ok: true });
+      }),
+    );
+
+    const { openLeakCheckModal } = await import('./modals/LeakCheckModal');
+    const host = mount(<ModalHost />);
+    act(() => openLeakCheckModal());
+    const dlg = await waitForDialog(host);
+    await flushPromises(8);
+
+    expect(dlg.textContent).toContain('Владелец резолвера не подтверждён. Надёжный вердикт об утечке невозможен.');
+    expect(dlg.textContent).toContain('Не подтверждён');
+    expect(dlg.textContent).not.toContain('Публичный DNS');
+    expect(dlg.textContent).toContain('Проверка TLS отключена в конфигурации DNS роутера');
+    expect(dlg.textContent).toContain('Наблюдения за DNS роутера недоступны');
+    expect(dlg.textContent).toContain('Явный detour для DNS не задан; действует стандартная маршрутизация');
+    expect(dlg.querySelector('label[title*="Plus проверяет"]')).not.toBeNull();
+  });
+
+  it('RouteExplainModal renders undetermined, custom s5.name, rule_evidence, dns_resolution, Device Trace Select & QoS controls', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.startsWith('/api/diagnostics/config-plan')) {
+        return jsonResponse({
+          warnings: [],
+          route_warnings: [],
+          route_regressions: [{ target: 'discord.gg', undetermined: true, reason: 'No cached list' }],
+        });
+      }
+      if (url.startsWith('/api/diagnostics/route-explain')) {
+        return jsonResponse({
+          verdict: 'proxied',
+          stages: {
+            '5_nftables_interception': { name: 'Custom eBPF Hook', table: 'inet', chain: 'tc', action: 'mark', intercepted: true },
+          },
+          engine_route_check: {
+            outbound: 'sel-Main',
+            matched_rule: 'domain_suffix:discord.gg',
+            rule_evidence: 'rule_set:trs-discord',
+            dns_resolution: 'remote_proxy',
+          },
+        });
+      }
+      if (url.startsWith('/api/network/interfaces')) {
+        return jsonResponse({
+          clients: [{ ip: '192.168.1.77', hostname: 'Studio-Mac' }],
+        });
+      }
+      if (url.startsWith('/api/devices/qos') && (init?.method || 'GET').toUpperCase() === 'POST') {
+        return jsonResponse({ ok: true, qos_profile: 'boost' });
+      }
+      if (url.startsWith('/api/diagnostics/device-trace')) {
+        return jsonResponse({
+          ok: true,
+          ip: '192.168.1.77',
+          device: { custom_name: 'Studio-Mac', mac: 'aa:bb:cc:dd:ee:77' },
+          qos: {
+            profile: 'boost',
+            base_profile: 'gaming',
+            boost_duration_mins: 15,
+            remaining_secs: 75,
+            runtime: { dscp_only: true },
+          },
+          matched_sections: [],
+          connections: {
+            total: 1,
+            tcp_count: 1,
+            udp_count: 0,
+            by_outbound: {},
+            sample: [
+              {
+                id: 'c1',
+                network: 'tcp',
+                host: 'stream.example',
+                port: '443',
+                fake_ip: '198.18.0.5',
+                outbound: 'sel-Main',
+                outbound_label: 'Main',
+                final_node: 'Tokyo Edge',
+                chains: ['sel-Main', 'Tokyo Edge'],
+                rule: 'rule=main',
+              },
+            ],
+          },
+          events: [{ component: 'qos', message: 'Boost activated' }],
+        });
+      }
+      return jsonResponse({ ok: true });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const { openRouteExplainModal } = await import('./modals/RouteExplainModal');
+    const host = mount(
+      <div>
+        <ModalHost />
+        <ToastHost />
+      </div>,
+    );
+    act(() => openRouteExplainModal());
+    const dlg = await waitForDialog(host);
+    await flushPromises(10);
+
+    expect(dlg.textContent).toContain('Не определено');
+    expect(dlg.textContent).toContain('Custom eBPF Hook');
+    expect(dlg.textContent).toContain('rule_set:trs-discord');
+    expect(dlg.textContent).toContain('Домен разрешается на стороне удалённого прокси');
+
+    clickButton(dlg, /Трассировка устройства/i);
+    await flushPromises(8);
+    const devSelect = dlg.querySelector('select') as HTMLSelectElement;
+    expect(devSelect.textContent).toContain('— Выберите устройство —');
+    expect(devSelect.textContent).toContain('Studio-Mac (192.168.1.77)');
+
+    act(() => {
+      devSelect.value = '192.168.1.77';
+      devSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await flushPromises(8);
+
+    expect(dlg.textContent).toContain('aa:bb:cc:dd:ee:77');
+    expect(dlg.textContent).toContain('boost (01:15) → gaming');
+    expect(dlg.textContent).toContain('Режим DSCP-маркировки');
+    expect(dlg.textContent).toContain('Нет совпадающих секций');
+    expect(dlg.textContent).toContain('stream.example:443');
+    expect(dlg.textContent).toContain('FakeIP: 198.18.0.5');
+    expect(dlg.textContent).toContain('Main → Tokyo Edge');
+    expect(dlg.textContent).toContain('[qos] Boost activated');
+
+    clickButton(dlg, /^Boost 15м$/);
+    await flushPromises(8);
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/devices/qos',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ ip: '192.168.1.77', profile: 'boost', duration_minutes: 15 }),
+      }),
+    );
+  });
+
+  it('TlsProbeModal omits default http_get, NetworkModals show labels, UtilityModals sort & forward riskTier, DiagnosticView renders Entware & Support Bundle', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.startsWith('/api/diagnostics/mtu-scan')) {
+        return jsonResponse({ ok: true, all_failed: true, target: '9.9.9.9', results: [] });
+      }
+      if (url.startsWith('/api/diagnostics/doctor/fix')) {
+        return jsonResponse({ ok: true, message: 'Config fix applied' });
+      }
+      return jsonResponse({ ok: true });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const { openTlsProbeModal } = await import('./modals/TlsProbeModal');
+    const { openMtuScanModal, openSpeedtestModal } = await import('./diagnostic/NetworkModals');
+    const { openDiagnosticsModal } = await import('./modals/UtilityModals');
+
+    const host = mount(
+      <div>
+        <ModalHost />
+        <ToastHost />
+      </div>,
+    );
+
+    // TlsProbeModal empty httpGet by default
+    act(() => openTlsProbeModal());
+    const tlsDlg = await waitForDialog(host);
+    clickButton(tlsDlg, /Проверить TLS/i);
+    await flushPromises(6);
+    const tlsCall = fetchMock.mock.calls.find(([u]) => String(u).includes('/api/diagnostics/probe-tls'));
+    expect(JSON.parse(String(tlsCall?.[1]?.body || '{}')).http_get).toBeUndefined();
+    closeAllModals();
+    await flushPromises(2);
+
+    // NetworkModals labels + allFailed suggestion
+    act(() => openMtuScanModal());
+    const mtuDlg = await waitForDialog(host);
+    expect(mtuDlg.textContent).toContain('Целевой хост');
+    clickButton(mtuDlg, /Сканировать MTU/i);
+    await flushPromises(6);
+    expect(mtuDlg.textContent).toContain('(1.1.1.1, 8.8.8.8, 77.88.8.8)');
+    closeAllModals();
+    await flushPromises(2);
+
+    act(() => openSpeedtestModal());
+    const spdDlg = await waitForDialog(host);
+    expect(spdDlg.textContent).toContain('Размер');
+    expect(spdDlg.textContent).toContain('Канал');
+    expect(spdDlg.textContent).toContain('Зеркало');
+    closeAllModals();
+    await flushPromises(2);
+
+    // UtilityModals severity sorting + both repair buttons + per-item quickFix + riskTier forwarding
+    const quickFixSpy = vi.fn();
+    act(() =>
+      openDiagnosticsModal({
+        running: false,
+        completedCount: 2,
+        checks: [
+          { id: 'ok1', label: 'OK Check', status: 'ok', detail: 'OK', items: [] },
+          {
+            id: 'err1',
+            label: 'Error Check',
+            status: 'error',
+            detail: 'Failed',
+            quickFix: { id: 'fix_card', label: 'Fix Card', riskTier: 'config_change' },
+            items: [
+              { key: 'Item1', value: 'Broken', state: 'error', quickFixId: 'fix_item', quickFixLabel: 'Fix Item' },
+            ],
+          },
+        ],
+        onRunChecks: () => undefined,
+        onOpenDoctor: () => undefined,
+        onOpenAiDoctor: () => undefined,
+        onQuickFix: quickFixSpy as (fixId: string, label?: string) => void,
+      }),
+    );
+    const diagDlg = await waitForDialog(host);
+    const titles = Array.from(diagDlg.querySelectorAll('.tachyon_diagnostic_alert__title')).map((el) => el.textContent);
+    expect(titles[0]).toContain('Error Check');
+    expect(titles[1]).toContain('OK Check');
+    expect(diagDlg.textContent).toContain('Автоисправление');
+    expect(diagDlg.textContent).toContain('ИИ-доктор');
+    clickButton(diagDlg, /Fix Card/i);
+    expect(quickFixSpy).toHaveBeenCalledWith('fix_card', 'Fix Card', 'config_change');
+    clickButton(diagDlg, /Fix Item/i);
+    expect(quickFixSpy).toHaveBeenCalledWith('fix_item', 'Fix Item', 'safe');
+    closeAllModals();
+    await flushPromises(2);
+
+    // Entware Environment row + Support Bundle button in OperationsDock
+    appStore.setState({
+      bootstrap: {
+        version: '2.0.5-beta.8',
+        platform: {
+          is_entware: true,
+          is_keenetic: true,
+          storage_kind: 'usb_external',
+          storage_fs: 'ext4',
+          firewall: 'iptables',
+          storage_mount: '/opt',
+        },
+        system: { router_model: 'Keenetic Peak' },
+      },
+    });
+    const diagHost = mount(
+      <div>
+        <DiagnosticView navKey="diagnostic" />
+        <ModalHost />
+      </div>,
+    );
+    await flushPromises(6);
+    expect(diagHost.textContent).toContain('Среда');
+    expect(diagHost.textContent).toContain('Keenetic Entware · USB ext4 · iptables');
+    expect(diagHost.textContent).toContain('/opt');
+    expect(diagHost.textContent).toContain('Пакет поддержки');
+    clickButton(diagHost, /Пакет поддержки/i);
+    const sbDlg = await waitForDialog(diagHost);
+    expect(sbDlg.getAttribute('data-modal-id')).toBe('diag-support-bundle');
+    closeAllModals();
+  });
+
+  it('MonitoringView close-filtered aborts with toast when matched === 0 and shows filter summary when > 0', async () => {
+    vi.stubGlobal('WebSocket', FakeWebSocket as unknown as typeof WebSocket);
+    let matchedCount = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.startsWith('/api/core/connections/close-filtered')) {
+          return jsonResponse({
+            ok: true,
+            matched: matchedCount,
+            sample: matchedCount > 0 ? [{ id: 'c1', source_ip: '192.168.1.50', host: 'example.com', outbound: 'direct' }] : [],
+          });
+        }
+        return jsonResponse({ ok: true, connections: [] });
+      }),
+    );
+
+    const host = mount(
+      <div>
+        <MonitoringView navKey="monitoring" />
+        <ModalHost />
+        <ToastHost />
+      </div>,
+    );
+    await flushPromises(6);
+
+    const searchInput = host.querySelector('#monitoring-search') as HTMLInputElement;
+    setInputValue(searchInput, 'example.com');
+    await flushPromises(2);
+
+    clickButton(host, /Сброс фильтра/i);
+    await flushPromises(6);
+    expect(host.querySelector('[role="dialog"]')).toBeNull();
+    expect(getToasts().some((t) => t.kind === 'info' && t.message.includes('Нет активных соединений ядра по текущему фильтру'))).toBe(true);
+
+    matchedCount = 1;
+    clickButton(host, /Сброс фильтра/i);
+    const previewDlg = await waitForDialog(host);
+    await flushPromises(4);
+    expect(previewDlg.textContent).toContain('Фильтры: Хост=example.com');
     closeAllModals();
   });
 });

@@ -3,6 +3,7 @@ import {
   IconActivity,
   IconCheck,
   IconCircleSlash,
+  IconGlobe,
   IconLayout,
   IconPlus,
   IconRoute,
@@ -13,6 +14,12 @@ import {
   IconUsers,
   IconZap,
 } from './Icons';
+import { Switch } from './Switch';
+import {
+  loadSectionTypeFilter,
+  saveSectionTypeFilter,
+  type DashboardSectionTypeFilter,
+} from '../features/dashboard/helpers';
 import {
   DASHBOARD_PRESETS,
   DASHBOARD_WIDGET_META,
@@ -27,11 +34,57 @@ export interface DashboardLayoutEditorProps {
   widgets: CatalogWidgetPlacement[];
   autoFullIds?: Set<string>;
   presetAttr?: 'settings' | 'modal';
+  sectionTypes?: DashboardSectionTypeFilter;
   onPickPreset: (presetId: Exclude<CatalogPresetId, 'custom'>) => void;
   onUpdateWidget: (idx: number, patch: Partial<CatalogWidgetPlacement>) => void;
   onMoveWidget: (idx: number, dir: -1 | 1) => void;
   onReorderWidget?: (fromIdx: number, toIdx: number) => void;
+  onChangeSectionTypes?: (next: DashboardSectionTypeFilter) => void;
 }
+
+const SECTION_TYPE_DEFS: ReadonlyArray<{
+  id: keyof DashboardSectionTypeFilter;
+  titleRu: string;
+  titleEn: string;
+  descRu: string;
+  descEn: string;
+}> = [
+  {
+    id: 'proxy',
+    titleRu: 'Прокси и туннели',
+    titleEn: 'Proxy & Tunnels',
+    descRu: 'Маршруты через внешние прокси-серверы: VLESS, Trojan, Shadowsocks, WireGuard, Hysteria2 и др.',
+    descEn: 'Outbound proxy routes: VLESS, Trojan, Shadowsocks, WireGuard, Hysteria2, etc.',
+  },
+  {
+    id: 'dpi',
+    titleRu: 'Десинхронизация пакетов (Desync)',
+    titleEn: 'Packet Desync (Desync)',
+    descRu: 'Секции десинхронизации пакетов в ядре Tachyon Core (Desync).',
+    descEn: 'Native packet desync sections in Tachyon Core (Desync).',
+  },
+  {
+    id: 'dns',
+    titleRu: 'Маршрутизация DNS',
+    titleEn: 'DNS Routing',
+    descRu: 'Направленные DNS-серверы и DoH/DoT резолверы (например, YandexDns, dns-ai).',
+    descEn: 'Targeted upstream DNS servers and DoH/DoT resolvers.',
+  },
+  {
+    id: 'direct',
+    titleRu: 'Прямой выход мимо прокси (WAN / Bypass)',
+    titleEn: 'Direct WAN Bypass',
+    descRu: 'Секции прямого выхода в интернет без проксирования (ByPass, direct, WAN).',
+    descEn: 'Sections routed directly via WAN without proxy (ByPass, direct, WAN).',
+  },
+  {
+    id: 'block',
+    titleRu: 'Блокировка трафика (Reject)',
+    titleEn: 'Traffic Block (Reject)',
+    descRu: 'Секции отклонения нежелательного трафика и правил блокировки.',
+    descEn: 'Sections that reject matching traffic and filtering rules.',
+  },
+];
 
 function renderPresetIcon(id: string) {
   switch (id) {
@@ -173,13 +226,30 @@ export function DashboardLayoutEditor({
   widgets,
   autoFullIds: providedAutoFullIds,
   presetAttr = 'settings',
+  sectionTypes: controlledSectionTypes,
   onPickPreset,
   onUpdateWidget,
   onMoveWidget,
   onReorderWidget,
+  onChangeSectionTypes,
 }: DashboardLayoutEditorProps) {
   const [draggedIdx, setDraggedIdx] = useState<number | null>(null);
   const [dragOverIdx, setDragOverIdx] = useState<number | null>(null);
+  const [localSectionTypes, setLocalSectionTypes] = useState<DashboardSectionTypeFilter>(() =>
+    loadSectionTypeFilter(),
+  );
+  const activeSectionTypes = controlledSectionTypes ?? localSectionTypes;
+  const showSectionTypesBlock =
+    controlledSectionTypes !== undefined ||
+    onChangeSectionTypes !== undefined ||
+    presetAttr === 'modal';
+
+  const toggleSectionType = (id: keyof DashboardSectionTypeFilter) => {
+    const next = { ...activeSectionTypes, [id]: !activeSectionTypes[id] };
+    setLocalSectionTypes(next);
+    saveSectionTypeFilter(next);
+    onChangeSectionTypes?.(next);
+  };
 
   const autoFullIds = providedAutoFullIds ?? computeAutoFullWidgetIds(widgets);
   const movePrevLabel = tr('Выше', 'Move up');
@@ -506,6 +576,63 @@ export function DashboardLayoutEditor({
           </div>
         )}
       </div>
+
+      {showSectionTypesBlock && (
+        <div class="tachyon-dash-editor__section" data-dashboard-section-types>
+          <div class="tachyon-dash-editor__section-head">
+            <span class="tachyon-dash-editor__section-title">
+              {tr(
+                '3. Отображаемые типы секций маршрутизации',
+                '3. Displayed Routing Section Types',
+              )}
+            </span>
+            <span class="tachyon-dash-editor__section-sub">
+              {tr(
+                'Включайте или отключайте категории правил (прокси, desync, DNS, прямой выход, блокировка) в блоке секций дашборда',
+                'Enable or disable rule categories (proxy, desync, DNS, direct WAN, block) in the dashboard sections block',
+              )}
+            </span>
+          </div>
+
+          <div class="tachyon-section-types-list">
+            {SECTION_TYPE_DEFS.map((def) => {
+              const active = Boolean(activeSectionTypes[def.id]);
+              return (
+                <div
+                  key={def.id}
+                  class={`tachyon-section-type-card${active ? ' is-active' : ''}`}
+                >
+                  <div class="tachyon-section-type-card__info">
+                    <span class="tachyon-section-icon is-proxy">
+                      {def.id === 'dpi' ? (
+                        <IconZap size={14} />
+                      ) : def.id === 'dns' || def.id === 'direct' ? (
+                        <IconGlobe size={14} />
+                      ) : def.id === 'block' ? (
+                        <IconCircleSlash size={14} />
+                      ) : (
+                        <IconShield size={14} />
+                      )}
+                    </span>
+                    <div class="tachyon-section-type-card__text">
+                      <div class="ty-row">
+                        <strong>{tr(def.titleRu, def.titleEn)}</strong>
+                        <span class={`badge ${active ? 'badge-ok' : 'badge-off'}`}>
+                          {active ? tr('Включено', 'Enabled') : tr('Скрыто', 'Hidden')}
+                        </span>
+                      </div>
+                      <div class="ty-muted ty-f12">
+                        {tr(def.descRu, def.descEn)}
+                      </div>
+                    </div>
+                  </div>
+                  <Switch checked={active} onChange={() => toggleSectionType(def.id)} />
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

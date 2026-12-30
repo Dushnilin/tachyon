@@ -89,15 +89,79 @@ function ServiceCheckModalContent({ modalId }: { modalId: string }) {
   const cancelledRef = useRef(false);
   const runSeqRef = useRef(0);
 
+  const parseResultItem = useCallback((raw: unknown, fallback: ServiceTarget): ServiceResult | null => {
+    const arr = asArray(raw);
+    const rec = asRecord(arr[0] ?? raw);
+    if (typeof rec.success !== 'boolean' && !rec.status_class && !rec.ip) return null;
+    return {
+      section: asString(rec.section, fallback.section),
+      route_type: asString(rec.route_type, fallback.route_type),
+      domain: asString(rec.domain, fallback.domain),
+      ip: asString(rec.ip),
+      dns_ms: asNumber(rec.dns_ms, 0),
+      tcp_ms: asNumber(rec.tcp_ms, 0),
+      tls_ms: asNumber(rec.tls_ms, 0),
+      http_ms: asNumber(rec.http_ms, 0),
+      status_class: asString(rec.status_class),
+      success: asBool(rec.success, false),
+      warning: asBool(rec.warning, false),
+      route_mismatch: asBool(rec.route_mismatch, false),
+    };
+  }, []);
+
+  const runQueue = useCallback(async (queue: ServiceTarget[], expectedRunSeq?: number) => {
+    if (queue.length === 0) return;
+    const myRun = expectedRunSeq ?? ++runSeqRef.current;
+    setRunning(true);
+    setProgress(0);
+    let completed = 0;
+    let cursor = 0;
+    const concurrency = Math.min(4, queue.length);
+
+    const worker = async () => {
+      while (cursor < queue.length) {
+        if (cancelledRef.current || myRun !== runSeqRef.current) return;
+        const item = queue[cursor++];
+        setResults((prev) => ({ ...prev, [item.id]: { state: 'testing' } }));
+        try {
+          const raw = await endpoints.diagnostics.serviceCheckDomain({
+            domain: item.domain,
+            section: item.section,
+            route_type: item.route_type,
+          });
+          if (cancelledRef.current || myRun !== runSeqRef.current) return;
+          const parsed = parseResultItem(raw, item);
+          setResults((prev) => ({
+            ...prev,
+            [item.id]: parsed ? { state: 'done', data: parsed } : { state: 'missing', data: null },
+          }));
+        } catch {
+          if (cancelledRef.current || myRun !== runSeqRef.current) return;
+          setResults((prev) => ({ ...prev, [item.id]: { state: 'missing', data: null } }));
+        }
+        completed += 1;
+        setProgress(Math.round((completed / queue.length) * 100));
+      }
+    };
+
+    await Promise.all(Array.from({ length: concurrency }, () => worker()));
+    if (!cancelledRef.current && myRun === runSeqRef.current) {
+      setRunning(false);
+      setHasCompleted(true);
+    }
+  }, [parseResultItem]);
+
   const loadTargets = useCallback(async (nextMode: 'active' | 'all') => {
-    runSeqRef.current += 1;
+    const myRun = ++runSeqRef.current;
     setRunning(false);
+    setHasCompleted(false);
     setLoadingTargets(true);
     setError(null);
     setProgress(0);
     setSectionFilter('ALL');
     try {
       const raw = await endpoints.diagnostics.serviceCheckTargets(nextMode === 'all');
+      if (cancelledRef.current || myRun !== runSeqRef.current) return;
       const list = asArray(raw).map((entry, idx) => {
         const rec = asRecord(entry);
         const domain = asString(rec.domain);
@@ -113,13 +177,17 @@ function ServiceCheckModalContent({ modalId }: { modalId: string }) {
       const initMap: Record<string, { state: RowState; data?: ServiceResult | null }> = {};
       for (const t of list) initMap[t.id] = { state: 'pending' };
       setResults(initMap);
+      setLoadingTargets(false);
+      if (list.length > 0) {
+        void runQueue(list, myRun);
+      }
     } catch (err) {
+      if (cancelledRef.current || myRun !== runSeqRef.current) return;
       setError(extractErrorMessage(err, tr('Ошибка', 'Error')));
       setTargets([]);
-    } finally {
       setLoadingTargets(false);
     }
-  }, []);
+  }, [runQueue]);
 
   useEffect(() => {
     cancelledRef.current = false;
@@ -180,67 +248,9 @@ function ServiceCheckModalContent({ modalId }: { modalId: string }) {
     };
   }, [targets, results]);
 
-  const parseResultItem = (raw: unknown, fallback: ServiceTarget): ServiceResult | null => {
-    const arr = asArray(raw);
-    const rec = asRecord(arr[0] ?? raw);
-    if (typeof rec.success !== 'boolean' && !rec.status_class && !rec.ip) return null;
-    return {
-      section: asString(rec.section, fallback.section),
-      route_type: asString(rec.route_type, fallback.route_type),
-      domain: asString(rec.domain, fallback.domain),
-      ip: asString(rec.ip),
-      dns_ms: asNumber(rec.dns_ms, 0),
-      tcp_ms: asNumber(rec.tcp_ms, 0),
-      tls_ms: asNumber(rec.tls_ms, 0),
-      http_ms: asNumber(rec.http_ms, 0),
-      status_class: asString(rec.status_class),
-      success: asBool(rec.success, false),
-      warning: asBool(rec.warning, false),
-      route_mismatch: asBool(rec.route_mismatch, false),
-    };
-  };
-
   const runCheckAll = async () => {
     const queue = filteredTargets.length > 0 ? filteredTargets : targets;
-    if (queue.length === 0) return;
-    const myRun = ++runSeqRef.current;
-    setRunning(true);
-    setProgress(0);
-    let completed = 0;
-    let cursor = 0;
-    const concurrency = Math.min(4, queue.length);
-
-    const worker = async () => {
-      while (cursor < queue.length) {
-        if (cancelledRef.current || myRun !== runSeqRef.current) return;
-        const item = queue[cursor++];
-        setResults((prev) => ({ ...prev, [item.id]: { state: 'testing' } }));
-        try {
-          const raw = await endpoints.diagnostics.serviceCheckDomain({
-            domain: item.domain,
-            section: item.section,
-            route_type: item.route_type,
-          });
-          if (cancelledRef.current || myRun !== runSeqRef.current) return;
-          const parsed = parseResultItem(raw, item);
-          setResults((prev) => ({
-            ...prev,
-            [item.id]: parsed ? { state: 'done', data: parsed } : { state: 'missing', data: null },
-          }));
-        } catch {
-          if (cancelledRef.current || myRun !== runSeqRef.current) return;
-          setResults((prev) => ({ ...prev, [item.id]: { state: 'missing', data: null } }));
-        }
-        completed += 1;
-        setProgress(Math.round((completed / queue.length) * 100));
-      }
-    };
-
-    await Promise.all(Array.from({ length: concurrency }, () => worker()));
-    if (!cancelledRef.current && myRun === runSeqRef.current) {
-      setRunning(false);
-      setHasCompleted(true);
-    }
+    await runQueue(queue);
   };
 
   const handleCheckCustom = async () => {
@@ -294,12 +304,15 @@ function ServiceCheckModalContent({ modalId }: { modalId: string }) {
       )}
 
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
-        <select class="ty-select" style={{ width: 'auto', minWidth: '180px' }} value={sectionFilter} onChange={(e) => setSectionFilter((e.currentTarget as HTMLSelectElement).value)}>
-          <option value="ALL">{tr('Все сервисы', 'All services')} ({targets.length})</option>
-          {sections.map(([sec, count]) => (
-            <option key={sec} value={sec}>{formatSectionName(sec)} ({count})</option>
-          ))}
-        </select>
+        <label style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+          <span style={{ fontSize: '12px', color: 'var(--text2)' }}>{tr('Фильтр по секции:', 'Filter by section:')}</span>
+          <select class="ty-select" style={{ width: 'auto', minWidth: '180px' }} value={sectionFilter} onChange={(e) => setSectionFilter((e.currentTarget as HTMLSelectElement).value)}>
+            <option value="ALL">{tr('Все сервисы', 'All services')} ({targets.length})</option>
+            {sections.map(([sec, count]) => (
+              <option key={sec} value={sec}>{formatSectionName(sec)} ({count})</option>
+            ))}
+          </select>
+        </label>
         <input
           type="search"
           class="ty-input"

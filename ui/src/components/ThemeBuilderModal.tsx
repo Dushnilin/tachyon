@@ -44,6 +44,7 @@ export function ThemeBuilderModalContent({
   const [jsonText, setJsonText] = useState(() => exportThemeJson(base));
   const [jsonError, setJsonError] = useState('');
   const [jsonOk, setJsonOk] = useState('');
+  const [hexDrafts, setHexDrafts] = useState<Partial<Record<keyof TachyonThemeColors, string>>>({});
   const fileRef = useRef<HTMLInputElement>(null);
   const committedRef = useRef(false);
 
@@ -77,6 +78,7 @@ export function ThemeBuilderModalContent({
     try {
       const parsed = parseThemeImportText(raw);
       setColors(parsed.colors);
+      setHexDrafts({});
       if (parsed.scheme) setScheme(parsed.scheme);
       if (parsed.name) setName(parsed.name);
       setJsonError('');
@@ -187,6 +189,7 @@ export function ThemeBuilderModalContent({
               );
               if (found) {
                 setColors({ ...found.colors });
+                setHexDrafts({});
                 setScheme(found.scheme);
               }
             }}
@@ -253,17 +256,35 @@ export function ThemeBuilderModalContent({
                 class="tachyon-theme-builder__swatch"
                 value={colors[field.key]}
                 aria-label={tr(field.labelRu, field.labelEn)}
-                onInput={(ev) =>
-                  setToken(field.key, (ev.currentTarget as HTMLInputElement).value)
-                }
+                onInput={(ev) => {
+                  const val = (ev.currentTarget as HTMLInputElement).value;
+                  setHexDrafts((prev) => {
+                    if (!(field.key in prev)) return prev;
+                    const next = { ...prev };
+                    delete next[field.key];
+                    return next;
+                  });
+                  setToken(field.key, val);
+                }}
               />
               <input
                 type="text"
                 class="ty-input mono"
                 style={{ fontSize: '12px', minWidth: 0 }}
-                value={colors[field.key]}
-                onChange={(ev) =>
-                  setToken(field.key, (ev.currentTarget as HTMLInputElement).value)
+                value={hexDrafts[field.key] ?? colors[field.key]}
+                onInput={(ev) => {
+                  const raw = (ev.currentTarget as HTMLInputElement).value;
+                  setHexDrafts((prev) => ({ ...prev, [field.key]: raw }));
+                  const norm = normalizeHexColor(raw, '');
+                  if (norm) setToken(field.key, norm);
+                }}
+                onBlur={() =>
+                  setHexDrafts((prev) => {
+                    if (!(field.key in prev)) return prev;
+                    const next = { ...prev };
+                    delete next[field.key];
+                    return next;
+                  })
                 }
               />
             </div>

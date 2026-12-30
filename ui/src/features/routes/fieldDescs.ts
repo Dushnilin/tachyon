@@ -4,16 +4,21 @@ const FIELD_DESC_ALIASES: Record<string, string> = {
   children: 'members',
   client_ips: 'source_ip_cidr',
   country: 'server_country',
+  custom_json: 'outbound_jsons',
   desync_quic_fake: 'desync_udp_fake',
   desync_ttl: 'desync_fake_ttl',
+  detect_country: 'detect_server_country',
   exclude_client_ips: 'excluded_ips',
   exclude_name_regex: 'section_exclude_regex',
   fptn_access_token: 'access_token',
   fptn_bypass_method: 'bypass_method',
+  fptn_preferred_server: 'preferred_server',
+  fptn_sni: 'sni',
   geoip_codes: 'geoip_country',
   include_name_regex: 'section_include_regex',
   rule_set_urls: 'rule_set',
   subscription_urls: 'subscription_url',
+  tailscale_use_exit_node: 'tailscale_exit_node',
   user_subnets: 'ip_cidr',
   wg_local_address: 'awg_local_address',
   wg_reserved: 'awg_reserved',
@@ -24,6 +29,7 @@ export function getFieldDesc(key: string): string | undefined {
   switch (k) {
     case 'access_token': return tr('Вставьте токен доступа fptn://, fptn:... или fptnb:...', 'Paste fptn://, fptn:..., or fptnb:... access token.');
     case 'action': return tr('Что должен делать Tachyon при совпадении этой секции', 'What Tachyon should do when this section matches');
+    case 'active_check_interval': return tr('Интервал фоновой проверки активного уровня Priority (например: 15s, 30s).', 'Background health probe interval for the active Priority tier (e.g. 15s, 30s).');
     case 'amnezia_conf_text': return tr('Вставьте текст конфигурации AmneziaWG / WireGuard (.conf) или ключ vpn://.', 'Paste AmneziaWG / WireGuard (.conf) configuration text or a vpn:// key.');
     case 'amnezia_configs': return tr('Активные конфигурации туннелей в этом источнике. Вставка или загрузка заменяет список, если не включён режим добавления.', 'Active tunnel configurations in this source. Pasting or uploading replaces the list unless append mode is enabled.');
     case 'amnezia_premium_key': return tr('Вставьте ключ подписки Amnezia Premium (формат vpn://...). Ключ шифрования и локации загрузятся автоматически.', 'Paste your Amnezia Premium subscription key (vpn://...). Encryption key and locations load automatically.');
@@ -32,18 +38,21 @@ export function getFieldDesc(key: string): string | undefined {
     case 'auto_user_agent': return tr('Пробовать совместимые профили User-Agent автоматически при загрузке этой подписки', 'Try compatible User-Agent profiles automatically when downloading this subscription');
     case 'awg_client_address': return tr('VPN IP-адрес клиента (например, 10.0.0.2/32)', 'Client VPN IP address (e.g. 10.0.0.2/32)');
     case 'awg_disable_cookies': return tr('Отключение ответов с cookie в AmneziaWG 3.1', 'AmneziaWG 3.1 disable cookie replies');
+    case 'awg_header_protection_key': return tr('Ключ защиты заголовков для шифрования заголовков пакетов в AmneziaWG 3.0 / 3.1.', 'Header protection key for encrypting packet headers in AmneziaWG 3.0 / 3.1.');
     case 'awg_dns': return tr('DNS-сервер, передаваемый клиенту в конфигурации', 'DNS server pushed to the client configuration');
     case 'awg_local_address': return tr('IPv4/IPv6-адреса интерфейса (например, 10.8.1.2/32 и 2606:4700:110::1/128).', 'Interface IPv4/IPv6 addresses (e.g. 10.8.1.2/32 and 2606:4700:110::1/128).');
     case 'awg_random_trailers': return tr('Случайные трейлеры пакетов AmneziaWG 3.1', 'AmneziaWG 3.1 random packet trailers');
     case 'awg_reserved': return tr('3-байтовый идентификатор клиента для Cloudflare WARP поверх AmneziaWG (например, 12,34,56 или base64).', '3-byte client identifier for Cloudflare WARP over AmneziaWG (e.g. 12,34,56 or base64).');
     case 'awg_version': return tr('Версия протокола: 2.0 (стандартные заголовки, совместимо с WARP), 3.0 (ключ защиты заголовков, диапазоны паддинга), или 3.1 (ключ защиты заголовков, диапазоны паддинга, расширенные таймеры)', 'Protocol version: 2.0 (standard headers, WARP compatible), 3.0 (header protection key, padding ranges), or 3.1 (header protection key, padding ranges, advanced timers)');
     case 'backup_refs': return tr('Резервные источники группы при недоступности основных.', 'Backup sources used when primary sources are unavailable.');
+    case 'balancer_type': return tr('URLTest выбирает сервер по задержке и политике оценки; Priority использует упорядоченные уровни резервирования.', 'URLTest picks a node by latency and scoring policy; Priority uses ordered failover tiers.');
     case 'balancer_pool': return tr('Необязательно: ограничьте пул балансировщика конкретными источниками или группами.', 'Optional: limit balancer pool to specific sources or outbound groups.');
     case 'balancer_refs': return tr('Выберите балансировщики (URLTest / Priority) из вкладки «Балансировщики». Нажмите ⚙ справа от балансировщика, чтобы выбрать серверы или ступени приоритета для работы в рамках этой секции.', 'Select reusable URLTest or Priority balancers from the Balancers tab. Click ⚙ to select servers or priority tiers for this balancer within this section.');
     case 'bind_interface': return tr('Необязательно: привязать это подключение к конкретному сетевому интерфейсу (например, eth1, wan2, wg0). Оставьте пустым для автоматической маршрутизации.', 'Optional: bind this connection to a specific network interface (e.g. eth1, wan2, wg0). Leave empty for automatic routing.');
     case 'bypass_method': return tr('Опционально: переопределить метод обхода (напр. quic, tcp)', 'Optional: override bypass method (e.g. quic, tcp)');
     case 'check_interval': return tr('Интервал между проверками задержки URLTest (например, 3m, 30s)', 'Interval between URLTest latency checks (e.g. 3m, 30s)');
     case 'check_interval_jitter': return tr('Добавляет случайный разброс к интервалу проверки URLTest между группами и перезагрузками (например, 15%, 25% или 30s), чтобы избежать синхронных всплесков проверочных запросов.', 'Randomize the URLTest interval across groups and reboots (e.g. 15%, 25%, or 30s) to avoid synchronized periodic probe bursts.');
+    case 'check_timeout': return tr('Таймаут каждой проверки доступности узла в режиме Priority (например: 3s, 5s).', 'Timeout for each health probe in Priority mode (e.g. 3s, 5s).');
     case 'clash_modes': return tr('Срабатывает только при активном режиме Clash из списка (rule, global, direct или произвольный идентификатор).', 'Matches only when one of the listed core Clash modes is active (rule, global, direct, or a custom slug).');
     case 'community_lists': return tr('Предустановленные списки доменов и подсетей популярных сервисов.', 'Predefined service domain/subnet lists.');
     case 'community_subnets': return tr('Также маршрутизировать подсети IP/CIDR из выбранных списков сообщества (помимо доменов).', 'Also route IP/CIDR subnets included in the selected community lists (in addition to domains).');
@@ -61,6 +70,7 @@ export function getFieldDesc(key: string): string | undefined {
     case 'desync_fooling': return tr('Способ, гарантирующий, что фейковый ClientHello будет обработан промежуточным узлом, но отброшен целевым сервером.', 'Method used to ensure injected fake ClientHello is inspected by DPI but dropped by the destination server.');
     case 'desync_host_fake': return tr('Отправка подставного фрагмента внутри области SNI/Host для режимов hostfakesplit.', 'Inject a fake segment across the SNI/Host span (hostfakesplit mode).');
     case 'desync_ipfrag': return tr('Фрагментировать фиктивные/разделённые пакеты на сетевом уровне IPv4/IPv6.', 'Fragment fake/split packets at IPv4/IPv6 network layer.');
+    case 'desync_mode': return tr('Алгоритм десинхронизации TCP-рукопожатия в ручном режиме (fake_split, fake_disorder, tlsrec, disorder, split и др.).', 'TCP handshake desynchronization algorithm in custom mode (fake_split, fake_disorder, tlsrec, disorder, split, etc.).');
     case 'desync_opts': return tr('Необязательная строка параметров key=value от автоподбора стратегий DPI (например, mode=fake+split split_pos=1 fake_ttl=4)', 'Optional key=value string applied by DPI Strategy Fuzzer (e.g. mode=fake+split split_pos=1 fake_ttl=4)');
     case 'desync_preset': return tr('Преднастроенный профиль десинхронизации пакетов для нативного движка tachyon-core', 'Pre-configured packet desynchronization profile for tachyon-core native desync');
     case 'desync_repeats': return tr('Количество отправляемых фейковых TCP-пакетов', 'Number of fake TCP packets to send');
@@ -71,17 +81,25 @@ export function getFieldDesc(key: string): string | undefined {
     case 'desync_syndata': return tr('Прикреплять начальную полезную нагрузку к пакету TCP SYN, если поддерживается ядром.', 'Attach initial payload to TCP SYN packet when supported by kernel.');
     case 'desync_tlsrec_first': return tr('Фрагментировать TLS ClientHello на уровне записей до применения разделения TCP или инъекции фиктивных пакетов.', 'Fragment TLS ClientHello at the record layer before applying TCP split or fake injection.');
     case 'desync_udp_fake': return tr('Отправлять фейковые UDP-пакеты с малым TTL перед реальными данными UDP/QUIC', 'Send fake low-TTL UDP packets before real UDP/QUIC payload');
+    case 'desync_udp_fake_ttl': return tr('TTL для подставных UDP-пакетов, чтобы они истекали до достижения целевого сервера.', 'TTL for fake UDP packets so they expire before reaching the destination server.');
+    case 'desync_udp_repeats': return tr('Количество подставных UDP-пакетов, отправляемых перед реальной дейтаграммой.', 'Number of fake UDP packets sent before the real UDP datagram.');
     case 'desync_udp_fake_payload': return tr('Свой UDP-payload (QUIC Initial / голос): HEX (0xc000...) или путь к .bin файлу (file:/etc/tachyon/quic.bin).', 'Custom fake UDP payload (QUIC Initial / voice): HEX (0xc000...) or .bin file path (file:/etc/tachyon/quic.bin).');
     case 'desync_udp_keep_socket': return tr('Сохранять исходящий UDP-сокет при задержке ответов. Требуется tachyon-core 0.5.9 или новее.', 'Retain the outbound socket if replies are delayed. Requires tachyon-core 0.5.9 or newer.');
     case 'desync_udp_out_range': return tr('Отправлять фейковые UDP-пакеты перед первыми N пакетами или в указанном диапазоне (включительно). Требуется tachyon-core 0.5.9 или новее.', 'Send UDP fakes before the first N packets or within an inclusive range. Requires tachyon-core 0.5.9 or newer.');
     case 'desync_udplen': return tr('Размер фиктивных UDP-пакетов в байтах (0 = по умолчанию).', 'Custom byte length for UDP fake packets (0 = default).');
     case 'desync_wscale': return tr('Масштаб окна TCP (0..14) для управления размером сегментов ответа сервера.', 'TCP window scale shift (0..14) controlling server response segment sizing.');
     case 'desync_wsize': return tr('Ограничивать окно приёма TCP (SO_RCVBUF) во время рукопожатия для сегментации ServerHello (0 = отключено).', 'Clamp TCP receive window (SO_RCVBUF) during handshake to segment ServerHello (0 = disabled).');
+    case 'detect_server_country': return tr('Способ определения страны сервера для фильтрации и отображения на дашборде (авто, по префиксу, по имени или отключено).', 'Method used to detect server country for filtering and dashboard display (auto, by prefix, by name, or disabled).');
     case 'dns_detour_enabled': return tr('Маршрутизировать запросы к этому DNS-серверу через другую секцию.', 'Route requests to this DNS server through another section.');
+    case 'dns_hosts': return tr('По одной записи на строку: example.com 192.168.1.100, 0.0.0.0 ads.example.com или правила ||domain^, @@||domain^. Строки с # и ! считаются комментариями.', 'One record per line: example.com 192.168.1.100, 0.0.0.0 ads.example.com, or ||domain^ / @@||domain^ rules. Lines starting with # or ! are ignored.');
     case 'dns_type': return tr('Протокол DNS, используемый резолвером', 'DNS protocol used by the resolver');
     case 'dns_upstream_mode': return tr('Параллельно — запрос всем серверам сразу, быстрее. Последовательно — по очереди до первого ответа.', 'Parallel queries all configured servers simultaneously (faster). Sequential tries servers one by one until the first answer.');
     case 'dns_use_wan': return tr('Автоматически разрешать домены этой секции через вышестоящие DNS-серверы, полученные на WAN-интерфейсе провайдера.', 'Automatically resolve domains in this section via the upstream DNS servers received on the WAN interface.');
     case 'domain_ip_lists': return tr('Добавьте URL или локальные пути к спискам .lst, содержащим домены и подсети.', 'Add URLs or local paths to .lst lists containing domains and subnets.');
+    case 'domain_resolver_dns_server': return tr('IP или URL DNS-сервера для собственного резолвера этого интерфейса.', 'IP or URL of the DNS server used by this interface domain resolver.');
+    case 'domain_resolver_dns_type': return tr('Протокол DNS, используемый собственным резолвером интерфейса (UDP, TCP, DoT, DoH).', 'DNS protocol used by the interface domain resolver (UDP, TCP, DoT, DoH).');
+    case 'domain_resolver_enabled': return tr('Разрешать домены через отдельный DNS-сервер при маршрутизации через этот сетевой интерфейс.', 'Resolve domains via a dedicated DNS server when routing through this network interface.');
+    case 'domains': return tr('Домены и суффиксы (по одному в строке), поддерживаются префиксы full:, keyword:, regex:.', 'Domain names and suffixes (one per line); supports full:, keyword:, and regex: prefixes.');
     case 'download_via_proxy_enabled': return tr('Загружать подписки через выбранную секцию', 'Download subscriptions via the selected section');
     case 'download_via_proxy_section': return tr('Выберите секцию для загрузки этой подписки', 'Select a section for downloading this subscription');
     case 'dscp': return tr('Число (0–63), hex-значение (0x2e) или имя класса (ef, cs5, af41).', 'Numeric (0-63), hex (0x2e), or class name (ef, cs5, af41).');
@@ -89,10 +107,15 @@ export function getFieldDesc(key: string): string | undefined {
     case 'early_abort_quarantine': return tr('Пауза перед повторной попыткой для узла, снятого по серии сбоев (например: 45s или 1m30s; по умолчанию 300s).', 'Cooldown before retrying a node tripped by consecutive failures (e.g. 45s or 1m30s; default 300s).');
     case 'early_abort_threshold': return tr('Число подряд идущих сбоев до переключения активного узла (по умолчанию 6).', 'Consecutive failures before switching the active node (default 6).');
     case 'exclude_subnets': return tr('Целевые IP-адреса или подсети CIDR (ip_cidr, например 141.0.184.86/32), исключаемые из этой секции даже при совпадении со списками доменов или правилами.', 'Destination IP addresses or CIDR blocks (ip_cidr, e.g. 141.0.184.86/32) excluded from this section even if matched by domain lists or rules.');
+    case 'exclude_domains': return tr('Домены и суффиксы, исключаемые из срабатывания этой секции или условия.', 'Domains and suffixes excluded from matching this section or condition.');
+    case 'exclude_prefixes': return tr('Пропускать узлы, содержащие любой из указанных префиксов подписки.', 'Skip nodes carrying any of the listed subscription prefixes.');
+    case 'exclude_servers': return tr('Исключить конкретные узлы по точному имени или тегу.', 'Exclude specific nodes by exact name or tag.');
     case 'excluded_ips': return tr('IP-адреса, CIDR или MAC локальных клиентов (source_ip_cidr), исключаемые из этого условия. Для исключения целевых IP/подсетей используйте поле «Исключённые целевые подсети (CIDR)» ниже.', 'LAN client IP addresses, CIDRs, or MACs (source_ip_cidr) excluded from this condition. To exclude destination IPs/subnets, use "Excluded Destination Subnets (CIDR)" below.');
     case 'excluded_protocol': return tr('Трафик указанных протоколов (например BitTorrent, QUIC, STUN) будет обходить эту секцию.', 'Traffic of specified protocols (e.g. BitTorrent, QUIC, STUN) will bypass this section.');
     case 'expected_status_by_url': return tr('Опциональная проверка HTTP-кодов по каждому URL без следования редиректам. Формат: https://sentry.io=200,302. Если оставить пустым, принимается любой HTTP-ответ (100-599).', 'Optional per-URL HTTP status validation without following redirects. Format: https://sentry.io=200,302. Leave empty to accept any HTTP response (100-599).');
     case 'expression': return tr('Необязательное булево выражение с ID условий, операторами AND / OR / NOT и скобками, например: (baned_domains AND my_devices) AND NOT whitelist.', 'Optional expression using condition IDs and AND / OR / NOT / parentheses, e.g. (baned_domains AND my_devices) AND NOT whitelist.');
+    case 'fail_policy': return tr('Поведение при отказе всех проверок: сохранить текущий маршрут, блокировать (Fail-Closed) или направить напрямую (Fail-Open).', 'Behavior when all probes fail: keep current route, block (Fail-Closed), or route direct (Fail-Open).');
+    case 'fail_policy_urls': return tr('URL для проверки доступности секции при контроле политики отказа.', 'Probe URLs checked to monitor section availability for fail policy transitions.');
     case 'fail_policy_check_direct': return tr('Перед переключением на прямое соединение (Direct) проверять доступность проверочных URL напрямую, чтобы общий сбой интернета не вызывал ложного переключения.', 'Before switching to Direct, verify that the probe URLs are reachable via Direct so a general internet outage does not trigger a pointless switch.');
     case 'fail_policy_check_interval': return tr('Интервал в секундах между проверками доступности, когда секция исправна (например, 15).', 'Interval in seconds between failure check probes when the section is healthy (e.g. 15).');
     case 'fail_policy_cooldown': return tr('Минимальная задержка в секундах между переключениями маршрута для защиты от дребезга.', 'Minimum delay in seconds between route transitions to prevent flapping.');
@@ -102,8 +125,10 @@ export function getFieldDesc(key: string): string | undefined {
     case 'fail_policy_threshold': return tr('Количество последовательных неудачных проверок перед активацией блокировки (Fail-Closed) или прямого обхода (Fail-Open).', 'Consecutive failed probes required before activating Fail-Closed or Fail-Open.');
     case 'fail_policy_timeout': return tr('Таймаут в миллисекундах для каждого проверочного запроса через эту секцию.', 'Timeout in milliseconds for each probe request through this section.');
     case 'fastest_check_interval': return tr('Используйте формат длительности, например 1d, 12h или 30m', 'Use duration format like 1d, 12h or 30m');
+    case 'filter_mode': return tr('Режим фильтрации узлов в пуле: выключен, только включённые, только исключённые или смешанный.', 'Node pool filtering mode: disabled, include only, exclude only, or mixed.');
     case 'fully_routed_ips': return tr('IP-адреса, блоки CIDR или имена хостов, предварительно разрешаемые и добавляемые напрямую в набор маршрутизации nftables.', 'IPs, CIDR blocks, or hostnames pre-resolved and added directly into the nftables routing set.');
     case 'geoip_country': return tr('Выберите один или несколько ISO-кодов стран (напр. ru, us, de, nl, fr, fi, se, tr, cn, jp, sg, by, kz, ua).', 'Select one or more country ISO codes (e.g. ru, us, de, nl, fr, fi, se, tr, cn, jp, sg, by, kz, ua).');
+    case 'geoip_mode': return tr('Как применяются выбранные страны GeoIP: только они, кроме них, исключить с прямым выходом или включить вместе со всем остальным трафиком.', 'How selected GeoIP countries are matched: include only, exclude, exclude and route direct, or include with all other traffic.');
     case 'global_rules': return tr('Включено глобальное правило', 'Global rule enabled');
     case 'hidden': return tr('Скрыть эту подписку или сервер на Дашборде, сохранив их активность в маршрутизации', 'Hide this subscription or server on the Dashboard while keeping it active in routing');
     case 'hide_detour_outbounds': return tr('Скрыть промежуточные узлы, используемые как detour другими узлами подписки', 'Hide intermediate nodes used as detours by other subscription nodes');
@@ -113,6 +138,9 @@ export function getFieldDesc(key: string): string | undefined {
     case 'hwid': return tr('Введите HWID, отправляемый с запросами подписки', 'Enter the HWID sent with subscription requests');
     case 'icon_domain': return tr('Укажите домен сайта (например, youtube.com, discord.com, chatgpt.com) для автоматической загрузки его иконки favicon.ico на дашборде, либо оставьте пустым для автоопределения.', 'Specify a website domain (e.g. youtube.com, discord.com, chatgpt.com) to automatically load its favicon.ico on the Dashboard, or leave empty for automatic detection.');
     case 'idle_timeout': return tr('Таймаут простоя URLTest (например, 30m)', 'URLTest idle timeout (e.g. 30m)');
+    case 'include_prefixes': return tr('Оставлять только узлы с указанными префиксами подписок.', 'Keep only nodes carrying the listed subscription prefixes.');
+    case 'include_servers': return tr('Оставлять только выбранные серверы по точному имени или тегу.', 'Keep only selected servers by exact name or tag.');
+    case 'health_urls': return tr('Дополнительные URL, проверяемые вместе с основным URL доступности в режиме Priority.', 'Additional URLs probed alongside the primary health check URL in Priority mode.');
     case 'inbound_json': return tr('Введите полный объект inbound для Tachyon Core', 'Enter a complete Tachyon Core inbound object');
     case 'include_urltest_groups': return tr('Импортировать группы URLTest, возвращённые этим провайдером подписки', 'Import URLTest groups returned by this subscription provider');
     case 'interface_name': return tr('Выберите существующий интерфейс роутера или пресет (например, wg0, awg0, tun0, wan, eth0, br-lan).', 'Select any existing router interface or preset (e.g. wg0, awg0, tun0, wan, eth0, br-lan).');
@@ -124,15 +152,24 @@ export function getFieldDesc(key: string): string | undefined {
     case 'isolated_users': return tr('Имена пользователей (например, из пользователей VLESS/Trojan/SS/JSON inbound), которым запрещен доступ к подсетям LAN. Оставьте пустым, чтобы ограничить всех пользователей данного inbound.', 'User names (e.g. from VLESS/Trojan/SS/JSON inbound users) that are forbidden from reaching LAN subnets. Leave empty to restrict all users on this inbound.');
     case 'key': return tr('Оставьте пустым, чтобы пропустить этот заголовок', 'Leave empty to omit this header');
     case 'label': return tr('Понятное название для отображения в интерфейсе.', 'Human-readable display name shown in the interface.');
+    case 'l4_proto': return tr('Ограничить совпадение условия транспортным протоколом L4 (TCP, UDP или любой).', 'Restrict condition matching to an L4 transport protocol (TCP, UDP, or any).');
     case 'listen': return tr('Выберите, слушает ли сервер на всех интерфейсах, только в локальной сети (LAN), на loopback (127.0.0.1 / ::1 для обратного прокси) или на конкретном внешнем адресе (WAN).', 'Choose whether this server listens on all interfaces, only Local (LAN), loopback (127.0.0.1 / ::1 for reverse proxy), or a specific External (WAN) interface IP.');
     case 'masque_configs': return tr('Независимые узлы MASQUE, импортированные из нескольких JSON-файлов. При наличии они переопределяют одиночные поля узла ниже.', 'Independent MASQUE nodes imported from multiple Cloudflare WARP / usque JSON files. When present, these nodes override the single-node fields below.');
+    case 'masque_mtu': return tr('MTU туннеля MASQUE (по умолчанию 1280).', 'MASQUE tunnel interface MTU (default 1280).');
+    case 'masque_profile': return tr('Профиль клиента MASQUE (Cloudflare или стандартный).', 'MASQUE client profile (Cloudflare or standard).');
     case 'masque_private_key': return tr('Приватный ключ WireGuard из вашего аккаунта Cloudflare', 'WireGuard private key from your Cloudflare account');
+    case 'masque_sni': return tr('Необязательный TLS SNI для рукопожатия MASQUE QUIC/HTTP3.', 'Optional TLS SNI for MASQUE QUIC/HTTP3 handshake.');
+    case 'masque_uri': return tr('URI конечной точки MASQUE (masque://... или https://...).', 'MASQUE endpoint URI (masque://... or https://...).');
+    case 'masque_vhttp_mode': return tr('Версия HTTP-транспорта для MASQUE (auto, h3 или h2).', 'HTTP transport version for MASQUE (auto, h3, or h2).');
     case 'match_all': return tr('Маршрутизировать весь трафик подходящих устройств и DNS-запросы через эту секцию без списков доменов и IP.', 'Route all matching device traffic and DNS queries through this section without requiring domain or IP lists.');
     case 'members': return tr('Выберите существующие условия для объединения. Самоссылки и циклические цепочки (A -> B -> A) блокируются автоматически.', 'Select existing conditions to combine. Self-references and circular chains (A -> B -> A) are automatically blocked.');
     case 'merged_subscription_ids': return tr('Необязательно: объединить узлы из дополнительных подписок в эту подписку.', 'Optional: combine nodes from additional subscription sources into this subscription.');
     case 'mixed_proxy_auth_enabled': return tr('Требовать имя пользователя и пароль для локального смешанного прокси', 'Require a username and password for the local mixed proxy');
     case 'mixed_proxy_enabled': return tr('Предоставить эту секцию как локальный HTTP+SOCKS прокси', 'Expose this section as a local HTTP+SOCKS proxy');
     case 'mixed_proxy_port': return tr('Порт локального смешанного прокси для этой секции', 'Port for the local mixed proxy of this section');
+    case 'mode': return tr('Политика выбора узлов из пула URLTest (минимальный RTT, Stability, Sticky HRW, Least Load, Weighted, Passive, Hedged, Throughput, Quota, Round-Robin, Failover).', 'Selection policy for URLTest pool (Fastest RTT, Stability, Sticky HRW, Least Load, Weighted, Passive, Hedged, Throughput, Quota, Round-Robin, Failover).');
+    case 'mode_overrides_json': return tr('Переопределение поведения этой секции в сценариях маршрутизации (Резерв / Белые списки).', 'Per-scenario routing overrides for this section (Fallback / Allowlists).');
+    case 'multi_url_strategy': return tr('Способ расчёта итоговой задержки при проверке нескольких URL (по худшему, по лучшему, по основному URL или среднее).', 'How combined latency is calculated across multiple probe URLs (worst case, best case, primary target, or average).');
     case 'mtproto_telegram_ws': return tr('Направляет входящие подключения клиентов Telegram через встроенный TLS WebSocket (wss://kws*.web.telegram.org/apiws) напрямую с роутера без внешнего VPN.', 'Bridge incoming Telegram client connections through native TLS WebSocket (wss://kws*.web.telegram.org/apiws) directly from the router without an external VPN.');
     case 'mtproto_ws_dc_ips': return tr('Прямые IP-адреса дата-центров Telegram при нестабильном DNS, например: 2=149.154.167.220, 4=149.154.167.91.', 'Direct Telegram datacenter IPs for unreliable DNS, e.g. 2=149.154.167.220, 4=149.154.167.91.');
     case 'mtproto_ws_fallback': return tr('Действие при недоступности WebSocket к DC Telegram: откат на прямой TCP или немедленный отказ.', 'Fallback action when WebSocket to Telegram DC is unavailable: direct TCP or immediate reject.');
@@ -143,6 +180,11 @@ export function getFieldDesc(key: string): string | undefined {
     case 'node_prefix_color': return tr('Выберите готовый пресет цвета текста или введите любой HEX/CSS-цвет (оставьте пустым для автоматической палитры)', 'Select a preset text color or enter any HEX/CSS color (leave empty for automatic palette)');
     case 'open_firewall_port': return tr('Автоматически разрешать входящий трафик из WAN к порту сервера в межсетевом экране nftables', 'Automatically allow inbound WAN traffic to the server port in nftables firewall');
     case 'openconnect_flavor': return tr('Профиль VPN-клиента, который эмулирует сервер', 'VPN client flavor the inbound emulates');
+    case 'openconnect_authgroup': return tr('Необязательная группа авторизации на сервере OpenConnect.', 'Optional authentication group on the OpenConnect server.');
+    case 'openconnect_hip_report': return tr('Отправлять отчёт Host Information Profile (HIP) при подключении к GlobalProtect.', 'Send Host Information Profile (HIP) report when connecting to GlobalProtect.');
+    case 'openconnect_no_dtls': return tr('Отключить UDP DTLS и использовать только TLS поверх TCP.', 'Disable UDP DTLS transport and use TLS-over-TCP only.');
+    case 'openconnect_protocol': return tr('Протокол VPN-сервера OpenConnect (AnyConnect, GlobalProtect, Juniper NC, Pulse, F5, Fortinet, Array).', 'OpenConnect server protocol flavor (AnyConnect, GlobalProtect, Juniper NC, Pulse, F5, Fortinet, Array).');
+    case 'openconnect_servercert': return tr('Закреплённый SHA-256 отпечаток сертификата сервера (pin-sha256:...).', 'Pinned SHA-256 server certificate fingerprint (pin-sha256:...).');
     case 'openvpn_ca': return tr('CA-сертификат в формате PEM', 'PEM-encoded CA certificate');
     case 'openvpn_cert': return tr('Клиентский сертификат в формате PEM', 'PEM-encoded client certificate');
     case 'openvpn_key': return tr('Приватный ключ клиента в формате PEM', 'PEM-encoded client private key');
@@ -157,7 +199,9 @@ export function getFieldDesc(key: string): string | undefined {
     case 'outbound_detour_section': return tr('Выберите секцию маршрутизации, через которую это подключение будет устанавливать исходящий туннель.', 'Select the routing Section through which this connection will establish its upstream tunnel.');
     case 'outbound_group_levels': return tr('Упорядоченный список групп серверов, источников, отдельных серверов из подписок/пула или «direct» для резервного прямого выхода. Сначала проверяется ступень 1, затем ступень 2 и т.д.', 'Ordered list of Outbound Groups, Sources, individual Servers from subscriptions/pool, or \'direct\' for direct fallback. Tier 1 is tried first, then Tier 2, etc.');
     case 'outbound_group_refs': return tr('Выберите отфильтрованные группы серверов (напр. Unlim_RU) из вкладки «Пул подключений».', 'Select pre-filtered Outbound Groups (e.g. Unlim_RU) from the Connections Pool tab.');
+    case 'outbound_source_refs': return tr('Источники и подключения из пула, назначенные этой секции в порядке приоритета.', 'Pool connections and sources assigned to this section in priority order.');
     case 'outbound_jsons': return tr('Исходные JSON-объекты outbound для Tachyon Core.', 'Raw Tachyon Core outbound JSON objects.');
+    case 'packet_encoding': return tr('Инкапсуляция UDP поверх TCP для прокси-транспортов (packetaddr, xudp или отключено).', 'UDP-over-TCP encapsulation for proxy transports (packetaddr, xudp, or disabled).');
     case 'override_address': return tr('Необязательное переопределение целевого IP или домена для соединений, попавших под это правило.', 'Optional destination IP or hostname override applied to connections matching this rule.');
     case 'override_port': return tr('Необязательное переопределение целевого порта (1-65535) для соединений, попавших под это правило.', 'Optional destination port override (1–65535) applied to connections matching this rule.');
     case 'passive_check': return tr('Отслеживает неудачные подключения между активными проверками и понижает приоритет проблемных серверов.', 'Tracks failed connections between active probes and demotes unhealthy servers.');
@@ -166,14 +210,17 @@ export function getFieldDesc(key: string): string | undefined {
     case 'preferred_server': return tr('Необязательное имя или IP-адрес предпочитаемого сервера из токена.', 'Optional server name or IP from the token to prefer.');
     case 'prefix_nodes': return tr('Добавлять свой префикс/бейдж к каждому серверу, импортированному из этой подписки.', 'Prepend a custom badge/prefix to every server imported from this subscription.');
     case 'primary_refs': return tr('Основные источники группы (используются в первую очередь).', 'Primary sources for this group (preferred first).');
+    case 'priority_levels': return tr('Правила фильтрации для каждой ступени приоритета: страны, серверы, regex или прямой выход.', 'Per-tier filter rules for each priority level: countries, servers, regex, or direct fallback.');
     case 'priority_group': return tr('Группа серверов для приоритетного переключения', 'Server group for priority failover');
     case 'protocol': return tr('Применять правила этой секции только к выбранным протоколам.', 'Apply rules of this section only to selected protocols.');
     case 'proxy_links': return tr('vless://, vmess://, trojan://, ss://, hysteria2://, tuic://, anytls://, naive+https://, mieru://, snell://, trusttunnel:// и др.', 'vless://, vmess://, trojan://, ss://, hysteria2://, tuic://, anytls://, naive+https://, mieru://, snell://, trusttunnel://, etc.');
     case 'public_host': return tr('Выберите локальный (LAN) или внешний (WAN / DDNS) адрес роутера, который будет подставляться в клиентские ссылки и QR-коды.', 'Select the Local (LAN) or External (WAN / DDNS) router address advertised in client connection links and QR codes.');
     case 'public_port': return tr('Внешний порт для клиентских ссылок, подписок и QR-кодов (например, 443 за Nginx/HAProxy). Оставьте пустым, чтобы использовать порт прослушивания.', 'External port advertised in client links, subscriptions, and QR codes (e.g. 443 behind Nginx/HAProxy). Leave empty to use the listen port.');
     case 'quota_mib': return tr('Мягкий порог трафика на узел в МиБ, после которого новые потоки переключаются на узлы с неизрасходованной квотой.', 'Soft traffic cap per node in MiB before shifting new streams to remaining under-quota nodes.');
+    case 'recovery_check_interval': return tr('Интервал проверки восстановления более приоритетной ступени в режиме Priority (например: 30s).', 'Probe interval for checking recovery of a higher-priority tier in Priority mode (e.g. 30s).');
     case 'resolve_real_ip_for_routing': return tr('Разрешать доменные имена до маршрутизации, чтобы Tachyon Core мог использовать реальные IP-адреса назначения.', 'Resolve domain names before routing so Tachyon Core can use real destination IPs.');
     case 'routed_dns_enabled': return tr('Резолвить совпавшие домены через зашифрованный DNS-сервер этой секции вместо FakeIP. DNS-запросы проходят через тот же прокси, что и исходящий трафик секции.', 'Resolve matched domains through an encrypted DNS server of this section instead of FakeIP. DNS queries traverse the same proxy as the section\'s outbound.');
+    case 'routed_dns_servers': return tr('DNS-серверы маршрутизации для доменов этой секции (DoH, DoT, DoQ или UDP).', 'Routed DNS servers used for domains matching this section (DoH, DoT, DoQ, or UDP).');
     case 'routed_dns_type': return tr('Протокол для DNS-резолвера маршрутизации.', 'Protocol for the routed DNS resolver.');
     case 'routed_dns_use_global': return tr('Автоматически наследовать глобальные DNS-серверы и резервные резолверы вместо отдельной настройки серверов для этой секции.', 'Inherit global DNS servers and backup resolvers automatically instead of configuring separate servers for this section.');
     case 'rule_set': return tr('Укажите URL или локальные пути к спискам .trs / .srs / .json / .lst / .txt. Подсети по умолчанию игнорируются.', 'Add URLs or local paths to .trs / .srs / .json / .lst / .txt lists. Subnets are ignored by default.');
@@ -182,12 +229,16 @@ export function getFieldDesc(key: string): string | undefined {
     case 'section_filter_mode': return tr('Further narrow the selected Outbound Groups/Sources for this section (e.g. exclude |WL| or Обход) before feeding servers into Balancers.', 'Further narrow the selected Outbound Groups/Sources for this section (e.g. exclude |WL| or Обход) before feeding servers into Balancers.');
     case 'section_health_url': return tr('URL для проверки работоспособности основного подключения (например, Desync для YouTube) перед переключением на резервное (например, FPTN или AmneziaWG).', 'URL probed to verify whether the primary connection (e.g. Desync on YouTube) is working before failing over to the backup connection (e.g. FPTN or AmneziaWG).');
     case 'section_include_regex': return tr('Регулярное выражение для включения только подходящих серверов по имени (например: ^DE|NL).', 'Regular expression to include only matching nodes by name (e.g. ^DE|NL).');
+    case 'section_selection_mode': return tr('Способ взаимодействия нескольких подключений в секции: авто, каскадный приоритет (Failover) или ручной выбор на дашборде.', 'How multiple connections in this section interact: automatic, priority failover, or manual selector on Dashboard.');
     case 'selector_amnezia_configs': return tr('Загрузите .conf для AmneziaWG 2.0, 3.0 и 3.1.', 'Import .conf files for AmneziaWG 2.0, 3.0 and 3.1.');
+    case 'selector_auto_failover': return tr('Автоматически переключать ручной селектор на рабочий узел при сбое выбранного вручную сервера (без балансировщиков).', 'Automatically switch manual selector to a working node if the selected node fails health check (without balancers).');
     case 'server_country': return tr('Двухбуквенный ISO-код страны (например: RU, NL, DE), отображаемый в виде флага в клиентских ссылках и подписках.', 'Two-letter ISO country code (e.g. RU, NL, DE) advertised as a flag emoji in client links and subscriptions.');
     case 'server_domain_rules': return tr('Направлять указанные домены или сайты через конкретный сервер этой секции (в обход общего балансировщика/селектора). Формат: ИмяСервера=domain1.com, domain2.com', 'Route specific domains or sites through an individual server of this section (bypassing the general balancer/selector). Format: ServerName=domain1.com, domain2.com');
+    case 'server_interfaces': return tr('Привязка отдельных серверов источника к конкретным сетевым интерфейсам (ServerName=eth1).', 'Bind individual servers in this source to specific network interfaces (ServerName=eth1).');
     case 'show_dashboard_metadata': return tr('Показывать метаданные подписки для этого источника на дашборде', 'Show subscription metadata for this source on the dashboard');
     case 'sni': return tr('Опционально: переопределить TLS SNI для подключения FPTN', 'Optional: override TLS SNI for FPTN connection');
     case 'sort_by_latency': return tr('Сортировать серверы в этой секции по наименьшей задержке на дашборде.', 'Sorts servers in this section by lowest latency in the dashboard.');
+    case 'source_type': return tr('Тип источника подключений или транспортный протокол.', 'Connection source provider or transport protocol type.');
     case 'source_hostnames': return tr('Имена хостов LAN-клиентов, сопоставляемые напрямую в правилах маршрутизации ядра (source_hostname).', 'LAN client hostnames matched directly in core routing rules (source_hostname).');
     case 'source_inbounds': return tr('Направлять весь трафик, приходящий на выбранные локальные входящие серверы (из вкладки «Сервер»), через эту секцию.', 'Route all traffic arriving on selected local Inbound Servers (from the Server tab) through this section.');
     case 'source_ip_cidr': return tr('IP-адреса или подсети устройств в локальной сети (например, 192.168.1.50/32).', 'LAN client IP addresses or subnets (e.g. 192.168.1.50/32).');
@@ -225,9 +276,11 @@ export function getFieldDesc(key: string): string | undefined {
     case 'tls_insecure': return tr('Отключить проверку сертификата TLS при подключении к прокси-узлам из этого источника (включайте только если сервер использует самоподписанный или несовпадающий сертификат).', 'Disable TLS certificate validation when connecting to proxy nodes imported from this source (only enable if a server uses a self-signed or mismatched certificate).');
     case 'tolerance': return tr('Порог разницы задержки в миллисекундах для переключения сервера', 'Latency difference threshold in milliseconds to switch server');
     case 'tor_socks_port': return tr('Локальный порт Tor SOCKS5 на роутере (по умолчанию: 9050).', 'Local Tor SOCKS5 port on router (default: 9050).');
+    case 'tor_bridges': return tr('Необязательные строки мостов Tor (например, obfs4 ...) при ограниченном прямом доступе к узлам Tor.', 'Optional Tor bridge lines (e.g. obfs4 ...) when direct Tor relay access is restricted.');
     case 'udp_timeout': return tr('Необязательный таймаут неактивности UDP-сессии для правила (например 30s, 5m).', 'Optional per-rule UDP association inactivity timeout (e.g. 30s, 5m).');
     case 'url': return tr('Ссылка на подписку HTTP/HTTPS, импортируемая в глобальный пул подключений.', 'HTTP/HTTPS subscription link imported into the global connection pool.');
     case 'urltest': return tr('Группа серверов для автоматического выбора с наименьшей задержкой', 'Server group for automatic lowest-latency selection');
+    case 'urltest_active_check_interval': return tr('Быстрый интервал проверки только для активного узла URLTest (например: 10s, 15s).', 'Fast background health check interval for the active URLTest node only (e.g. 10s, 15s).');
     case 'urltest_idle_timeout': return tr('Останавливать проверку импортированных групп URLTest при отсутствии трафика (например: 30m, 12h, 1d). Оставьте пустым для значения провайдера или по умолчанию.', 'Stop checking imported URLTest groups when not used (e.g. 30m, 12h, 1d). Leave empty to use provider or default value.');
     case 'use_inline_ruleset': return tr('Компилирует небольшие пользовательские списки доменов/IP из этого условия как встроенный набор правил внутри сгенерированной конфигурации.', 'Compiles small custom domain/IP lists from this condition as an inline rule-set inside the generated configuration.');
     case 'user_agent': return tr('Выберите общий профиль клиента или введите пользовательский User-Agent', 'Select a common client profile or enter a custom User-Agent');
@@ -235,11 +288,18 @@ export function getFieldDesc(key: string): string | undefined {
     case 'vpn_disable_default_resolvers': return tr('Использовать только явно заданные правила без автоматического принятия DNS-серверов, выданных туннелем.', 'Ignore tunnel-pushed default DNS resolvers and use only explicitly configured rules.');
     case 'vpn_dns_domains': return tr('Суффиксы доменов (например: corp.local), направляемые на внутренний DNS OpenVPN / OpenConnect туннеля.', 'Domain suffixes (e.g. corp.local) routed to the internal OpenVPN / OpenConnect tunnel DNS.');
     case 'warp_flow_uri': return tr('URI подключения (wdtt://..., csqtt://... или qwdtt://...).', 'Connection URI (wdtt://..., csqtt://..., or qwdtt://...).');
+    case 'warp_device_id': return tr('Идентификатор устройства Cloudflare WARP, полученный при регистрации.', 'Cloudflare WARP device identifier obtained during registration.');
+    case 'warp_mtu': return tr('MTU туннеля Cloudflare WARP (по умолчанию 1280).', 'Cloudflare WARP tunnel MTU (default 1280).');
     case 'warp_private_key': return tr('Приватный ключ WireGuard из вашего аккаунта Cloudflare WARP', 'WireGuard private key from your Cloudflare WARP account');
     case 'warp_reserved': return tr('3 целых числа через запятую или client_id в формате Base64.', '3 comma-separated integers or Base64 client_id.');
+    case 'warp_server': return tr('Хост или IP-адрес конечной точки Cloudflare WARP.', 'Cloudflare WARP endpoint host or IP address.');
+    case 'warp_server_port': return tr('UDP-порт конечной точки Cloudflare WARP (по умолчанию 2408).', 'Cloudflare WARP endpoint UDP port (default 2408).');
     /* @tachyon-full-only:start */
+    case 'warp_auto_check_custom_url': return tr('Необязательный URL для проверки доступности внутри каждого туннеля WARP Auto.', 'Optional custom HTTP/HTTPS URL probed inside each candidate WARP Auto tunnel.');
     case 'warp_auto_check_youtube': return tr('Проверка внутри туннеля: доступность youtube.com и загрузка видеодиапазона googlevideo.com (~24 КиБ).', 'In-tunnel check: youtube.com reachability and googlevideo.com video range download (~24 KiB).');
     case 'warp_auto_conservative': return tr('Не заменять исправные слоты ради более низкого пинга; заменять только недоступные или деградировавшие.', 'Keep healthy slots instead of churning for lower ping; replace only unreachable or degraded slots.');
+    case 'warp_auto_count': return tr('Количество активных слотов WARP Auto, поддерживаемых в пуле.', 'Number of active WARP Auto tunnel slots maintained in the pool.');
+    case 'warp_auto_custom_targets': return tr('Дополнительные IP, подсети CIDR или пары host:port для проверки кандидатов.', 'Additional candidate endpoint IPs, CIDRs, or host:port pairs to probe.');
     case 'warp_auto_exclude_colo_countries': return tr('ISO2-коды страны пограничного узла (Colo) для исключения (например: RU).', 'ISO2 edge colo country codes to exclude (e.g. RU).');
     case 'warp_auto_exclude_colos': return tr('IATA-коды пограничных узлов Cloudflare для исключения (например: DME, LED).', 'Cloudflare edge IATA codes to exclude (e.g. DME, LED).');
     case 'warp_auto_exclude_exit_countries': return tr('ISO2-коды страны выходного IP для исключения (например: RU, CN).', 'ISO2 exit IP country codes to exclude (e.g. RU, CN).');
@@ -249,7 +309,9 @@ export function getFieldDesc(key: string): string | undefined {
     case 'warp_auto_interval_mins': return tr('Период фоновой проверки деградации (0 — вручную, либо 15–10080 мин).', 'Background degradation check interval (0 = manual, or 15–10080 min).');
     case 'warp_auto_match_mode': return tr('AND требует прохождения всех выбранных сервисов; ANY допускает совпадение хотя бы одного.', 'AND requires all selected services to pass; ANY passes if at least one matches.');
     case 'warp_auto_min_data_kb': return tr('Минимальный объём подтверждённых данных через туннель помимо handshake/RTT (8–4096 КиБ, по умолчанию 64).', 'Minimum verified payload bytes transferred through the tunnel (8–4096 KiB, default 64).');
+    case 'warp_auto_protocol': return tr('Транспортный протокол слотов WARP Auto (Авто, AmneziaWG 2.0/3.1, MASQUE или WireGuard).', 'Transport protocol for WARP Auto slots (Auto, AmneziaWG 2.0/3.1, MASQUE, or WireGuard).');
     case 'warp_auto_replace_degraded': return tr('Заменять не только полностью недоступные слоты, но и устойчиво деградировавшие по скорости/потерям.', 'Replace sustainably degraded slots in addition to completely unreachable ones.');
+    case 'warp_auto_resource_tier': return tr('Профиль ресурсов для параллельных проверок сканера WARP Auto (Low, Standard, High).', 'Resource profile controlling concurrent WARP Auto scanner probes (Low, Standard, High).');
     case 'warp_auto_scanner': return tr('Сканер эндпоинтов WARP Auto (реальные Noise/QUIC/TLS пробы через ядро).', 'WARP Auto endpoint scanner (real Noise/QUIC/TLS probes via core).');
     case 'warp_auto_services': return tr('Сервисы (YouTube, Discord, Telegram, OpenAI и др.), проверяемые внутри туннеля до отбора слота.', 'Services (YouTube, Discord, Telegram, OpenAI, etc.) verified inside the tunnel before selecting a slot.');
     case 'warp_auto_sni': return tr('Необязательный TLS SNI для MASQUE (пусто — значение по умолчанию consumer-masque.cloudflareclient.com).', 'Optional TLS SNI for MASQUE (empty uses upstream default consumer-masque.cloudflareclient.com).');

@@ -38,6 +38,7 @@ export interface OperationsDockProps {
   onOpenViewLogs: () => void;
   onOpenCoreConfig: () => void;
   onOpenGlobalCheck: () => void;
+  onOpenSupportBundle?: () => void;
   onOpenPrometheusMetrics: () => void;
   /* @tachyon-full-only:start */
   onOpenAiDoctor?: () => void;
@@ -269,6 +270,12 @@ export function OperationsDock(props: OperationsDockProps) {
               <IconDownload size={13} />
               {tr('Сгенерировать баг-репорт', 'Generate bug report')}
             </button>
+            {props.onOpenSupportBundle && (
+              <button type="button" class="btn tachyon-diag-btn--neutral" onClick={props.onOpenSupportBundle}>
+                <IconFileText size={13} />
+                {tr('Пакет поддержки', 'Support Bundle')}
+              </button>
+            )}
             <button type="button" class="btn tachyon-diag-btn--neutral" onClick={props.onOpenPrometheusMetrics}>
               <IconFileText size={14} />
               {tr('Метрики Prometheus (/metrics)', 'Prometheus Metrics (/metrics)')}

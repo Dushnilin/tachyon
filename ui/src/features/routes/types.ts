@@ -11,6 +11,124 @@ export type StudioScopeKey = 'sections' | 'outbounds' | 'conditions' | 'balancer
 export const TRS_BASE_URL =
   'https://raw.githubusercontent.com/Dushnilin/tachyon-lists/main/release/tachyon';
 
+export const LISTS_BASE_URL =
+  'https://raw.githubusercontent.com/Dushnilin/tachyon-lists/main/release';
+
+export const READY_NETWORK_INTERFACE_PRESETS: Record<string, string> = {
+  wg0: 'wg0 (WireGuard)',
+  awg0: 'awg0 (AmneziaWG)',
+  tun0: 'tun0 (OpenVPN / TUN)',
+  tailscale0: 'tailscale0 (Tailscale)',
+  ovpn0: 'ovpn0 (OpenVPN)',
+  wan: 'wan (WAN)',
+  'pppoe-wan': 'pppoe-wan (PPPoE WAN)',
+  eth0: 'eth0 (Ethernet 0)',
+  eth1: 'eth1 (Ethernet 1)',
+  'br-lan': 'br-lan (LAN Bridge)',
+};
+
+export const BUILT_IN_TRS_PRESETS: Record<string, string> = {
+  [`${TRS_BASE_URL}/ru_blocked.trs`]: tr(
+    'Tachyon Lists: Сводный реестр ограничений РФ (.trs) — [В Прокси / VPN или Desync]',
+    'Tachyon Lists: RU Restricted Registry (.trs) — [Proxy / VPN or Desync]',
+  ),
+  [`${TRS_BASE_URL}/ru_blocked_all.trs`]: tr(
+    'Tachyon Lists: Реестр ограничений РФ полный (.trs) — [В Прокси / VPN или Desync]',
+    'Tachyon Lists: RU Restricted Registry Full (.trs) — [Proxy / VPN or Desync]',
+  ),
+  [`${TRS_BASE_URL}/antifilter.trs`]: tr(
+    'Tachyon Lists: Antifilter Community (.trs) — [В Прокси / VPN или Desync]',
+    'Tachyon Lists: Antifilter Community (.trs) — [Proxy / VPN or Desync]',
+  ),
+  [`${TRS_BASE_URL}/refilter.trs`]: tr(
+    'Tachyon Lists: Re:filter (.trs) — [В Прокси / VPN]',
+    'Tachyon Lists: Re:filter (.trs) — [Proxy / VPN]',
+  ),
+  [`${TRS_BASE_URL}/geoblock.trs`]: tr(
+    'Tachyon Lists: Геоограничения зарубежных сервисов (.trs) — [Только в Прокси / VPN]',
+    'Tachyon Lists: Geo-restricted Services (.trs) — [Proxy / VPN Only]',
+  ),
+  [`${TRS_BASE_URL}/ai_all.trs`]: tr(
+    'Tachyon Lists: Зарубежные ИИ и нейросети (.trs) — [Только в Прокси / VPN]',
+    'Tachyon Lists: Foreign AI Services (.trs) — [Proxy / VPN Only]',
+  ),
+  [`${TRS_BASE_URL}/ru_whitelist.trs`]: tr(
+    'Tachyon Lists: Белый список РФ (.trs) — [Напрямую (Direct)]',
+    'Tachyon Lists: RU Allowlist (.trs) — [Direct]',
+  ),
+  [`${TRS_BASE_URL}/ru_domains.trs`]: tr(
+    'Tachyon Lists: Домены Рунета и СНГ (.trs) — [Напрямую (Direct)]',
+    'Tachyon Lists: Runet & CIS Domains (.trs) — [Direct]',
+  ),
+  [`${TRS_BASE_URL}/ru_only_inside.trs`]: tr(
+    'Tachyon Lists: Сервисы строго внутри РФ (.trs) — [Строго Напрямую (Direct)]',
+    'Tachyon Lists: Strictly Domestic RU Services (.trs) — [Strictly Direct]',
+  ),
+  [`${TRS_BASE_URL}/push.trs`]: tr(
+    'Tachyon Lists: Push-уведомления APNs/FCM (.trs) — [Напрямую (Direct)]',
+    'Tachyon Lists: Push Notifications APNs/FCM (.trs) — [Direct]',
+  ),
+  [`${TRS_BASE_URL}/ads_hagezi_pro.trs`]: tr(
+    'Tachyon Lists: Реклама и трекеры Hagezi Pro (.trs) — [Блокировать (Block)]',
+    'Tachyon Lists: Hagezi Pro Ads & Trackers (.trs) — [Block]',
+  ),
+  [`${TRS_BASE_URL}/win_spy.trs`]: tr(
+    'Tachyon Lists: Телеметрия Windows (.trs) — [Блокировать (Block)]',
+    'Tachyon Lists: Windows Telemetry (.trs) — [Block]',
+  ),
+  [`${TRS_BASE_URL}/geoip_ru.trs`]: tr(
+    'Tachyon Lists: GeoIP России (.trs) — [Напрямую (Direct)]',
+    'Tachyon Lists: Russia GeoIP (.trs) — [Direct]',
+  ),
+};
+
+export const BUILT_IN_LST_PRESETS: Record<string, string> = {
+  [`${LISTS_BASE_URL}/domains/ru_blocked.lst`]: tr(
+    'Tachyon Lists: Реестр ограничений РФ — домены (.lst) — [В Прокси / VPN или Desync]',
+    'Tachyon Lists: RU Restricted — Domains (.lst) — [Proxy / VPN or Desync]',
+  ),
+  [`${LISTS_BASE_URL}/domains/ru_blocked_all.lst`]: tr(
+    'Tachyon Lists: Реестр ограничений РФ полный — домены (.lst) — [В Прокси / VPN или Desync]',
+    'Tachyon Lists: RU Restricted Full — Domains (.lst) — [Proxy / VPN or Desync]',
+  ),
+  [`${LISTS_BASE_URL}/domains/antifilter.lst`]: tr(
+    'Tachyon Lists: Antifilter Community — домены (.lst) — [В Прокси / VPN или Desync]',
+    'Tachyon Lists: Antifilter Community — Domains (.lst) — [Proxy / VPN or Desync]',
+  ),
+  [`${LISTS_BASE_URL}/domains/refilter.lst`]: tr(
+    'Tachyon Lists: Re:filter — домены (.lst) — [В Прокси / VPN]',
+    'Tachyon Lists: Re:filter — Domains (.lst) — [Proxy / VPN]',
+  ),
+  [`${LISTS_BASE_URL}/domains/ru_whitelist.lst`]: tr(
+    'Tachyon Lists: Белый список РФ — домены (.lst) — [Напрямую (Direct)]',
+    'Tachyon Lists: RU Allowlist — Domains (.lst) — [Direct]',
+  ),
+  [`${LISTS_BASE_URL}/domains/ru_domains.lst`]: tr(
+    'Tachyon Lists: Домены Рунета и СНГ — домены (.lst) — [Напрямую (Direct)]',
+    'Tachyon Lists: Runet & CIS — Domains (.lst) — [Direct]',
+  ),
+  [`${LISTS_BASE_URL}/subnets/ru_blocked.lst`]: tr(
+    'Tachyon Lists: Реестр ограничений РФ — подсети CIDR (.lst) — [В Прокси / VPN]',
+    'Tachyon Lists: RU Restricted — CIDR Subnets (.lst) — [Proxy / VPN]',
+  ),
+  [`${LISTS_BASE_URL}/subnets/antifilter.lst`]: tr(
+    'Tachyon Lists: Antifilter Community — подсети CIDR (.lst) — [В Прокси / VPN]',
+    'Tachyon Lists: Antifilter Community — CIDR Subnets (.lst) — [Proxy / VPN]',
+  ),
+  [`${LISTS_BASE_URL}/subnets/refilter.lst`]: tr(
+    'Tachyon Lists: Re:filter — подсети CIDR (.lst) — [В Прокси / VPN]',
+    'Tachyon Lists: Re:filter — CIDR Subnets (.lst) — [Proxy / VPN]',
+  ),
+  [`${LISTS_BASE_URL}/subnets/ru_whitelist.lst`]: tr(
+    'Tachyon Lists: Белый список РФ — подсети CIDR (.lst) — [Напрямую (Direct)]',
+    'Tachyon Lists: RU Allowlist — CIDR Subnets (.lst) — [Direct]',
+  ),
+  [`${LISTS_BASE_URL}/subnets/ru_domains.lst`]: tr(
+    'Tachyon Lists: Рунет и РФ — подсети CIDR (.lst) — [Напрямую (Direct)]',
+    'Tachyon Lists: Runet & RU — CIDR Subnets (.lst) — [Direct]',
+  ),
+};
+
 export const MAX_AMNEZIA_COUNTRIES = 3;
 
 export function buildTrsUrl(name: string): string {

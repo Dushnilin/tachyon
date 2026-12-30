@@ -466,16 +466,41 @@ export function ConfigHistoryModalContent({
             </div>
           )}
 
-          {!history?.lkg_observing && history?.lkg_available && (
-            <div class="ty-row" style={{ justifyContent: 'flex-end' }}>
-              <button
-                type="button"
-                class="btn"
-                disabled={busy}
-                onClick={() => void handleRollbackLkg()}
-              >
-                {tr('Откатить к рабочей (LKG)', 'Rollback to LKG')}
-              </button>
+          {!history?.lkg_observing && (history?.lkg_available || revisions.length > 0) && (
+            <div class="tachyon-history-guard" role="status" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+              {history?.lkg_available ? (
+                <div class="tachyon-history-guard__text" style={{ fontSize: '12.5px' }}>
+                  {tr(
+                    'Автоматический откат на последний рабочий конфиг активен.',
+                    'Automatic rollback to last working config is active.',
+                  )}
+                </div>
+              ) : (
+                <div />
+              )}
+              <div class="ty-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
+                {history?.lkg_available && (
+                  <button
+                    type="button"
+                    class="btn"
+                    disabled={busy}
+                    onClick={() => void handleRollbackLkg()}
+                  >
+                    {tr('Откатить к рабочей (LKG)', 'Rollback to LKG')}
+                  </button>
+                )}
+                {revisions.length > 0 && (
+                  <button
+                    type="button"
+                    class="btn"
+                    data-undo-latest-btn="1"
+                    disabled={busy}
+                    onClick={() => void handleRollbackRevision(revisions[0].id, 'before')}
+                  >
+                    {tr('Отменить последнее изменение', 'Undo latest change')}
+                  </button>
+                )}
+              </div>
             </div>
           )}
 
@@ -484,8 +509,16 @@ export function ConfigHistoryModalContent({
               {tr('Загрузка истории изменений...', 'Loading change history...')}
             </div>
           ) : error ? (
-            <div class="tachyon-auth-error" role="alert">
-              {error}
+            <div class="tachyon-auth-error ty-row" role="alert" style={{ justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
+              <span>{error}</span>
+              <button
+                type="button"
+                class="btn btn-sm"
+                data-history-retry-btn="1"
+                onClick={() => void loadHistory()}
+              >
+                {tr('Повторить', 'Retry')}
+              </button>
             </div>
           ) : revisions.length === 0 ? (
             <div class="tachyon-history-empty">
@@ -499,15 +532,31 @@ export function ConfigHistoryModalContent({
                   rev.id === history?.active_revision_id;
                 const isExpanded = Boolean(expandedIds[rev.id]);
                 const changes = Array.isArray(rev.changes) ? rev.changes : [];
-                const rollbackMode: 'before' | 'after' = revIdx === 0 ? 'before' : 'after';
+                const rollbackMode: 'before' | 'after' =
+                  revIdx > 0 && rev.status === 'working' ? 'after' : 'before';
+                const revStatus = String(rev.status ?? '').toLowerCase();
+                const isCurrentChecking =
+                  isActive || (revIdx === 0 && Boolean(history?.lkg_observing));
                 const statusBadge =
-                  rev.status === 'working'
+                  revStatus === 'working'
                     ? { cls: 'badge-ok', label: tr('Рабочий', 'Working') }
-                    : rev.status === 'failed'
+                    : revStatus === 'failed'
                       ? { cls: 'badge-danger', label: tr('Нерабочий', 'Failed') }
-                      : isActive
-                        ? { cls: 'badge-warn', label: tr('Текущий', 'Active') }
-                        : null;
+                      : revStatus === 'checking' && isCurrentChecking
+                        ? {
+                            cls: 'badge-warn',
+                            label:
+                              history?.lkg_observing && remainingSecs > 0
+                                ? tr(`Проверка (${remainingSecs}с)`, `Checking (${remainingSecs}s)`)
+                                : tr('Проверка', 'Checking'),
+                          }
+                        : { cls: 'badge-off', label: tr('Не проверено', 'Unverified') };
+                const rollbackBtnLabel =
+                  revIdx === 0
+                    ? tr('Отменить', 'Undo')
+                    : revStatus === 'working'
+                      ? tr('Восстановить рабочую', 'Restore working')
+                      : tr('Откатить до изменения', 'Revert before');
 
                 return (
                   <div key={rev.id} class="tachyon-history-rev">
@@ -556,9 +605,7 @@ export function ConfigHistoryModalContent({
                           disabled={busy}
                           onClick={() => void handleRollbackRevision(rev.id, rollbackMode)}
                         >
-                          {rollbackMode === 'before'
-                            ? tr('Отменить', 'Undo')
-                            : tr('Восстановить', 'Restore')}
+                          {rollbackBtnLabel}
                         </button>
                       </div>
                     </div>
@@ -585,16 +632,26 @@ export function ConfigHistoryModalContent({
                             </tr>
                           </thead>
                           <tbody>
-                            {changes.map((ch, idx) => (
-                              <tr key={`${rev.id}-${idx}`}>
-                                <td>{formatScopeLabel(ch.scope)}</td>
-                                <td class="mono">
-                                  {ch.target ? `${ch.target}.${ch.field}` : ch.field}
-                                </td>
-                                <td class="mono ty-muted">{maskDiffValue(ch.field, ch.before)}</td>
-                                <td class="mono">{maskDiffValue(ch.field, ch.after)}</td>
-                              </tr>
-                            ))}
+                            {changes.map((ch, idx) => {
+                              const beforeVal =
+                                ch.kind === 'added'
+                                  ? tr('отсутствовало', 'absent')
+                                  : maskDiffValue(ch.field, ch.before);
+                              const afterVal =
+                                ch.kind === 'removed'
+                                  ? tr('удалено', 'removed')
+                                  : maskDiffValue(ch.field, ch.after);
+                              return (
+                                <tr key={`${rev.id}-${idx}`}>
+                                  <td>{formatScopeLabel(ch.scope)}</td>
+                                  <td class="mono">
+                                    {ch.target ? `${ch.target}.${ch.field}` : ch.field}
+                                  </td>
+                                  <td class="mono ty-muted">{beforeVal}</td>
+                                  <td class="mono">{afterVal}</td>
+                                </tr>
+                              );
+                            })}
                           </tbody>
                         </table>
                         {rev.truncated > 0 && (
