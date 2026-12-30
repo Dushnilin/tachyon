@@ -1390,7 +1390,7 @@ describe('Analytics: DiagnosticView & MonitoringView', () => {
       expect(host.textContent).not.toContain('Открыть мониторинг');
       expect(host.querySelectorAll('.tachyon-diag-btn--action').length).toBeGreaterThanOrEqual(12);
       expect(host.querySelectorAll('.tachyon-diag-btn--danger').length).toBe(3);
-      expect(host.querySelectorAll('.tachyon-diag-btn--neutral').length).toBeGreaterThanOrEqual(9);
+      expect(host.querySelectorAll('.tachyon-diag-btn--neutral').length).toBeGreaterThanOrEqual(6);
 
       // Trigger diagnostics explicitly -> opens modal immediately with 2-col grid
       clickButton(host, /Запустить диагностику/i);
@@ -1772,8 +1772,11 @@ describe('Analytics: DiagnosticView & MonitoringView', () => {
     closeAllModals();
     await flushPromises(2);
 
-    // Support Development donations modal
-    clickButton(host, /Поддержать разработку/i);
+    // Support Development donations modal (moved to AppShell footer & UpdatesView)
+    const { openSupportModal } = await import('./modals/SupportModal');
+    act(() => {
+      openSupportModal();
+    });
     const donateDialog = await waitForDialog(host);
     await flushPromises(4);
     expect(donateDialog.textContent).toContain('Boosty');

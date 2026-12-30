@@ -2,7 +2,6 @@ import { useState } from 'preact/hooks';
 import { endpoints } from '../../../api/endpoints';
 import { confirmDialog } from '../../../components/ConfirmDialog';
 import {
-  IconBookOpen,
   IconBot,
   IconCheck,
   IconCirclePlay,
@@ -10,12 +9,10 @@ import {
   IconDownload,
   IconFileText,
   IconGlobe,
-  IconHeart,
   IconList,
   IconPause,
   IconPlay,
   IconRefresh,
-  IconSend,
   IconSettings,
   IconWrench,
   IconZap,
@@ -42,7 +39,6 @@ export interface OperationsDockProps {
   onOpenCoreConfig: () => void;
   onOpenGlobalCheck: () => void;
   onOpenPrometheusMetrics: () => void;
-  onOpenSupport: () => void;
   /* @tachyon-full-only:start */
   onOpenAiDoctor?: () => void;
   onOpenAiChat?: () => void;
@@ -280,27 +276,6 @@ export function OperationsDock(props: OperationsDockProps) {
           </div>
         </section>
       </div>
-
-      <section class="tachyon_diagnostic-page__right-bar__wiki">
-        <header class="tachyon_diagnostic-page__right-bar__wiki__content">
-          <div class="tachyon_diagnostic-page__right-bar__wiki__texts">
-            <span class="tachyon_diagnostic-page__right-bar__wiki__icon"><IconBookOpen size={14} /></span>
-            <b>{tr('Документация и ресурсы проекта', 'Documentation & Project Links')}</b>
-          </div>
-          <span class="tachyon_diagnostic-page__right-bar__wiki__meta">{tr('ДОКИ · РЕПО', 'DOCS · REPO')}</span>
-        </header>
-        <button type="button" class="btn tachyon-diag-btn--neutral" onClick={() => window.open('https://github.com/Dushnilin/tachyon#readme', '_blank', 'noopener,noreferrer')}>
-          {tr('Открыть страницу проекта', 'Open Project Page')}
-        </button>
-        <button type="button" class="btn tachyon-diag-btn--neutral" onClick={() => window.open('https://t.me/tachyon_proxy', '_blank', 'noopener,noreferrer')}>
-          <IconSend size={13} />
-          {tr('Telegram канал', 'Telegram Channel')}
-        </button>
-        <button type="button" class="btn tachyon-diag-btn--neutral" onClick={props.onOpenSupport}>
-          <IconHeart size={13} />
-          {tr('Поддержать разработку', 'Support Development')}
-        </button>
-      </section>
     </div>
   );
 }

@@ -2021,3 +2021,8 @@
   width: 100%;
   color: inherit;
 }
+
+.tachyon-footer { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 8px 10px; margin-top: auto; padding: 14px 16px 18px; border-top: 1px solid var(--border); font-size: 12px; color: var(--text3); }
+.tachyon-footer__link { display: inline-flex; align-items: center; gap: 5px; padding: 2px 4px; border: none; background: transparent; color: var(--text2); font: inherit; text-decoration: none; cursor: pointer; border-radius: var(--r-xs); }
+.tachyon-footer__link:hover { color: var(--text); background: var(--hover); }
+.tachyon-footer__sep { opacity: .45; }

@@ -26,7 +26,6 @@ import {
   openPrometheusMetricsModal,
   openRouteExplainModal,
   openServiceCheckModal,
-  openSupportModal,
   openViewLogsModal,
 } from './RoutingModals';
 /* @tachyon-full-only:start */
@@ -541,7 +540,6 @@ export default function DiagnosticView(_props: ScreenProps) {
           onOpenCoreConfig={openCoreConfigModal}
           onOpenGlobalCheck={openGlobalCheckModal}
           onOpenPrometheusMetrics={openPrometheusMetricsModal}
-          onOpenSupport={openSupportModal}
           /* @tachyon-full-only:start */
           onOpenAiDoctor={() => openAiDoctorModal({ autoRun: true })}
           onOpenAiChat={openAiChatModal}

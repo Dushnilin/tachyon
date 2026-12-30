@@ -246,6 +246,8 @@ impl CoreManager {
             }
             a.extend([
                 "-sSL".to_string(),
+                "-b".to_string(),
+                String::new(),
                 "--max-filesize".to_string(),
                 "16777216".to_string(),
                 "--connect-timeout".to_string(),

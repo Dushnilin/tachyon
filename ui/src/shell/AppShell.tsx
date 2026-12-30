@@ -17,6 +17,7 @@ import {
   IconExternalLink,
   IconFilter,
   IconGlobe,
+  IconHeart,
   IconLayout,
   IconLogOut,
   IconMenu,
@@ -26,6 +27,7 @@ import {
   IconRefresh,
   IconRoute,
   IconSearch,
+  IconSend,
   IconServer,
   IconSettings,
   IconShield,
@@ -1599,6 +1601,26 @@ export function AppShell({ onOpenWizard, children }: AppShellProps) {
                 openWizard: handleOpenWizard,
               })}
           </div>
+          <footer class="tachyon-footer">
+            <a class="tachyon-footer__link" href="https://github.com/Dushnilin/tachyon#readme" target="_blank" rel="noopener noreferrer">
+              <IconExternalLink size={12} />
+              <span>{tr('Страница проекта', 'Project Page')}</span>
+            </a>
+            <span class="tachyon-footer__sep" aria-hidden="true">·</span>
+            <a class="tachyon-footer__link" href="https://t.me/tachyon_proxy" target="_blank" rel="noopener noreferrer">
+              <IconSend size={12} />
+              <span>{tr('Telegram канал', 'Telegram Channel')}</span>
+            </a>
+            <span class="tachyon-footer__sep" aria-hidden="true">·</span>
+            <button
+              type="button"
+              class="tachyon-footer__link"
+              onClick={() => void import('../features/analytics/modals/SupportModal').then((m) => m.openSupportModal())}
+            >
+              <IconHeart size={12} />
+              <span>{tr('Поддержать разработку', 'Support Development')}</span>
+            </button>
+          </footer>
         </main>
       </div>
 
