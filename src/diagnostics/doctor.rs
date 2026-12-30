@@ -2592,7 +2592,8 @@ pub(super) fn doctor_check_core_and_firewall(
             }),
         );
     }
-    let dup_core_count = crate::sys_info::count_running_processes_by_name("tachyon-core");
+    let dup_core_count =
+        crate::sys_info::count_running_processes_by_name_and_arg("tachyon-core", "run");
     if dup_core_count > 1 {
         push_finding_ev(
             findings,

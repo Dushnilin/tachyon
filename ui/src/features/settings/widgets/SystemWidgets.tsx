@@ -719,7 +719,7 @@ export function RecoveryBundleWidget() {
           {tr('Сохранить на USB/диск', 'Save to USB/Disk')}
         </button>
         <button type="button" class="btn btn-sm" disabled={busy || !savePath.trim()} onClick={() => void runVerify({ path: savePath.trim() })}>
-          {tr('Открыть с диска', 'Load from Disk')}
+          {tr('Восстановить с диска', 'Restore from Disk')}
         </button>
       </div>
 
@@ -728,7 +728,7 @@ export function RecoveryBundleWidget() {
           {tr('Скачать YAML', 'Download YAML')}
         </button>
         <button type="button" class="btn btn-sm" disabled={busy} onClick={() => verifyFileRef.current?.click()}>
-          {tr('Проверить файл пакета', 'Verify Bundle File')}
+          {tr('Восстановить из файла', 'Restore from File')}
         </button>
         <input
           ref={verifyFileRef}

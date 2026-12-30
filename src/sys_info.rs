@@ -225,6 +225,50 @@ pub fn find_running_process_by_name(comm_name: &str) -> Option<(u32, u64)> {
     }
 }
 
+#[cfg(any(target_os = "linux", test))]
+fn cmdline_contains_arg(raw: &[u8], required_arg: &str) -> bool {
+    raw.split(|&b| b == 0)
+        .skip(1)
+        .any(|part| std::str::from_utf8(part).is_ok_and(|s| s == required_arg))
+}
+
+pub fn count_running_processes_by_name_and_arg(comm_name: &str, required_arg: &str) -> usize {
+    #[cfg(target_os = "linux")]
+    {
+        let Ok(entries) = std::fs::read_dir("/proc") else {
+            return 0;
+        };
+        let self_pid = std::process::id();
+        let mut count = 0usize;
+        for entry in entries.flatten() {
+            let fname = entry.file_name();
+            let Some(pid_str) = fname.to_str() else {
+                continue;
+            };
+            let Ok(pid) = pid_str.parse::<u32>() else {
+                continue;
+            };
+            if pid == self_pid {
+                continue;
+            }
+            if let Ok(comm) = std::fs::read_to_string(format!("/proc/{pid}/comm"))
+                && comm.trim() == comm_name
+                && let Ok(cmdline) = std::fs::read(format!("/proc/{pid}/cmdline"))
+                && cmdline_contains_arg(&cmdline, required_arg)
+            {
+                count += 1;
+            }
+        }
+        count
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (comm_name, required_arg);
+        0
+    }
+}
+
+#[cfg(feature = "full")]
 pub fn count_running_processes_by_name(comm_name: &str) -> usize {
     #[cfg(target_os = "linux")]
     {
@@ -2099,5 +2143,21 @@ SUnreclaim:        34948 kB
         let (tot, avail, _, _) = parse_proc_meminfo_bytes(only_total);
         assert_eq!(tot, 254964 * 1024);
         assert_eq!(avail, None);
+    }
+
+    #[test]
+    fn cmdline_contains_arg_filters_cli_subcommands() {
+        assert!(cmdline_contains_arg(
+            b"/usr/bin/tachyon-core\0run\0-c\0/etc/tachyon/tachyon.yaml\0",
+            "run"
+        ));
+        assert!(!cmdline_contains_arg(
+            b"/usr/bin/tachyon-core\0desync\0probe\0www.youtube.com\0",
+            "run"
+        ));
+        assert!(!cmdline_contains_arg(
+            b"/usr/bin/tachyon-core\0subscription\0fetch\0https://example.org/run\0",
+            "run"
+        ));
     }
 }

@@ -2351,7 +2351,8 @@ fn run_self_heal_tick_boxed<'a>(
 
         let tmpfs_free_pct = crate::sys_info::stat_fs_free_pct(&crate::store::runtime_state_dir())
             .map(|(_, _, pct)| pct);
-        let duplicate_core_count = crate::sys_info::count_running_processes_by_name("tachyon-core");
+        let duplicate_core_count =
+            crate::sys_info::count_running_processes_by_name_and_arg("tachyon-core", "run");
         let clock_skew = unix_now_secs() < 1_700_000_000;
 
         let mut dnsmasq_cascade_broken = false;
