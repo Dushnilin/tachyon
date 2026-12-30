@@ -11,7 +11,7 @@ use std::collections::HashSet;
 use std::sync::OnceLock;
 
 use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD as B64_STD;
+use base64::engine::general_purpose::{STANDARD as B64_STD, URL_SAFE_NO_PAD as B64_URL_NO_PAD};
 use num_bigint::BigUint;
 use rand::RngCore;
 use serde::Serialize;
@@ -35,7 +35,7 @@ const AMNEZIA_APP_VERSION: &str = "5.1.1.10";
 const AMNEZIA_CLI_NAME: &str = "AmneziaVPN";
 const AMNEZIA_DISTRIBUTION: &str = "github";
 const AMNEZIA_APP_LANGUAGE: &str = "en";
-const AMNEZIA_OS_VERSION: &str = "linux";
+const AMNEZIA_OS_VERSION: &str = "ubuntu";
 pub const MAX_AMNEZIA_SYNC_COUNTRIES: usize = 3;
 const AMNEZIA_MULTI_COUNTRY_PACING_MS: u64 = 1500;
 const AMNEZIA_RATE_LIMIT_COOLDOWN_SECS: u64 = 300;
@@ -43,7 +43,8 @@ const AMNEZIA_LOOPBACK_COOLDOWN_SECS: u64 = 5;
 const MAX_VPN_UNWRAP_DEPTH: usize = 4;
 
 const DEFAULT_AMNEZIA_GATEWAY_ENDPOINT: &str = "http://gw.amnezia.org:80";
-const DEFAULT_AMNEZIA_GATEWAY_USER_AGENT: &str = "AmneziaVPN/5.1.1.10";
+const DEFAULT_AMNEZIA_GATEWAY_USER_AGENT: &str = "Go-http-client/1.1";
+const AMNEZIA_PROXY_HEALTH_PATH: &str = "lmbd-health";
 const DEFAULT_AMNEZIA_GATEWAY_PUBLIC_KEY_PEM: &str = "\
 -----BEGIN PUBLIC KEY-----\n\
 MIICIjANBgkqhkiG9w0BAQEFAAOCAg8AMIICCgKCAgEAj5mxl/4DL3Sk89ntxs5G\n\
@@ -1540,6 +1541,28 @@ pub struct AmneziaPremiumSyncReport {
     pub warnings: Vec<String>,
 }
 
+fn insert_non_empty_str(map: &mut Map<String, Value>, key: &str, value: &str) {
+    let trimmed = value.trim();
+    if !trimmed.is_empty() {
+        map.insert(key.to_string(), json!(trimmed));
+    }
+}
+
+fn subscription_status_for_renewal(
+    key_info: &AmneziaPremiumKeyInfo,
+    now_unix: i64,
+) -> &'static str {
+    if key_info.is_expired || (key_info.expire_unix > 0 && key_info.expire_unix <= now_unix) {
+        return "expired";
+    }
+    if key_info.expire_unix > now_unix
+        && key_info.expire_unix.saturating_sub(now_unix) <= 30 * 86_400
+    {
+        return "expire_soon";
+    }
+    "active"
+}
+
 fn build_gateway_base_payload(
     key_info: &AmneziaPremiumKeyInfo,
     device_uuid: &str,
@@ -1550,13 +1573,12 @@ fn build_gateway_base_payload(
     map.set_val("cli_name", json!(AMNEZIA_CLI_NAME));
     map.set_val("distribution", json!(AMNEZIA_DISTRIBUTION));
     map.set_val("app_language", json!(AMNEZIA_APP_LANGUAGE));
-    map.set_val("installation_uuid", json!(device_uuid));
-    map.insert(
-        "user_country_code".into(),
-        json!(key_info.user_country_code),
-    );
-    map.set_val("service_type", json!(key_info.service_type));
-    map.set_val("auth_data", json!({ "api_key": key_info.api_key }));
+    insert_non_empty_str(&mut map, "installation_uuid", device_uuid);
+    insert_non_empty_str(&mut map, "user_country_code", &key_info.user_country_code);
+    insert_non_empty_str(&mut map, "service_type", &key_info.service_type);
+    if !key_info.api_key.trim().is_empty() {
+        map.set_val("auth_data", json!({ "api_key": key_info.api_key }));
+    }
     map
 }
 
@@ -1851,30 +1873,155 @@ pub fn decode_s3_proxy_list(raw_text: &str, gateway_pub_pem: &str) -> anyhow::Re
     Ok(out)
 }
 
+fn shuffle_in_place<T>(items: &mut [T]) {
+    if items.len() < 2 {
+        return;
+    }
+    let mut rng = rand::thread_rng();
+    for i in (1..items.len()).rev() {
+        let j = (rng.next_u64() as usize) % (i + 1);
+        items.swap(i, j);
+    }
+}
+
+fn s3_storage_base(url: &str) -> &str {
+    let trimmed = url.trim().trim_end_matches('/');
+    trimmed
+        .strip_suffix("/endpoints.json")
+        .unwrap_or(trimmed)
+        .trim_end_matches('/')
+}
+
+pub(crate) fn build_s3_storage_urls(
+    bases: &[&str],
+    service_type: &str,
+    user_country_code: &str,
+) -> Vec<String> {
+    let mut out = Vec::with_capacity(bases.len() * 2);
+    let st = service_type.trim();
+    if !st.is_empty() {
+        let token = format!("endpoints-{st}-{}", user_country_code.trim());
+        let encoded = B64_URL_NO_PAD.encode(token.as_bytes());
+        for base in bases {
+            let clean = s3_storage_base(base);
+            if !clean.is_empty() {
+                out.push(format!("{clean}/{encoded}.json"));
+            }
+        }
+    }
+    for base in bases {
+        let clean = s3_storage_base(base);
+        if !clean.is_empty() {
+            out.push(format!("{clean}/endpoints.json"));
+        }
+    }
+    out
+}
+
+pub(crate) fn should_bypass_gateway_response(outer_status: u16, body: &Value) -> bool {
+    const NO_BYPASS_404_PATTERNS: &[&str] = &[
+        "No active configuration found for",
+        "No non-revoked public key found for",
+        "Account not found.",
+        "QR session not found",
+        "Session not found",
+    ];
+    const UPDATE_REQUIRED_PATTERN: &str = "client version update is required";
+    const UNPROCESSABLE_SUB_MESSAGE: &str =
+        "Failed to retrieve subscription information. Is it activated?";
+
+    let serialized = serde_json::to_string(body).unwrap_or_default();
+    if serialized.contains("html") {
+        return true;
+    }
+    let api_status = parse_inner_http_status(body).unwrap_or(outer_status);
+    let message = body
+        .get("message")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    match api_status {
+        408 | 409 | 402 => false,
+        404 => !NO_BYPASS_404_PATTERNS
+            .iter()
+            .any(|p| serialized.contains(p)),
+        501 => !serialized.contains(UPDATE_REQUIRED_PATTERN),
+        422 => message != UNPROCESSABLE_SUB_MESSAGE,
+        _ => false,
+    }
+}
+
+fn gateway_get_headers() -> Vec<(String, String)> {
+    vec![
+        ("Content-Type".to_string(), "application/json".to_string()),
+        ("Accept".to_string(), String::new()),
+    ]
+}
+
 async fn resolve_s3_proxy_relays(
     core: &CoreManager,
     gateway_pub_pem: &str,
+    service_type: &str,
+    user_country_code: &str,
     proxy_url: Option<&str>,
 ) -> Vec<String> {
-    for mirror in DEFAULT_AMNEZIA_S3_ENDPOINTS {
+    let mut bases: Vec<&str> = DEFAULT_AMNEZIA_S3_ENDPOINTS.to_vec();
+    shuffle_in_place(&mut bases);
+    let urls = build_s3_storage_urls(&bases, service_type, user_country_code);
+    let get_headers = gateway_get_headers();
+    for url in urls {
         let Ok(raw) = core
-            .curl_fetch_with_options(
-                mirror,
+            .curl_fetch_with_headers(
+                &url,
                 false,
-                6,
+                4,
                 proxy_url,
                 Some(DEFAULT_AMNEZIA_GATEWAY_USER_AGENT),
+                &get_headers,
             )
             .await
         else {
             continue;
         };
         let text = String::from_utf8_lossy(&raw);
-        if let Ok(relays) = decode_s3_proxy_list(&text, gateway_pub_pem) {
+        if let Ok(mut relays) = decode_s3_proxy_list(&text, gateway_pub_pem) {
+            shuffle_in_place(&mut relays);
             return relays;
         }
     }
     Vec::new()
+}
+
+async fn pick_healthy_gateway_relay(
+    core: &CoreManager,
+    relays: &[String],
+    proxy_url: Option<&str>,
+) -> Option<String> {
+    let get_headers = gateway_get_headers();
+    for relay in relays.iter().take(6) {
+        let health_url = format!(
+            "{}/{AMNEZIA_PROXY_HEALTH_PATH}",
+            relay.trim_end_matches('/')
+        );
+        if let Ok(res) = core
+            .curl_fetch_detailed(
+                &health_url,
+                false,
+                4,
+                proxy_url,
+                None,
+                Some(DEFAULT_AMNEZIA_GATEWAY_USER_AGENT),
+                &get_headers,
+                false,
+            )
+            .await
+            && res.status_code > 0
+            && res.status_code < 400
+        {
+            return Some(relay.clone());
+        }
+    }
+    None
 }
 
 struct GatewayPostResp {
@@ -1898,11 +2045,12 @@ async fn gateway_post_json(
     let body_bytes = serde_json::to_vec(&session.body_json)?;
     let headers = vec![
         ("Content-Type".to_string(), "application/json".to_string()),
-        ("Accept".to_string(), "application/json".to_string()),
         (
             "X-Client-Request-ID".to_string(),
             session.request_id.clone(),
         ),
+        ("Expect".to_string(), String::new()),
+        ("Accept".to_string(), String::new()),
     ];
     let res = core
         .curl_post_json_detailed(
@@ -1958,7 +2106,8 @@ async fn gateway_post_action_with_failover(
     let cached_relay = working_gateway_relay_lock().lock().await.clone();
     if let Some(ref relay) = cached_relay
         && let Ok(url) = build_gateway_action_url(relay, action)
-        && let Ok(res) = gateway_post_json(
+    {
+        if let Ok(res) = gateway_post_json(
             core,
             &url,
             payload,
@@ -1969,12 +2118,20 @@ async fn gateway_post_action_with_failover(
             insecure,
         )
         .await
-    {
-        return Ok(res);
+            && !should_bypass_gateway_response(res.status, &res.body)
+        {
+            return Ok(res);
+        }
+        let mut guard = working_gateway_relay_lock().lock().await;
+        if guard.as_deref() == Some(relay.as_str()) {
+            *guard = None;
+        }
     }
 
     let direct_url = build_gateway_action_url(base_endpoint, action)?;
-    let direct_err = match gateway_post_json(
+    let mut last_resp: Option<GatewayPostResp> = None;
+    let mut last_err: Option<anyhow::Error> = None;
+    match gateway_post_json(
         core,
         &direct_url,
         payload,
@@ -1986,16 +2143,43 @@ async fn gateway_post_action_with_failover(
     )
     .await
     {
-        Ok(res) => return Ok(res),
-        Err(e) => e,
-    };
+        Ok(res) if !should_bypass_gateway_response(res.status, &res.body) => return Ok(res),
+        Ok(res) => last_resp = Some(res),
+        Err(e) => last_err = Some(e),
+    }
 
-    let relays = resolve_s3_proxy_relays(core, gateway_pub_pem, proxy_url).await;
-    let mut last_err = direct_err;
-    for relay in relays.into_iter().take(6) {
-        if cached_relay.as_deref() == Some(relay.as_str()) {
-            continue;
+    let service_type = payload
+        .get("service_type")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let user_country_code = payload
+        .get("user_country_code")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let relays: Vec<String> = resolve_s3_proxy_relays(
+        core,
+        gateway_pub_pem,
+        service_type,
+        user_country_code,
+        proxy_url,
+    )
+    .await
+    .into_iter()
+    .filter(|r| cached_relay.as_deref() != Some(r.as_str()))
+    .collect();
+
+    let picked = pick_healthy_gateway_relay(core, &relays, proxy_url).await;
+    let mut ordered_relays = Vec::with_capacity(relays.len());
+    if let Some(ref healthy) = picked {
+        ordered_relays.push(healthy.clone());
+    }
+    for relay in relays {
+        if picked.as_deref() != Some(relay.as_str()) {
+            ordered_relays.push(relay);
         }
+    }
+
+    for relay in ordered_relays.into_iter().take(6) {
         let Ok(url) = build_gateway_action_url(&relay, action) else {
             continue;
         };
@@ -2011,14 +2195,18 @@ async fn gateway_post_action_with_failover(
         )
         .await
         {
-            Ok(res) => {
+            Ok(res) if !should_bypass_gateway_response(res.status, &res.body) => {
                 *working_gateway_relay_lock().lock().await = Some(relay);
                 return Ok(res);
             }
-            Err(e) => last_err = e,
+            Ok(res) => last_resp = Some(res),
+            Err(e) => last_err = Some(e),
         }
     }
-    Err(last_err)
+    if let Some(res) = last_resp {
+        return Ok(res);
+    }
+    Err(last_err.unwrap_or_else(|| anyhow::anyhow!("Amnezia Premium gateway request failed")))
 }
 
 async fn fetch_account_info(
@@ -2029,15 +2217,24 @@ async fn fetch_account_info(
     fallback_proxy_url: Option<&str>,
     insecure: bool,
 ) -> anyhow::Result<Option<Value>> {
-    let base_payload = Value::Object(build_gateway_base_payload(key_info, device_uuid));
     let loopback_gw = is_loopback_endpoint(&key_info.api_endpoint);
+    let now_unix = unix_now_secs();
     let mut last_err: Option<anyhow::Error> = None;
     for action in ["v1/account_info", "v1/get_info"] {
+        let mut payload_map = build_gateway_base_payload(key_info, device_uuid);
+        payload_map.set_val("cli_version", json!(AMNEZIA_APP_VERSION));
+        if action == "v1/account_info" {
+            payload_map.set_val(
+                "subscription_status",
+                json!(subscription_status_for_renewal(key_info, now_unix)),
+            );
+        }
+        let payload = Value::Object(payload_map);
         match gateway_post_action_with_failover(
             core,
             &key_info.api_endpoint,
             action,
-            &base_payload,
+            &payload,
             &key_info.gateway_public_key,
             proxy_url,
             fallback_proxy_url,
@@ -2349,16 +2546,17 @@ pub async fn sync_amnezia_premium_source(
             made_config_req = true;
 
             let mut payload = build_gateway_base_payload(&key_info, &device_uuid);
-            payload.insert(
-                "server_country_code".into(),
-                json!(loc.server_country_code_or_name()),
+            insert_non_empty_str(
+                &mut payload,
+                "server_country_code",
+                loc.server_country_code_or_name(),
             );
-            payload.set_val("service_protocol", json!(&proto));
+            insert_non_empty_str(&mut payload, "service_protocol", &proto);
             let pub_key_field = match classify_gateway_protocol(&proto) {
                 AmneziaProtoKind::Awg => wg_pubkey.as_str(),
                 AmneziaProtoKind::Vless | AmneziaProtoKind::Other => xray_uuid.as_str(),
             };
-            payload.set_val("public_key", json!(pub_key_field));
+            insert_non_empty_str(&mut payload, "public_key", pub_key_field);
             let payload_val = Value::Object(payload);
 
             let req_res = gateway_post_action_with_failover(
@@ -3473,7 +3671,7 @@ mod tests {
         assert_eq!(reqs.len(), 4, "expected account_info, get_info, single 429 config, revoke: {reqs:?}");
         assert_eq!(reqs[0].1["user_country_code"], "ru");
         assert_eq!(reqs[0].1["cli_name"], "AmneziaVPN");
-        assert!(reqs[0].1.get("cli_version").is_none(), "cli_version must not be sent");
+        assert_eq!(reqs[0].1["cli_version"], AMNEZIA_APP_VERSION);
         assert_eq!(reqs[0].1["distribution"], "github");
         assert_eq!(reqs[0].1["app_language"], "en");
         let config_reqs = reqs.iter().filter(|(p, _)| p == "/v1/config").count();
@@ -3975,5 +4173,257 @@ mod tests {
             .expect("spawn amz-preview-uuid")
             .join()
             .expect("amz-preview-uuid panicked");
+    }
+
+    #[test]
+    fn test_build_s3_storage_urls_and_bypass_heuristics() {
+        let bases = &[
+            "https://s3.example.test/lambda-list/endpoints.json",
+            "https://backup.example.test/bucket/",
+        ];
+        let urls = build_s3_storage_urls(bases, "amnezia-premium", "ru");
+        let expected_token = B64_URL_NO_PAD.encode(b"endpoints-amnezia-premium-ru");
+        assert_eq!(
+            urls,
+            vec![
+                format!("https://s3.example.test/lambda-list/{expected_token}.json"),
+                format!("https://backup.example.test/bucket/{expected_token}.json"),
+                "https://s3.example.test/lambda-list/endpoints.json".to_string(),
+                "https://backup.example.test/bucket/endpoints.json".to_string(),
+            ]
+        );
+        let fallback_only = build_s3_storage_urls(bases, "", "ru");
+        assert_eq!(fallback_only.len(), 2);
+        assert!(fallback_only[0].ends_with("/endpoints.json"));
+
+        assert!(should_bypass_gateway_response(
+            200,
+            &json!({"body": "<html>blocked</html>"})
+        ));
+        assert!(should_bypass_gateway_response(
+            404,
+            &json!({"http_status": 404, "message": "not found"})
+        ));
+        assert!(!should_bypass_gateway_response(
+            200,
+            &json!({"http_status": 404, "message": "Account not found."})
+        ));
+        assert!(!should_bypass_gateway_response(
+            200,
+            &json!({"http_status": 402, "captcha_id": "c1"})
+        ));
+        assert!(!should_bypass_gateway_response(
+            200,
+            &json!({"http_status": 409, "message": "limit"})
+        ));
+        assert!(should_bypass_gateway_response(
+            200,
+            &json!({"http_status": 422, "message": "proxy tamper"})
+        ));
+        assert!(!should_bypass_gateway_response(
+            200,
+            &json!({"http_status": 422, "message": "Failed to retrieve subscription information. Is it activated?"})
+        ));
+        assert!(should_bypass_gateway_response(
+            200,
+            &json!({"http_status": 501, "message": "gateway block"})
+        ));
+        assert!(!should_bypass_gateway_response(
+            200,
+            &json!({"http_status": 501, "message": "client version update is required"})
+        ));
+    }
+
+    #[test]
+    fn test_official_client_wire_headers_and_payload_fingerprint() {
+        std::thread::Builder::new()
+            .name("amz-wire-fp".to_string())
+            .stack_size(16 * 1024 * 1024)
+            .spawn(|| {
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .expect("tokio rt");
+                rt.block_on(async {
+                    let dir = std::env::temp_dir().join(format!(
+                        "tachyon_amz_fp_{}_{}",
+                        std::process::id(),
+                        crate::crypto_gen::generate_hex(4)
+                    ));
+                    let _ = std::fs::remove_dir_all(&dir);
+                    let state = AppState::load_or_create(dir.join("store.json")).expect("load");
+                    let core = CoreManager::new(Arc::clone(&state));
+                    let (n, _e, d, pem) = test_rsa_keypair();
+                    let mod_bytes = (n.bits() as usize).div_ceil(8);
+                    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+                    let addr = listener.local_addr().expect("local_addr");
+                    let raw_headers = Arc::new(Mutex::new(Vec::<String>::new()));
+                    let payloads = Arc::new(Mutex::new(Vec::<(String, Value)>::new()));
+                    let hdr_clone = Arc::clone(&raw_headers);
+                    let pay_clone = Arc::clone(&payloads);
+
+                    let server = tokio::spawn(async move {
+                        let Ok(Ok((mut stream, _))) = tokio::time::timeout(
+                            std::time::Duration::from_secs(5),
+                            listener.accept(),
+                        )
+                        .await
+                        else {
+                            return;
+                        };
+                        let mut buf = Vec::new();
+                        let mut tmp = [0u8; 4096];
+                        let mut content_len = 0usize;
+                        let mut hdr_end = None;
+                        while let Ok(read_n) = stream.read(&mut tmp).await {
+                            if read_n == 0 {
+                                break;
+                            }
+                            buf.extend_from_slice(&tmp[..read_n]);
+                            if hdr_end.is_none()
+                                && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
+                            {
+                                hdr_end = Some(pos + 4);
+                                let hdr = String::from_utf8_lossy(&buf[..pos]);
+                                for line in hdr.lines() {
+                                    if let Some((k, v)) = line.split_once(':')
+                                        && k.trim().eq_ignore_ascii_case("content-length")
+                                    {
+                                        content_len = v.trim().parse().unwrap_or(0);
+                                    }
+                                }
+                            }
+                            if let Some(he) = hdr_end
+                                && buf.len() >= he + content_len
+                            {
+                                break;
+                            }
+                        }
+                        let he = hdr_end.unwrap_or(buf.len());
+                        let hdr_str = String::from_utf8_lossy(&buf[..he]).to_string();
+                        hdr_clone.lock().unwrap().push(hdr_str.clone());
+                        let path = hdr_str
+                            .lines()
+                            .next()
+                            .and_then(|l| l.split_whitespace().nth(1))
+                            .unwrap_or("")
+                            .to_string();
+                        let body_val: Value =
+                            serde_json::from_slice(&buf[he..]).unwrap_or_default();
+                        let key_cipher = B64_STD
+                            .decode(body_val["key_payload"].as_str().unwrap())
+                            .unwrap();
+                        let key_plain =
+                            rsa_decrypt_pkcs1_v15_test(&key_cipher, &d, &n, mod_bytes);
+                        let key_obj: Value = serde_json::from_slice(&key_plain).unwrap();
+                        let aes_key: [u8; 32] = B64_STD
+                            .decode(key_obj["aes_key"].as_str().unwrap())
+                            .unwrap()
+                            .try_into()
+                            .unwrap();
+                        let aes_iv =
+                            B64_STD.decode(key_obj["aes_iv"].as_str().unwrap()).unwrap();
+                        let iv16: [u8; 16] = aes_iv[..16].try_into().unwrap();
+                        let api_cipher = B64_STD
+                            .decode(body_val["api_payload"].as_str().unwrap())
+                            .unwrap();
+                        let api_plain =
+                            aes256_cbc_decrypt(&aes_key, &iv16, &api_cipher).unwrap();
+                        let req_json: Value = serde_json::from_slice(&api_plain).unwrap();
+                        pay_clone.lock().unwrap().push((path, req_json));
+
+                        let resp_val = json!({
+                            "subscription": { "status": "active", "end_date": "2030-01-01T00:00:00Z" },
+                            "available_countries": [
+                                { "server_country_code": "DE", "available_protocols": ["awg"] }
+                            ]
+                        });
+                        let enc = aes256_cbc_encrypt(
+                            &aes_key,
+                            &iv16,
+                            &serde_json::to_vec(&resp_val).unwrap(),
+                        );
+                        let resp_b64 = B64_STD.encode(enc);
+                        let http_resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_b64}",
+                            resp_b64.len()
+                        );
+                        let _ = stream.write_all(http_resp.as_bytes()).await;
+                        let _ = stream.shutdown().await;
+                    });
+
+                    // Key with empty user_country_code to verify GatewayPayloadBuilder omits empty fields.
+                    let key_json = json!({
+                        "config_version": 2,
+                        "api_endpoint": format!("http://{addr}"),
+                        "auth_data": { "api_key": "fp-secret" },
+                        "gateway_public_key": pem,
+                        "api_config": { "service_type": "amnezia-premium" }
+                    });
+                    let vpn_key = format!(
+                        "vpn://{}",
+                        B64_STD.encode(serde_json::to_vec(&key_json).unwrap())
+                    );
+                    fetch_live_account_preview(&core, &vpn_key, "", "", None, None, false)
+                        .await
+                        .expect("preview");
+                    let _ = server.await;
+
+                    let hdrs = raw_headers.lock().unwrap();
+                    assert_eq!(hdrs.len(), 1);
+                    let hdr_lc = hdrs[0].to_ascii_lowercase();
+                    assert!(
+                        hdr_lc.contains("user-agent: go-http-client/1.1"),
+                        "unexpected User-Agent header: {}",
+                        hdrs[0]
+                    );
+                    assert!(
+                        hdr_lc.contains("content-type: application/json"),
+                        "missing Content-Type header: {}",
+                        hdrs[0]
+                    );
+                    assert!(
+                        hdr_lc.contains("x-client-request-id: "),
+                        "missing X-Client-Request-ID header: {}",
+                        hdrs[0]
+                    );
+                    assert!(
+                        !hdr_lc.contains("expect:"),
+                        "curl Expect: 100-continue must be suppressed: {}",
+                        hdrs[0]
+                    );
+                    assert!(
+                        !hdr_lc.contains("\naccept:"),
+                        "Accept header should match Go net/http (omitted): {}",
+                        hdrs[0]
+                    );
+                    assert!(
+                        !hdr_lc.contains("curl/") && !hdr_lc.contains("tachyon"),
+                        "non-official client fingerprint leaked in headers: {}",
+                        hdrs[0]
+                    );
+
+                    let pays = payloads.lock().unwrap();
+                    assert_eq!(pays.len(), 1);
+                    assert_eq!(pays[0].0, "/v1/account_info");
+                    let body = &pays[0].1;
+                    assert_eq!(body["os_version"], "ubuntu");
+                    assert_eq!(body["app_version"], "5.1.1.10");
+                    assert_eq!(body["cli_version"], "5.1.1.10");
+                    assert_eq!(body["cli_name"], "AmneziaVPN");
+                    assert_eq!(body["distribution"], "github");
+                    assert_eq!(body["app_language"], "en");
+                    assert_eq!(body["subscription_status"], "active");
+                    assert!(
+                        body.get("user_country_code").is_none(),
+                        "empty user_country_code must be omitted like GatewayPayloadBuilder::addField"
+                    );
+
+                    let _ = std::fs::remove_dir_all(&dir);
+                });
+            })
+            .expect("spawn amz-wire-fp")
+            .join()
+            .expect("amz-wire-fp panicked");
     }
 }

@@ -2157,4 +2157,86 @@ describe('Settings 9 tabs (100% parity + widgets + Updates + Telegram)', () => {
     const proxySelect = tgRoot.querySelector('#ty-field-bot_proxy_section') as HTMLSelectElement;
     expect(Array.from(proxySelect.options).some((o) => o.value === 'fallback_socks')).toBe(true);
   });
+
+  it('RecoveryBundleWidget supports selective YAML export, verify, and selective restore', async () => {
+    const bundleSpy = vi.spyOn(endpoints.diagnostics, 'recoveryBundle').mockResolvedValue({
+      ok: true,
+      yaml: 'schema_version: 1\nformat: yaml\n',
+      bundle: { schema_version: 1, files: [{ path: 'config.yaml' }], manifest_sha256: 'abcdef123456' },
+    });
+    const verifySpy = vi.spyOn(endpoints.diagnostics, 'verifyRecovery').mockResolvedValue({
+      ok: true,
+      valid: true,
+      format: 'yaml',
+      checked_files: 1,
+      include_secrets: false,
+      categories: ['sections', 'conditions'],
+      counts: { sections: 3, conditions: 5 },
+      errors: [],
+    });
+    const restoreSpy = vi.spyOn(endpoints.diagnostics, 'restoreRecovery').mockResolvedValue({
+      ok: true,
+      restored_categories: ['sections'],
+    });
+    const modalStore = await import('../../store/modalStore');
+
+    const root = mount(<RecoveryBundleWidget />);
+    const routesBtn = Array.from(root.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Секции и условия'),
+    ) as HTMLButtonElement;
+    await act(async () => {
+      routesBtn.click();
+    });
+    const downloadBtn = Array.from(root.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Скачать YAML'),
+    ) as HTMLButtonElement;
+    await act(async () => {
+      downloadBtn.click();
+    });
+    await flushPromises();
+    expect(bundleSpy).toHaveBeenCalledWith(false, ['sections', 'conditions']);
+
+    const fileInput = root.querySelector('input[type="file"]') as HTMLInputElement;
+    const fakeFile = { text: () => Promise.resolve('schema_version: 1\nformat: yaml\n') } as unknown as File;
+    Object.defineProperty(fileInput, 'files', { value: [fakeFile], configurable: true });
+    await act(async () => {
+      fileInput.dispatchEvent(new Event('change', { bubbles: true }));
+      await Promise.resolve();
+    });
+    await flushPromises();
+    expect(verifySpy).toHaveBeenCalledWith({ raw: 'schema_version: 1\nformat: yaml\n' });
+    expect(root.querySelector('[data-recovery-restore-panel]')).not.toBeNull();
+    expect(root.textContent).toContain('(3)');
+    expect(root.textContent).toContain('(5)');
+
+    // Uncheck conditions so only sections are restored in merge mode
+    const condCb = root.querySelector('[data-recovery-restore-cat="conditions"]') as HTMLInputElement;
+    await act(async () => {
+      condCb.click();
+    });
+    const modeSel = root.querySelector('[data-recovery-restore-mode]') as HTMLSelectElement;
+    await act(async () => {
+      modeSel.value = 'merge';
+      modeSel.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    const restoreBtn = root.querySelector('[data-recovery-restore-btn]') as HTMLButtonElement;
+    await act(async () => {
+      restoreBtn.click();
+    });
+    await flushPromises();
+    // Confirm dialog opens via modalStore; click primary confirm button inside modal
+    const activeModal = modalStore.getModals().at(-1);
+    expect(activeModal).toBeDefined();
+    const confirmRoot = mount(<>{activeModal?.content}</>);
+    const confirmBtn = confirmRoot.querySelector('.btn-primary') as HTMLButtonElement;
+    await act(async () => {
+      confirmBtn.click();
+    });
+    await flushPromises();
+    expect(restoreSpy).toHaveBeenCalledWith({
+      raw: 'schema_version: 1\nformat: yaml\n',
+      categories: ['sections'],
+      mode: 'merge',
+    });
+  });
 });

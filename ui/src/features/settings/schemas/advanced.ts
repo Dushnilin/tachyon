@@ -228,7 +228,11 @@ export const ADVANCED_SCHEMA: readonly SettingsFieldSpec[] = [
     type: 'custom',
     labelRu: 'Пакет восстановления (Recovery Bundle)',
     labelEn: 'Recovery Bundle',
-    dynamicDesc: () => tr('Экспорт и проверка пакета конфигурации (SHA-256).', 'Export and verify SHA-256 config bundle.'),
+    dynamicDesc: () =>
+      tr(
+        'Выборочный экспорт, проверка и восстановление конфигурации в YAML (SHA-256).',
+        'Selective YAML backup, verification, and restore (SHA-256).',
+      ),
   },
   {
     uciKey: 'clash_mode',

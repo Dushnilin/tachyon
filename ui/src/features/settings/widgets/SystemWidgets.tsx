@@ -145,7 +145,7 @@ function ImportProfileModalContent({ onImported }: { onImported: () => Promise<v
   const submit = async () => {
     const trimmed = spec.trim();
     if (!trimmed) {
-      setError('JSON');
+      setError('YAML / JSON');
       return;
     }
     setBusy(true);
@@ -179,7 +179,7 @@ function ImportProfileModalContent({ onImported }: { onImported: () => Promise<v
           }}
         />
       </div>
-      <textarea class="ty-textarea mono" rows={8} value={spec} placeholder="{ ... }" onInput={(e) => setSpec((e.currentTarget as HTMLTextAreaElement).value)} />
+      <textarea class="ty-textarea mono" rows={8} value={spec} placeholder="YAML / JSON..." onInput={(e) => setSpec((e.currentTarget as HTMLTextAreaElement).value)} />
       <label class="ty-row" style={{ gap: '8px', fontSize: '12.5px' }}>
         <input type="checkbox" checked={preserveCurrent} data-import-preserve-settings onChange={(e) => setPreserveCurrent((e.currentTarget as HTMLInputElement).checked)} />
         <span>{tr('Сохранить текущие настройки', 'Preserve current settings')}</span>
@@ -286,10 +286,12 @@ export function SnapshotsWidget() {
     setBusy(true);
     try {
       const resp = await endpoints.snapshots.exportSnapshot({ file: fileKey });
+      const yaml = typeof resp.yaml === 'string' && resp.yaml.trim() ? resp.yaml : '';
+      const base = `tachyon-snapshot-${fileKey.replace(/[^a-z0-9._-]+/gi, '_')}`;
       downloadBlobFile(
-        JSON.stringify(resp, null, 2),
-        `tachyon-snapshot-${fileKey.replace(/[^a-z0-9._-]+/gi, '_')}.json`,
-        'application/json',
+        yaml || JSON.stringify(resp, null, 2),
+        `${base}.${yaml ? 'yaml' : 'json'}`,
+        yaml ? 'application/x-yaml' : 'application/json',
       );
     } catch (err) {
       showToast(err instanceof Error ? err.message : tr('Ошибка выгрузки снимка', 'Export failed'), 'error');
@@ -491,31 +493,94 @@ export function SnapshotsWidget() {
   );
 }
 
+const ALL_RECOVERY_IDS = [
+  'sections',
+  'conditions',
+  'outbounds',
+  'balancers',
+  'settings',
+  'servers',
+  'clients',
+  'telegram',
+];
+const ROUTES_RECOVERY_IDS = ['sections', 'conditions'];
+const toggleCat = (list: string[], id: string) =>
+  list.includes(id) ? list.filter((x) => x !== id) : [...list, id];
+
+function CatChecks({
+  ids,
+  selected,
+  onToggle,
+  attr,
+  counts,
+}: {
+  ids: string[];
+  selected: string[];
+  onToggle: (id: string) => void;
+  attr: 'export' | 'restore';
+  counts?: Record<string, number>;
+}) {
+  const labels: Record<string, string> = {
+    sections: tr('Секции', 'Sections'),
+    conditions: tr('Условия', 'Conditions'),
+    outbounds: tr('Узлы', 'Nodes'),
+    balancers: tr('Балансировщики', 'Balancers'),
+    settings: tr('Настройки', 'Settings'),
+    servers: tr('Серверы', 'Servers'),
+    clients: tr('Клиенты', 'Clients'),
+    telegram: 'Telegram',
+  };
+  return (
+    <div class="ty-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
+      {ALL_RECOVERY_IDS.filter((id) => ids.includes(id)).map((id) => (
+        <label key={id} class="ty-row" style={{ gap: '4px', fontSize: '12px', cursor: 'pointer' }}>
+          <input
+            type="checkbox"
+            {...(attr === 'export' ? { 'data-recovery-export-cat': id } : { 'data-recovery-restore-cat': id })}
+            checked={selected.includes(id)}
+            onChange={() => onToggle(id)}
+          />
+          <span>
+            {labels[id] ?? id}
+            {counts?.[id] !== undefined ? ` (${counts[id]})` : ''}
+          </span>
+        </label>
+      ))}
+    </div>
+  );
+}
+
 export function RecoveryBundleWidget() {
   const [includeSecrets, setIncludeSecrets] = useState(false);
+  const [exportCats, setExportCats] = useState<string[]>(ALL_RECOVERY_IDS);
   const [savePath, setSavePath] = useState('');
   const [verifyStatus, setVerifyStatus] = useState<string | null>(null);
   const [verifyOk, setVerifyOk] = useState<boolean | null>(null);
+  const [loadedSrc, setLoadedSrc] = useState<{ raw?: string; path?: string } | null>(null);
+  const [bundleCats, setBundleCats] = useState<string[]>([]);
+  const [bundleCounts, setBundleCounts] = useState<Record<string, number>>({});
+  const [bundleRedacted, setBundleRedacted] = useState(false);
+  const [restoreCats, setRestoreCats] = useState<string[]>([]);
+  const [restoreMode, setRestoreMode] = useState<'replace' | 'merge'>('replace');
   const [busy, setBusy] = useState(false);
   const verifyFileRef = useRef<HTMLInputElement>(null);
 
   const exportBundle = async () => {
+    if (!exportCats.length) return;
     setBusy(true);
     try {
-      const resp = await endpoints.diagnostics.recoveryBundle(includeSecrets);
-      const bundle = resp.bundle ?? resp;
+      const resp = await endpoints.diagnostics.recoveryBundle(includeSecrets, exportCats);
+      const bundle = (resp.bundle ?? resp) as Record<string, unknown>;
+      const yaml = typeof resp.yaml === 'string' && resp.yaml.trim() ? resp.yaml : '';
       downloadBlobFile(
-        JSON.stringify(bundle, null, 2),
-        `tachyon-recovery-${Date.now()}.json`,
-        'application/json',
+        yaml || JSON.stringify(bundle, null, 2),
+        `tachyon-recovery-${Date.now()}.${yaml ? 'yaml' : 'json'}`,
+        yaml ? 'application/x-yaml' : 'application/json',
       );
-      const meta = (bundle as Record<string, unknown>);
-      const filesCount = Array.isArray(meta.files) ? meta.files.length : 0;
-      const sha = String(meta.manifest_sha256 ?? '').slice(0, 12);
+      const filesCount = Array.isArray(bundle.files) ? bundle.files.length : 0;
+      const sha = String(bundle.manifest_sha256 ?? '').slice(0, 12);
       setVerifyOk(true);
-      setVerifyStatus(
-        `${tr('Выгружено файлов', 'Exported files')}: ${filesCount}${sha ? ` · SHA: ${sha}` : ''}`,
-      );
+      setVerifyStatus(`${tr('Выгружено файлов', 'Exported files')}: ${filesCount}${sha ? ` · SHA: ${sha}` : ''}`);
       showToast(tr('Пакет восстановления выгружен', 'Recovery bundle exported'), 'success');
     } catch (err) {
       showToast(err instanceof Error ? err.message : tr('Ошибка экспорта', 'Export failed'), 'error');
@@ -526,21 +591,20 @@ export function RecoveryBundleWidget() {
 
   const saveToDisk = async () => {
     const p = savePath.trim();
-    if (!p) return;
+    if (!p || !exportCats.length) return;
     setBusy(true);
     try {
       const resp = await endpoints.diagnostics.saveRecoveryBundle({
         include_secrets: includeSecrets,
         save_path: p,
+        categories: exportCats,
       });
       setVerifyOk(true);
-      setVerifyStatus(
-        `${tr('Сохранено в', 'Saved to')}: ${String(resp.saved_path ?? p)}`,
-      );
-      showToast(tr('Пакет восстановления сохранён на диск', 'Recovery bundle saved to disk'), 'success');
+      setVerifyStatus(`${tr('Сохранено в', 'Saved to')}: ${String(resp.saved_path ?? p)}`);
+      showToast(tr('Пакет сохранён на диск', 'Saved to disk'), 'success');
     } catch (err) {
       setVerifyOk(false);
-      const msg = err instanceof Error ? err.message : tr('Ошибка сохранения на диск', 'Failed to save bundle');
+      const msg = err instanceof Error ? err.message : tr('Ошибка сохранения', 'Save failed');
       setVerifyStatus(msg);
       showToast(msg, 'error');
     } finally {
@@ -548,30 +612,74 @@ export function RecoveryBundleWidget() {
     }
   };
 
-  const verifyFile = async (file: File) => {
+  const runVerify = async (src: { raw?: string; path?: string }) => {
     setBusy(true);
     try {
-      const parsed = JSON.parse(await file.text()) as Record<string, unknown>;
-      const resp = await endpoints.diagnostics.verifyRecovery(parsed);
-      const ok =
-        resp.ok !== false &&
-        resp.valid !== false &&
-        (!Array.isArray(resp.errors) || resp.errors.length === 0);
+      const resp = await endpoints.diagnostics.verifyRecovery(src);
+      const ok = resp.ok !== false && resp.valid !== false && (!Array.isArray(resp.errors) || !resp.errors.length);
       setVerifyOk(ok);
       if (ok) {
-        const filesCount = Number(
-          resp.checked_files ?? resp.file_count ?? resp.files_checked ?? 0,
-        );
-        setVerifyStatus(
-          `${tr('Пакет корректен', 'Bundle valid')}${filesCount ? ` (${filesCount})` : ''}`,
-        );
+        const filesCount = Number(resp.checked_files ?? resp.file_count ?? resp.files_checked ?? 0);
+        const fmt = String(resp.format ?? 'yaml').toUpperCase();
+        const cats = Array.isArray(resp.categories)
+          ? resp.categories.map(String).filter((c) => ALL_RECOVERY_IDS.includes(c))
+          : [];
+        const rawCounts = (resp.counts && typeof resp.counts === 'object' ? resp.counts : {}) as Record<string, unknown>;
+        const counts: Record<string, number> = {};
+        for (const [k, v] of Object.entries(rawCounts)) counts[k] = Number(v ?? 0);
+        setLoadedSrc(src);
+        setBundleCats(cats);
+        setBundleCounts(counts);
+        setBundleRedacted(resp.include_secrets === false);
+        setRestoreCats(cats);
+        setVerifyStatus(`${tr('Пакет корректен', 'Bundle valid')} · ${fmt}${filesCount ? ` (${filesCount})` : ''}`);
       } else {
-        const errs = Array.isArray(resp.errors) ? resp.errors.join('; ') : String(resp.error ?? 'Invalid bundle');
+        setLoadedSrc(null);
+        setBundleCats([]);
+        setRestoreCats([]);
+        const errs = Array.isArray(resp.errors) ? resp.errors.join('; ') : String(resp.error ?? 'Invalid');
         setVerifyStatus(`${tr('Ошибка проверки', 'Verification failed')}: ${errs}`);
       }
     } catch (err) {
       setVerifyOk(false);
-      setVerifyStatus(err instanceof Error ? err.message : tr('Некорректный JSON', 'Invalid JSON'));
+      setLoadedSrc(null);
+      setBundleCats([]);
+      setRestoreCats([]);
+      setVerifyStatus(err instanceof Error ? err.message : 'YAML / JSON');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const applyRestore = async () => {
+    if (!loadedSrc || !restoreCats.length) return;
+    const ok = await confirmDialog({
+      title: tr('Восстановить из пакета?', 'Restore from bundle?'),
+      message:
+        restoreMode === 'merge'
+          ? tr('Выбранные разделы будут объединены с текущими.', 'Selected sections will be merged.')
+          : tr('Выбранные разделы будут заменены из пакета.', 'Selected sections will be replaced.'),
+      confirmLabel: tr('Восстановить', 'Restore'),
+    });
+    if (!ok) return;
+    setBusy(true);
+    try {
+      const resp = await endpoints.diagnostics.restoreRecovery({
+        ...loadedSrc,
+        categories: restoreCats,
+        mode: restoreMode,
+      });
+      await refreshBootstrap();
+      draftStore.initBaseline(undefined);
+      const done = Array.isArray(resp.restored_categories) ? resp.restored_categories.length : restoreCats.length;
+      setVerifyOk(true);
+      setVerifyStatus(`${tr('Восстановлено', 'Restored')}: ${done}`);
+      showToast(tr('Восстановлено', 'Restored'), 'success');
+    } catch (err) {
+      setVerifyOk(false);
+      const msg = err instanceof Error ? err.message : tr('Ошибка восстановления', 'Restore failed');
+      setVerifyStatus(msg);
+      showToast(msg, 'error');
     } finally {
       setBusy(false);
     }
@@ -579,6 +687,20 @@ export function RecoveryBundleWidget() {
 
   return (
     <div class="tachyon-settings-list-card" data-recovery-bundle-widget>
+      <div class="ty-row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: '6px' }}>
+        <span class="ty-muted" style={{ fontSize: '12px' }}>YAML</span>
+        <div class="ty-row" style={{ gap: '6px' }}>
+          <button type="button" class="btn btn-sm" onClick={() => setExportCats(ALL_RECOVERY_IDS)}>
+            {tr('Всё', 'All')}
+          </button>
+          <button type="button" class="btn btn-sm" onClick={() => setExportCats(ROUTES_RECOVERY_IDS)}>
+            {tr('Секции и условия', 'Sections & conditions')}
+          </button>
+        </div>
+      </div>
+
+      <CatChecks ids={ALL_RECOVERY_IDS} selected={exportCats} onToggle={(id) => setExportCats((p) => toggleCat(p, id))} attr="export" />
+
       <label class="ty-row" style={{ gap: '8px', fontSize: '12.5px' }}>
         <Switch checked={includeSecrets} onChange={setIncludeSecrets} />
         {tr('Включить секреты, пароли и ключи', 'Include secrets, passwords and keys')}
@@ -590,22 +712,20 @@ export function RecoveryBundleWidget() {
           class="ty-input mono"
           style={{ flex: '1 1 220px' }}
           value={savePath}
-          placeholder="/mnt/usb/tachyon-recovery.json"
+          placeholder="/mnt/usb/tachyon-recovery.yaml"
           onInput={(e) => setSavePath((e.currentTarget as HTMLInputElement).value)}
         />
-        <button
-          type="button"
-          class="btn btn-sm"
-          disabled={busy || !savePath.trim()}
-          onClick={() => void saveToDisk()}
-        >
+        <button type="button" class="btn btn-sm" disabled={busy || !savePath.trim() || !exportCats.length} onClick={() => void saveToDisk()}>
           {tr('Сохранить на USB/диск', 'Save to USB/Disk')}
+        </button>
+        <button type="button" class="btn btn-sm" disabled={busy || !savePath.trim()} onClick={() => void runVerify({ path: savePath.trim() })}>
+          {tr('Открыть с диска', 'Load from Disk')}
         </button>
       </div>
 
       <div class="ty-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
-        <button type="button" class="btn btn-sm btn-primary" disabled={busy} onClick={() => void exportBundle()}>
-          {tr('Скачать JSON', 'Download JSON')}
+        <button type="button" class="btn btn-sm btn-primary" disabled={busy || !exportCats.length} onClick={() => void exportBundle()}>
+          {tr('Скачать YAML', 'Download YAML')}
         </button>
         <button type="button" class="btn btn-sm" disabled={busy} onClick={() => verifyFileRef.current?.click()}>
           {tr('Проверить файл пакета', 'Verify Bundle File')}
@@ -613,22 +733,61 @@ export function RecoveryBundleWidget() {
         <input
           ref={verifyFileRef}
           type="file"
-          accept=".json"
+          accept=".yaml,.yml,.json"
           style={{ display: 'none' }}
           onChange={(ev) => {
-            const file = (ev.currentTarget as HTMLInputElement).files?.[0];
-            if (file) void verifyFile(file);
+            const input = ev.currentTarget as HTMLInputElement;
+            const file = input.files?.[0];
+            if (file) void file.text().then((raw) => runVerify({ raw }));
+            input.value = '';
           }}
         />
       </div>
 
       {verifyStatus && (
-        <div
-          class={verifyOk ? 'tachyon-auth-success' : 'tachyon-auth-error'}
-          role="status"
-          style={{ fontSize: '12px' }}
-        >
+        <div class={verifyOk ? 'tachyon-auth-success' : 'tachyon-auth-error'} role="status" style={{ fontSize: '12px' }}>
           {verifyStatus}
+        </div>
+      )}
+
+      {verifyOk && loadedSrc && bundleCats.length > 0 && (
+        <div class="ty-stack" style={{ gap: '8px', paddingTop: '6px', borderTop: '1px solid var(--border)' }} data-recovery-restore-panel>
+          <div class="ty-row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: '6px' }}>
+            <span style={{ fontSize: '12.5px', fontWeight: 500 }}>{tr('Восстановить', 'Restore')}</span>
+            <select
+              class="ty-select"
+              style={{ width: 'auto', fontSize: '12px' }}
+              data-recovery-restore-mode
+              value={restoreMode}
+              onChange={(e) => setRestoreMode((e.currentTarget as HTMLSelectElement).value as 'replace' | 'merge')}
+            >
+              <option value="replace">{tr('Заменить', 'Replace')}</option>
+              <option value="merge">{tr('Объединить', 'Merge')}</option>
+            </select>
+          </div>
+          <CatChecks
+            ids={bundleCats}
+            selected={restoreCats}
+            onToggle={(id) => setRestoreCats((p) => toggleCat(p, id))}
+            attr="restore"
+            counts={bundleCounts}
+          />
+          {bundleRedacted && (
+            <span class="ty-muted" style={{ fontSize: '11.5px' }}>
+              {tr('Скрытые секреты не перезапишутся.', 'Redacted secrets are kept.')}
+            </span>
+          )}
+          <div>
+            <button
+              type="button"
+              class="btn btn-sm btn-primary"
+              data-recovery-restore-btn
+              disabled={busy || !restoreCats.length}
+              onClick={() => void applyRestore()}
+            >
+              {tr('Восстановить выбранное', 'Restore selected')}
+            </button>
+          </div>
         </div>
       )}
     </div>

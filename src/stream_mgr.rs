@@ -310,7 +310,9 @@ async fn stop_stream_inner() {
             .is_err()
         {
             handle.task.abort();
+            let _ = handle.task.await;
         }
+        tokio::task::yield_now().await;
         STREAM_RUNNING.store(false, Ordering::Release);
     }
 }

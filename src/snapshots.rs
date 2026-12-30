@@ -1563,8 +1563,9 @@ pub fn encode_transfer_code(prof: &TachyonProfileV1) -> anyhow::Result<String> {
 
 pub fn decode_transfer_payload(raw_input: &str) -> anyhow::Result<TachyonProfileV1> {
     let mut text = raw_input.trim().to_string();
-    if text.starts_with('{')
-        && let Ok(val) = serde_json::from_str::<Value>(&text)
+    if !text.starts_with("tachyon://")
+        && let Some(val) = crate::yaml_codec::parse_json_or_yaml(&text)
+        && val.is_object()
     {
         if let Some(code_str) = val
             .get("code")

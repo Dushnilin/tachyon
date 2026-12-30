@@ -1630,13 +1630,15 @@ pub(super) async fn build_doctor_report(
             .and_then(Value::as_array)
             .map(|arr| dns_upstream_error_total(arr, unix_now_secs()))
             .unwrap_or(live.dns_upstream_errors);
+        let effective_wan_healthy =
+            live.wan_healthy || (live.wan_fail_streak == 0 && live.wan_probe_ms == 0);
         let local_dns_addr = local_dns_probe_addr_for(pctx.platform, &d.settings);
         let dns_path_report = crate::dns_doctor::run_dns_path_audit_with_bootstrap(
             local_dns_addr,
             &d.settings,
             &bootstrap_servers,
             live.core_running,
-            live.wan_healthy,
+            effective_wan_healthy,
             dns_up_err,
             live.proxy_fault_present,
         )
@@ -1956,12 +1958,22 @@ pub(super) fn collect_active_outbound_tags(
         active.insert(resolve_leaf(start));
     }
     for sec in &d.sections {
+        if !sec.enabled {
+            continue;
+        }
         let tag = sec.active_selected_tag.trim();
         if !tag.is_empty() {
             active.insert(resolve_leaf(tag));
         }
     }
     active
+}
+
+pub(crate) fn collect_active_outbound_tags_from_live(
+    live_outbounds: &[crate::store::OutboundHealthEntry],
+    d: &RouterStoreData,
+) -> HashSet<String> {
+    collect_active_outbound_tags(None, live_outbounds, d)
 }
 
 /// Sum the cumulative counters for upstreams with a recent error. Core's
@@ -2951,7 +2963,7 @@ pub(super) fn doctor_check_dns_and_sections(
         );
     }
 
-    let (fip_used, fip_cap, fip_evictions) = (
+    let (fip_used, fip_cap, fip_v6_used, fip_v6_cap, fip_evictions) = (
         health_val
             .as_ref()
             .and_then(|h| h.pointer("/dns/fakeip/v4_used"))
@@ -2964,11 +2976,32 @@ pub(super) fn doctor_check_dns_and_sections(
             .unwrap_or(live.fakeip_v4_cap),
         health_val
             .as_ref()
+            .and_then(|h| h.pointer("/dns/fakeip/v6_used"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0),
+        health_val
+            .as_ref()
+            .and_then(|h| h.pointer("/dns/fakeip/v6_cap"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0),
+        health_val
+            .as_ref()
             .and_then(|h| h.pointer("/dns/fakeip/evictions"))
             .and_then(Value::as_u64)
             .unwrap_or(live.fakeip_evictions),
     );
-    if (fip_cap > 0 && fip_used.saturating_mul(100) / fip_cap >= 85) || fip_evictions > 20 {
+    let fip_v4_pct = fip_used
+        .saturating_mul(100)
+        .checked_div(fip_cap)
+        .unwrap_or(0);
+    let fip_v6_pct = fip_v6_used
+        .saturating_mul(100)
+        .checked_div(fip_v6_cap)
+        .unwrap_or(0);
+    let fip_peak_pct = fip_v4_pct.max(fip_v6_pct);
+    let fakeip_overloaded =
+        fip_peak_pct >= 85 || (fip_evictions > 20 && (fip_cap == 0 || fip_peak_pct >= 60));
+    if fakeip_overloaded {
         push_finding_ev(
             findings,
             "fakeip_saturation",
@@ -3409,7 +3442,11 @@ pub(super) fn doctor_check_resources_and_outbounds<'a>(
                 ..Default::default()
             });
         }
-        if let Some(age) = row.wg_age_secs
+        let unselected_pool_member = !active_tags.is_empty()
+            && !active_tags.contains(tag)
+            && member_to_group.contains_key(tag);
+        if !unselected_pool_member
+            && let Some(age) = row.wg_age_secs
             && age > 180
         {
             push_finding_ev(

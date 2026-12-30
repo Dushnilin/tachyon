@@ -263,7 +263,11 @@ impl CoreManager {
             }
             for (k, v) in extra_headers {
                 a.push("-H".to_string());
-                a.push(format!("{k}: {v}"));
+                if v.is_empty() {
+                    a.push(format!("{k}:"));
+                } else {
+                    a.push(format!("{k}: {v}"));
+                }
             }
             a
         };
@@ -493,7 +497,11 @@ impl CoreManager {
             }
             for (k, v) in extra_headers {
                 a.push("-H".to_string());
-                a.push(format!("{k}: {v}"));
+                if v.is_empty() {
+                    a.push(format!("{k}:"));
+                } else {
+                    a.push(format!("{k}: {v}"));
+                }
             }
             a
         };

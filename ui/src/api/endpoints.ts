@@ -370,14 +370,26 @@ export const endpoints = {
       apiClient.post<JsonRecord>('/api/diagnostics/urltest', payload),
     uplinkCache: () => apiClient.get<JsonRecord>('/api/uplink-cache'),
     reconcileUplinkCache: () => apiClient.post<ApiOkResponse>('/api/uplink-cache/reconcile'),
-    recoveryBundle: (includeSecrets = false) =>
+    recoveryBundle: (includeSecrets = false, categories?: string[]) =>
       apiClient.get<JsonRecord>(
-        `/api/recovery/bundle${qs(includeSecrets ? { include_secrets: 1 } : undefined)}`,
+        `/api/recovery/bundle${qs({
+          ...(includeSecrets ? { include_secrets: 1 } : {}),
+          ...(categories?.length ? { categories: categories.join(',') } : {}),
+        })}`,
       ),
-    saveRecoveryBundle: (payload: { include_secrets?: boolean; save_path?: string }) =>
-      apiClient.post<JsonRecord>('/api/recovery/bundle', payload),
+    saveRecoveryBundle: (payload: {
+      include_secrets?: boolean;
+      save_path?: string;
+      categories?: string[];
+    }) => apiClient.post<JsonRecord>('/api/recovery/bundle', payload),
     verifyRecovery: (payload: JsonRecord) =>
       apiClient.post<JsonRecord>('/api/recovery/verify', payload),
+    restoreRecovery: (payload: {
+      raw?: string;
+      path?: string;
+      categories?: string[];
+      mode?: 'replace' | 'merge';
+    }) => apiClient.post<JsonRecord>('/api/recovery/restore', payload),
     ticketExport: () => apiClient.get<JsonRecord>('/api/ticket/export'),
     ticketImport: (payload: JsonRecord) =>
       apiClient.post<JsonRecord>('/api/ticket/import', payload),

@@ -1656,11 +1656,129 @@ fn test_recovery_bundle_export_redact_and_verify_tamper() {
     let serialized_with_secrets = serde_json::to_string(&with_secrets).unwrap();
     assert!(serialized_with_secrets.contains("sk-test-secret-123"));
 
+    assert!(validate_recovery_save_path("/mnt/sda1/recovery.yaml").is_ok());
     assert!(validate_recovery_save_path("/mnt/sda1/recovery.json").is_ok());
-    assert!(validate_recovery_save_path("/tmp/backup.json").is_ok());
+    assert!(validate_recovery_save_path("/tmp/backup.yaml").is_ok());
     assert!(validate_recovery_save_path("/etc/passwd").is_err());
     assert!(validate_recovery_save_path("/mnt/sda1/../../etc/shadow").is_err());
     assert!(validate_recovery_save_path("/mnt/sda1/").is_err());
+}
+
+#[test]
+fn test_recovery_bundle_yaml_selective_export_verify_and_restore() {
+    let mut source = RouterStoreData::default();
+    source.sections.clear();
+    source.conditions.clear();
+    source.outbound_sources.clear();
+    source.settings.admin_pass_hash = "source-hash".to_string();
+    source.settings.ai_doctor_api_key = "sk-source-key".to_string();
+    source.sections.push(RoutingSection {
+        id: "sec_shared".to_string(),
+        label: "Shared Media".to_string(),
+        enabled: true,
+        action: "proxy".to_string(),
+        ..Default::default()
+    });
+    source.conditions.push(TrafficCondition {
+        id: "cond_shared".to_string(),
+        name: "Video Domains".to_string(),
+        enabled: true,
+        domains: vec!["video.example.org".to_string()],
+        ..Default::default()
+    });
+    source.outbound_sources.push(OutboundSource {
+        id: "src_ignored".to_string(),
+        name: "Should Not Be Exported".to_string(),
+        enabled: true,
+        ..Default::default()
+    });
+
+    // Export ONLY sections + conditions (sharing routing setup without subscriptions/settings).
+    let cats = vec!["sections".to_string(), "conditions".to_string()];
+    let bundle = build_recovery_bundle_payload_with_categories(
+        &source,
+        std::path::Path::new("/nonexistent/tachyon.yaml"),
+        false,
+        &cats,
+    );
+    assert_eq!(bundle["format"], "yaml");
+    let yaml_str = crate::yaml_codec::to_yaml_string(&bundle);
+    assert!(yaml_str.contains("config.yaml"));
+    assert!(!yaml_str.contains("Should Not Be Exported"));
+
+    // Parse & verify round-trip from YAML text.
+    let req_body = serde_json::to_vec(&json!({ "raw": yaml_str })).unwrap();
+    let (parsed_bundle, _, _) = parse_recovery_bundle_request(&req_body).expect("parse yaml req");
+    let verified = verify_recovery_bundle_payload(&parsed_bundle);
+    assert_eq!(verified["valid"], Value::Bool(true));
+    assert_eq!(verified["manifest_valid"], Value::Bool(true));
+    assert_eq!(verified["categories"], json!(["sections", "conditions"]));
+    assert_eq!(verified["counts"]["sections"], json!(1));
+    assert_eq!(verified["counts"]["conditions"], json!(1));
+
+    // Restore ONLY `conditions` in merge mode onto an existing target store with its own secrets & sections.
+    let mut target = RouterStoreData::default();
+    target.sections.clear();
+    target.conditions.clear();
+    target.settings.admin_pass_hash = "target-real-hash".to_string();
+    target.sections.push(RoutingSection {
+        id: "sec_local".to_string(),
+        label: "Local Section".to_string(),
+        enabled: true,
+        ..Default::default()
+    });
+    target.conditions.push(TrafficCondition {
+        id: "cond_local".to_string(),
+        name: "Local Cond".to_string(),
+        enabled: true,
+        ..Default::default()
+    });
+
+    let (restored_conds_only, applied_cats, _) = apply_recovery_bundle_restore(
+        &target,
+        &parsed_bundle,
+        Some(&["conditions".to_string()]),
+        true,
+    )
+    .expect("selective merge restore");
+    assert_eq!(applied_cats, vec!["conditions".to_string()]);
+    assert_eq!(restored_conds_only.sections.len(), 1);
+    assert_eq!(restored_conds_only.sections[0].id, "sec_local");
+    assert_eq!(restored_conds_only.conditions.len(), 2);
+    assert!(
+        restored_conds_only
+            .conditions
+            .iter()
+            .any(|c| c.id == "cond_local")
+    );
+    assert!(
+        restored_conds_only
+            .conditions
+            .iter()
+            .any(|c| c.id == "cond_shared")
+    );
+    assert_eq!(
+        restored_conds_only.settings.admin_pass_hash,
+        "target-real-hash"
+    );
+
+    // Restoring redacted settings must preserve existing real admin hash instead of writing [REDACTED].
+    let full_redacted = build_recovery_bundle_payload(
+        &source,
+        std::path::Path::new("/nonexistent/tachyon.yaml"),
+        false,
+    );
+    let (restored_settings, _, _) = apply_recovery_bundle_restore(
+        &target,
+        &full_redacted,
+        Some(&["settings".to_string()]),
+        false,
+    )
+    .expect("redacted settings restore");
+    assert_eq!(
+        restored_settings.settings.admin_pass_hash, "target-real-hash",
+        "redacted placeholder must never overwrite existing live admin_pass_hash"
+    );
 }
 
 #[test]

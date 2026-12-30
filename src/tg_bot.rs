@@ -435,22 +435,17 @@ pub(crate) fn read_core_inbound_port_from(
     let Ok(raw) = std::fs::read_to_string(cfg_path) else {
         return default_port;
     };
-    let Ok(val) = serde_json::from_str::<Value>(&raw) else {
+    let Some(val) = crate::yaml_codec::parse_json_or_yaml(&raw) else {
         return default_port;
     };
     val.get("inbounds")
+        .or_else(|| val.get("listeners"))
         .and_then(Value::as_array)
         .and_then(|arr| {
             arr.iter().find_map(|ib| {
-                let matches_tag = ib
-                    .get("tag")
-                    .and_then(Value::as_str)
-                    .is_some_and(|t| t == tag);
+                let matches_tag = crate::yaml_codec::extract_inbound_tag(ib) == tag;
                 if matches_tag {
-                    ib.get("listen_port")
-                        .and_then(Value::as_u64)
-                        .and_then(|p| u16::try_from(p).ok())
-                        .filter(|&p| p > 0)
+                    crate::yaml_codec::extract_inbound_port(ib)
                 } else {
                     None
                 }

@@ -5816,3 +5816,128 @@ async fn test_reset_desync_cache_and_host_call_real_endpoints_and_check_ok() {
     let _ = srv.await;
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn doctor_ignores_low_utilization_fakeip_evictions_and_unselected_wg_stale() {
+    let dir = std::env::temp_dir().join(format!(
+        "tachyon_doc_fp_{}_{}",
+        std::process::id(),
+        crate::crypto_gen::generate_hex(4)
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let cfg_path = dir.join("tachyon.yaml");
+    std::fs::write(
+        &cfg_path,
+        concat!(
+            "schema: tachyon/v1\n",
+            "upstreams:\n",
+            "  - id: sel-Main\n",
+            "    type: select\n",
+            "    members: [node-vless, node-wg-idle]\n",
+            "  - id: node-vless\n",
+            "    type: vless\n",
+            "    server: 198.51.100.1:443\n",
+            "  - id: node-wg-idle\n",
+            "    type: wireguard\n",
+            "    server: 198.51.100.2:51820\n",
+        ),
+    )
+    .unwrap();
+
+    let state = AppState::load_or_create(dir.join("store.json")).unwrap();
+    let mut store = state.data.blocking_read().clone();
+    store.settings.core_config_path = cfg_path.to_string_lossy().into_owned();
+    store.sections.push(RoutingSection {
+        id: "Main".to_string(),
+        enabled: true,
+        action: "proxy".to_string(),
+        active_selected_tag: "node-vless".to_string(),
+        ..Default::default()
+    });
+    let live = crate::store::LiveTelemetry {
+        core_running: true,
+        wan_healthy: true,
+        dns_healthy: true,
+        nft_table_active: true,
+        ..Default::default()
+    };
+
+    let health_low_util = json!({
+        "dns": {
+            "fakeip": { "v4_used": 2058, "v4_cap": 16384, "v6_used": 2048, "v6_cap": 16384, "evictions": 1369 }
+        },
+        "outbounds": [
+            { "tag": "sel-Main", "type": "selector", "selected": "node-vless" },
+            { "tag": "node-vless", "type": "vless", "dial_ok": 10, "dial_fail": 0 },
+            { "tag": "node-wg-idle", "type": "wireguard", "dial_ok": 1, "dial_fail": 0, "wg_last_handshake_age_secs": 650 }
+        ]
+    });
+
+    let rep_clean = assemble_doctor_report(
+        &state,
+        &store,
+        &live,
+        None,
+        Some(health_low_util),
+        None,
+        None,
+        None,
+        true,
+        "",
+        true,
+    );
+    assert!(
+        !rep_clean
+            .findings
+            .iter()
+            .any(|f| f.id == "fakeip_saturation"),
+        "12% FakeIP utilization with cumulative evictions must not fire fakeip_saturation"
+    );
+    assert!(
+        !rep_clean
+            .findings
+            .iter()
+            .any(|f| f.id == "outbound_wg_stale_node-wg-idle"),
+        "unselected pool WireGuard member must not fire outbound_wg_stale"
+    );
+
+    let health_high_util_and_active_wg = json!({
+        "dns": {
+            "fakeip": { "v4_used": 11000, "v4_cap": 16384, "evictions": 50 }
+        },
+        "outbounds": [
+            { "tag": "sel-Main", "type": "selector", "selected": "node-wg-idle" },
+            { "tag": "node-wg-idle", "type": "wireguard", "dial_ok": 1, "dial_fail": 0, "wg_last_handshake_age_secs": 650 }
+        ]
+    });
+    let rep_warn = assemble_doctor_report(
+        &state,
+        &store,
+        &live,
+        None,
+        Some(health_high_util_and_active_wg),
+        None,
+        None,
+        None,
+        true,
+        "",
+        true,
+    );
+    assert!(
+        rep_warn
+            .findings
+            .iter()
+            .any(|f| f.id == "fakeip_saturation"),
+        "67% FakeIP utilization + evictions > 20 must fire fakeip_saturation"
+    );
+    assert!(
+        rep_warn
+            .findings
+            .iter()
+            .any(|f| f.id == "outbound_wg_stale_node-wg-idle"),
+        "active selected WireGuard outbound with stale handshake must fire outbound_wg_stale"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

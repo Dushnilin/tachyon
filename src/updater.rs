@@ -4644,7 +4644,7 @@ async fn install_core_binary_release(
     if core_config_path.is_file() {
         let wg_tags = std::fs::read_to_string(&core_config_path)
             .ok()
-            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+            .and_then(|raw| crate::yaml_codec::parse_json_or_yaml(&raw))
             .map(|cfg| collect_wg_endpoints_from_config_json(&cfg).0)
             .unwrap_or_default();
         if !wg_tags.is_empty() {

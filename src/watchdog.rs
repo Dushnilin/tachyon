@@ -2320,7 +2320,12 @@ fn run_self_heal_tick_boxed<'a>(
         }
 
         let live_snap = {
+            let d_snap = core.state.data.read().await;
             let live = core.state.live.read().await;
+            let active_selected = crate::diagnostics::collect_active_outbound_tags_from_live(
+                &live.outbound_health,
+                &d_snap,
+            );
             (
                 live.core_fd_open,
                 live.core_fd_limit,
@@ -2328,7 +2333,11 @@ fn run_self_heal_tick_boxed<'a>(
                 live.watchdog_state.clone(),
                 live.outbound_health
                     .iter()
-                    .filter(|o| o.wg_last_handshake_age_secs.is_some_and(|a| a > 180))
+                    .filter(|o| {
+                        o.wg_last_handshake_age_secs.is_some_and(|a| a > 180)
+                            && (active_selected.is_empty()
+                                || active_selected.contains(o.tag.as_str()))
+                    })
                     .map(|o| o.tag.clone())
                     .collect::<Vec<String>>(),
             )
@@ -2453,14 +2462,33 @@ fn run_self_heal_tick_boxed<'a>(
             };
             if due_proxy {
                 let first_tag = {
+                    let d_snap = core.state.data.read().await;
                     let live = core.state.live.read().await;
+                    let active_selected =
+                        crate::diagnostics::collect_active_outbound_tags_from_live(
+                            &live.outbound_health,
+                            &d_snap,
+                        );
+                    let is_proxy_probe_candidate = |tag: &str| {
+                        !tag.is_empty()
+                            && !tag.eq_ignore_ascii_case("direct")
+                            && !tag.eq_ignore_ascii_case("block")
+                            && !tag.eq_ignore_ascii_case("reject")
+                            && !tag.eq_ignore_ascii_case("dns")
+                            && !tag.starts_with("desync-")
+                            && !tag.starts_with("srv-")
+                    };
                     live.outbound_health
                         .iter()
                         .find(|o| {
-                            !o.tag.eq_ignore_ascii_case("direct")
-                                && !o.tag.eq_ignore_ascii_case("block")
-                                && !o.tag.eq_ignore_ascii_case("reject")
-                                && !o.tag.eq_ignore_ascii_case("dns")
+                            is_proxy_probe_candidate(&o.tag)
+                                && !active_selected.is_empty()
+                                && active_selected.contains(o.tag.as_str())
+                        })
+                        .or_else(|| {
+                            live.outbound_health.iter().find(|o| {
+                                is_proxy_probe_candidate(&o.tag) && active_selected.is_empty()
+                            })
                         })
                         .map(|o| o.tag.clone())
                 };
@@ -2484,7 +2512,9 @@ fn run_self_heal_tick_boxed<'a>(
         #[cfg(feature = "stream")]
         let stream_down = if stream_enabled {
             let st = Box::pin(crate::stream_mgr::get_stream_status(&core.state)).await;
+            let port = st.get("port").and_then(Value::as_u64).unwrap_or(8090) as u16;
             st.get("running").and_then(Value::as_bool) != Some(true)
+                && !crate::stream_mgr::is_stream_reachable(port)
         } else {
             false
         };
@@ -2680,8 +2710,8 @@ fn run_self_heal_tick_boxed<'a>(
                             &core.state,
                             &d_snap.settings,
                         );
-                        let cfg_invalid = std::fs::read(&cfg_path)
-                            .map(|bytes| serde_json::from_slice::<Value>(&bytes).is_err())
+                        let cfg_invalid = std::fs::read_to_string(&cfg_path)
+                            .map(|raw| crate::yaml_codec::parse_json_or_yaml(&raw).is_none())
                             .unwrap_or(false);
                         if cfg_invalid && core.state.lkg_path.exists() {
                             "rollback_known_good".to_string()

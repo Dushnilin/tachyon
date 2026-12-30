@@ -214,6 +214,124 @@ pub(super) fn redact_recovery_uci(raw: &str) -> String {
     out
 }
 
+pub(super) const ALL_RECOVERY_CATEGORIES: &[&str] = &[
+    "sections",
+    "conditions",
+    "outbounds",
+    "balancers",
+    "settings",
+    "servers",
+    "clients",
+    "telegram",
+];
+
+pub(super) fn normalize_recovery_categories(raw: Option<&[String]>) -> Vec<String> {
+    let Some(items) = raw else {
+        return ALL_RECOVERY_CATEGORIES
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect();
+    };
+    let mut out = Vec::new();
+    for item in items {
+        for part in item.split(',') {
+            let key = part.trim().to_ascii_lowercase();
+            if ALL_RECOVERY_CATEGORIES.contains(&key.as_str())
+                && !out.iter().any(|existing| existing == &key)
+            {
+                out.push(key);
+            }
+        }
+    }
+    if out.is_empty() {
+        return ALL_RECOVERY_CATEGORIES
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect();
+    }
+    out
+}
+
+fn recovery_category_store_keys(cat: &str) -> &'static [&'static str] {
+    match cat {
+        "sections" => &["sections"],
+        "conditions" => &["conditions"],
+        "outbounds" => &["outbound_sources", "outbound_groups"],
+        "balancers" => &["balancers"],
+        "settings" => &["settings"],
+        "servers" => &["servers"],
+        "clients" => &["profiles", "schedules", "guest_mode", "device_registry"],
+        "telegram" => &["telegram"],
+        _ => &[],
+    }
+}
+
+fn compute_recovery_category_counts(
+    store_map: &serde_json::Map<String, Value>,
+    categories: &[String],
+) -> serde_json::Map<String, Value> {
+    let mut counts = serde_json::Map::new();
+    for cat in categories {
+        let count: usize = match cat.as_str() {
+            "sections" => store_map
+                .get("sections")
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len),
+            "conditions" => store_map
+                .get("conditions")
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len),
+            "outbounds" => {
+                store_map
+                    .get("outbound_sources")
+                    .and_then(Value::as_array)
+                    .map_or(0, Vec::len)
+                    + store_map
+                        .get("outbound_groups")
+                        .and_then(Value::as_array)
+                        .map_or(0, Vec::len)
+            }
+            "balancers" => store_map
+                .get("balancers")
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len),
+            "settings" => usize::from(
+                store_map
+                    .get("settings")
+                    .and_then(Value::as_object)
+                    .is_some_and(|m| !m.is_empty()),
+            ),
+            "servers" => store_map
+                .get("servers")
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len),
+            "clients" => {
+                store_map
+                    .get("profiles")
+                    .and_then(Value::as_array)
+                    .map_or(0, Vec::len)
+                    + store_map
+                        .get("schedules")
+                        .and_then(Value::as_array)
+                        .map_or(0, Vec::len)
+                    + store_map
+                        .get("device_registry")
+                        .and_then(Value::as_object)
+                        .map_or(0, serde_json::Map::len)
+            }
+            "telegram" => usize::from(
+                store_map
+                    .get("telegram")
+                    .and_then(Value::as_object)
+                    .is_some_and(|m| !m.is_empty()),
+            ),
+            _ => 0,
+        };
+        counts.insert(cat.clone(), json!(count));
+    }
+    counts
+}
+
 pub(super) fn compute_recovery_manifest_hash(files: &[Value]) -> String {
     let mut material = String::from("schema_version=1\n");
     for f in files {
@@ -225,11 +343,25 @@ pub(super) fn compute_recovery_manifest_hash(files: &[Value]) -> String {
     crypto_gen::sha256_bytes_hex(material.as_bytes())
 }
 
+#[cfg(test)]
 pub(super) fn build_recovery_bundle_payload(
     data: &crate::store::RouterStoreData,
     store_path: &std::path::Path,
     include_secrets: bool,
 ) -> Value {
+    let all = normalize_recovery_categories(None);
+    build_recovery_bundle_payload_with_categories(data, store_path, include_secrets, &all)
+}
+
+pub(super) fn build_recovery_bundle_payload_with_categories(
+    data: &crate::store::RouterStoreData,
+    store_path: &std::path::Path,
+    include_secrets: bool,
+    categories_raw: &[String],
+) -> Value {
+    let categories = normalize_recovery_categories(Some(categories_raw));
+    let is_full_bundle = categories.len() == ALL_RECOVERY_CATEGORIES.len();
+
     let mut files: Vec<Value> = Vec::new();
     let mut push_file = |path: &str, content: String| {
         let sha256 = crypto_gen::sha256_bytes_hex(content.as_bytes());
@@ -243,60 +375,208 @@ pub(super) fn build_recovery_bundle_payload(
         }));
     };
 
-    let raw_yaml = if crate::store::is_yaml_store_path(store_path)
-        && let Ok(raw) = std::fs::read_to_string(store_path)
-    {
-        raw
-    } else {
-        let map = crate::store::build_unified_tachyon_yaml_map(data);
-        crate::yaml_codec::to_yaml_string(&Value::Object(map))
-    };
-    let final_yaml = if include_secrets {
-        raw_yaml
-    } else {
-        redact_recovery_yaml(&raw_yaml)
-    };
-    push_file("/etc/tachyon/tachyon.yaml", final_yaml);
-
-    if let Ok(mut store_val) = crate::store::to_json_value_via_compact(data) {
+    let mut counts = serde_json::Map::new();
+    if let Ok(Value::Object(full_store_map)) = crate::store::to_json_value_via_compact(data) {
+        let mut selected_map = serde_json::Map::new();
+        for cat in &categories {
+            for key in recovery_category_store_keys(cat) {
+                if let Some(v) = full_store_map.get(*key) {
+                    selected_map.insert((*key).to_string(), v.clone());
+                }
+            }
+        }
+        counts = compute_recovery_category_counts(&selected_map, &categories);
+        let mut selected_val = Value::Object(selected_map);
         if !include_secrets {
-            redact_recovery_json(&mut store_val);
+            redact_recovery_json(&mut selected_val);
         }
-        if let Ok(store_json) = serde_json::to_string_pretty(&store_val) {
-            push_file("store.json", store_json);
-        }
+        let cfg_yaml = crate::yaml_codec::to_yaml_string(&selected_val);
+        push_file("config.yaml", cfg_yaml);
     }
 
-    if let Ok(uci_raw) = std::fs::read_to_string("/etc/config/tachyon") {
-        let final_uci = if include_secrets {
-            uci_raw
+    if is_full_bundle {
+        let raw_yaml = if crate::store::is_yaml_store_path(store_path)
+            && let Ok(raw) = std::fs::read_to_string(store_path)
+        {
+            raw
         } else {
-            redact_recovery_uci(&uci_raw)
+            let map = crate::store::build_unified_tachyon_yaml_map(data);
+            crate::yaml_codec::to_yaml_string(&Value::Object(map))
         };
-        push_file("/etc/config/tachyon", final_uci);
-    }
+        let final_yaml = if include_secrets {
+            raw_yaml
+        } else {
+            redact_recovery_yaml(&raw_yaml)
+        };
+        push_file("/etc/tachyon/tachyon.yaml", final_yaml);
 
-    if let Ok(core_raw) = std::fs::read_to_string("/etc/tachyon-core/config.json") {
-        let final_core = if include_secrets {
-            core_raw
-        } else if let Ok(mut parsed) = serde_json::from_str::<Value>(&core_raw) {
-            redact_recovery_json(&mut parsed);
-            serde_json::to_string_pretty(&parsed).unwrap_or(core_raw)
-        } else {
-            core_raw
-        };
-        push_file("/etc/tachyon-core/config.json", final_core);
+        if let Ok(uci_raw) = std::fs::read_to_string("/etc/config/tachyon") {
+            let final_uci = if include_secrets {
+                uci_raw
+            } else {
+                redact_recovery_uci(&uci_raw)
+            };
+            push_file("/etc/config/tachyon", final_uci);
+        }
     }
 
     let manifest_sha256 = compute_recovery_manifest_hash(&files);
     json!({
         "schema_version": 1,
+        "format": "yaml",
         "created_at": crate::store::unix_now_secs(),
         "edition": crate::store::TACHYON_EDITION,
         "include_secrets": include_secrets,
+        "categories": categories,
+        "counts": Value::Object(counts),
         "files": files,
         "manifest_sha256": manifest_sha256,
     })
+}
+
+fn extract_recovery_store_map(bundle: &Value) -> Option<serde_json::Map<String, Value>> {
+    let files = bundle.get("files").and_then(Value::as_array)?;
+    let find_content = |target: &str| -> Option<&str> {
+        files.iter().find_map(|f| {
+            let path = f.get("path").and_then(Value::as_str)?;
+            (path == target).then(|| f.get("content").and_then(Value::as_str))?
+        })
+    };
+
+    if let Some(cfg_yaml) = find_content("config.yaml")
+        && let Some(Value::Object(map)) = crate::yaml_codec::parse_json_or_yaml(cfg_yaml)
+    {
+        return Some(map);
+    }
+    if let Some(store_json) = find_content("store.json")
+        && let Some(Value::Object(map)) = crate::yaml_codec::parse_json_or_yaml(store_json)
+    {
+        return Some(map);
+    }
+    if let Some(unified_yaml) = find_content("/etc/tachyon/tachyon.yaml")
+        && let Some(Value::Object(root)) = crate::yaml_codec::parse_json_or_yaml(unified_yaml)
+    {
+        let mut out = serde_json::Map::new();
+        if let Some(Value::Object(router_map)) = root.get("router") {
+            for (k, v) in router_map {
+                out.insert(k.clone(), v.clone());
+            }
+        }
+        if let Some(v) = root.get("devices") {
+            out.insert("device_registry".to_string(), v.clone());
+        }
+        if let Some(Value::Object(policies)) = root.get("policies") {
+            for k in ["profiles", "schedules", "guest_mode"] {
+                if let Some(v) = policies.get(k) {
+                    out.insert(k.to_string(), v.clone());
+                }
+            }
+        }
+        if let Some(v) = root.get("telegram") {
+            out.insert("telegram".to_string(), v.clone());
+        }
+        if !out.is_empty() {
+            return Some(out);
+        }
+    }
+    None
+}
+
+fn detect_recovery_categories_in_map(
+    bundle: &Value,
+    store_map: &serde_json::Map<String, Value>,
+) -> Vec<String> {
+    if let Some(declared) = bundle.get("categories").and_then(Value::as_array) {
+        let mut out = Vec::new();
+        for item in declared {
+            if let Some(s) = item.as_str() {
+                let key = s.trim().to_ascii_lowercase();
+                if ALL_RECOVERY_CATEGORIES.contains(&key.as_str())
+                    && recovery_category_store_keys(&key)
+                        .iter()
+                        .any(|k| store_map.contains_key(*k))
+                    && !out.iter().any(|existing| existing == &key)
+                {
+                    out.push(key);
+                }
+            }
+        }
+        if !out.is_empty() {
+            return out;
+        }
+    }
+    let mut detected = Vec::new();
+    for cat in ALL_RECOVERY_CATEGORIES {
+        if recovery_category_store_keys(cat)
+            .iter()
+            .any(|k| store_map.contains_key(*k))
+        {
+            detected.push((*cat).to_string());
+        }
+    }
+    detected
+}
+
+pub(super) fn parse_recovery_bundle_request(
+    body: &[u8],
+) -> Result<(Value, Option<Vec<String>>, bool), String> {
+    let raw_text = std::str::from_utf8(body)
+        .map_err(|_| "Request body is not valid UTF-8".to_string())?
+        .trim();
+    if raw_text.is_empty() {
+        return Err("Empty recovery bundle payload".to_string());
+    }
+    let parsed = crate::yaml_codec::parse_json_or_yaml(raw_text)
+        .ok_or_else(|| "Invalid YAML or JSON recovery bundle".to_string())?;
+
+    let selected_cats: Option<Vec<String>> = parsed
+        .get("categories")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        });
+    let merge = parsed
+        .get("mode")
+        .and_then(Value::as_str)
+        .is_some_and(|m| m.trim().eq_ignore_ascii_case("merge"))
+        || parsed
+            .get("merge")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+
+    if let Some(raw_str) = parsed
+        .get("raw")
+        .or_else(|| parsed.get("yaml"))
+        .and_then(Value::as_str)
+    {
+        let inner = crate::yaml_codec::parse_json_or_yaml(raw_str)
+            .ok_or_else(|| "Invalid YAML or JSON in bundle text".to_string())?;
+        return Ok((inner, selected_cats, merge));
+    }
+
+    if let Some(path_str) = parsed
+        .get("path")
+        .or_else(|| parsed.get("save_path"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let validated = validate_recovery_save_path(path_str)?;
+        let file_raw = std::fs::read_to_string(&validated)
+            .map_err(|e| format!("Failed to read bundle '{}': {e}", validated.display()))?;
+        let inner = crate::yaml_codec::parse_json_or_yaml(&file_raw)
+            .ok_or_else(|| "File does not contain valid YAML or JSON bundle".to_string())?;
+        return Ok((inner, selected_cats, merge));
+    }
+
+    if let Some(inner) = parsed.get("bundle") {
+        return Ok((inner.clone(), selected_cats, merge));
+    }
+
+    Ok((parsed, selected_cats, merge))
 }
 
 pub(super) fn verify_recovery_bundle_payload(raw: &Value) -> Value {
@@ -351,13 +631,195 @@ pub(super) fn verify_recovery_bundle_payload(raw: &Value) -> Value {
         errors.push("manifest_sha256 mismatch".to_string());
     }
     let valid = errors.is_empty();
+    let (categories, counts) = if let Some(store_map) = extract_recovery_store_map(bundle) {
+        let cats = detect_recovery_categories_in_map(bundle, &store_map);
+        let cnts = compute_recovery_category_counts(&store_map, &cats);
+        (cats, cnts)
+    } else {
+        (Vec::new(), serde_json::Map::new())
+    };
     json!({
         "ok": true,
         "valid": valid,
         "checked_files": files.len(),
         "manifest_valid": manifest_valid,
+        "format": bundle.get("format").and_then(Value::as_str).unwrap_or("json"),
+        "created_at": bundle.get("created_at").and_then(Value::as_i64).unwrap_or(0),
+        "edition": bundle.get("edition").and_then(Value::as_str).unwrap_or(""),
+        "include_secrets": bundle.get("include_secrets").and_then(Value::as_bool).unwrap_or(false),
+        "categories": categories,
+        "counts": Value::Object(counts),
         "errors": errors,
     })
+}
+
+fn restore_redacted_secrets_in_value(incoming: &mut Value, current: &Value) {
+    match (incoming, current) {
+        (Value::Object(inc_map), Value::Object(cur_map)) => {
+            for (k, v) in inc_map.iter_mut() {
+                if let Some(cur_v) = cur_map.get(k) {
+                    if v.as_str() == Some("[REDACTED]") {
+                        *v = cur_v.clone();
+                    } else {
+                        restore_redacted_secrets_in_value(v, cur_v);
+                    }
+                } else if v.as_str() == Some("[REDACTED]") {
+                    *v = Value::String(String::new());
+                }
+            }
+        }
+        (Value::Array(inc_arr), Value::Array(cur_arr)) => {
+            for item in inc_arr.iter_mut() {
+                if let Some(id) = item.get("id").and_then(Value::as_str)
+                    && let Some(cur_match) = cur_arr
+                        .iter()
+                        .find(|c| c.get("id").and_then(Value::as_str) == Some(id))
+                {
+                    restore_redacted_secrets_in_value(item, cur_match);
+                    continue;
+                }
+                clear_unresolved_redacted_placeholders(item);
+            }
+        }
+        (inc, cur) if inc.as_str() == Some("[REDACTED]") => {
+            *inc = cur.clone();
+        }
+        _ => {}
+    }
+}
+
+fn clear_unresolved_redacted_placeholders(val: &mut Value) {
+    match val {
+        Value::Object(map) => {
+            for v in map.values_mut() {
+                if v.as_str() == Some("[REDACTED]") {
+                    *v = Value::String(String::new());
+                } else {
+                    clear_unresolved_redacted_placeholders(v);
+                }
+            }
+        }
+        Value::Array(arr) => {
+            for item in arr.iter_mut() {
+                clear_unresolved_redacted_placeholders(item);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn merge_json_array_by_id(current: &Value, incoming: &Value) -> Value {
+    let mut out = current.as_array().cloned().unwrap_or_default();
+    if let Some(inc_arr) = incoming.as_array() {
+        for item in inc_arr {
+            if let Some(id) = item.get("id").and_then(Value::as_str)
+                && !id.is_empty()
+            {
+                if let Some(slot) = out
+                    .iter_mut()
+                    .find(|existing| existing.get("id").and_then(Value::as_str) == Some(id))
+                {
+                    *slot = item.clone();
+                } else {
+                    out.push(item.clone());
+                }
+            } else {
+                out.push(item.clone());
+            }
+        }
+    }
+    Value::Array(out)
+}
+
+pub(super) fn apply_recovery_bundle_restore(
+    current: &crate::store::RouterStoreData,
+    raw_bundle: &Value,
+    requested_categories: Option<&[String]>,
+    merge: bool,
+) -> anyhow::Result<(
+    crate::store::RouterStoreData,
+    Vec<String>,
+    serde_json::Map<String, Value>,
+)> {
+    let bundle = raw_bundle.get("bundle").unwrap_or(raw_bundle);
+    let check = verify_recovery_bundle_payload(bundle);
+    if check.get("valid").and_then(Value::as_bool) != Some(true) {
+        let errs = check
+            .get("errors")
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            })
+            .unwrap_or_else(|| "Bundle verification failed".to_string());
+        anyhow::bail!("Recovery bundle verification failed: {errs}");
+    }
+    let Some(incoming_map) = extract_recovery_store_map(bundle) else {
+        anyhow::bail!("Recovery bundle does not contain restorable configuration");
+    };
+    let available = detect_recovery_categories_in_map(bundle, &incoming_map);
+    if available.is_empty() {
+        anyhow::bail!("Recovery bundle contains no recognized configuration categories");
+    }
+
+    let selected: Vec<String> = match requested_categories {
+        Some(req) if !req.is_empty() => normalize_recovery_categories(Some(req))
+            .into_iter()
+            .filter(|c| available.iter().any(|a| a == c))
+            .collect(),
+        _ => available.clone(),
+    };
+    if selected.is_empty() {
+        anyhow::bail!("None of the selected categories exist in this recovery bundle");
+    }
+
+    let Value::Object(mut merged_map) = crate::store::to_json_value_via_compact(current)
+        .map_err(|e| anyhow::anyhow!("Failed to serialize current store: {e}"))?
+    else {
+        anyhow::bail!("Current store did not serialize as object");
+    };
+
+    for cat in &selected {
+        for key in recovery_category_store_keys(cat) {
+            let Some(mut inc_val) = incoming_map.get(*key).cloned() else {
+                continue;
+            };
+            if let Some(cur_val) = merged_map.get(*key) {
+                restore_redacted_secrets_in_value(&mut inc_val, cur_val);
+            } else {
+                clear_unresolved_redacted_placeholders(&mut inc_val);
+            }
+            if merge {
+                match (merged_map.get(*key), &inc_val) {
+                    (Some(cur_val), Value::Array(_)) => {
+                        let merged = merge_json_array_by_id(cur_val, &inc_val);
+                        merged_map.insert((*key).to_string(), merged);
+                    }
+                    (Some(Value::Object(cur_obj)), Value::Object(inc_obj))
+                        if *key == "device_registry" =>
+                    {
+                        let mut combined = cur_obj.clone();
+                        for (dk, dv) in inc_obj {
+                            combined.insert(dk.clone(), dv.clone());
+                        }
+                        merged_map.insert((*key).to_string(), Value::Object(combined));
+                    }
+                    _ => {
+                        merged_map.insert((*key).to_string(), inc_val);
+                    }
+                }
+            } else {
+                merged_map.insert((*key).to_string(), inc_val);
+            }
+        }
+    }
+
+    let restored_counts = compute_recovery_category_counts(&incoming_map, &selected);
+    let restored: crate::store::RouterStoreData = serde_json::from_value(Value::Object(merged_map))
+        .map_err(|e| anyhow::anyhow!("Invalid configuration data in recovery bundle: {e}"))?;
+    Ok((restored, selected, restored_counts))
 }
 
 pub(super) fn matches_connection_filter(

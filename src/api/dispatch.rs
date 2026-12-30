@@ -1110,7 +1110,7 @@ pub(super) async fn dispatch_api(
             .await
         }
         ("GET", "/api/recovery/bundle") | ("POST", "/api/recovery/bundle") => {
-            let (include_secrets, save_path_opt) = if method == "GET" {
+            let (include_secrets, save_path_opt, categories_opt) = if method == "GET" {
                 let inc = matches!(
                     extract_single_query_param(query, "include_secrets")
                         .unwrap_or_default()
@@ -1119,7 +1119,10 @@ pub(super) async fn dispatch_api(
                         .as_str(),
                     "1" | "true" | "yes" | "on"
                 );
-                (inc, None)
+                let cats = extract_single_query_param(query, "categories")
+                    .map(|s| vec![s])
+                    .filter(|v| !v[0].trim().is_empty());
+                (inc, None, cats)
             } else {
                 let val = serde_json::from_slice::<Value>(body).unwrap_or_else(|_| json!({}));
                 let inc = val
@@ -1131,12 +1134,29 @@ pub(super) async fn dispatch_api(
                     .and_then(Value::as_str)
                     .map(|s| s.trim().to_string())
                     .filter(|s| !s.is_empty());
-                (inc, sp)
+                let cats = val
+                    .get("categories")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_string)
+                            .collect::<Vec<_>>()
+                    })
+                    .filter(|v| !v.is_empty());
+                (inc, sp, cats)
             };
+            let normalized_cats = normalize_recovery_categories(categories_opt.as_deref());
             let bundle = {
                 let d = state.data.read().await;
-                build_recovery_bundle_payload(&d, &state.path, include_secrets)
+                build_recovery_bundle_payload_with_categories(
+                    &d,
+                    &state.path,
+                    include_secrets,
+                    &normalized_cats,
+                )
             };
+            let yaml_text = crate::yaml_codec::to_yaml_string(&bundle);
             if let Some(raw_save) = save_path_opt {
                 let validated = match validate_recovery_save_path(&raw_save) {
                     Ok(p) => p,
@@ -1154,16 +1174,24 @@ pub(super) async fn dispatch_api(
                     )
                     .await;
                 }
-                let encoded = match serde_json::to_string_pretty(&bundle) {
-                    Ok(s) => s,
-                    Err(e) => {
-                        return send_json(
-                            stream,
-                            500,
-                            &json!({"ok": false, "error": format!("Failed to encode bundle: {e}")}),
-                        )
-                        .await;
+                let use_json = validated
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("json"));
+                let encoded = if use_json {
+                    match serde_json::to_string_pretty(&bundle) {
+                        Ok(s) => s,
+                        Err(e) => {
+                            return send_json(
+                                stream,
+                                500,
+                                &json!({"ok": false, "error": format!("Failed to encode bundle: {e}")}),
+                            )
+                            .await;
+                        }
                     }
+                } else {
+                    yaml_text.clone()
                 };
                 if let Err(e) = crypto_gen::write_file_if_changed(&validated, encoded.as_bytes()) {
                     return send_json(
@@ -1179,19 +1207,60 @@ pub(super) async fn dispatch_api(
                     &json!({
                         "ok": true,
                         "saved_path": validated.to_string_lossy(),
+                        "yaml": yaml_text,
                         "bundle": bundle,
                     }),
                 )
                 .await;
             }
-            send_json(stream, 200, &json!({"ok": true, "bundle": bundle})).await
+            send_json(
+                stream,
+                200,
+                &json!({"ok": true, "yaml": yaml_text, "bundle": bundle}),
+            )
+            .await
         }
         ("POST", "/api/recovery/verify") => {
-            let Ok(val) = serde_json::from_slice::<Value>(body) else {
-                return send_err(stream, 400, "invalid json").await;
+            let (bundle_val, _, _) = match parse_recovery_bundle_request(body) {
+                Ok(v) => v,
+                Err(msg) => return send_err(stream, 400, &msg).await,
             };
-            let res = verify_recovery_bundle_payload(&val);
+            let res = verify_recovery_bundle_payload(&bundle_val);
             send_json(stream, 200, &res).await
+        }
+        ("POST", "/api/recovery/restore") => {
+            let (bundle_val, selected_cats, merge) = match parse_recovery_bundle_request(body) {
+                Ok(v) => v,
+                Err(msg) => return send_err(stream, 400, &msg).await,
+            };
+            let current = state.data.read().await.clone();
+            let (candidate, restored_categories, counts) = match apply_recovery_bundle_restore(
+                &current,
+                &bundle_val,
+                selected_cats.as_deref(),
+                merge,
+            ) {
+                Ok(res) => res,
+                Err(e) => return send_err(stream, 400, &e.to_string()).await,
+            };
+            match commit_and_sync(state, candidate).await {
+                Ok(plan) => {
+                    let _ = core.apply_or_reload().await;
+                    send_json(
+                        stream,
+                        200,
+                        &json!({
+                            "ok": true,
+                            "restored_categories": restored_categories,
+                            "counts": Value::Object(counts),
+                            "mode": if merge { "merge" } else { "replace" },
+                            "plan": plan,
+                        }),
+                    )
+                    .await
+                }
+                Err(e) => send_err(stream, 400, &e.to_string()).await,
+            }
         }
         ("POST", "/api/core/route-domain") | ("POST", "/api/agent/v1/domain/add") => {
             let Ok(val) = serde_json::from_slice::<Value>(body) else {
@@ -4779,7 +4848,11 @@ pub(super) async fn dispatch_api(
                 raw_target
             };
             let cur_secs = snapshots::transient_json_sections(state).await;
-            let res = snapshots::snapshot_export(state, &cur_secs, effective_target).await;
+            let mut res = snapshots::snapshot_export(state, &cur_secs, effective_target).await;
+            let yaml_payload = crate::yaml_codec::to_yaml_string(&res);
+            if let Some(obj) = res.as_object_mut() {
+                obj.insert("yaml".to_string(), json!(yaml_payload));
+            }
             send_json(stream, 200, &res).await
         }
         ("POST", "/api/snapshots/import") => {
