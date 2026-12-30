@@ -66,11 +66,10 @@ pub(super) fn build_doctor_store_snapshot(store: &RouterStoreData) -> (RouterSto
         smart_detect_mode: store.settings.smart_detect_mode.clone(),
         selective_tproxy: crate::net_stack::selective_tproxy_active(store),
         routing_strategy: store.settings.routing_strategy.clone(),
-        bootstrap_dns_servers: if store.settings.bootstrap_dns_servers.is_empty() {
-            Vec::new()
-        } else {
-            vec![String::new()]
-        },
+        bootstrap_dns_servers: store.settings.bootstrap_dns_servers.clone(),
+        rulesets_dir: store.settings.rulesets_dir.clone(),
+        lite_mode: store.settings.lite_mode,
+        stream_enabled: store.settings.stream_enabled,
         fakeip_enabled: store.settings.fakeip_enabled,
         enable_watchdog: store.settings.enable_watchdog,
         dont_touch_dhcp: store.settings.dont_touch_dhcp,
@@ -87,25 +86,32 @@ pub(super) fn build_doctor_store_snapshot(store: &RouterStoreData) -> (RouterSto
         ..Default::default()
     };
 
-    let needs_fakeip_matchers = |section: &crate::store::RoutingSection| {
-        section.enabled
-            && section.disable_fakeip
-            && !matches!(
-                section.action.trim().to_ascii_lowercase().as_str(),
-                "dns" | "direct" | "bypass" | "block" | "reject" | "hosts"
-            )
-    };
-    let condition_ids: HashSet<&str> = store
+    let mut condition_ids: HashSet<&str> = store
         .sections
         .iter()
-        .filter(|section| needs_fakeip_matchers(section))
+        .filter(|section| section.enabled)
         .flat_map(|section| section.condition_refs.iter().map(String::as_str))
         .collect();
+    let cond_by_id: HashMap<&str, &crate::store::TrafficCondition> = store
+        .conditions
+        .iter()
+        .map(|c| (c.id.as_str(), c))
+        .collect();
+    let mut stack: Vec<&str> = condition_ids.iter().copied().collect();
+    while let Some(cid) = stack.pop() {
+        if let Some(cond) = cond_by_id.get(cid) {
+            for child in &cond.children {
+                if condition_ids.insert(child.as_str()) {
+                    stack.push(child.as_str());
+                }
+            }
+        }
+    }
     let sections = store
         .sections
         .iter()
         .map(|section| {
-            let include_matchers = needs_fakeip_matchers(section);
+            let inc = section.enabled;
             crate::store::RoutingSection {
                 id: section.id.clone(),
                 enabled: section.enabled,
@@ -114,23 +120,158 @@ pub(super) fn build_doctor_store_snapshot(store: &RouterStoreData) -> (RouterSto
                 action: section.action.clone(),
                 connection_type: section.connection_type.clone(),
                 disable_fakeip: section.disable_fakeip,
-                condition_refs: if include_matchers {
+                condition_refs: if inc {
                     section.condition_refs.clone()
                 } else {
                     Vec::new()
                 },
-                domains: if include_matchers && !section.domains.is_empty() {
-                    vec![String::new()]
+                outbound_source_refs: if inc {
+                    section.outbound_source_refs.clone()
                 } else {
                     Vec::new()
                 },
-                community_lists: if include_matchers && !section.community_lists.is_empty() {
-                    vec![String::new()]
+                balancer_refs: if inc {
+                    section.balancer_refs.clone()
                 } else {
                     Vec::new()
                 },
-                rule_set_urls: if include_matchers && !section.rule_set_urls.is_empty() {
-                    vec![String::new()]
+                outbound_group_ref: if inc {
+                    section.outbound_group_ref.clone()
+                } else {
+                    String::new()
+                },
+                outbound_group_refs: if inc {
+                    section.outbound_group_refs.clone()
+                } else {
+                    Vec::new()
+                },
+                output_interface: if inc {
+                    section.output_interface.clone()
+                } else {
+                    String::new()
+                },
+                domains: if inc {
+                    section.domains.iter().take(128).cloned().collect()
+                } else {
+                    Vec::new()
+                },
+                user_domains: if inc {
+                    section.user_domains.iter().take(128).cloned().collect()
+                } else {
+                    Vec::new()
+                },
+                community_lists: if inc {
+                    section.community_lists.clone()
+                } else {
+                    Vec::new()
+                },
+                rule_set_urls: if inc {
+                    section.rule_set_urls.clone()
+                } else {
+                    Vec::new()
+                },
+                rule_set_with_subnets: if inc {
+                    section.rule_set_with_subnets.clone()
+                } else {
+                    Vec::new()
+                },
+                domain_ip_lists: if inc {
+                    section.domain_ip_lists.clone()
+                } else {
+                    Vec::new()
+                },
+                geosite_codes: if inc {
+                    section.geosite_codes.clone()
+                } else {
+                    Vec::new()
+                },
+                geoip_codes: if inc {
+                    section.geoip_codes.clone()
+                } else {
+                    Vec::new()
+                },
+                asn_list: if inc {
+                    section.asn_list.clone()
+                } else {
+                    Vec::new()
+                },
+                user_subnets: if inc {
+                    section.user_subnets.iter().take(128).cloned().collect()
+                } else {
+                    Vec::new()
+                },
+                exclude_domains: if inc {
+                    section.exclude_domains.iter().take(128).cloned().collect()
+                } else {
+                    Vec::new()
+                },
+                exclude_subnets: if inc {
+                    section.exclude_subnets.iter().take(128).cloned().collect()
+                } else {
+                    Vec::new()
+                },
+                source_ip_cidr: if inc {
+                    section.source_ip_cidr.clone()
+                } else {
+                    Vec::new()
+                },
+                source_macs: if inc {
+                    section.source_macs.clone()
+                } else {
+                    Vec::new()
+                },
+                source_policies: if inc {
+                    section.source_policies.clone()
+                } else {
+                    Vec::new()
+                },
+                source_inbounds: if inc {
+                    section.source_inbounds.clone()
+                } else {
+                    Vec::new()
+                },
+                excluded_ips: if inc {
+                    section.excluded_ips.clone()
+                } else {
+                    Vec::new()
+                },
+                ports: if inc {
+                    section.ports.clone()
+                } else {
+                    Vec::new()
+                },
+                source_ports: if inc {
+                    section.source_ports.clone()
+                } else {
+                    Vec::new()
+                },
+                exclude_ports: if inc {
+                    section.exclude_ports.clone()
+                } else {
+                    Vec::new()
+                },
+                fully_routed_ips: if inc {
+                    section.fully_routed_ips.clone()
+                } else {
+                    Vec::new()
+                },
+                protocol: if inc {
+                    section.protocol.clone()
+                } else {
+                    Vec::new()
+                },
+                excluded_protocol: if inc {
+                    section.excluded_protocol.clone()
+                } else {
+                    Vec::new()
+                },
+                dscp: if inc {
+                    section.dscp.clone()
+                } else {
+                    Vec::new()
+                },
+                interfaces: if inc {
+                    section.interfaces.clone()
                 } else {
                     Vec::new()
                 },
@@ -146,26 +287,46 @@ pub(super) fn build_doctor_store_snapshot(store: &RouterStoreData) -> (RouterSto
         .map(|condition| crate::store::TrafficCondition {
             id: condition.id.clone(),
             enabled: condition.enabled,
-            domains: if condition.domains.is_empty() {
-                Vec::new()
-            } else {
-                vec![String::new()]
-            },
-            user_domains: if condition.user_domains.is_empty() {
-                Vec::new()
-            } else {
-                vec![String::new()]
-            },
-            community_lists: if condition.community_lists.is_empty() {
-                Vec::new()
-            } else {
-                vec![String::new()]
-            },
-            remote_domain_lists: if condition.remote_domain_lists.is_empty() {
-                Vec::new()
-            } else {
-                vec![String::new()]
-            },
+            condition_type: condition.condition_type.clone(),
+            invert: condition.invert,
+            children: condition.children.clone(),
+            domains: condition.domains.iter().take(128).cloned().collect(),
+            user_domains: condition.user_domains.iter().take(128).cloned().collect(),
+            community_lists: condition.community_lists.clone(),
+            remote_domain_lists: condition.remote_domain_lists.clone(),
+            rule_set_with_subnets: condition.rule_set_with_subnets.clone(),
+            domain_ip_lists: condition.domain_ip_lists.clone(),
+            geosite_codes: condition.geosite_codes.clone(),
+            geoip_codes: condition.geoip_codes.clone(),
+            asn_list: condition.asn_list.clone(),
+            user_subnets: condition.user_subnets.iter().take(128).cloned().collect(),
+            exclude_domains: condition
+                .exclude_domains
+                .iter()
+                .take(128)
+                .cloned()
+                .collect(),
+            exclude_subnets: condition
+                .exclude_subnets
+                .iter()
+                .take(128)
+                .cloned()
+                .collect(),
+            client_ips: condition.client_ips.clone(),
+            exclude_client_ips: condition.exclude_client_ips.clone(),
+            source_macs: condition.source_macs.clone(),
+            source_policies: condition.source_policies.clone(),
+            source_inbounds: condition.source_inbounds.clone(),
+            ports: condition.ports.clone(),
+            source_ports: condition.source_ports.clone(),
+            exclude_ports: condition.exclude_ports.clone(),
+            l4_proto: condition.l4_proto.clone(),
+            protocol: condition.protocol.clone(),
+            excluded_protocol: condition.excluded_protocol.clone(),
+            dscp: condition.dscp.clone(),
+            time_window: condition.time_window.clone(),
+            fully_routed_ips: condition.fully_routed_ips.clone(),
+            expression: condition.expression.clone(),
             ..Default::default()
         })
         .collect();
@@ -2299,7 +2460,6 @@ pub(super) struct DoctorSec10To11b {
 
 pub(super) struct DoctorSummary<'a> {
     pub(super) root_causes: Vec<String>,
-    pub(super) checks_passed: usize,
     pub(super) healthy: bool,
     pub(super) pipeline_nodes: Vec<Value>,
     pub(super) summary: String,
@@ -2926,6 +3086,9 @@ pub(super) fn doctor_check_dns_and_sections(
     if let Some(dp) = dns_path_opt {
         crate::dns_doctor::append_dns_path_findings(findings, dp, en);
     } else if fakeip_enabled
+        && !findings
+            .iter()
+            .any(|f| f.id == "dns_fakeip_subnet_collision")
         && let Some(detail) =
             crate::dns_doctor::check_fakeip_cidr_collision(&d.settings.fakeip_inet4_range)
     {
@@ -4393,7 +4556,6 @@ pub(super) fn doctor_build_pipeline_and_summary<'a>(
         .iter()
         .filter(|f| f.suppressed_by.is_none())
         .count();
-    let checks_passed = checks_total.saturating_sub(active_findings_count.min(checks_total));
     let healthy = !findings
         .iter()
         .any(|f| f.suppressed_by.is_none() && f.severity == "critical");
@@ -4608,7 +4770,6 @@ pub(super) fn doctor_build_pipeline_and_summary<'a>(
 
     DoctorSummary {
         root_causes,
-        checks_passed,
         healthy,
         pipeline_nodes,
         summary,
@@ -4624,6 +4785,7 @@ pub(super) fn doctor_build_pipeline_and_summary<'a>(
 #[inline(never)]
 pub(super) fn doctor_build_subsystems(
     ctx: &DoctorEvalCtx<'_>,
+    findings: &[DoctorFinding],
     s1_4: &DoctorSec1To4,
     s5_6: &DoctorSec5To6,
     s7_9: &DoctorSec7To9<'_>,
@@ -4822,24 +4984,44 @@ pub(super) fn doctor_build_subsystems(
             "Проверить шлюз"
         },
     ));
+    let routing_finding = findings.iter().find(|f| {
+        f.suppressed_by.is_none()
+            && f.subsystem == "routing"
+            && f.severity != "info"
+            && !f.quick_fix_id.trim().is_empty()
+    });
+    let (sub5_fix_id, sub5_fix_label) = if enabled_sections == 0 {
+        (
+            "enable_default_desync",
+            if en {
+                "Enable sections"
+            } else {
+                "Включить секции"
+            },
+        )
+    } else if let Some(rf) = routing_finding {
+        (rf.quick_fix_id.as_str(), rf.quick_fix_label.as_str())
+    } else {
+        ("", "")
+    };
     subsystems.push(make_sub(
         if en {
             "5. Routing Sections"
         } else {
             "5. Секции маршрутизации"
         },
-        if enabled_sections > 0 { "ok" } else { "warn" },
+        if enabled_sections > 0 && routing_finding.is_none() {
+            "ok"
+        } else {
+            "warn"
+        },
         if en {
             format!("Active {enabled_sections} of {total_sections}")
         } else {
             format!("Активно {enabled_sections} из {total_sections}")
         },
-        "enable_default_desync",
-        if en {
-            "Enable sections"
-        } else {
-            "Включить секции"
-        },
+        sub5_fix_id,
+        sub5_fix_label,
     ));
     subsystems.push(make_sub(
         if en {
@@ -4956,6 +5138,25 @@ pub(super) fn doctor_build_subsystems(
             "Синхронизировать NTP"
         },
     ));
+    let (sub11_fix_id, sub11_fix_label) = if !enable_watchdog {
+        (
+            "start_watchdog",
+            if en {
+                "Enable Watchdog"
+            } else {
+                "Включить Watchdog"
+            },
+        )
+    } else {
+        (
+            "rollback_known_good",
+            if en {
+                "Rollback to LKG"
+            } else {
+                "Откат к LKG"
+            },
+        )
+    };
     subsystems.push(make_sub(
         if en {
             "11. Watchdog & LKG Snapshot"
@@ -4988,12 +5189,8 @@ pub(super) fn doctor_build_subsystems(
                 live.watchdog_restarts_10m
             )
         },
-        "rollback_known_good",
-        if en {
-            "Rollback to LKG"
-        } else {
-            "Откат к LKG"
-        },
+        sub11_fix_id,
+        sub11_fix_label,
     ));
     subsystems.push(make_sub(
         if en {
@@ -5217,11 +5414,11 @@ pub(super) fn doctor_build_subsystems(
         "16. odhcpd IPv6 DNS",
         if odhcpd_ok { "ok" } else { "warn" },
         odhcpd_detail,
-        "heal_network_stack",
+        "fix_odhcpd_ipv6_dns",
         if en {
-            "Configure IPv6/DNS stack"
+            "Configure IPv6 DNS (odhcpd)"
         } else {
-            "Настроить стек IPv6/DNS"
+            "Настроить IPv6 DNS (odhcpd)"
         },
     ));
     subsystems.push(make_sub(
@@ -5361,13 +5558,19 @@ pub(super) fn assemble_doctor_report_core(
     let s10_11b = doctor_check_offload_and_platform(&ctx, &mut findings);
     doctor_check_runtime_and_rulesets(&ctx, &mut findings);
     let sum = doctor_build_pipeline_and_summary(&ctx, &mut findings, &s1_4, &s5_6, &s7_9);
-    let subsystems = doctor_build_subsystems(&ctx, &s1_4, &s5_6, &s7_9, &s10_11b, &sum);
+    let subsystems = doctor_build_subsystems(&ctx, &findings, &s1_4, &s5_6, &s7_9, &s10_11b, &sum);
+    let checks_total = subsystems.len();
+    let failing_findings_count = findings
+        .iter()
+        .filter(|f| f.suppressed_by.is_none() && f.severity != "info")
+        .count();
+    let checks_passed = checks_total.saturating_sub(failing_findings_count.min(checks_total));
 
     DoctorReport {
         healthy: sum.healthy,
         timestamp: unix_now_secs(),
         checks_total,
-        checks_passed: sum.checks_passed,
+        checks_passed,
         subsystems,
         findings,
         summary: sum.summary,
@@ -5398,7 +5601,7 @@ pub(super) fn flow_offload_guard_installed(store: &RouterStoreData, ipv6_active:
     })
 }
 
-pub fn parse_firewall_flow_offloading(content: &str) -> (bool, bool) {
+pub fn parse_firewall_flow_offloading_exact(content: &str) -> (bool, bool) {
     let mut in_defaults = false;
     let mut sw = false;
     let mut hw = false;
@@ -5439,13 +5642,24 @@ pub fn parse_firewall_flow_offloading(content: &str) -> (bool, bool) {
             _ => {}
         }
     }
+    (sw, hw)
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn parse_firewall_flow_offloading(content: &str) -> (bool, bool) {
+    let (sw, hw) = parse_firewall_flow_offloading_exact(content);
     (sw || hw, hw)
 }
 
-pub(super) fn read_firewall_flow_offloading() -> (bool, bool) {
+pub(super) fn read_firewall_flow_offloading_exact() -> (bool, bool) {
     std::fs::read_to_string("/etc/config/firewall")
-        .map(|raw| parse_firewall_flow_offloading(&raw))
+        .map(|raw| parse_firewall_flow_offloading_exact(&raw))
         .unwrap_or((false, false))
+}
+
+pub(super) fn read_firewall_flow_offloading() -> (bool, bool) {
+    let (sw, hw) = read_firewall_flow_offloading_exact();
+    (sw || hw, hw)
 }
 
 #[cfg(feature = "ai-doctor")]

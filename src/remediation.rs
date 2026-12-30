@@ -1488,6 +1488,8 @@ pub struct AdvisoryInfo {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DoctorPlanResult {
+    #[serde(default)]
+    pub ok: bool,
     pub fixed: Vec<VerifiedFixResult>,
     pub failed: Vec<VerifiedFixResult>,
     pub skipped_needs_confirmation: Vec<SkippedFixInfo>,
@@ -1576,16 +1578,27 @@ fn run_doctor_boxed<'a>(
 }
 
 #[inline(never)]
-fn run_verified_fix_boxed<'a>(
+fn run_verified_fix_with_before_boxed<'a>(
     state: &'a Arc<AppState>,
     core: &'a Arc<CoreManager>,
     fix_id: &'a str,
     trigger: &'a str,
+    before_report: Option<Box<DoctorReport>>,
 ) -> std::pin::Pin<
-    Box<dyn std::future::Future<Output = anyhow::Result<VerifiedFixResult>> + Send + 'a>,
+    Box<
+        dyn std::future::Future<Output = anyhow::Result<diagnostics::VerifiedFixOutcome>>
+            + Send
+            + 'a,
+    >,
 > {
-    Box::pin(diagnostics::apply_quick_fix_verified_with_trigger(
-        state, core, fix_id, false, true, trigger,
+    Box::pin(diagnostics::apply_quick_fix_verified_with_before(
+        state,
+        core,
+        fix_id,
+        false,
+        true,
+        trigger,
+        before_report,
     ))
 }
 
@@ -1595,7 +1608,7 @@ pub async fn apply_doctor_plan(
     mode: DoctorPlanMode,
     trigger: &str,
 ) -> DoctorPlanResult {
-    let mut current_report = run_doctor_boxed(state, core).await;
+    let mut current_report = Box::new(run_doctor_boxed(state, core).await);
     let mut fixed = Vec::new();
     let mut failed = Vec::new();
     let mut skipped_needs_confirmation = Vec::new();
@@ -1686,52 +1699,90 @@ pub async fn apply_doctor_plan(
         };
         attempted.insert(cand.fix_id.clone());
 
-        let outcome = run_verified_fix_boxed(state, core, &cand.fix_id, trigger).await;
+        let before_healthy = current_report.healthy;
+        let before_findings = current_report
+            .findings
+            .iter()
+            .filter(|f| f.suppressed_by.is_none())
+            .count();
+        let outcome = run_verified_fix_with_before_boxed(
+            state,
+            core,
+            &cand.fix_id,
+            trigger,
+            Some(current_report),
+        )
+        .await;
         match outcome {
-            Ok(res) if res.ok => fixed.push(res),
-            Ok(res) => failed.push(res),
-            Err(err) => failed.push(VerifiedFixResult {
-                ok: false,
-                fix_id: cand.fix_id.clone(),
-                risk_tier: cand.risk_tier.as_str().to_string(),
-                dry_run: false,
-                message: format!("{err:#}"),
-                before_healthy: current_report.healthy,
-                after_healthy: current_report.healthy,
-                before_findings: current_report
-                    .findings
-                    .iter()
-                    .filter(|f| f.suppressed_by.is_none())
-                    .count(),
-                after_findings: current_report
-                    .findings
-                    .iter()
-                    .filter(|f| f.suppressed_by.is_none())
-                    .count(),
-                rolled_back: false,
-                cooldown_blocked: false,
-                duration_ms: 0,
-                target_resolved: false,
-                cooldown_remaining_secs: 0,
-                new_critical_findings: 0,
-                label: cand.label.clone(),
-                trigger: trigger.to_string(),
-            }),
-        }
-
-        // Re-evaluate after root-cause fixes so resolved downstream symptoms are skipped.
-        if cand.causal_priority <= 75 {
-            current_report = run_doctor_boxed(state, core).await;
+            Ok((res, after_opt)) => {
+                if res.ok {
+                    fixed.push(res);
+                } else {
+                    failed.push(res);
+                }
+                current_report = match after_opt {
+                    Some(after) => after,
+                    None => Box::new(run_doctor_boxed(state, core).await),
+                };
+            }
+            Err(err) => {
+                failed.push(VerifiedFixResult {
+                    ok: false,
+                    fix_id: cand.fix_id.clone(),
+                    risk_tier: cand.risk_tier.as_str().to_string(),
+                    dry_run: false,
+                    message: format!("{err:#}"),
+                    before_healthy,
+                    after_healthy: before_healthy,
+                    before_findings,
+                    after_findings: before_findings,
+                    rolled_back: false,
+                    cooldown_blocked: false,
+                    duration_ms: 0,
+                    target_resolved: false,
+                    cooldown_remaining_secs: 0,
+                    new_critical_findings: 0,
+                    label: cand.label.clone(),
+                    trigger: trigger.to_string(),
+                    status: "failed".to_string(),
+                });
+                current_report = Box::new(run_doctor_boxed(state, core).await);
+            }
         }
     }
 
-    let final_report = run_doctor_boxed(state, core).await;
+    let final_report = *current_report;
+    let ok = compute_plan_ok(
+        &mode,
+        &fixed,
+        &failed,
+        &skipped_needs_confirmation,
+        &advisory_only,
+    );
     DoctorPlanResult {
+        ok,
         fixed,
         failed,
         skipped_needs_confirmation,
         advisory_only,
         final_report,
+    }
+}
+
+pub(crate) fn compute_plan_ok(
+    mode: &DoctorPlanMode,
+    fixed: &[VerifiedFixResult],
+    failed: &[VerifiedFixResult],
+    skipped_needs_confirmation: &[SkippedFixInfo],
+    advisory_only: &[AdvisoryInfo],
+) -> bool {
+    match mode {
+        DoctorPlanMode::Selected(_) => failed.is_empty() && !fixed.is_empty(),
+        _ => {
+            failed.is_empty()
+                && (!fixed.is_empty()
+                    || (skipped_needs_confirmation.is_empty() && advisory_only.is_empty()))
+        }
     }
 }
 
@@ -1840,5 +1891,38 @@ mod tests {
         assert_eq!(cands[0].fix_id, "fix_system_time");
         assert_eq!(cands[1].fix_id, "flush_conntrack");
         assert_eq!(cands[2].risk_tier, RiskTier::Advisory);
+    }
+
+    #[test]
+    fn compute_plan_ok_ignores_unrelated_advisory_in_selected_mode() {
+        let fixed_one = vec![VerifiedFixResult {
+            ok: true,
+            fix_id: "trim_core_memory".into(),
+            status: "resolved".into(),
+            ..Default::default()
+        }];
+        let advisory = vec![AdvisoryInfo {
+            finding_id: "entware_non_posix_storage".into(),
+            severity: "warning".into(),
+            title: "FAT32".into(),
+            detail: String::new(),
+        }];
+        let selected = DoctorPlanMode::Selected(vec!["trim_core_memory".into()]);
+        assert!(compute_plan_ok(&selected, &fixed_one, &[], &[], &advisory));
+        assert!(!compute_plan_ok(&selected, &[], &[], &[], &advisory));
+        assert!(!compute_plan_ok(
+            &DoctorPlanMode::SafeOnly,
+            &[],
+            &[],
+            &[],
+            &advisory
+        ));
+        assert!(compute_plan_ok(
+            &DoctorPlanMode::SafeOnly,
+            &[],
+            &[],
+            &[],
+            &[]
+        ));
     }
 }

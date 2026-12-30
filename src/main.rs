@@ -1461,14 +1461,26 @@ fn main() -> anyhow::Result<()> {
             }
             "quick_fix" => {
                 let fix_id = args.get(1).map(String::as_str).unwrap_or("restart_core");
-                let msg = diagnostics::apply_quick_fix(&state, &core, fix_id).await?;
-                println!("{msg}");
+                let res = diagnostics::apply_quick_fix_verified_with_trigger(
+                    &state, &core, fix_id, false, false, "cli",
+                )
+                .await?;
+                println!("{}", res.message);
+                anyhow::ensure!(res.ok, "{}", res.message);
                 Ok(())
             }
             "rollback" => {
-                let msg =
-                    diagnostics::apply_quick_fix(&state, &core, "rollback_known_good").await?;
-                println!("{msg}");
+                let res = diagnostics::apply_quick_fix_verified_with_trigger(
+                    &state,
+                    &core,
+                    "rollback_known_good",
+                    false,
+                    true,
+                    "cli",
+                )
+                .await?;
+                println!("{}", res.message);
+                anyhow::ensure!(res.ok, "{}", res.message);
                 Ok(())
             }
             "update-lists" | "update_lists" => {

@@ -4491,15 +4491,31 @@ pub(super) async fn dispatch_api(
             }
         }
         ("POST", "/api/diagnostics/known-good/rollback") | ("POST", "/api/lkg/rollback") => {
-            match diagnostics::apply_quick_fix(state, core, "rollback_known_good").await {
-                Ok(msg) => {
-                    let cur = state.data.read().await.clone();
-                    ubus_bridge::sync_from_store_to_json_and_cache(&cur);
-                    send_json(stream, 200, &json!({"ok": true, "message": msg})).await
+            match Box::pin(diagnostics::apply_quick_fix_verified_with_trigger(
+                state,
+                core,
+                "rollback_known_good",
+                false,
+                true,
+                "api",
+            ))
+            .await
+            {
+                Ok(res) => {
+                    if res.ok {
+                        let cur = state.data.read().await.clone();
+                        ubus_bridge::sync_from_store_to_json_and_cache(&cur);
+                    }
+                    let mut payload = json!(res);
+                    if !res.ok
+                        && let Some(obj) = payload.as_object_mut()
+                    {
+                        obj.insert("error".to_string(), json!(res.message));
+                    }
+                    let status = if res.ok { 200 } else { 400 };
+                    send_json(stream, status, &payload).await
                 }
-                Err(e) => {
-                    send_err(stream, 400, &e.to_string()).await
-                }
+                Err(e) => send_err(stream, 400, &e.to_string()).await,
             }
         }
         ("GET", "/api/updates/check")

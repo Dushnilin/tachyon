@@ -22,6 +22,9 @@ fn doctor_store_snapshot_preserves_report_semantics_without_heavy_config_data() 
     store.settings.fakeip_inet6_range = "fc00::/18".to_string();
     store.settings.dns_strategy = "prefer_ipv4".to_string();
     store.settings.bootstrap_dns_servers = vec!["1.1.1.1".to_string()];
+    store.settings.rulesets_dir = "/tmp/custom-rulesets".to_string();
+    store.settings.lite_mode = true;
+    store.settings.stream_enabled = true;
     store.settings.ai_doctor_api_key = "must-not-be-copied".to_string();
     store.sections = vec![
         crate::store::RoutingSection {
@@ -97,14 +100,35 @@ fn doctor_store_snapshot_preserves_report_semantics_without_heavy_config_data() 
     assert_eq!(snapshot.sections.len(), 2);
     assert_eq!(snapshot.sections[0].active_selected_tag, "node-A");
     assert_eq!(snapshot.sections[1].active_selected_tag, "node-B");
-    assert_eq!(snapshot.sections[0].domains, vec![String::new()]);
-    assert!(snapshot.sections[1].domains.is_empty());
+    assert_eq!(
+        snapshot.sections[0].domains,
+        vec!["domain:example.com".to_string()]
+    );
+    assert_eq!(
+        snapshot.sections[0].community_lists,
+        vec!["youtube".to_string()]
+    );
+    assert_eq!(
+        snapshot.sections[0].rule_set_urls,
+        vec!["https://example.com/rules".to_string()]
+    );
+    assert_eq!(
+        snapshot.sections[0].condition_refs,
+        vec!["cond-used".to_string()]
+    );
+    assert_eq!(
+        snapshot.sections[1].domains,
+        vec!["must-not-be-copied".to_string()]
+    );
     assert_eq!(snapshot.conditions.len(), 1);
     assert_eq!(snapshot.conditions[0].id, "cond-used");
-    assert_eq!(snapshot.conditions[0].domains, vec![String::new()]);
+    assert_eq!(
+        snapshot.conditions[0].domains,
+        vec!["domain:example.net".to_string()]
+    );
     assert_eq!(
         snapshot.conditions[0].remote_domain_lists,
-        vec![String::new()]
+        vec!["https://example.net/list".to_string()]
     );
     assert_eq!(snapshot.outbound_sources.len(), 2);
     assert!(snapshot.outbound_sources[0].cached_nodes.is_empty());
@@ -117,7 +141,13 @@ fn doctor_store_snapshot_preserves_report_semantics_without_heavy_config_data() 
     );
     assert_eq!(snapshot.settings.lang, "en");
     assert_eq!(snapshot.settings.core_config_path, "/tmp/core-config.json");
-    assert_eq!(snapshot.settings.bootstrap_dns_servers, vec![String::new()]);
+    assert_eq!(
+        snapshot.settings.bootstrap_dns_servers,
+        vec!["1.1.1.1".to_string()]
+    );
+    assert_eq!(snapshot.settings.rulesets_dir, "/tmp/custom-rulesets");
+    assert!(snapshot.settings.lite_mode);
+    assert!(snapshot.settings.stream_enabled);
     assert!(snapshot.settings.ai_doctor_api_key.is_empty());
     assert!(crate::net_stack::selective_tproxy_active(&snapshot));
     assert_eq!(
@@ -1781,9 +1811,52 @@ fn test_risk_tiers_rag_and_incident_memory_cap() {
 
 #[tokio::test]
 async fn test_apply_quick_fix_verified_dry_run_and_cooldown() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let srv = tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                break;
+            };
+            tokio::spawn(async move {
+                let mut buf = [0u8; 2048];
+                let _ = sock.read(&mut buf).await;
+                let body = r#"{"ok":true}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+                let _ = sock.shutdown().await;
+            });
+        }
+    });
+
     let dir = std::env::temp_dir().join(format!("tachyon-qfix-test-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::create_dir_all(&dir);
+    let cfg_file = dir.join("core-cfg.json");
+    std::fs::write(
+        &cfg_file,
+        json!({
+            "experimental": {
+                "clash_api": {
+                    "external_controller": addr.to_string(),
+                    "secret": ""
+                }
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
     let state = AppState::load_or_create(dir.join("tachyon.json")).unwrap();
+    {
+        let mut d = state.data.write().await;
+        d.settings.core_config_path = cfg_file.to_string_lossy().into_owned();
+        d.settings.clash_api_addr = addr.to_string();
+        d.settings.clash_api_secret.clear();
+    }
     let core = CoreManager::new(Arc::clone(&state));
 
     let dry = Box::pin(apply_quick_fix_verified(
@@ -1808,7 +1881,8 @@ async fn test_apply_quick_fix_verified_dry_run_and_cooldown() {
     ))
     .await
     .unwrap();
-    assert!(first.ok);
+    assert!(first.ok, "msg={}", first.message);
+    assert_eq!(first.status, "resolved");
     assert!(!first.cooldown_blocked);
 
     let second = Box::pin(apply_quick_fix_verified(
@@ -1821,7 +1895,23 @@ async fn test_apply_quick_fix_verified_dry_run_and_cooldown() {
     .await
     .unwrap();
     assert!(!second.ok);
+    assert_eq!(second.status, "failed");
     assert!(second.cooldown_blocked);
+
+    // Without reachable core API, trim_core_memory must fail instead of returning Ok.
+    srv.abort();
+    let _ = srv.await;
+    let trim_fail = Box::pin(apply_quick_fix_verified(
+        &state,
+        &core,
+        "trim_core_memory",
+        false,
+        true,
+    ))
+    .await
+    .unwrap();
+    assert!(!trim_fail.ok);
+    assert_eq!(trim_fail.status, "failed");
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -4707,5 +4797,657 @@ async fn test_apply_doctor_plan_respects_mode() {
     ))
     .await;
     assert!(safe_res.final_report.checks_total > 0);
+    assert_eq!(
+        safe_res.ok,
+        safe_res.failed.is_empty()
+            && (!safe_res.fixed.is_empty()
+                || (safe_res.skipped_needs_confirmation.is_empty()
+                    && safe_res.advisory_only.is_empty()))
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn doctor_store_snapshot_copies_nested_condition_children_and_enabled_matchers() {
+    let mut store = RouterStoreData::empty_base();
+    store.settings.bootstrap_dns_servers = vec!["77.88.8.8".to_string(), "1.1.1.1".to_string()];
+    store.settings.rulesets_dir = "/tmp/rs".to_string();
+    store.settings.lite_mode = true;
+    store.settings.stream_enabled = true;
+    store.sections = vec![
+        RoutingSection {
+            id: "sec_on".to_string(),
+            enabled: true,
+            action: "proxy".to_string(),
+            disable_fakeip: false,
+            condition_refs: vec!["cond_parent".to_string()],
+            community_lists: vec!["discord".to_string()],
+            rule_set_urls: vec!["https://example.com/a.trs".to_string()],
+            domains: vec!["a.example".to_string()],
+            user_domains: vec!["b.example".to_string()],
+            ..Default::default()
+        },
+        RoutingSection {
+            id: "sec_off".to_string(),
+            enabled: false,
+            condition_refs: vec!["cond_off".to_string()],
+            community_lists: vec!["unused".to_string()],
+            domains: vec!["ignored.example".to_string()],
+            ..Default::default()
+        },
+    ];
+    store.conditions = vec![
+        TrafficCondition {
+            id: "cond_parent".to_string(),
+            enabled: true,
+            children: vec!["cond_child".to_string()],
+            community_lists: vec!["telegram".to_string()],
+            ..Default::default()
+        },
+        TrafficCondition {
+            id: "cond_child".to_string(),
+            enabled: true,
+            user_domains: vec!["c.example".to_string()],
+            user_subnets: vec!["10.20.0.0/16".to_string()],
+            ..Default::default()
+        },
+        TrafficCondition {
+            id: "cond_off".to_string(),
+            enabled: true,
+            community_lists: vec!["never".to_string()],
+            ..Default::default()
+        },
+    ];
+
+    let (snap, _) = build_doctor_store_snapshot(&store);
+    assert_eq!(
+        snap.settings.bootstrap_dns_servers,
+        vec!["77.88.8.8", "1.1.1.1"]
+    );
+    assert_eq!(snap.settings.rulesets_dir, "/tmp/rs");
+    assert!(snap.settings.lite_mode);
+    assert!(snap.settings.stream_enabled);
+    assert_eq!(snap.sections[0].community_lists, vec!["discord"]);
+    assert_eq!(
+        snap.sections[0].rule_set_urls,
+        vec!["https://example.com/a.trs"]
+    );
+    assert_eq!(snap.sections[0].condition_refs, vec!["cond_parent"]);
+    assert_eq!(snap.sections[0].domains, vec!["a.example"]);
+    assert_eq!(snap.sections[0].user_domains, vec!["b.example"]);
+    assert!(snap.sections[1].community_lists.is_empty());
+    assert!(snap.sections[1].domains.is_empty());
+    assert!(snap.sections[1].condition_refs.is_empty());
+    assert_eq!(snap.conditions.len(), 2);
+    let child = snap
+        .conditions
+        .iter()
+        .find(|c| c.id == "cond_child")
+        .expect("nested child condition must be included");
+    assert_eq!(child.user_domains, vec!["c.example"]);
+    assert_eq!(child.user_subnets, vec!["10.20.0.0/16"]);
+}
+
+#[cfg(feature = "monitoring-full")]
+#[test]
+fn doctor_store_snapshot_preserves_domains_for_route_guard_conflict() {
+    let mut store = RouterStoreData::empty_base();
+    let mut many_domains = vec!["conflict.example".to_string()];
+    for i in 0..149 {
+        many_domains.push(format!("extra-{i}.example"));
+    }
+    store.sections = vec![
+        RoutingSection {
+            id: "sec_proxy".to_string(),
+            enabled: true,
+            action: "proxy".to_string(),
+            domains: many_domains,
+            ..Default::default()
+        },
+        RoutingSection {
+            id: "sec_direct".to_string(),
+            enabled: true,
+            action: "direct".to_string(),
+            user_domains: vec!["conflict.example".to_string()],
+            ..Default::default()
+        },
+    ];
+    let (snap, _) = build_doctor_store_snapshot(&store);
+    assert_eq!(snap.sections[0].domains.len(), 128);
+    assert_eq!(snap.sections[0].domains[0], "conflict.example");
+    let prep = crate::config_gen::PreparedSources::build(&snap);
+    let findings = crate::route_guard::analyze_route_guard(&snap, &prep);
+    assert!(
+        findings.iter().any(|f| f.code == "domain_conflict"),
+        "expected domain_conflict on doctor snapshot"
+    );
+}
+
+#[tokio::test]
+async fn parametric_target_matching_and_no_false_rollback() {
+    let (prefixes, arg) = crate::remediation::lookup_fix("reset_outbound_pool:nodeA")
+        .map(|(s, a)| (s.resolves_prefixes, a))
+        .unwrap();
+    let findings_both = vec![
+        DoctorFinding {
+            id: "outbound_err_nodeA".to_string(),
+            severity: "warning".to_string(),
+            subsystem: "outbounds".to_string(),
+            quick_fix_id: "reset_outbound_pool:nodeA".to_string(),
+            ..Default::default()
+        },
+        DoctorFinding {
+            id: "outbound_err_nodeB".to_string(),
+            severity: "warning".to_string(),
+            subsystem: "outbounds".to_string(),
+            quick_fix_id: "reset_outbound_pool:nodeB".to_string(),
+            ..Default::default()
+        },
+    ];
+    assert_eq!(
+        count_target_findings(&findings_both, "reset_outbound_pool:nodeA", prefixes, arg),
+        1
+    );
+    let findings_only_b = vec![findings_both[1].clone()];
+    assert_eq!(
+        count_target_findings(&findings_only_b, "reset_outbound_pool:nodeA", prefixes, arg),
+        0
+    );
+
+    // Also verify no false resolved/unresolved across siblings via verified executor.
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let srv = tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                break;
+            };
+            tokio::spawn(async move {
+                let mut buf = [0u8; 2048];
+                let _ = sock.read(&mut buf).await;
+                let body = r#"{"ok":true,"closed_sessions":1}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+                let _ = sock.shutdown().await;
+            });
+        }
+    });
+    let dir = std::env::temp_dir().join(format!("tachyon_qfix_param_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::create_dir_all(&dir);
+    let cfg_file = dir.join("core-cfg.json");
+    std::fs::write(
+        &cfg_file,
+        json!({
+            "experimental": {
+                "clash_api": {
+                    "external_controller": addr.to_string(),
+                    "secret": ""
+                }
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let state = AppState::load_or_create(dir.join("tachyon.json")).unwrap();
+    {
+        let mut d = state.data.write().await;
+        d.settings.core_config_path = cfg_file.to_string_lossy().into_owned();
+        d.settings.clash_api_addr = addr.to_string();
+        d.settings.clash_api_secret.clear();
+        d.sections.clear();
+        d.outbound_sources.clear();
+    }
+    let core = CoreManager::new(Arc::clone(&state));
+
+    // When nodeA fails (only nodeB exists in live telemetry), nodeA must not count nodeB as resolved.
+    let before_b_only = DoctorReport {
+        healthy: true,
+        findings: findings_only_b,
+        ..Default::default()
+    };
+    let (res_param, _) = Box::pin(apply_quick_fix_verified_with_before(
+        &state,
+        &core,
+        "reset_outbound_pool:nodeA",
+        false,
+        true,
+        "test",
+        Some(Box::new(before_b_only)),
+    ))
+    .await
+    .unwrap();
+    assert!(res_param.ok);
+    assert_eq!(res_param.status, "resolved");
+
+    // Store unchanged on early failure: enable_default_desync and rollback_known_good must NOT set rolled_back.
+    let (res_desync, _) = Box::pin(apply_quick_fix_verified_with_before(
+        &state,
+        &core,
+        "enable_default_desync",
+        false,
+        true,
+        "test",
+        None,
+    ))
+    .await
+    .unwrap();
+    assert!(!res_desync.ok);
+    assert!(!res_desync.rolled_back);
+    assert_eq!(res_desync.status, "failed");
+
+    let (res_lkg, _) = Box::pin(apply_quick_fix_verified_with_before(
+        &state,
+        &core,
+        "rollback_known_good",
+        false,
+        true,
+        "test",
+        None,
+    ))
+    .await
+    .unwrap();
+    assert!(!res_lkg.ok);
+    assert!(!res_lkg.rolled_back);
+    assert_eq!(res_lkg.status, "failed");
+
+    // When only nodeA is targeted and fails to clear while nodeB stays, status must be unresolved.
+    let before_a_and_b = DoctorReport {
+        healthy: true,
+        findings: findings_both,
+        ..Default::default()
+    };
+    {
+        let mut live = state.live.write().await;
+        live.outbound_health
+            .push(crate::store::OutboundHealthEntry {
+                tag: "nodeA".to_string(),
+                dial_fail: 10,
+                last_err_class: "timeout".to_string(),
+                ..Default::default()
+            });
+    }
+    let (res_unres, _) = Box::pin(apply_quick_fix_verified_with_before(
+        &state,
+        &core,
+        "reset_outbound_pool:nodeA",
+        false,
+        true,
+        "test",
+        Some(Box::new(before_a_and_b)),
+    ))
+    .await
+    .unwrap();
+    assert!(!res_unres.rolled_back);
+    if !res_unres.target_resolved {
+        assert!(!res_unres.ok);
+        assert_eq!(res_unres.status, "unresolved");
+    }
+
+    srv.abort();
+    let _ = srv.await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn doctor_checks_passed_ignores_info_and_dedups_fakeip_collision() {
+    let dir = std::env::temp_dir().join(format!("tachyon_diag_info_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let state = AppState::load_or_create(dir.join("store.json")).unwrap();
+    let mut store = RouterStoreData::default();
+    store.settings.fakeip_enabled = true;
+    store.settings.fakeip_inet4_range = "192.168.0.0/16".to_string();
+    store.settings.enable_watchdog = false;
+    store.sections.clear();
+    let live = crate::store::LiveTelemetry {
+        core_running: true,
+        dns_healthy: true,
+        wan_healthy: true,
+        nft_table_active: true,
+        ..Default::default()
+    };
+
+    let rep_no_dp = assemble_doctor_report(
+        &state,
+        &store,
+        &live,
+        None,
+        None,
+        None,
+        None,
+        None,
+        true,
+        "config dhcp 'lan'\n option dhcpv6 'server'\n option ra_dns '1'\n",
+        true,
+    );
+    assert!(rep_no_dp.checks_passed <= rep_no_dp.checks_total);
+    assert_eq!(rep_no_dp.checks_total, rep_no_dp.subsystems.len());
+    let info_count = rep_no_dp
+        .findings
+        .iter()
+        .filter(|f| f.suppressed_by.is_none() && f.severity == "info")
+        .count();
+    let non_info_count = rep_no_dp
+        .findings
+        .iter()
+        .filter(|f| f.suppressed_by.is_none() && f.severity != "info")
+        .count();
+    assert!(
+        info_count > 0,
+        "expected info findings (e.g. no_active_sections)"
+    );
+    assert_eq!(
+        rep_no_dp.checks_passed,
+        rep_no_dp
+            .checks_total
+            .saturating_sub(non_info_count.min(rep_no_dp.checks_total))
+    );
+
+    #[cfg(feature = "monitoring-full")]
+    {
+        let collision_count = rep_no_dp
+            .findings
+            .iter()
+            .filter(|f| f.id == "dns_fakeip_subnet_collision")
+            .count();
+        assert!(
+            collision_count <= 1,
+            "dns_fakeip_subnet_collision must not duplicate"
+        );
+
+        let dp = crate::dns_doctor::DnsPathReport {
+            fakeip_cidr_collision: true,
+            fakeip_collision_detail: Some("overlaps 192.168.0.0/16".to_string()),
+            ..Default::default()
+        };
+        let pctx = PlatformDoctorContext::detect_live();
+        let rep_dp = assemble_doctor_report_core(
+            &state,
+            &store,
+            0,
+            &DoctorLiveSnapshot::from(&live),
+            None,
+            None,
+            None,
+            None,
+            None,
+            true,
+            "config dhcp 'lan'\n option dhcpv6 'server'\n option ra_dns '1'\n",
+            true,
+            false,
+            &pctx,
+            None,
+            None,
+            None,
+            Some(&dp),
+        );
+        let dp_collision_count = rep_dp
+            .findings
+            .iter()
+            .filter(|f| f.id == "dns_fakeip_subnet_collision")
+            .count();
+        assert_eq!(
+            dp_collision_count, 1,
+            "expected exactly one fakeip collision finding"
+        );
+    }
+
+    let sub11 = &rep_no_dp.subsystems[10];
+    assert_eq!(sub11["fix_id"], "start_watchdog");
+    let sub16 = &rep_no_dp.subsystems[15];
+    assert_eq!(sub16["fix_id"], "fix_odhcpd_ipv6_dns");
+
+    store.sections.push(RoutingSection {
+        id: "active_sec".to_string(),
+        enabled: true,
+        action: "proxy".to_string(),
+        ..Default::default()
+    });
+    let rep_with_sec = assemble_doctor_report(
+        &state, &store, &live, None, None, None, None, None, true, "", true,
+    );
+    let sub5 = &rep_with_sec.subsystems[4];
+    assert_ne!(sub5["fix_id"], "enable_default_desync");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn quick_fix_unresolved_status_and_incident_outcome() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let srv = tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                break;
+            };
+            tokio::spawn(async move {
+                let mut buf = Vec::with_capacity(1024);
+                let mut tmp = [0u8; 512];
+                let mut header_end = None;
+                let mut content_len = 0usize;
+                loop {
+                    let n = sock.read(&mut tmp).await.unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                    if header_end.is_none()
+                        && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
+                    {
+                        header_end = Some(pos + 4);
+                        let hdr = String::from_utf8_lossy(&buf[..pos]);
+                        for line in hdr.lines() {
+                            if let Some((k, v)) = line.split_once(':')
+                                && k.trim().eq_ignore_ascii_case("content-length")
+                            {
+                                content_len = v.trim().parse().unwrap_or(0);
+                            }
+                        }
+                    }
+                    if let Some(end) = header_end
+                        && buf.len() >= end + content_len
+                    {
+                        break;
+                    }
+                }
+                let req = String::from_utf8_lossy(&buf);
+                let body = if req.contains("/tachyon/health") {
+                    r#"{"ok":true,"memory":{"pressure_level":"elevated"}}"#
+                } else {
+                    r#"{"ok":true}"#
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+                let _ = sock.shutdown().await;
+            });
+        }
+    });
+
+    let dir = std::env::temp_dir().join(format!("tachyon_qfix_unres_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::create_dir_all(&dir);
+    let cfg_file = dir.join("core-cfg.json");
+    std::fs::write(
+        &cfg_file,
+        json!({
+            "experimental": {
+                "clash_api": {
+                    "external_controller": addr.to_string(),
+                    "secret": ""
+                }
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let state = AppState::load_or_create(dir.join("tachyon.json")).unwrap();
+    {
+        let mut d = state.data.write().await;
+        d.settings.core_config_path = cfg_file.to_string_lossy().into_owned();
+        d.settings.clash_api_addr = addr.to_string();
+        d.settings.clash_api_secret.clear();
+    }
+    {
+        let mut live = state.live.write().await;
+        live.core_running = true;
+        live.core_pressure_level = "elevated".to_string();
+    }
+    let core = CoreManager::new(Arc::clone(&state));
+    let before = DoctorReport {
+        healthy: true,
+        findings: vec![DoctorFinding {
+            id: "core_memory_pressure".to_string(),
+            severity: "warning".to_string(),
+            subsystem: "memory".to_string(),
+            title: "Pressure".to_string(),
+            quick_fix_id: "trim_core_memory".to_string(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+
+    let (res, after_opt) = Box::pin(apply_quick_fix_verified_with_before(
+        &state,
+        &core,
+        "trim_core_memory",
+        false,
+        true,
+        "test",
+        Some(Box::new(before)),
+    ))
+    .await
+    .unwrap();
+    assert!(!res.ok, "msg={}", res.message);
+    assert_eq!(res.status, "unresolved", "msg={}", res.message);
+    assert!(!res.target_resolved, "msg={}", res.message);
+    assert!(after_opt.is_some());
+    assert_eq!(
+        state
+            .live
+            .read()
+            .await
+            .incidents
+            .last()
+            .map(|i| i.outcome.as_str()),
+        Some("unresolved")
+    );
+
+    let plan = Box::pin(crate::remediation::apply_doctor_plan(
+        &state,
+        &core,
+        crate::remediation::DoctorPlanMode::Selected(vec!["trim_core_memory".to_string()]),
+        "test",
+    ))
+    .await;
+    assert!(!plan.ok);
+    assert!(
+        plan.failed
+            .iter()
+            .any(|f| f.fix_id == "trim_core_memory" && f.status == "unresolved")
+    );
+
+    srv.abort();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn quick_fix_guards_bootstrap_desync_flap_and_failover() {
+    assert!(finalize_bootstrap_dns_selection(Vec::new()).is_err());
+    assert_eq!(
+        finalize_bootstrap_dns_selection(vec!["1.1.1.1".to_string()]).unwrap(),
+        vec!["1.1.1.1".to_string()]
+    );
+
+    let dir = std::env::temp_dir().join(format!("tachyon_qfix_guards_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let state = AppState::load_or_create(dir.join("tachyon.json")).unwrap();
+    let core = CoreManager::new(Arc::clone(&state));
+
+    // Empty store: enable_default_desync must fail without adding sources.
+    state.data.write().await.sections.clear();
+    state.data.write().await.outbound_sources.clear();
+    assert!(
+        apply_quick_fix(&state, &core, "enable_default_desync")
+            .await
+            .is_err()
+    );
+    assert!(state.data.read().await.outbound_sources.is_empty());
+
+    // Only disabled block/reject sections: must fail and keep them disabled.
+    state.data.write().await.sections = vec![
+        RoutingSection {
+            id: "blk".to_string(),
+            enabled: false,
+            action: "block".to_string(),
+            ..Default::default()
+        },
+        RoutingSection {
+            id: "rej".to_string(),
+            enabled: false,
+            connection_type: "reject".to_string(),
+            ..Default::default()
+        },
+    ];
+    assert!(
+        apply_quick_fix(&state, &core, "enable_default_desync")
+            .await
+            .is_err()
+    );
+    assert!(state.data.read().await.sections.iter().all(|s| !s.enabled));
+
+    // restore_primary_failover must fail when core API is unavailable.
+    assert!(
+        apply_quick_fix(&state, &core, "restore_primary_failover")
+            .await
+            .is_err()
+    );
+
+    // stabilize_flapping_group without :group fails when no flapping groups exist.
+    assert!(
+        apply_quick_fix(&state, &core, "stabilize_flapping_group")
+            .await
+            .is_err()
+    );
+
+    // With two flapping groups, argless stabilize_flapping_group picks the one with more switches.
+    let now = unix_now_secs();
+    {
+        let mut live = state.live.write().await;
+        live.group_selection_history.insert(
+            "grp_low".to_string(),
+            crate::store::GroupSelectionHistory {
+                switch_timestamps: vec![now - 10, now - 20, now - 30],
+                last_seen_ts: now - 10,
+                ..Default::default()
+            },
+        );
+        live.group_selection_history.insert(
+            "grp_high".to_string(),
+            crate::store::GroupSelectionHistory {
+                switch_timestamps: vec![now - 5, now - 10, now - 15, now - 20, now - 25],
+                last_seen_ts: now - 5,
+                ..Default::default()
+            },
+        );
+    }
+    let msg = apply_quick_fix(&state, &core, "stabilize_flapping_group")
+        .await
+        .expect("argless stabilize_flapping_group should pick highest-flap group");
+    assert!(msg.contains("grp_high"));
+    let live = state.live.read().await;
+    assert!(!live.group_selection_history.contains_key("grp_high"));
+    assert!(live.group_selection_history.contains_key("grp_low"));
+    drop(live);
+
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -91,7 +91,11 @@ pub struct VerifiedFixResult {
     pub label: String,
     #[serde(default)]
     pub trigger: String,
+    #[serde(default)]
+    pub status: String,
 }
+
+pub type VerifiedFixOutcome = (VerifiedFixResult, Option<Box<DoctorReport>>);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RouteExplainResult {
