@@ -45,7 +45,7 @@ pub async fn run_dns_speed_test() -> Vec<DnsBenchmarkEntry> {
     out
 }
 
-pub(super) fn build_tls_client_hello(sni: &str) -> Vec<u8> {
+pub(crate) fn build_tls_client_hello(sni: &str) -> Vec<u8> {
     use rand::RngCore;
     use x25519_dalek::{PublicKey, StaticSecret};
 
@@ -60,15 +60,17 @@ pub(super) fn build_tls_client_hello(sni: &str) -> Vec<u8> {
     let pub_bytes = pub_key.as_bytes();
 
     let sni_bytes = sni.as_bytes();
-    let sni_ext_len = 5 + sni_bytes.len();
     let mut exts = Vec::with_capacity(224 + sni_bytes.len());
-    // 0x0000: server_name
-    exts.extend_from_slice(&[0x00, 0x00]);
-    exts.extend_from_slice(&(sni_ext_len as u16).to_be_bytes());
-    exts.extend_from_slice(&((3 + sni_bytes.len()) as u16).to_be_bytes());
-    exts.push(0x00);
-    exts.extend_from_slice(&(sni_bytes.len() as u16).to_be_bytes());
-    exts.extend_from_slice(sni_bytes);
+    // 0x0000: server_name (omitted when empty, e.g. DoT probe to an unknown static IP)
+    if !sni_bytes.is_empty() {
+        let sni_ext_len = 5 + sni_bytes.len();
+        exts.extend_from_slice(&[0x00, 0x00]);
+        exts.extend_from_slice(&(sni_ext_len as u16).to_be_bytes());
+        exts.extend_from_slice(&((3 + sni_bytes.len()) as u16).to_be_bytes());
+        exts.push(0x00);
+        exts.extend_from_slice(&(sni_bytes.len() as u16).to_be_bytes());
+        exts.extend_from_slice(sni_bytes);
+    }
     // 0x000b: ec_point_formats (uncompressed) for TLS 1.2 compatibility
     exts.extend_from_slice(&[0x00, 0x0b, 0x00, 0x02, 0x01, 0x00]);
     // 0x000a: supported_groups (x25519, secp256r1, secp384r1)
@@ -129,7 +131,7 @@ pub(super) fn build_tls_client_hello(sni: &str) -> Vec<u8> {
 
 /// Inspect a TLS record buffer for a ServerHello with `supported_versions == 0x0304` (TLS 1.3) or TLS 1.2.
 /// Returns `(got_server_hello, is_tls13)`.
-pub(super) fn inspect_tls_server_hello(buf: &[u8]) -> (bool, bool) {
+pub(crate) fn inspect_tls_server_hello(buf: &[u8]) -> (bool, bool) {
     if buf.len() < 44 || buf[0] != 0x16 || buf[5] != 0x02 {
         return (false, false);
     }

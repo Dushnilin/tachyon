@@ -212,7 +212,15 @@ fn mcp_read_resource<'a>(
                 json!(mcp_run_local_doctor(state, core).await)
             }
             "tachyon://fixes-catalog" => {
-                json!({ "items": crate::remediation::catalog_json_for_current_host(true) })
+                let items: Vec<Value> = crate::remediation::catalog_json_for_current_host(true)
+                    .into_iter()
+                    .filter(|v| {
+                        v.get("applicable")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false)
+                    })
+                    .collect();
+                json!({ "items": items })
             }
             "tachyon://health" => Box::pin(core.get_core_health())
                 .await

@@ -884,6 +884,7 @@ fn unselected_dead_pool_nodes_aggregate_into_single_finding() {
         .find(|f| f.id == "outbound_pool_unselected_sel-Main")
         .expect("aggregated pool finding");
     assert_eq!(agg.evidence["count"], 3);
+    assert_eq!(agg.quick_fix_id, "reselect_outbound_group:sel-Main");
 
     // A failing outbound outside any pool keeps its per-node warning.
     assert!(
@@ -5449,5 +5450,368 @@ async fn quick_fix_guards_bootstrap_desync_flap_and_failover() {
     assert!(live.group_selection_history.contains_key("grp_low"));
     drop(live);
 
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn test_dry_run_preview_returns_real_diff_without_mutating_store() {
+    let dir = std::env::temp_dir().join(format!(
+        "tachyon-qfix-dryrun-{}",
+        unix_now_secs() ^ (std::process::id() as i64)
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::create_dir_all(&dir);
+    let store_path = dir.join("tachyon.json");
+    let state = AppState::load_or_create(store_path.clone()).unwrap();
+    {
+        let mut d = state.data.write().await;
+        d.settings.dns_type = "udp".to_string();
+        d.settings.dns_servers = vec!["77.88.8.8".to_string()];
+        d.settings.fakeip_inet4_range = "192.168.100.0/24".to_string();
+        d.sections = vec![
+            RoutingSection {
+                id: "sec_all".to_string(),
+                label: "All".to_string(),
+                enabled: true,
+                match_all: true,
+                action: "proxy".to_string(),
+                ..Default::default()
+            },
+            RoutingSection {
+                id: "sec_dom".to_string(),
+                label: "Video".to_string(),
+                enabled: true,
+                match_all: false,
+                disable_fakeip: true,
+                domains: vec!["example.com".to_string()],
+                action: "proxy".to_string(),
+                ..Default::default()
+            },
+        ];
+    }
+    let before_mem = state.data.read().await.clone();
+    let before_bytes = std::fs::read(&store_path).unwrap_or_default();
+    let core = CoreManager::new(Arc::clone(&state));
+
+    let doh = Box::pin(apply_quick_fix_verified(
+        &state,
+        &core,
+        "switch_to_doh",
+        true,
+        true,
+    ))
+    .await
+    .unwrap();
+    assert!(doh.ok && doh.dry_run);
+    let doh_prev = doh.preview.expect("switch_to_doh preview");
+    assert!(doh_prev.writes_flash);
+    assert_eq!(doh_prev.restart_impact, "hot_reload");
+    assert!(
+        doh_prev
+            .changes
+            .iter()
+            .any(|c| c.path == "settings.dns_type" && c.before == "udp" && c.after == "doh")
+    );
+    assert!(
+        doh_prev
+            .changes
+            .iter()
+            .any(|c| c.path == "settings.dns_servers" && c.after.contains("1.1.1.1/dns-query"))
+    );
+
+    let cidr = Box::pin(apply_quick_fix_verified(
+        &state,
+        &core,
+        "fix_fakeip_cidr",
+        true,
+        true,
+    ))
+    .await
+    .unwrap();
+    let cidr_prev = cidr.preview.expect("fix_fakeip_cidr preview");
+    assert!(cidr_prev.writes_flash);
+    assert_eq!(cidr_prev.restart_impact, "cold_restart");
+    assert!(cidr_prev.changes.iter().any(|c| {
+        c.path == "settings.fakeip_inet4_range"
+            && c.before == "192.168.100.0/24"
+            && c.after != c.before
+    }));
+
+    let fakeip = Box::pin(apply_quick_fix_verified(
+        &state,
+        &core,
+        "enable_fakeip_for_domain_sections",
+        true,
+        true,
+    ))
+    .await
+    .unwrap();
+    let fakeip_prev = fakeip
+        .preview
+        .expect("enable_fakeip_for_domain_sections preview");
+    assert!(fakeip_prev.writes_flash);
+    assert_eq!(fakeip_prev.restart_impact, "hot_reload");
+    assert!(fakeip_prev.changes.iter().any(|c| {
+        c.path == "sections[sec_dom].disable_fakeip" && c.before == "true" && c.after == "false"
+    }));
+
+    let order = Box::pin(apply_quick_fix_verified(
+        &state,
+        &core,
+        "fix_route_guard_order",
+        true,
+        true,
+    ))
+    .await
+    .unwrap();
+    let order_prev = order.preview.expect("fix_route_guard_order preview");
+    assert!(order_prev.writes_flash);
+    assert_eq!(order_prev.restart_impact, "hot_reload");
+    assert!(order_prev.changes.iter().any(|c| c.path == "sections"
+        && c.before.contains("sec_all")
+        && c.after.starts_with(r#"["sec_dom""#)));
+
+    let after_mem = state.data.read().await.clone();
+    let after_bytes = std::fs::read(&store_path).unwrap_or_default();
+    assert!(!store_data_changed(&before_mem, &after_mem));
+    assert_eq!(before_bytes, after_bytes);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn test_reselect_outbound_group_picks_fastest_alive_and_fails_when_all_dead() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let all_dead = Arc::new(AtomicBool::new(false));
+    let recorded_put = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let all_dead_srv = Arc::clone(&all_dead);
+    let recorded_put_srv = Arc::clone(&recorded_put);
+    let srv = tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                break;
+            };
+            let all_dead = Arc::clone(&all_dead_srv);
+            let recorded_put = Arc::clone(&recorded_put_srv);
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let first_line = req.lines().next().unwrap_or("");
+                let mut parts = first_line.split_whitespace();
+                let method = parts.next().unwrap_or("");
+                let path = parts.next().unwrap_or("");
+                let body = req.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("");
+
+                let (status, resp_body) = if method == "GET" && path == "/proxies/sel-Main" {
+                    (
+                        "200 OK",
+                        r#"{"name":"sel-Main","type":"Selector","all":["DIRECT","node-slow","node-fast","node-dead"]}"#,
+                    )
+                } else if method == "GET" && path.starts_with("/group/sel-Main/delay") {
+                    if all_dead.load(Ordering::SeqCst) {
+                        (
+                            "200 OK",
+                            r#"{"DIRECT":1,"node-slow":0,"node-fast":0,"node-dead":0}"#,
+                        )
+                    } else {
+                        (
+                            "200 OK",
+                            r#"{"DIRECT":1,"node-slow":240,"node-fast":45,"node-dead":0}"#,
+                        )
+                    }
+                } else if method == "GET" && path == "/proxies/sel-DirectOnly" {
+                    (
+                        "200 OK",
+                        r#"{"name":"sel-DirectOnly","type":"Selector","all":["DIRECT","block"]}"#,
+                    )
+                } else if method == "GET" && path.starts_with("/group/sel-DirectOnly/delay") {
+                    ("200 OK", r#"{"DIRECT":1,"block":1}"#)
+                } else if method == "PUT" && path == "/proxies/sel-Main" {
+                    recorded_put.lock().unwrap().push(body.to_string());
+                    ("204 No Content", "")
+                } else {
+                    ("404 Not Found", r#"{"message":"not found"}"#)
+                };
+
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
+                    resp_body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+                let _ = sock.shutdown().await;
+            });
+        }
+    });
+
+    let dir = std::env::temp_dir().join(format!("tachyon-reselect-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::create_dir_all(&dir);
+    let cfg_file = dir.join("core-cfg.json");
+    std::fs::write(
+        &cfg_file,
+        json!({
+            "experimental": {
+                "clash_api": { "external_controller": addr.to_string(), "secret": "" }
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let state = AppState::load_or_create(dir.join("tachyon.json")).unwrap();
+    {
+        let mut d = state.data.write().await;
+        d.settings.core_config_path = cfg_file.to_string_lossy().into_owned();
+        d.settings.clash_api_addr = addr.to_string();
+        d.settings.clash_api_secret.clear();
+    }
+    let core = CoreManager::new(Arc::clone(&state));
+
+    let msg = apply_quick_fix(&state, &core, "reselect_outbound_group:sel-Main")
+        .await
+        .expect("reselect should switch to fastest alive node");
+    assert!(msg.contains("node-fast") && msg.contains("45"), "msg={msg}");
+    {
+        let puts = recorded_put.lock().unwrap();
+        assert_eq!(puts.len(), 1);
+        let parsed: Value = serde_json::from_str(&puts[0]).unwrap();
+        assert_eq!(parsed["name"], "node-fast");
+    }
+
+    all_dead.store(true, Ordering::SeqCst);
+    let err = apply_quick_fix(&state, &core, "reselect_outbound_group:sel-Main")
+        .await
+        .expect_err("reselect must fail when all group nodes are dead");
+    assert!(err.to_string().contains("живых"));
+
+    let empty_err = apply_quick_fix(&state, &core, "reselect_outbound_group:sel-DirectOnly")
+        .await
+        .expect_err("reselect must fail when group contains only DIRECT/block");
+    assert!(
+        empty_err.to_string().contains("выбираемых прокси-узлов"),
+        "err={empty_err}"
+    );
+
+    srv.abort();
+    let _ = srv.await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn test_reset_desync_cache_and_host_call_real_endpoints_and_check_ok() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let return_ok = Arc::new(AtomicBool::new(true));
+    let calls = Arc::new(std::sync::Mutex::new(Vec::<(String, String, String)>::new()));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let return_ok_srv = Arc::clone(&return_ok);
+    let calls_srv = Arc::clone(&calls);
+    let srv = tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                break;
+            };
+            let return_ok = Arc::clone(&return_ok_srv);
+            let calls = Arc::clone(&calls_srv);
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let first_line = req.lines().next().unwrap_or("");
+                let mut parts = first_line.split_whitespace();
+                let method = parts.next().unwrap_or("").to_string();
+                let path = parts.next().unwrap_or("").to_string();
+                let body = req
+                    .split_once("\r\n\r\n")
+                    .map(|(_, b)| b.to_string())
+                    .unwrap_or_default();
+                calls
+                    .lock()
+                    .unwrap()
+                    .push((method.clone(), path.clone(), body));
+                let resp_body = if return_ok.load(Ordering::SeqCst) {
+                    if method == "DELETE" {
+                        r#"{"ok":true,"cleared":true}"#
+                    } else {
+                        r#"{"ok":true,"host":"example.org","action":"relearn"}"#
+                    }
+                } else {
+                    r#"{"ok":false,"error":"rejected"}"#
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
+                    resp_body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+                let _ = sock.shutdown().await;
+            });
+        }
+    });
+
+    let dir = std::env::temp_dir().join(format!("tachyon-desync-reset-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::create_dir_all(&dir);
+    let cfg_file = dir.join("core-cfg.json");
+    std::fs::write(
+        &cfg_file,
+        json!({
+            "experimental": {
+                "clash_api": { "external_controller": addr.to_string(), "secret": "" }
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let state = AppState::load_or_create(dir.join("tachyon.json")).unwrap();
+    {
+        let mut d = state.data.write().await;
+        d.settings.core_config_path = cfg_file.to_string_lossy().into_owned();
+        d.settings.clash_api_addr = addr.to_string();
+        d.settings.clash_api_secret.clear();
+    }
+    let core = CoreManager::new(Arc::clone(&state));
+
+    let msg_cache = apply_quick_fix(&state, &core, "reset_desync_cache")
+        .await
+        .expect("reset_desync_cache should succeed");
+    assert!(msg_cache.contains("очищен"));
+
+    let msg_host = apply_quick_fix(&state, &core, "reset_desync_host:example.org")
+        .await
+        .expect("reset_desync_host should succeed");
+    assert!(msg_host.contains("example.org"));
+
+    {
+        let seen = calls.lock().unwrap();
+        assert_eq!(seen.len(), 2);
+        assert_eq!(seen[0].0, "DELETE");
+        assert_eq!(seen[0].1, "/tachyon/desync/domains");
+        assert_eq!(seen[1].0, "POST");
+        assert_eq!(seen[1].1, "/tachyon/desync/domains");
+        let parsed: Value = serde_json::from_str(&seen[1].2).unwrap();
+        assert_eq!(parsed["host"], "example.org");
+        assert_eq!(parsed["action"], "relearn");
+    }
+
+    return_ok.store(false, Ordering::SeqCst);
+    assert!(
+        apply_quick_fix(&state, &core, "reset_desync_cache")
+            .await
+            .is_err()
+    );
+    assert!(
+        apply_quick_fix(&state, &core, "reset_desync_host:example.org")
+            .await
+            .is_err()
+    );
+
+    srv.abort();
+    let _ = srv.await;
     let _ = std::fs::remove_dir_all(&dir);
 }

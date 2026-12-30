@@ -67,6 +67,21 @@ pub struct DoctorReport {
     pub dns_path: Option<crate::dns_doctor::DnsPathReport>,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DryRunChange {
+    pub path: String,
+    pub label: String,
+    pub before: String,
+    pub after: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DryRunPreview {
+    pub changes: Vec<DryRunChange>,
+    pub restart_impact: String,
+    pub writes_flash: bool,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct VerifiedFixResult {
     pub ok: bool,
@@ -93,6 +108,8 @@ pub struct VerifiedFixResult {
     pub trigger: String,
     #[serde(default)]
     pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview: Option<DryRunPreview>,
 }
 
 pub type VerifiedFixOutcome = (VerifiedFixResult, Option<Box<DoctorReport>>);

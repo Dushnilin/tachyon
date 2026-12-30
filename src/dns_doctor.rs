@@ -521,7 +521,23 @@ pub async fn probe_dns_with_tcp_fallback(
 pub enum BootstrapEndpointKind {
     Udp(SocketAddr),
     Tcp(SocketAddr),
+    Doh { addr: SocketAddr, url: String },
+    Dot { addr: SocketAddr, sni: String },
     Invalid(String),
+}
+
+fn dot_sni_for_ip(ip: IpAddr) -> &'static str {
+    match ip {
+        IpAddr::V4(v4) => match v4.octets() {
+            [1, 1, 1, 1] | [1, 0, 0, 1] => "cloudflare-dns.com",
+            [8, 8, 8, 8] | [8, 8, 4, 4] => "dns.google",
+            [9, 9, 9, 9] | [149, 112, 112, 112] => "dns.quad9.net",
+            [77, 88, 8, 8] | [77, 88, 8, 1] => "common.dot.dns.yandex.net",
+            [94, 140, 14, 14] | [94, 140, 15, 15] => "dns.adguard-dns.com",
+            _ => "",
+        },
+        IpAddr::V6(_) => "",
+    }
 }
 
 pub fn parse_bootstrap_endpoint(raw: &str) -> BootstrapEndpointKind {
@@ -542,7 +558,8 @@ pub fn parse_bootstrap_endpoint(raw: &str) -> BootstrapEndpointKind {
     if authority.is_empty() {
         return BootstrapEndpointKind::Invalid(format!("invalid bootstrap '{trimmed}'"));
     }
-    let default_port: u16 = match scheme.to_ascii_lowercase().as_str() {
+    let scheme_lc = scheme.to_ascii_lowercase();
+    let default_port: u16 = match scheme_lc.as_str() {
         "https" | "h3" | "doh" => 443,
         "tls" | "dot" | "quic" | "doq" => 853,
         "tcp" => 53,
@@ -557,14 +574,211 @@ pub fn parse_bootstrap_endpoint(raw: &str) -> BootstrapEndpointKind {
     });
     let Some(sa) = parsed_sa else {
         return BootstrapEndpointKind::Invalid(format!(
-            "bootstrap '{trimmed}' requires static IP (non-mutating check skips hostname resolution)"
+            "bootstrap '{trimmed}' requires static IP (hostname URL creates a resolution cycle without static bootstrap IP)"
         ));
     };
-    match scheme.to_ascii_lowercase().as_str() {
-        "https" | "h3" | "doh" | "tls" | "dot" | "quic" | "doq" | "tcp" => {
-            BootstrapEndpointKind::Tcp(sa)
+    match scheme_lc.as_str() {
+        "https" | "h3" | "doh" => {
+            let url = if matches!(scheme_lc.as_str(), "doh" | "h3") {
+                format!("https://{rest}")
+            } else {
+                trimmed.to_string()
+            };
+            BootstrapEndpointKind::Doh { addr: sa, url }
         }
+        "tls" | "dot" => BootstrapEndpointKind::Dot {
+            addr: sa,
+            sni: dot_sni_for_ip(sa.ip()).to_string(),
+        },
+        "quic" | "doq" | "tcp" => BootstrapEndpointKind::Tcp(sa),
         _ => BootstrapEndpointKind::Udp(sa),
+    }
+}
+
+pub(crate) fn build_doh_bootstrap_entry(
+    raw: &str,
+    addr: SocketAddr,
+    txid: u16,
+    resp_bytes: &[u8],
+    latency_ms: u64,
+    fakeip_cidr: &str,
+) -> BootstrapReachabilityEntry {
+    let decoded = decode_dns_a_response(resp_bytes, txid, fakeip_cidr);
+    let fakeip_loop = decoded.classification == DnsPathClassification::FakeIpMapped;
+    let ok = decoded.classification == DnsPathClassification::Ok;
+    let detail = if fakeip_loop {
+        let ips: Vec<String> = decoded.answers_v4.iter().map(ToString::to_string).collect();
+        format!("DoH {addr} returned FakeIP addresses ({})", ips.join(", "))
+    } else if ok {
+        format!("DoH DNS A reply from {addr} in {latency_ms}ms")
+    } else {
+        match decoded.rcode {
+            Some(rc) => format!(
+                "DoH {addr} returned {} (rcode={rc})",
+                decoded.classification.as_str()
+            ),
+            None => format!("DoH {addr} returned {}", decoded.classification.as_str()),
+        }
+    };
+    BootstrapReachabilityEntry {
+        server: raw.to_string(),
+        reachable: ok || fakeip_loop,
+        latency_ms,
+        fakeip_loop,
+        detail,
+    }
+}
+
+pub(crate) async fn probe_doh_endpoint(
+    raw: &str,
+    addr: SocketAddr,
+    url: &str,
+    fakeip_cidr: &str,
+) -> BootstrapReachabilityEntry {
+    let txid: u16 = 0x5459;
+    let query_pkt = encode_dns_a_query(txid, DEFAULT_PROBE_DOMAIN);
+    let t0 = Instant::now();
+    let spawn_res = tokio::process::Command::new("curl")
+        .args([
+            "-sS",
+            "--fail",
+            "--max-time",
+            "2",
+            "--connect-timeout",
+            "1",
+            "-H",
+            "Content-Type: application/dns-message",
+            "-H",
+            "Accept: application/dns-message",
+            "--data-binary",
+            "@-",
+            "--",
+            url,
+        ])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn();
+    let mut child = match spawn_res {
+        Ok(c) => c,
+        Err(e) => {
+            return BootstrapReachabilityEntry {
+                server: raw.to_string(),
+                reachable: false,
+                latency_ms: 0,
+                fakeip_loop: false,
+                detail: format!("DoH probe to {addr} failed to run curl: {e}"),
+            };
+        }
+    };
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(&query_pkt).await;
+    }
+    let out_res = tokio::time::timeout(Duration::from_millis(2500), child.wait_with_output()).await;
+    let ms = u64::try_from(t0.elapsed().as_millis()).unwrap_or(2500);
+    match out_res {
+        Ok(Ok(out)) if out.status.success() => {
+            build_doh_bootstrap_entry(raw, addr, txid, &out.stdout, ms, fakeip_cidr)
+        }
+        Ok(Ok(out)) => {
+            let err_raw = String::from_utf8_lossy(&out.stderr);
+            let err_short: String = err_raw.trim().chars().take(120).collect();
+            let detail = if err_short.is_empty() {
+                format!("DoH probe to {addr} failed (exit {})", out.status)
+            } else {
+                format!("DoH probe to {addr} failed: {err_short}")
+            };
+            BootstrapReachabilityEntry {
+                server: raw.to_string(),
+                reachable: false,
+                latency_ms: ms,
+                fakeip_loop: false,
+                detail,
+            }
+        }
+        Ok(Err(e)) => BootstrapReachabilityEntry {
+            server: raw.to_string(),
+            reachable: false,
+            latency_ms: ms,
+            fakeip_loop: false,
+            detail: format!("DoH probe to {addr} I/O error: {e}"),
+        },
+        Err(_) => BootstrapReachabilityEntry {
+            server: raw.to_string(),
+            reachable: false,
+            latency_ms: ms,
+            fakeip_loop: false,
+            detail: format!("DoH probe to {addr} timed out after {ms}ms"),
+        },
+    }
+}
+
+pub(crate) async fn probe_dot_endpoint(
+    raw: &str,
+    addr: SocketAddr,
+    sni: &str,
+) -> BootstrapReachabilityEntry {
+    let t0 = Instant::now();
+    let timeout = Duration::from_millis(BOOTSTRAP_TIMEOUT_MS);
+    let mut stream = match tokio::time::timeout(timeout, TokioTcpStream::connect(addr)).await {
+        Ok(Ok(s)) => s,
+        Ok(Err(e)) => {
+            let ms = u64::try_from(t0.elapsed().as_millis()).unwrap_or(BOOTSTRAP_TIMEOUT_MS);
+            return BootstrapReachabilityEntry {
+                server: raw.to_string(),
+                reachable: false,
+                latency_ms: ms,
+                fakeip_loop: false,
+                detail: format!("DoT TCP connect to {addr} failed: {e}"),
+            };
+        }
+        Err(_) => {
+            let ms = u64::try_from(t0.elapsed().as_millis()).unwrap_or(BOOTSTRAP_TIMEOUT_MS);
+            return BootstrapReachabilityEntry {
+                server: raw.to_string(),
+                reachable: false,
+                latency_ms: ms,
+                fakeip_loop: false,
+                detail: format!("DoT TCP connect to {addr} timed out after {ms}ms"),
+            };
+        }
+    };
+    let _ = stream.set_nodelay(true);
+    let hello = crate::diagnostics::build_tls_client_hello(sni);
+    if tokio::time::timeout(timeout, stream.write_all(&hello))
+        .await
+        .is_err_and(|_| true)
+        || tokio::time::timeout(timeout, stream.flush()).await.is_err()
+    {
+        let ms = u64::try_from(t0.elapsed().as_millis()).unwrap_or(BOOTSTRAP_TIMEOUT_MS);
+        return BootstrapReachabilityEntry {
+            server: raw.to_string(),
+            reachable: false,
+            latency_ms: ms,
+            fakeip_loop: false,
+            detail: format!("DoT TLS ClientHello write to {addr} failed"),
+        };
+    }
+    let mut resp = [0u8; 512];
+    let read_res = tokio::time::timeout(timeout, stream.read(&mut resp)).await;
+    let ms = u64::try_from(t0.elapsed().as_millis()).unwrap_or(BOOTSTRAP_TIMEOUT_MS);
+    let (got_sh, is_tls13) = match read_res {
+        Ok(Ok(n)) if n > 0 => crate::diagnostics::inspect_tls_server_hello(&resp[..n]),
+        _ => (false, false),
+    };
+    let detail = if got_sh {
+        let ver = if is_tls13 { "TLS 1.3" } else { "TLS 1.2" };
+        format!("DoT TLS ServerHello from {addr} OK ({ver}, {ms}ms)")
+    } else {
+        format!("DoT TLS handshake to {addr} failed (no valid ServerHello)")
+    };
+    BootstrapReachabilityEntry {
+        server: raw.to_string(),
+        reachable: got_sh,
+        latency_ms: ms,
+        fakeip_loop: false,
+        detail,
     }
 }
 
@@ -609,6 +823,12 @@ pub async fn probe_bootstrap_servers(
                         format!("{} ({})", obs.classification, obs.error.unwrap_or_default())
                     },
                 });
+            }
+            BootstrapEndpointKind::Doh { addr, url } => {
+                results.push(probe_doh_endpoint(raw, addr, &url, fakeip_cidr).await);
+            }
+            BootstrapEndpointKind::Dot { addr, sni } => {
+                results.push(probe_dot_endpoint(raw, addr, &sni).await);
             }
             BootstrapEndpointKind::Tcp(addr) => {
                 let t0 = Instant::now();
@@ -841,13 +1061,89 @@ pub fn append_dns_path_findings(
     if let Some(ref obs) = report.local_probe
         && !matches!(obs.classification.as_str(), "ok" | "fakeip_mapped")
     {
+        let has_dnsmasq_broken = findings.iter().any(|f| {
+            f.id == "dnsmasq_cascade_broken"
+                && f.suppressed_by.is_none()
+                && matches!(f.severity.as_str(), "critical" | "warning")
+        });
+        let has_bootstrap_broken = report.bootstrap_fakeip_loop
+            || report.verdict == "bootstrap_unreachable"
+            || findings.iter().any(|f| {
+                matches!(
+                    f.id.as_str(),
+                    "dns_bootstrap_fakeip_loop" | "dns_bootstrap_unreachable"
+                ) && f.suppressed_by.is_none()
+            });
+        let is_upstream_err = matches!(
+            obs.classification.as_str(),
+            "timeout" | "servfail" | "refused"
+        );
+        let (fix_id, fix_label) = if has_dnsmasq_broken {
+            (
+                "fix_dnsmasq",
+                if en {
+                    "Restart dnsmasq"
+                } else {
+                    "Перезапустить dnsmasq"
+                },
+            )
+        } else if has_bootstrap_broken {
+            (
+                "fix_bootstrap_dns",
+                if en {
+                    "Reset Bootstrap DNS"
+                } else {
+                    "Сбросить Bootstrap DNS"
+                },
+            )
+        } else {
+            (
+                "flush_core_dns",
+                if en {
+                    "Flush Core DNS cache"
+                } else {
+                    "Сбросить кэш DNS ядра"
+                },
+            )
+        };
         let cls_upper = obs.classification.to_ascii_uppercase();
+        let detail = if is_upstream_err && !has_dnsmasq_broken && !has_bootstrap_broken {
+            if en {
+                format!(
+                    "Upstream {} returned {} ({}, domain={}, latency={}ms, tc={}, answers=[{}]); flush core DNS cache first without switching resolver protocol",
+                    obs.target,
+                    cls_upper,
+                    obs.error.as_deref().unwrap_or(&cls_upper),
+                    obs.domain,
+                    obs.latency_ms,
+                    obs.truncated,
+                    obs.answers_v4.join(", ")
+                )
+            } else {
+                format!(
+                    "Проблемный upstream {} вернул {} ({}, домен={}, задержка={} мс, tc={}, ответы=[{}]); сначала сбросьте кэш DNS ядра без смены протокола",
+                    obs.target,
+                    cls_upper,
+                    obs.error.as_deref().unwrap_or(&cls_upper),
+                    obs.domain,
+                    obs.latency_ms,
+                    obs.truncated,
+                    obs.answers_v4.join(", ")
+                )
+            }
+        } else {
+            format!(
+                "{} (domain={}, latency={}ms, tc={}, answers=[{}])",
+                obs.error.as_deref().unwrap_or(&cls_upper),
+                obs.domain,
+                obs.latency_ms,
+                obs.truncated,
+                obs.answers_v4.join(", ")
+            )
+        };
         findings.push(DoctorFinding {
             id: format!("dns_path_{}", obs.classification),
-            severity: if matches!(
-                obs.classification.as_str(),
-                "timeout" | "servfail" | "refused"
-            ) {
+            severity: if is_upstream_err {
                 "critical".to_string()
             } else {
                 "warning".to_string()
@@ -858,20 +1154,9 @@ pub fn append_dns_path_findings(
             } else {
                 format!("DNS-проба вернула {cls_upper} ({})", obs.target)
             },
-            detail: format!(
-                "{} (domain={}, latency={}ms, tc={}, answers=[{}])",
-                obs.error.as_deref().unwrap_or(&cls_upper),
-                obs.domain,
-                obs.latency_ms,
-                obs.truncated,
-                obs.answers_v4.join(", ")
-            ),
-            quick_fix_id: "flush_core_dns".to_string(),
-            quick_fix_label: if en {
-                "Flush Core DNS cache".to_string()
-            } else {
-                "Сбросить кэш DNS ядра".to_string()
-            },
+            detail,
+            quick_fix_id: fix_id.to_string(),
+            quick_fix_label: fix_label.to_string(),
             evidence: json!(obs),
             ..Default::default()
         });
@@ -901,6 +1186,30 @@ pub fn append_dns_path_findings(
             evidence: json!({ "bootstrap_probes": report.bootstrap_probes }),
             ..Default::default()
         });
+    }
+}
+
+/// Rebind active `dns_path_*` findings to `fix_dnsmasq` when `dnsmasq_cascade_broken`
+/// is emitted after `append_dns_path_findings` in Local Doctor assembly.
+pub fn rebind_dns_path_fix_for_dnsmasq(findings: &mut [DoctorFinding], en: bool) {
+    let has_dnsmasq_broken = findings.iter().any(|f| {
+        f.id == "dnsmasq_cascade_broken"
+            && f.suppressed_by.is_none()
+            && matches!(f.severity.as_str(), "critical" | "warning")
+    });
+    if !has_dnsmasq_broken {
+        return;
+    }
+    let label = if en {
+        "Restart dnsmasq"
+    } else {
+        "Перезапустить dnsmasq"
+    };
+    for f in findings.iter_mut() {
+        if f.id.starts_with("dns_path_") && f.suppressed_by.is_none() {
+            f.quick_fix_id = "fix_dnsmasq".to_string();
+            f.quick_fix_label = label.to_string();
+        }
     }
 }
 
@@ -1203,5 +1512,192 @@ mod tests {
             dns_root_only[1].suppressed_by.as_deref(),
             Some("dns_path_root_cause")
         );
+    }
+
+    #[test]
+    fn test_append_dns_path_findings_routes_by_root_cause() {
+        let timeout_obs = DnsProbeObservation {
+            target: "127.0.0.42:5353".into(),
+            domain: DEFAULT_PROBE_DOMAIN.into(),
+            classification: "timeout".into(),
+            rcode: None,
+            truncated: false,
+            tcp_fallback_ok: None,
+            answers_v4: Vec::new(),
+            latency_ms: 1000,
+            error: Some("timed out".into()),
+        };
+
+        // 1. Active dnsmasq_cascade_broken -> fix_dnsmasq
+        let mut f_dnsmasq = vec![DoctorFinding {
+            id: "dnsmasq_cascade_broken".into(),
+            severity: "critical".into(),
+            subsystem: "dns".into(),
+            title: "dnsmasq broken".into(),
+            ..Default::default()
+        }];
+        let rep_ok_bs = DnsPathReport {
+            verdict: "local_dns_fault".into(),
+            local_probe: Some(timeout_obs.clone()),
+            ..Default::default()
+        };
+        append_dns_path_findings(&mut f_dnsmasq, &rep_ok_bs, false);
+        let dp = f_dnsmasq
+            .iter()
+            .find(|f| f.id == "dns_path_timeout")
+            .unwrap();
+        assert_eq!(dp.quick_fix_id, "fix_dnsmasq");
+
+        // 2. Bootstrap FakeIP loop / unreachable -> fix_bootstrap_dns
+        let mut f_bs = Vec::new();
+        let rep_bs = DnsPathReport {
+            verdict: "bootstrap_unreachable".into(),
+            local_probe: Some(timeout_obs.clone()),
+            ..Default::default()
+        };
+        append_dns_path_findings(&mut f_bs, &rep_bs, true);
+        let dp_bs = f_bs.iter().find(|f| f.id == "dns_path_timeout").unwrap();
+        assert_eq!(dp_bs.quick_fix_id, "fix_bootstrap_dns");
+
+        // 3. Upstream timeout with healthy bootstrap -> flush_core_dns, target named, no switch_to_doh
+        let mut f_up = Vec::new();
+        append_dns_path_findings(&mut f_up, &rep_ok_bs, false);
+        let dp_up = f_up.iter().find(|f| f.id == "dns_path_timeout").unwrap();
+        assert_eq!(dp_up.quick_fix_id, "flush_core_dns");
+        assert!(dp_up.detail.contains("127.0.0.42:5353"));
+        assert!(!dp_up.detail.contains("switch_to_doh"));
+
+        // 4. Late dnsmasq_cascade_broken rebinds existing dns_path_* finding to fix_dnsmasq
+        f_up.push(DoctorFinding {
+            id: "dnsmasq_cascade_broken".into(),
+            severity: "warning".into(),
+            subsystem: "dns".into(),
+            title: "dnsmasq stale".into(),
+            ..Default::default()
+        });
+        rebind_dns_path_fix_for_dnsmasq(&mut f_up, false);
+        assert_eq!(
+            f_up.iter()
+                .find(|f| f.id == "dns_path_timeout")
+                .unwrap()
+                .quick_fix_id,
+            "fix_dnsmasq"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_parse_and_probe_doh_and_dot_bootstrap_endpoints() {
+        match parse_bootstrap_endpoint("https://1.1.1.1/dns-query") {
+            BootstrapEndpointKind::Doh { addr, url } => {
+                assert_eq!(addr, "1.1.1.1:443".parse().unwrap());
+                assert_eq!(url, "https://1.1.1.1/dns-query");
+            }
+            other => panic!("expected Doh, got {other:?}"),
+        }
+        match parse_bootstrap_endpoint("doh://8.8.8.8/dns-query") {
+            BootstrapEndpointKind::Doh { addr, url } => {
+                assert_eq!(addr, "8.8.8.8:443".parse().unwrap());
+                assert_eq!(url, "https://8.8.8.8/dns-query");
+            }
+            other => panic!("expected Doh, got {other:?}"),
+        }
+        match parse_bootstrap_endpoint("h3://1.1.1.1/dns-query") {
+            BootstrapEndpointKind::Doh { addr, url } => {
+                assert_eq!(addr, "1.1.1.1:443".parse().unwrap());
+                assert_eq!(url, "https://1.1.1.1/dns-query");
+            }
+            other => panic!("expected Doh for h3://, got {other:?}"),
+        }
+        match parse_bootstrap_endpoint("tls://1.1.1.1:853") {
+            BootstrapEndpointKind::Dot { addr, sni } => {
+                assert_eq!(addr, "1.1.1.1:853".parse().unwrap());
+                assert_eq!(sni, "cloudflare-dns.com");
+            }
+            other => panic!("expected Dot, got {other:?}"),
+        }
+        match parse_bootstrap_endpoint("https://dns.google/dns-query") {
+            BootstrapEndpointKind::Invalid(msg) => assert!(msg.contains("cycle")),
+            other => panic!("expected Invalid for hostname DoH, got {other:?}"),
+        }
+
+        // Real RFC 8484 wire reply decoding for DoH
+        let addr: SocketAddr = "1.1.1.1:443".parse().unwrap();
+        let ok_pkt = build_dns_reply(0x5459, 0, false, &[Ipv4Addr::new(142, 250, 74, 3)]);
+        let ok_entry = build_doh_bootstrap_entry(
+            "https://1.1.1.1/dns-query",
+            addr,
+            0x5459,
+            &ok_pkt,
+            18,
+            "198.18.0.0/15",
+        );
+        assert!(ok_entry.reachable && !ok_entry.fakeip_loop);
+        assert!(ok_entry.detail.contains("DoH DNS A reply"));
+
+        let fakeip_pkt = build_dns_reply(0x5459, 0, false, &[Ipv4Addr::new(198, 18, 0, 5)]);
+        let loop_entry = build_doh_bootstrap_entry(
+            "https://1.1.1.1/dns-query",
+            addr,
+            0x5459,
+            &fakeip_pkt,
+            5,
+            "198.18.0.0/15",
+        );
+        assert!(loop_entry.reachable && loop_entry.fakeip_loop);
+
+        let sf_pkt = build_dns_reply(0x5459, 2, false, &[]);
+        let sf_entry = build_doh_bootstrap_entry(
+            "https://1.1.1.1/dns-query",
+            addr,
+            0x5459,
+            &sf_pkt,
+            9,
+            "198.18.0.0/15",
+        );
+        assert!(!sf_entry.reachable && !sf_entry.fakeip_loop);
+
+        // DoT probe rejects non-TLS TCP listener and accepts valid TLS 1.3 ServerHello
+        let bad_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let bad_addr = bad_listener.local_addr().unwrap();
+        let bad_srv = tokio::spawn(async move {
+            if let Ok((mut s, _)) = bad_listener.accept().await {
+                let mut buf = [0u8; 512];
+                let _ = s.read(&mut buf).await;
+                let _ = s.write_all(b"HTTP/1.1 200 OK\r\n\r\n").await;
+            }
+        });
+        let bad_dot = probe_dot_endpoint("tls://127.0.0.1:853", bad_addr, "").await;
+        assert!(!bad_dot.reachable);
+        assert!(bad_dot.detail.contains("ServerHello"));
+        let _ = bad_srv.await;
+
+        let good_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let good_addr = good_listener.local_addr().unwrap();
+        let good_srv = tokio::spawn(async move {
+            if let Ok((mut s, _)) = good_listener.accept().await {
+                let mut buf = [0u8; 512];
+                let _ = s.read(&mut buf).await;
+                // Minimal TLS 1.3 ServerHello record with supported_versions=0x0304
+                let mut sh_body = Vec::new();
+                sh_body.extend_from_slice(&[0x03, 0x03]); // legacy_version
+                sh_body.extend_from_slice(&[0xAA; 32]); // random
+                sh_body.push(0x00); // session_id_len
+                sh_body.extend_from_slice(&[0x13, 0x01]); // cipher suite
+                sh_body.push(0x00); // compression
+                let ext = [0x00, 0x2b, 0x00, 0x02, 0x03, 0x04]; // supported_versions: TLS 1.3
+                sh_body.extend_from_slice(&(ext.len() as u16).to_be_bytes());
+                sh_body.extend_from_slice(&ext);
+                let mut hs = vec![0x02, 0x00, 0x00, sh_body.len() as u8];
+                hs.extend_from_slice(&sh_body);
+                let mut rec = vec![0x16, 0x03, 0x03];
+                rec.extend_from_slice(&(hs.len() as u16).to_be_bytes());
+                rec.extend_from_slice(&hs);
+                let _ = s.write_all(&rec).await;
+            }
+        });
+        let good_dot = probe_dot_endpoint("tls://127.0.0.1:853", good_addr, "").await;
+        assert!(good_dot.reachable, "detail={}", good_dot.detail);
+        assert!(good_dot.detail.contains("TLS 1.3"));
+        let _ = good_srv.await;
     }
 }

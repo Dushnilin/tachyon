@@ -3495,8 +3495,12 @@ pub(super) fn doctor_check_resources_and_outbounds<'a>(
                     tags.join(", ")
                 )
             }),
-            "",
-            "",
+            &(format!("reselect_outbound_group:{group}")),
+            &(if en {
+                format!("Select alive node in \"{group}\"")
+            } else {
+                format!("Выбрать живой узел в «{group}»")
+            }),
             json!({ "group": group, "nodes": tags, "count": tags.len() }),
         );
     }
@@ -3983,6 +3987,8 @@ pub(super) fn doctor_check_offload_and_platform(
                 "Перезапустить dnsmasq"
             },
         );
+        #[cfg(feature = "monitoring-full")]
+        crate::dns_doctor::rebind_dns_path_fix_for_dnsmasq(findings, en);
     }
 
     // 11b. Entware / Keenetic / USB runtime & kernel checks

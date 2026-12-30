@@ -396,25 +396,6 @@ pub const FIX_CATALOG: &[FixSpec] = &[
         ai_exposed: false,
     },
     FixSpec {
-        id: "fix_uci_config",
-        accepts_arg: false,
-        risk_tier: RiskTier::ConfigChange,
-        platform: PlatformScope::All,
-        edition: EditionScope::All,
-        writes_flash: true,
-        auto_heal: AutoHealLevel::Never,
-        batch_safe: false,
-        cooldown_secs: 60,
-        settle_ms: 2000,
-        causal_priority: 55,
-        label_ru: "Восстановить резервный конфиг",
-        label_en: "Restore config backup",
-        description_ru: "Откатывает конфигурацию к снимку Last Known Good.",
-        description_en: "Rolls back configuration to the Last Known Good snapshot.",
-        resolves_prefixes: &["config_quarantine"],
-        ai_exposed: false,
-    },
-    FixSpec {
         id: "ack_store_recovery",
         accepts_arg: false,
         risk_tier: RiskTier::Safe,
@@ -861,6 +842,63 @@ pub const FIX_CATALOG: &[FixSpec] = &[
         description_ru: "Выполняет rebind/probe выбранного узла и закрывает зависшие сессии.",
         description_en: "Rebinds/probes the selected outbound and closes stalled sessions.",
         resolves_prefixes: &["outbound_err_", "outbound_wg_stale_"],
+        ai_exposed: true,
+    },
+    FixSpec {
+        id: "reselect_outbound_group",
+        accepts_arg: true,
+        risk_tier: RiskTier::Safe,
+        platform: PlatformScope::All,
+        edition: EditionScope::All,
+        writes_flash: false,
+        auto_heal: AutoHealLevel::SafeAuto,
+        batch_safe: true,
+        cooldown_secs: 20,
+        settle_ms: 1000,
+        causal_priority: 90,
+        label_ru: "Выбрать живой узел в группе",
+        label_en: "Reselect alive node in group",
+        description_ru: "Замеряет задержку участников группы через Clash API и переключает на самый быстрый живой узел.",
+        description_en: "Probes group members via Clash API and switches to the fastest alive node.",
+        resolves_prefixes: &["outbound_pool_unselected_"],
+        ai_exposed: true,
+    },
+    FixSpec {
+        id: "reset_desync_cache",
+        accepts_arg: false,
+        risk_tier: RiskTier::Safe,
+        platform: PlatformScope::All,
+        edition: EditionScope::All,
+        writes_flash: false,
+        auto_heal: AutoHealLevel::SafeAuto,
+        batch_safe: true,
+        cooldown_secs: 20,
+        settle_ms: 500,
+        causal_priority: 90,
+        label_ru: "Сбросить кэш стратегий desync",
+        label_en: "Reset desync strategy cache",
+        description_ru: "Очищает обученный кэш адаптивных стратегий десинхронизации в ядре.",
+        description_en: "Clears learned adaptive desync strategy cache inside the core.",
+        resolves_prefixes: &[],
+        ai_exposed: true,
+    },
+    FixSpec {
+        id: "reset_desync_host",
+        accepts_arg: true,
+        risk_tier: RiskTier::Safe,
+        platform: PlatformScope::All,
+        edition: EditionScope::All,
+        writes_flash: false,
+        auto_heal: AutoHealLevel::SafeAuto,
+        batch_safe: true,
+        cooldown_secs: 15,
+        settle_ms: 500,
+        causal_priority: 90,
+        label_ru: "Сбросить стратегию desync для хоста",
+        label_en: "Reset desync state for host",
+        description_ru: "Удаляет обученную стратегию и сбрасывает состояние QUIC для указанного хоста (action=relearn).",
+        description_en: "Removes learned strategy and resets QUIC state for the specified host (action=relearn).",
+        resolves_prefixes: &[],
         ai_exposed: true,
     },
     FixSpec {
@@ -1423,10 +1461,9 @@ pub fn catalog_json_for_current_host(en: bool) -> Vec<Value> {
     let is_keenetic = crate::platform::is_keenetic();
     FIX_CATALOG
         .iter()
-        .filter(|s| {
-            is_applicable_for_platform(s, is_entware, is_keenetic) && is_applicable_for_edition(s)
-        })
         .map(|s| {
+            let applicable = is_applicable_for_platform(s, is_entware, is_keenetic)
+                && is_applicable_for_edition(s);
             json!({
                 "id": s.id,
                 "accepts_arg": s.accepts_arg,
@@ -1435,6 +1472,7 @@ pub fn catalog_json_for_current_host(en: bool) -> Vec<Value> {
                 "auto_heal": s.auto_heal,
                 "cooldown_secs": s.cooldown_secs,
                 "causal_priority": s.causal_priority,
+                "applicable": applicable,
                 "label": if en { s.label_en } else { s.label_ru },
                 "description": if en { s.description_en } else { s.description_ru },
             })
@@ -1745,6 +1783,7 @@ pub async fn apply_doctor_plan(
                     label: cand.label.clone(),
                     trigger: trigger.to_string(),
                     status: "failed".to_string(),
+                    preview: None,
                 });
                 current_report = Box::new(run_doctor_boxed(state, core).await);
             }
@@ -1924,5 +1963,31 @@ mod tests {
             &[],
             &[]
         ));
+    }
+
+    #[test]
+    fn phase2_catalog_entries_and_applicable_flag() {
+        assert!(!is_known_fix("fix_uci_config"));
+        for id in [
+            "reselect_outbound_group:sel-Main",
+            "reset_desync_cache",
+            "reset_desync_host:example.org",
+        ] {
+            assert!(is_known_fix(id), "expected {id} to be registered");
+            let (spec, _) = lookup_fix(id).unwrap();
+            assert_eq!(spec.risk_tier, RiskTier::Safe);
+            assert!(spec.ai_exposed);
+            assert!(!spec.writes_flash);
+        }
+        assert!(!is_known_fix("reselect_outbound_group:"));
+        assert!(!is_known_fix("reset_desync_host:"));
+        let items = catalog_json_for_current_host(true);
+        assert!(!items.is_empty());
+        assert!(
+            items
+                .iter()
+                .all(|v| v.get("applicable").and_then(Value::as_bool).is_some())
+        );
+        assert!(!items.iter().any(|v| v["id"] == "fix_uci_config"));
     }
 }

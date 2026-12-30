@@ -640,8 +640,8 @@ pub(super) async fn apply_quick_fix_single(
         | "enable_autostart"
         | "enable_default_desync"
         | "rollback_known_good"
-        | "fix_uci_config"
         | "restore_lkg"
+        | "reset_desync_cache"
         | "switch_core_full"
         | "fix_fakeip_cidr"
         | "fix_ip_symlink"
@@ -742,6 +742,24 @@ pub(super) async fn qf_part_prefix(
             )));
         }
         return Some(Box::pin(stabilize_flapping_group_exec(state, core, Some(group))).await);
+    }
+
+    if let Some(group) = fix_id.strip_prefix("reselect_outbound_group:") {
+        let group = group.trim();
+        if group.is_empty() {
+            return Some(Err(anyhow::anyhow!(
+                "Пустая группа для reselect_outbound_group"
+            )));
+        }
+        return Some(Box::pin(reselect_outbound_group_exec(core, group)).await);
+    }
+
+    if let Some(host) = fix_id.strip_prefix("reset_desync_host:") {
+        let host = host.trim();
+        if host.is_empty() {
+            return Some(Err(anyhow::anyhow!("Пустой хост для reset_desync_host")));
+        }
+        return Some(Box::pin(reset_desync_host_exec(core, host)).await);
     }
 
     if let Some(tag) = fix_id.strip_prefix("reset_outbound_pool:") {
@@ -856,14 +874,7 @@ pub(super) async fn qf_part_core_dns(
             ))
         }
         "switch_to_doh" => {
-            qf_commit_and_reload(state, core, true, |c| {
-                c.settings.dns_type = "doh".to_string();
-                c.settings.dns_servers = vec![
-                    "https://1.1.1.1/dns-query".to_string(),
-                    "https://dns.google/dns-query".to_string(),
-                ];
-            })
-            .await?;
+            qf_commit_and_reload(state, core, true, mutate_switch_to_doh).await?;
             Ok("DNS переключён на защищённый DoH (Cloudflare + Google)".to_string())
         }
         "clear_dns_cache" | "restart_core_dns" | "restart_tachyon_core_dns" | "flush_core_dns" => {
@@ -977,10 +988,7 @@ pub(super) async fn qf_part_core_dns(
             Ok("Симлинк /etc/resolv.conf проверен и восстановлен".to_string())
         }
         "start_watchdog" => {
-            qf_commit_and_reload(state, core, false, |c| {
-                c.settings.enable_watchdog = true;
-            })
-            .await?;
+            qf_commit_and_reload(state, core, false, mutate_start_watchdog).await?;
             core.set_manual_stop(false);
             Ok("Автономный Watchdog включён".to_string())
         }
@@ -1002,10 +1010,7 @@ pub(super) async fn qf_part_core_dns(
             Ok("Буферы памяти и кэши tachyon-core сжаты".to_string())
         }
         "optimize_mtu" => {
-            qf_commit_and_reload(state, core, true, |c| {
-                c.settings.tun_mtu = 1400;
-            })
-            .await?;
+            qf_commit_and_reload(state, core, true, mutate_optimize_mtu).await?;
             Ok("MTU интерфейса установлен на 1400 байт".to_string())
         }
         "flush_conntrack" => {
@@ -1234,44 +1239,32 @@ pub(super) async fn qf_part_runtime(
         }
         "enable_default_desync" => {
             let mut candidate = Box::new(state.data.read().await.clone());
-            let mut enabled_count = 0usize;
-            for s in &mut candidate.sections {
-                let act = s.action.trim().to_ascii_lowercase();
-                let conn = s.connection_type.trim().to_ascii_lowercase();
-                if matches!(act.as_str(), "block" | "reject")
-                    || matches!(conn.as_str(), "block" | "reject")
-                {
-                    continue;
-                }
-                if !s.enabled {
-                    s.enabled = true;
-                    enabled_count += 1;
-                }
-            }
-            anyhow::ensure!(
-                enabled_count > 0,
-                "Нет отключённых не-block секций для включения (создайте или настройте секцию маршрутизации вручную)"
-            );
-            if candidate.outbound_sources.is_empty() {
-                candidate.outbound_sources.push(OutboundSource {
-                    id: "src_adaptive_desync".to_string(),
-                    enabled: true,
-                    name: "Adaptive Desync 2.0".to_string(),
-                    source_type: "desync".to_string(),
-                    desync_preset: "adaptive".to_string(),
-                    desync_auto_tune: true,
-                    ..Default::default()
-                });
-            }
+            let enabled_count = mutate_enable_default_desync(&mut candidate)?;
             Box::pin(transaction::commit_transaction(state, *candidate)).await?;
             Box::pin(core.apply_or_reload()).await?;
             Ok(format!("Включены секции маршрутизации ({enabled_count})"))
         }
-        "rollback_known_good" | "fix_uci_config" | "restore_lkg" => {
+        "rollback_known_good" | "restore_lkg" => {
             let lkg = Box::new(transaction::load_known_good(&state.lkg_path)?);
             qf_commit_tx(state, lkg).await?;
             let _ = qf_core_reload(core).await;
             Ok("Выполнен откат к снимку Last Known Good".to_string())
+        }
+        "reset_desync_cache" => {
+            let res = core
+                .clash_request("DELETE", "/tachyon/desync/domains", None)
+                .await
+                .map_err(|e| anyhow::anyhow!("Не удалось сбросить кэш desync: {e}"))?;
+            let ok = res.get("ok").and_then(Value::as_bool).unwrap_or(false);
+            anyhow::ensure!(
+                ok,
+                "Ядро отклонило сброс кэша desync: {}",
+                res.get("message")
+                    .or_else(|| res.get("error"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("ответ без ok=true")
+            );
+            Ok("Кэш адаптивных стратегий desync очищен".to_string())
         }
         "switch_core_full" => {
             let msg = Box::pin(crate::updater::switch_core_edition_to_full(core))
@@ -1280,22 +1273,8 @@ pub(super) async fn qf_part_runtime(
             Ok(msg)
         }
         "fix_fakeip_cidr" => {
-            let cur = state.data.read().await.settings.fakeip_inet4_range.clone();
-            let chosen = select_non_colliding_fakeip_cidr_with(&cur, |cidr| {
-                #[cfg(feature = "monitoring-full")]
-                {
-                    crate::dns_doctor::check_fakeip_cidr_collision(cidr).is_some()
-                }
-                #[cfg(not(feature = "monitoring-full"))]
-                {
-                    let _ = cidr;
-                    false
-                }
-            })
-            .ok_or_else(|| anyhow::anyhow!("Не найден свободный диапазон FakeIP RFC 2544"))?;
-            let chosen_s = chosen.to_string();
             let mut candidate = Box::new(state.data.read().await.clone());
-            candidate.settings.fakeip_inet4_range = chosen_s.clone();
+            let chosen_s = mutate_fix_fakeip_cidr(&mut candidate)?;
             Box::pin(transaction::commit_transaction(state, *candidate)).await?;
             Box::pin(core.apply_or_reload()).await?;
             Ok(format!(
@@ -1352,11 +1331,7 @@ pub(super) async fn qf_part_tuning(
 ) -> anyhow::Result<String> {
     match fix_id {
         "fix_quic_brutal_rate" => {
-            let cap_mbps = if sys_info::collect_host_info().mem_total_bytes <= 268_435_456 {
-                200
-            } else {
-                500
-            };
+            let cap_mbps = hysteria_brutal_cap_mbps();
             let mut candidate = Box::new(state.data.read().await.clone());
             let changed = clamp_hysteria2_brutal_in_store(&mut candidate, cap_mbps);
             if changed > 0 {
@@ -1390,14 +1365,8 @@ pub(super) async fn qf_part_tuning(
             ))
         }
         "enable_fakeip_for_domain_sections" => {
-            let mut changed = 0usize;
             let mut candidate = Box::new(state.data.read().await.clone());
-            for sec in &mut candidate.sections {
-                if sec.enabled && sec.disable_fakeip {
-                    sec.disable_fakeip = false;
-                    changed += 1;
-                }
-            }
+            let changed = mutate_enable_fakeip_for_domain_sections(&mut candidate);
             if changed > 0 {
                 Box::pin(transaction::commit_transaction(state, *candidate)).await?;
                 Box::pin(core.apply_or_reload()).await?;
@@ -1744,16 +1713,734 @@ pub(super) fn finalize_bootstrap_dns_selection(
     Ok(healthy_servers)
 }
 
-pub(super) async fn stabilize_flapping_group_exec(
+pub(super) fn hysteria_brutal_cap_mbps() -> u64 {
+    if sys_info::collect_host_info().mem_total_bytes <= 268_435_456 {
+        200
+    } else {
+        500
+    }
+}
+
+pub(super) fn mutate_switch_to_doh(candidate: &mut RouterStoreData) {
+    candidate.settings.dns_type = "doh".to_string();
+    candidate.settings.dns_servers = vec![
+        "https://1.1.1.1/dns-query".to_string(),
+        "https://dns.google/dns-query".to_string(),
+    ];
+}
+
+pub(super) fn mutate_start_watchdog(candidate: &mut RouterStoreData) {
+    candidate.settings.enable_watchdog = true;
+}
+
+pub(super) fn mutate_optimize_mtu(candidate: &mut RouterStoreData) {
+    candidate.settings.tun_mtu = 1400;
+}
+
+pub(super) fn mutate_enable_fakeip_for_domain_sections(candidate: &mut RouterStoreData) -> usize {
+    let mut changed = 0usize;
+    for sec in &mut candidate.sections {
+        if sec.enabled && sec.disable_fakeip {
+            sec.disable_fakeip = false;
+            changed += 1;
+        }
+    }
+    changed
+}
+
+pub(super) fn mutate_enable_default_desync(
+    candidate: &mut RouterStoreData,
+) -> anyhow::Result<usize> {
+    let mut enabled_count = 0usize;
+    for s in &mut candidate.sections {
+        let act = s.action.trim().to_ascii_lowercase();
+        let conn = s.connection_type.trim().to_ascii_lowercase();
+        if matches!(act.as_str(), "block" | "reject") || matches!(conn.as_str(), "block" | "reject")
+        {
+            continue;
+        }
+        if !s.enabled {
+            s.enabled = true;
+            enabled_count += 1;
+        }
+    }
+    anyhow::ensure!(
+        enabled_count > 0,
+        "Нет отключённых не-block секций для включения (создайте или настройте секцию маршрутизации вручную)"
+    );
+    if candidate.outbound_sources.is_empty() {
+        candidate.outbound_sources.push(OutboundSource {
+            id: "src_adaptive_desync".to_string(),
+            enabled: true,
+            name: "Adaptive Desync 2.0".to_string(),
+            source_type: "desync".to_string(),
+            desync_preset: "adaptive".to_string(),
+            desync_auto_tune: true,
+            ..Default::default()
+        });
+    }
+    Ok(enabled_count)
+}
+
+pub(super) fn mutate_fix_fakeip_cidr(candidate: &mut RouterStoreData) -> anyhow::Result<String> {
+    let cur = candidate.settings.fakeip_inet4_range.clone();
+    let chosen = select_non_colliding_fakeip_cidr_with(&cur, |cidr| {
+        #[cfg(feature = "monitoring-full")]
+        {
+            crate::dns_doctor::check_fakeip_cidr_collision(cidr).is_some()
+        }
+        #[cfg(not(feature = "monitoring-full"))]
+        {
+            let _ = cidr;
+            false
+        }
+    })
+    .ok_or_else(|| anyhow::anyhow!("Не найден свободный диапазон FakeIP RFC 2544"))?;
+    let chosen_s = chosen.to_string();
+    candidate.settings.fakeip_inet4_range = chosen_s.clone();
+    Ok(chosen_s)
+}
+
+fn compact_json_str<T: serde::Serialize>(val: &T) -> String {
+    serde_json::to_string(val).unwrap_or_default()
+}
+
+pub(super) fn diff_store_changes(
+    before: &RouterStoreData,
+    after: &RouterStoreData,
+) -> Vec<DryRunChange> {
+    let mut changes = Vec::new();
+    let mut push = |path: String, label: String, b: String, a: String| {
+        if b != a {
+            changes.push(DryRunChange {
+                path,
+                label,
+                before: b,
+                after: a,
+            });
+        }
+    };
+
+    let bs = &before.settings;
+    let ns = &after.settings;
+    push(
+        "settings.proxy_mode".to_string(),
+        "Режим перехвата".to_string(),
+        bs.proxy_mode.clone(),
+        ns.proxy_mode.clone(),
+    );
+    push(
+        "settings.dns_type".to_string(),
+        "Протокол DNS".to_string(),
+        bs.dns_type.clone(),
+        ns.dns_type.clone(),
+    );
+    push(
+        "settings.dns_servers".to_string(),
+        "DNS-серверы".to_string(),
+        compact_json_str(&bs.dns_servers),
+        compact_json_str(&ns.dns_servers),
+    );
+    push(
+        "settings.bootstrap_dns_servers".to_string(),
+        "Bootstrap DNS".to_string(),
+        compact_json_str(&bs.bootstrap_dns_servers),
+        compact_json_str(&ns.bootstrap_dns_servers),
+    );
+    push(
+        "settings.fakeip_enabled".to_string(),
+        "FakeIP".to_string(),
+        bs.fakeip_enabled.to_string(),
+        ns.fakeip_enabled.to_string(),
+    );
+    push(
+        "settings.fakeip_inet4_range".to_string(),
+        "Подсеть FakeIP IPv4".to_string(),
+        bs.fakeip_inet4_range.clone(),
+        ns.fakeip_inet4_range.clone(),
+    );
+    push(
+        "settings.tun_mtu".to_string(),
+        "MTU интерфейса".to_string(),
+        bs.tun_mtu.to_string(),
+        ns.tun_mtu.to_string(),
+    );
+    push(
+        "settings.enable_watchdog".to_string(),
+        "Автономный Watchdog".to_string(),
+        bs.enable_watchdog.to_string(),
+        ns.enable_watchdog.to_string(),
+    );
+    push(
+        "settings.ipv6_mode".to_string(),
+        "Режим IPv6".to_string(),
+        bs.ipv6_mode.clone(),
+        ns.ipv6_mode.clone(),
+    );
+    push(
+        "settings.selective_tproxy".to_string(),
+        "Выборочный TProxy".to_string(),
+        bs.selective_tproxy.to_string(),
+        ns.selective_tproxy.to_string(),
+    );
+
+    let b_order: Vec<&str> = before.sections.iter().map(|s| s.id.as_str()).collect();
+    let a_order: Vec<&str> = after.sections.iter().map(|s| s.id.as_str()).collect();
+    if b_order != a_order {
+        push(
+            "sections".to_string(),
+            "Порядок/состав секций".to_string(),
+            compact_json_str(&b_order),
+            compact_json_str(&a_order),
+        );
+    }
+    for nsec in &after.sections {
+        if let Some(bsec) = before.sections.iter().find(|s| s.id == nsec.id) {
+            let tag = if nsec.label.trim().is_empty() {
+                nsec.id.as_str()
+            } else {
+                nsec.label.as_str()
+            };
+            push(
+                format!("sections[{}].enabled", nsec.id),
+                format!("Секция «{tag}» активна"),
+                bsec.enabled.to_string(),
+                nsec.enabled.to_string(),
+            );
+            push(
+                format!("sections[{}].disable_fakeip", nsec.id),
+                format!("Секция «{tag}» disable_fakeip"),
+                bsec.disable_fakeip.to_string(),
+                nsec.disable_fakeip.to_string(),
+            );
+        }
+    }
+
+    for nbal in &after.balancers {
+        if let Some(bbal) = before.balancers.iter().find(|b| b.id == nbal.id) {
+            let tag = if nbal.name.trim().is_empty() {
+                nbal.id.as_str()
+            } else {
+                nbal.name.as_str()
+            };
+            push(
+                format!("balancers[{}].check_interval", nbal.id),
+                format!("Балансировщик «{tag}» интервал"),
+                bbal.check_interval.to_string(),
+                nbal.check_interval.to_string(),
+            );
+            push(
+                format!("balancers[{}].urltest_active_check_interval", nbal.id),
+                format!("Балансировщик «{tag}» active_check_interval"),
+                bbal.urltest_active_check_interval.clone(),
+                nbal.urltest_active_check_interval.clone(),
+            );
+            push(
+                format!("balancers[{}].tolerance", nbal.id),
+                format!("Балансировщик «{tag}» tolerance"),
+                bbal.tolerance.to_string(),
+                nbal.tolerance.to_string(),
+            );
+        }
+    }
+
+    let b_src_ids: Vec<&str> = before
+        .outbound_sources
+        .iter()
+        .map(|s| s.id.as_str())
+        .collect();
+    let a_src_ids: Vec<&str> = after
+        .outbound_sources
+        .iter()
+        .map(|s| s.id.as_str())
+        .collect();
+    if b_src_ids != a_src_ids {
+        push(
+            "outbound_sources".to_string(),
+            "Источники узлов".to_string(),
+            compact_json_str(&b_src_ids),
+            compact_json_str(&a_src_ids),
+        );
+    }
+    for nsrc in &after.outbound_sources {
+        if let Some(bsrc) = before.outbound_sources.iter().find(|s| s.id == nsrc.id) {
+            push(
+                format!("outbound_sources[{}].masque_mtu", nsrc.id),
+                format!("Источник «{}» MASQUE MTU", nsrc.id),
+                bsrc.masque_mtu.to_string(),
+                nsrc.masque_mtu.to_string(),
+            );
+            if bsrc.outbound_jsons != nsrc.outbound_jsons {
+                push(
+                    format!("outbound_sources[{}].outbound_jsons", nsrc.id),
+                    format!("Источник «{}» параметры узлов", nsrc.id),
+                    format!("{} записей", bsrc.outbound_jsons.len()),
+                    "обновлены лимиты/MTU".to_string(),
+                );
+            }
+            if bsrc.masque_configs != nsrc.masque_configs {
+                push(
+                    format!("outbound_sources[{}].masque_configs", nsrc.id),
+                    format!("Источник «{}» MASQUE конфиги", nsrc.id),
+                    format!("{} записей", bsrc.masque_configs.len()),
+                    "обновлён MTU".to_string(),
+                );
+            }
+        }
+    }
+
+    #[cfg(feature = "server-inbounds")]
+    for nsrv in &after.servers {
+        if let Some(bsrv) = before.servers.iter().find(|s| s.id == nsrv.id) {
+            push(
+                format!("servers[{}].hysteria2_up_mbps", nsrv.id),
+                format!("Сервер «{}» Hysteria2 up_mbps", nsrv.id),
+                bsrv.hysteria2_up_mbps.to_string(),
+                nsrv.hysteria2_up_mbps.to_string(),
+            );
+            push(
+                format!("servers[{}].hysteria2_down_mbps", nsrv.id),
+                format!("Сервер «{}» Hysteria2 down_mbps", nsrv.id),
+                bsrv.hysteria2_down_mbps.to_string(),
+                nsrv.hysteria2_down_mbps.to_string(),
+            );
+        }
+    }
+
+    changes
+}
+
+#[inline(never)]
+pub(super) async fn build_quick_fix_dry_run_preview(
     state: &Arc<AppState>,
+    fix_id: &str,
+) -> DryRunPreview {
+    let wf = crate::remediation::writes_flash(fix_id);
+    if fix_id.contains(',') {
+        let mut all_changes = Vec::new();
+        let mut impact = "none";
+        for part in fix_id.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+            let sub = Box::pin(build_quick_fix_dry_run_preview(state, part)).await;
+            if sub.restart_impact == "cold_restart" {
+                impact = "cold_restart";
+            } else if sub.restart_impact == "hot_reload" && impact == "none" {
+                impact = "hot_reload";
+            }
+            all_changes.extend(sub.changes);
+        }
+        return DryRunPreview {
+            changes: all_changes,
+            restart_impact: impact.to_string(),
+            writes_flash: wf,
+        };
+    }
+
+    let (base_id, arg) = match fix_id.trim().split_once(':') {
+        Some((h, t)) => (h.trim(), Some(t.trim())),
+        None => (fix_id.trim(), None),
+    };
+
+    let before_store = clone_state_data_boxed(state).await;
+    let mut candidate = clone_store_boxed_sync(&before_store);
+    let mut extra_changes: Vec<DryRunChange> = Vec::new();
+    let mut is_store_fix = true;
+    let mut is_lkg_loaded = false;
+    let mut no_reload = false;
+    let mut explicit_impact: Option<&'static str> = None;
+
+    match base_id {
+        "fix_bootstrap_dns" => {
+            extra_changes.push(DryRunChange {
+                path: "settings.bootstrap_dns_servers".to_string(),
+                label: "Bootstrap DNS".to_string(),
+                before: compact_json_str(&before_store.settings.bootstrap_dns_servers),
+                after: "до 2 проверенных из [77.88.8.8, 1.1.1.1, 9.9.9.9, 8.8.8.8, 77.88.8.1, 223.5.5.5]".to_string(),
+            });
+            explicit_impact = Some("hot_reload");
+        }
+        "switch_to_doh" => mutate_switch_to_doh(&mut candidate),
+        "fix_fakeip_cidr" => {
+            if let Err(e) = mutate_fix_fakeip_cidr(&mut candidate) {
+                extra_changes.push(DryRunChange {
+                    path: "settings.fakeip_inet4_range".to_string(),
+                    label: "Подсеть FakeIP IPv4".to_string(),
+                    before: before_store.settings.fakeip_inet4_range.clone(),
+                    after: format!("без изменений ({e})"),
+                });
+                explicit_impact = Some("none");
+            }
+        }
+        "enable_fakeip_for_domain_sections" => {
+            let _ = mutate_enable_fakeip_for_domain_sections(&mut candidate);
+        }
+        "fix_quic_brutal_rate" => {
+            let _ = clamp_hysteria2_brutal_in_store(&mut candidate, hysteria_brutal_cap_mbps());
+        }
+        "fix_masque_mtu" => {
+            let _ = normalize_masque_mtu_in_store(&mut candidate);
+        }
+        "fix_quic_urltest" => {
+            let _ = relax_quic_urltest_in_store(&mut candidate, arg);
+        }
+        "stabilize_flapping_group" => match resolve_flapping_group(state, arg).await {
+            Ok(group) => {
+                let _ = relax_quic_urltest_in_store(&mut candidate, Some(&group));
+                extra_changes.push(DryRunChange {
+                    path: format!("runtime.group[{group}]"),
+                    label: format!("Стабилизация группы «{group}»"),
+                    before: "активные зависшие сессии".to_string(),
+                    after: "закрыть зависшие сессии (>30 с) и сбросить историю переключений"
+                        .to_string(),
+                });
+            }
+            Err(e) => {
+                extra_changes.push(DryRunChange {
+                    path: "runtime.group_selection_history".to_string(),
+                    label: "Стабилизация группы".to_string(),
+                    before: "нет данных".to_string(),
+                    after: format!("без изменений ({e})"),
+                });
+                explicit_impact = Some("none");
+            }
+        },
+        "fix_route_guard_order" => {
+            let _ = reorder_shadowed_sections_in_store(&mut candidate);
+        }
+        "enable_default_desync" => {
+            if let Err(e) = mutate_enable_default_desync(&mut candidate) {
+                extra_changes.push(DryRunChange {
+                    path: "sections".to_string(),
+                    label: "Секции маршрутизации".to_string(),
+                    before: "без подходящих отключённых секций".to_string(),
+                    after: format!("ошибка: {e}"),
+                });
+                explicit_impact = Some("none");
+            }
+        }
+        "optimize_mtu" => mutate_optimize_mtu(&mut candidate),
+        "start_watchdog" => {
+            mutate_start_watchdog(&mut candidate);
+            no_reload = true;
+        }
+        "repair_tun_or_switch_tproxy" => {
+            if cfg!(windows) || !Path::new("/dev/net/tun").exists() {
+                candidate.settings.proxy_mode = "tproxy".to_string();
+            } else {
+                extra_changes.push(DryRunChange {
+                    path: "/dev/net/tun".to_string(),
+                    label: "Устройство TUN".to_string(),
+                    before: "доступно".to_string(),
+                    after: "проверка modprobe tun и пересборка сетевого стека".to_string(),
+                });
+                explicit_impact = Some("cold_restart");
+            }
+        }
+        "rollback_known_good" | "restore_lkg" => {
+            match transaction::load_known_good(&state.lkg_path) {
+                Ok(lkg) => {
+                    *candidate = lkg;
+                    is_lkg_loaded = true;
+                }
+                Err(e) => {
+                    extra_changes.push(DryRunChange {
+                        path: "known_good".to_string(),
+                        label: "Снимок Last Known Good".to_string(),
+                        before: "текущая конфигурация".to_string(),
+                        after: format!("недоступен ({e})"),
+                    });
+                    explicit_impact = Some("none");
+                }
+            }
+        }
+        _ => {
+            is_store_fix = false;
+        }
+    }
+
+    if is_store_fix {
+        let mut changes = diff_store_changes(&before_store, &candidate);
+        let mut has_store_diff = !changes.is_empty();
+        if is_lkg_loaded && !has_store_diff && store_data_changed(&before_store, &candidate) {
+            changes.push(DryRunChange {
+                path: "store".to_string(),
+                label: "Восстановление конфигурации из LKG".to_string(),
+                before: "текущий store".to_string(),
+                after: "снимок LKG".to_string(),
+            });
+            has_store_diff = true;
+        }
+        changes.extend(extra_changes);
+        let restart_impact = if let Some(imp) = explicit_impact {
+            imp
+        } else if no_reload || !has_store_diff {
+            "none"
+        } else {
+            transaction::compute_restart_impact(&before_store, &candidate)
+        };
+        return DryRunPreview {
+            changes,
+            restart_impact: restart_impact.to_string(),
+            writes_flash: wf,
+        };
+    }
+
+    let (path, label, before, after, impact) = match base_id {
+        "disable_flow_offloading" => {
+            let (sw, hw) = if cfg!(windows) || crate::platform::is_entware() {
+                (false, false)
+            } else {
+                read_firewall_flow_offloading_exact()
+            };
+            (
+                "uci:firewall.@defaults[0]",
+                "Flow Offloading",
+                format!("sw={sw}, hw={hw}"),
+                "sw=false, hw=false + firewall reload".to_string(),
+                "none",
+            )
+        }
+        "sync_flow_offload_guard" => (
+            "/etc/nftables.d/10-tachyon-offload.nft",
+            "Защита Flow Offloading",
+            "отсутствует/устарела".to_string(),
+            "установить защитные правила fw4".to_string(),
+            "none",
+        ),
+        "fix_dnsmasq" => (
+            "/tmp/dnsmasq.d/tachyon.conf",
+            "Каскад dnsmasq",
+            "требует проверки".to_string(),
+            "синхронизировать drop-in и перезапустить dnsmasq".to_string(),
+            "none",
+        ),
+        "fix_odhcpd_ipv6_dns" => (
+            "/etc/config/dhcp",
+            "IPv6 DNS в odhcpd",
+            "требует проверки".to_string(),
+            "синхронизировать ra_dns / list dns и odhcpd".to_string(),
+            "none",
+        ),
+        "fix_resolv_symlink" => (
+            "/etc/resolv.conf",
+            "Симлинк resolv.conf",
+            "требует проверки".to_string(),
+            "указать на локальный resolv.conf с nameserver".to_string(),
+            "none",
+        ),
+        "fix_ip_symlink" => (
+            "/sbin/ip",
+            "Симлинк iproute2",
+            "требует проверки".to_string(),
+            "восстановить ссылку на полный бинарник ip".to_string(),
+            "none",
+        ),
+        "enable_autostart" => (
+            "init.d/tachyon",
+            "Автозапуск службы",
+            "отключён".to_string(),
+            "включить при загрузке роутера".to_string(),
+            "none",
+        ),
+        "restart_core" | "start_core" | "start_tachyon_core" => (
+            "service:tachyon-core",
+            "Процесс ядра",
+            "остановлен/требует перезапуска".to_string(),
+            "запустить/перезапустить tachyon-core".to_string(),
+            "cold_restart",
+        ),
+        "hot_reload_core" | "doctor_fix" => (
+            "service:tachyon-core",
+            "Конфигурация ядра",
+            "текущая".to_string(),
+            "применить через Hot-Reload".to_string(),
+            "hot_reload",
+        ),
+        "heal_network_stack" | "rebuild_rules" | "reset_firewall" | "reconcile_nftables"
+        | "reconcile_firewall" => (
+            "runtime:net_stack",
+            "Правила перехвата и маршруты",
+            "требует пересборки".to_string(),
+            "перестроить nftables/iptables и ip rule".to_string(),
+            "none",
+        ),
+        "flush_conntrack" => (
+            "runtime:conntrack",
+            "Таблица сессий и conntrack",
+            "активные соединения".to_string(),
+            "закрыть соединения ядра и очистить conntrack".to_string(),
+            "none",
+        ),
+        "reset_outbound_pool" => (
+            "clash:/tachyon/outbound/reset",
+            "Пул узла",
+            arg.unwrap_or("автовыбор").to_string(),
+            "rebind/probe и закрытие зависших сессий".to_string(),
+            "none",
+        ),
+        "reselect_outbound_group" => (
+            "clash:/proxies/{group}",
+            "Выбор узла группы",
+            arg.unwrap_or("").to_string(),
+            "замерить задержку участников и переключить на быстрый живой узел".to_string(),
+            "none",
+        ),
+        "reset_desync_cache" => (
+            "clash:DELETE /tachyon/desync/domains",
+            "Кэш стратегий desync",
+            "обученные записи".to_string(),
+            "очистить кэш адаптивных стратегий".to_string(),
+            "none",
+        ),
+        "reset_desync_host" => (
+            "clash:POST /tachyon/desync/domains",
+            "Стратегия desync хоста",
+            arg.unwrap_or("").to_string(),
+            "сбросить обученную стратегию и QUIC-состояние (action=relearn)".to_string(),
+            "none",
+        ),
+        "clear_dns_cache" | "restart_core_dns" | "restart_tachyon_core_dns" | "flush_core_dns" => (
+            "clash:/tachyon/dns/flush",
+            "Кэш DNS ядра",
+            "текущий кэш".to_string(),
+            if base_id == "flush_core_dns" {
+                "очистить DNS-кэш и апстримы ядра".to_string()
+            } else {
+                "очистить DNS-кэш ядра и перезапустить dnsmasq".to_string()
+            },
+            "none",
+        ),
+        _ => (
+            base_id,
+            crate::remediation::lookup_fix(fix_id)
+                .map(|(s, _)| s.label_ru)
+                .unwrap_or(base_id),
+            "текущее состояние".to_string(),
+            crate::remediation::lookup_fix(fix_id)
+                .map(|(s, _)| s.description_ru.to_string())
+                .unwrap_or_else(|| format!("выполнить {fix_id}")),
+            "none",
+        ),
+    };
+    DryRunPreview {
+        changes: vec![DryRunChange {
+            path: path.to_string(),
+            label: label.to_string(),
+            before,
+            after,
+        }],
+        restart_impact: impact.to_string(),
+        writes_flash: wf,
+    }
+}
+
+fn is_excluded_group_reselect_member(tag: &str) -> bool {
+    is_builtin_non_proxy_outbound(tag)
+        || matches!(
+            tag.trim().to_ascii_lowercase().as_str(),
+            "direct" | "direct-out" | "lo-direct-out" | "lan-direct-out"
+        )
+}
+
+pub(super) async fn reselect_outbound_group_exec(
     core: &Arc<CoreManager>,
+    group: &str,
+) -> anyhow::Result<String> {
+    let enc_group = crate::store::url_encode_component(group);
+    let info_path = format!("/proxies/{enc_group}");
+    let group_info = core
+        .clash_request("GET", &info_path, None)
+        .await
+        .map_err(|e| anyhow::anyhow!("Не удалось получить группу '{group}': {e}"))?;
+    let allowed: Option<std::collections::HashSet<String>> =
+        group_info.get("all").and_then(Value::as_array).map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|s| {
+                    !s.is_empty()
+                        && !is_excluded_group_reselect_member(s)
+                        && !s.eq_ignore_ascii_case(group)
+                })
+                .map(ToOwned::to_owned)
+                .collect()
+        });
+    if allowed
+        .as_ref()
+        .is_some_and(std::collections::HashSet::is_empty)
+    {
+        anyhow::bail!("В группе '{group}' нет доступных выбираемых прокси-узлов");
+    }
+
+    let delay_path = format!(
+        "/group/{enc_group}/delay?url=https%3A%2F%2Fwww.gstatic.com%2Fgenerate_204&timeout=4000"
+    );
+    let delays_val = core
+        .clash_request("GET", &delay_path, None)
+        .await
+        .map_err(|e| anyhow::anyhow!("Не удалось измерить задержку группы '{group}': {e}"))?;
+    let Some(map) = delays_val.as_object() else {
+        anyhow::bail!("Некорректный ответ /group/{group}/delay");
+    };
+    let best = map
+        .iter()
+        .filter_map(|(name, v)| {
+            let ms = v.as_u64()?;
+            if ms == 0
+                || is_excluded_group_reselect_member(name)
+                || name.eq_ignore_ascii_case(group)
+                || allowed.as_ref().is_some_and(|set| !set.contains(name))
+            {
+                return None;
+            }
+            Some((ms, name.as_str()))
+        })
+        .min_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(b.1)));
+    let Some((best_ms, best_name)) = best else {
+        anyhow::bail!("В группе '{group}' нет доступных (живых) узлов для переключения");
+    };
+    let put_body = json!({ "name": best_name }).to_string();
+    core.clash_request("PUT", &info_path, Some(&put_body))
+        .await
+        .map_err(|e| {
+            anyhow::anyhow!("Не удалось переключить группу '{group}' на '{best_name}': {e}")
+        })?;
+    Ok(format!(
+        "Группа '{group}' переключена на живой узел '{best_name}' ({best_ms} мс)"
+    ))
+}
+
+pub(super) async fn reset_desync_host_exec(
+    core: &Arc<CoreManager>,
+    host: &str,
+) -> anyhow::Result<String> {
+    let body = json!({ "host": host, "action": "relearn" }).to_string();
+    let res = core
+        .clash_request("POST", "/tachyon/desync/domains", Some(&body))
+        .await
+        .map_err(|e| anyhow::anyhow!("Не удалось сбросить desync для '{host}': {e}"))?;
+    let ok = res.get("ok").and_then(Value::as_bool).unwrap_or(false);
+    anyhow::ensure!(
+        ok,
+        "Ядро отклонило сброс desync для '{host}': {}",
+        res.get("message")
+            .or_else(|| res.get("error"))
+            .and_then(Value::as_str)
+            .unwrap_or("ответ без ok=true")
+    );
+    Ok(format!(
+        "Стратегия desync и состояние QUIC сброшены для хоста '{host}'"
+    ))
+}
+
+pub(super) async fn resolve_flapping_group(
+    state: &Arc<AppState>,
     explicit_group: Option<&str>,
 ) -> anyhow::Result<String> {
-    let group = match explicit_group {
+    match explicit_group {
         Some(g) => {
             let g = g.trim();
             anyhow::ensure!(!g.is_empty(), "Пустая группа для stabilize_flapping_group");
-            g.to_string()
+            Ok(g.to_string())
         }
         None => {
             let now = unix_now_secs();
@@ -1779,9 +2466,17 @@ pub(super) async fn stabilize_flapping_group_exec(
                     anyhow::anyhow!(
                         "Нет нестабильных (flapping) групп в телеметрии для стабилизации"
                     )
-                })?
+                })
         }
-    };
+    }
+}
+
+pub(super) async fn stabilize_flapping_group_exec(
+    state: &Arc<AppState>,
+    core: &Arc<CoreManager>,
+    explicit_group: Option<&str>,
+) -> anyhow::Result<String> {
+    let group = resolve_flapping_group(state, explicit_group).await?;
     let kicked = core
         .kick_core_filtered(None, None, Some(&group), Some(30_000))
         .await
@@ -2001,6 +2696,7 @@ pub fn apply_quick_fix_verified_with_before<'a>(
                         label,
                         trigger: trigger.to_string(),
                         status: "failed".to_string(),
+                        preview: None,
                     },
                     before_report,
                 ));
@@ -2028,6 +2724,7 @@ pub fn apply_quick_fix_verified_with_before<'a>(
                         label,
                         trigger: trigger.to_string(),
                         status: "failed".to_string(),
+                        preview: None,
                     },
                     before_report,
                 ));
@@ -2044,6 +2741,10 @@ pub fn apply_quick_fix_verified_with_before<'a>(
                 .iter()
                 .filter(|f| f.suppressed_by.is_none())
                 .count();
+            let preview = Box::pin(build_quick_fix_dry_run_preview(state, fix_id)).await;
+            let changes_count = preview.changes.len();
+            let impact = preview.restart_impact.clone();
+            let wf = preview.writes_flash;
             return Ok((
                 VerifiedFixResult {
                     ok: true,
@@ -2051,7 +2752,7 @@ pub fn apply_quick_fix_verified_with_before<'a>(
                     risk_tier: risk_tier.clone(),
                     dry_run: true,
                     message: format!(
-                        "Dry-Run: действие '{fix_id}' (риск: {risk_tier}) будет выполнено без немедленных изменений (текущих проблем: {active_findings})"
+                        "Dry-Run: '{fix_id}' (риск: {risk_tier}, изменений: {changes_count}, перезапуск: {impact}, запись на flash: {wf}, текущих проблем: {active_findings})"
                     ),
                     before_healthy: report.healthy,
                     after_healthy: report.healthy,
@@ -2066,6 +2767,7 @@ pub fn apply_quick_fix_verified_with_before<'a>(
                     label,
                     trigger: trigger.to_string(),
                     status: String::new(),
+                    preview: Some(preview),
                 },
                 Some(report),
             ));
@@ -2116,6 +2818,7 @@ pub fn apply_quick_fix_verified_with_before<'a>(
                         label,
                         trigger: trigger.to_string(),
                         status: "failed".to_string(),
+                        preview: None,
                     },
                     Some(report),
                 ));
@@ -2229,7 +2932,6 @@ pub fn apply_quick_fix_verified_with_before<'a>(
                     | "enable_safe_bypass"
                     | "flush_nftables"
                     | "rollback_known_good"
-                    | "fix_uci_config"
                     | "restore_lkg"
             );
         let mut rolled_back = false;
@@ -2338,6 +3040,7 @@ pub fn apply_quick_fix_verified_with_before<'a>(
                 label,
                 trigger: trigger.to_string(),
                 status: status.to_string(),
+                preview: None,
             },
             next_report,
         ))
