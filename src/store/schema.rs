@@ -447,7 +447,7 @@ pub struct GlobalSettings {
     #[serde(default)]
     pub auto_heal_interval_mins: u32,
 
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub enable_ai_doctor: bool,
     #[serde(default = "default_true")]
     pub enable_rag: bool,
@@ -857,7 +857,7 @@ impl Default for GlobalSettings {
             enable_ai_doctor: true,
             enable_rag: true,
             ai_doctor_provider: "deepseek".to_string(),
-            ai_doctor_model: "deepseek-chat".to_string(),
+            ai_doctor_model: String::new(),
             ai_doctor_api_key: String::new(),
             ai_doctor_custom_url: String::new(),
             ai_doctor_lang: "ru".to_string(),

@@ -1650,7 +1650,7 @@ pub(super) fn apply_quick_fix_boxed<'a>(
 }
 
 #[inline(never)]
-pub(super) fn rollback_snapshot_pinned<'a>(
+pub(crate) fn rollback_snapshot_pinned<'a>(
     state: &'a Arc<AppState>,
     core: &'a Arc<CoreManager>,
     prev: Box<RouterStoreData>,
@@ -1659,7 +1659,7 @@ pub(super) fn rollback_snapshot_pinned<'a>(
 }
 
 #[inline(never)]
-pub(super) fn poll_telemetry_and_reconcile_boxed<'a>(
+pub(crate) fn poll_telemetry_and_reconcile_boxed<'a>(
     core: &'a Arc<CoreManager>,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
     Box::pin(async move {
@@ -1684,19 +1684,19 @@ pub(super) fn poll_telemetry_and_reconcile_boxed<'a>(
 }
 
 #[inline(never)]
-pub(super) fn clone_store_boxed_sync(d: &RouterStoreData) -> Box<RouterStoreData> {
+pub(crate) fn clone_store_boxed_sync(d: &RouterStoreData) -> Box<RouterStoreData> {
     Box::new(d.clone())
 }
 
 #[inline(never)]
-pub(super) fn clone_state_data_boxed<'a>(
+pub(crate) fn clone_state_data_boxed<'a>(
     state: &'a Arc<AppState>,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Box<RouterStoreData>> + Send + 'a>> {
     Box::pin(async move { clone_store_boxed_sync(&*state.data.read().await) })
 }
 
 #[inline(never)]
-pub(super) fn run_local_doctor_report_boxed<'a>(
+pub(crate) fn run_local_doctor_report_boxed<'a>(
     state: &'a Arc<AppState>,
     core: &'a Arc<CoreManager>,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Box<DoctorReport>> + Send + 'a>> {
@@ -1805,7 +1805,7 @@ fn compact_json_str<T: serde::Serialize>(val: &T) -> String {
     serde_json::to_string(val).unwrap_or_default()
 }
 
-pub(super) fn diff_store_changes(
+pub(crate) fn diff_store_changes(
     before: &RouterStoreData,
     after: &RouterStoreData,
 ) -> Vec<DryRunChange> {
@@ -1913,6 +1913,54 @@ pub(super) fn diff_store_changes(
                 bsec.disable_fakeip.to_string(),
                 nsec.disable_fakeip.to_string(),
             );
+            push(
+                format!("sections[{}].action", nsec.id),
+                format!("Секция «{tag}» действие"),
+                bsec.action.clone(),
+                nsec.action.clone(),
+            );
+            push(
+                format!("sections[{}].connection_type", nsec.id),
+                format!("Секция «{tag}» тип подключения"),
+                bsec.connection_type.clone(),
+                nsec.connection_type.clone(),
+            );
+            push(
+                format!("sections[{}].outbound_detour_enabled", nsec.id),
+                format!("Секция «{tag}» fallback активен"),
+                bsec.outbound_detour_enabled.to_string(),
+                nsec.outbound_detour_enabled.to_string(),
+            );
+            push(
+                format!("sections[{}].outbound_detour_section", nsec.id),
+                format!("Секция «{tag}» fallback"),
+                bsec.outbound_detour_section.clone(),
+                nsec.outbound_detour_section.clone(),
+            );
+            push(
+                format!("sections[{}].outbound_source_refs", nsec.id),
+                format!("Секция «{tag}» источники"),
+                compact_json_str(&bsec.outbound_source_refs),
+                compact_json_str(&nsec.outbound_source_refs),
+            );
+            push(
+                format!("sections[{}].outbound_group_ref", nsec.id),
+                format!("Секция «{tag}» группа узлов"),
+                bsec.outbound_group_ref.clone(),
+                nsec.outbound_group_ref.clone(),
+            );
+            push(
+                format!("sections[{}].balancer_refs", nsec.id),
+                format!("Секция «{tag}» балансировщики"),
+                compact_json_str(&bsec.balancer_refs),
+                compact_json_str(&nsec.balancer_refs),
+            );
+            push(
+                format!("sections[{}].active_selected_tag", nsec.id),
+                format!("Секция «{tag}» выбранный узел"),
+                bsec.active_selected_tag.clone(),
+                nsec.active_selected_tag.clone(),
+            );
         }
     }
 
@@ -1940,6 +1988,12 @@ pub(super) fn diff_store_changes(
                 format!("Балансировщик «{tag}» tolerance"),
                 bbal.tolerance.to_string(),
                 nbal.tolerance.to_string(),
+            );
+            push(
+                format!("balancers[{}].fallback_section", nbal.id),
+                format!("Балансировщик «{tag}» fallback"),
+                bbal.fallback_section.clone(),
+                nbal.fallback_section.clone(),
             );
         }
     }
@@ -1969,6 +2023,130 @@ pub(super) fn diff_store_changes(
                 format!("Источник «{}» MASQUE MTU", nsrc.id),
                 bsrc.masque_mtu.to_string(),
                 nsrc.masque_mtu.to_string(),
+            );
+            push(
+                format!("outbound_sources[{}].desync_preset", nsrc.id),
+                format!("Источник «{}» desync_preset", nsrc.id),
+                bsrc.desync_preset.clone(),
+                nsrc.desync_preset.clone(),
+            );
+            push(
+                format!("outbound_sources[{}].desync_auto_tune", nsrc.id),
+                format!("Источник «{}» desync_auto_tune", nsrc.id),
+                bsrc.desync_auto_tune.to_string(),
+                nsrc.desync_auto_tune.to_string(),
+            );
+            push(
+                format!("outbound_sources[{}].desync_mode", nsrc.id),
+                format!("Источник «{}» desync_mode", nsrc.id),
+                bsrc.desync_mode.clone(),
+                nsrc.desync_mode.clone(),
+            );
+            push(
+                format!("outbound_sources[{}].desync_fooling", nsrc.id),
+                format!("Источник «{}» desync_fooling", nsrc.id),
+                bsrc.desync_fooling.clone(),
+                nsrc.desync_fooling.clone(),
+            );
+            push(
+                format!("outbound_sources[{}].desync_split_pos", nsrc.id),
+                format!("Источник «{}» desync_split_pos", nsrc.id),
+                bsrc.desync_split_pos.clone(),
+                nsrc.desync_split_pos.clone(),
+            );
+            push(
+                format!("outbound_sources[{}].desync_ttl", nsrc.id),
+                format!("Источник «{}» desync_ttl", nsrc.id),
+                bsrc.desync_ttl.to_string(),
+                nsrc.desync_ttl.to_string(),
+            );
+            push(
+                format!("outbound_sources[{}].desync_fake_sni", nsrc.id),
+                format!("Источник «{}» desync_fake_sni", nsrc.id),
+                bsrc.desync_fake_sni.clone(),
+                nsrc.desync_fake_sni.clone(),
+            );
+            push(
+                format!("outbound_sources[{}].desync_repeats", nsrc.id),
+                format!("Источник «{}» desync_repeats", nsrc.id),
+                bsrc.desync_repeats.to_string(),
+                nsrc.desync_repeats.to_string(),
+            );
+            push(
+                format!("outbound_sources[{}].desync_split_delay_ms", nsrc.id),
+                format!("Источник «{}» desync_split_delay_ms", nsrc.id),
+                bsrc.desync_split_delay_ms.to_string(),
+                nsrc.desync_split_delay_ms.to_string(),
+            );
+            push(
+                format!("outbound_sources[{}].desync_tlsrec_first", nsrc.id),
+                format!("Источник «{}» desync_tlsrec_first", nsrc.id),
+                bsrc.desync_tlsrec_first.to_string(),
+                nsrc.desync_tlsrec_first.to_string(),
+            );
+            push(
+                format!("outbound_sources[{}].desync_seqovl", nsrc.id),
+                format!("Источник «{}» desync_seqovl", nsrc.id),
+                bsrc.desync_seqovl.to_string(),
+                nsrc.desync_seqovl.to_string(),
+            );
+            push(
+                format!("outbound_sources[{}].desync_syndata", nsrc.id),
+                format!("Источник «{}» desync_syndata", nsrc.id),
+                bsrc.desync_syndata.to_string(),
+                nsrc.desync_syndata.to_string(),
+            );
+            push(
+                format!("outbound_sources[{}].desync_wsize", nsrc.id),
+                format!("Источник «{}» desync_wsize", nsrc.id),
+                bsrc.desync_wsize.to_string(),
+                nsrc.desync_wsize.to_string(),
+            );
+            push(
+                format!("outbound_sources[{}].desync_ipfrag", nsrc.id),
+                format!("Источник «{}» desync_ipfrag", nsrc.id),
+                bsrc.desync_ipfrag.to_string(),
+                nsrc.desync_ipfrag.to_string(),
+            );
+            push(
+                format!("outbound_sources[{}].desync_quic_fake", nsrc.id),
+                format!("Источник «{}» desync_quic_fake", nsrc.id),
+                bsrc.desync_quic_fake.to_string(),
+                nsrc.desync_quic_fake.to_string(),
+            );
+            push(
+                format!("outbound_sources[{}].desync_udplen", nsrc.id),
+                format!("Источник «{}» desync_udplen", nsrc.id),
+                bsrc.desync_udplen.to_string(),
+                nsrc.desync_udplen.to_string(),
+            );
+            push(
+                format!("outbound_sources[{}].desync_udp_repeats", nsrc.id),
+                format!("Источник «{}» desync_udp_repeats", nsrc.id),
+                bsrc.desync_udp_repeats.to_string(),
+                nsrc.desync_udp_repeats.to_string(),
+            );
+            push(
+                format!("outbound_sources[{}].desync_udp_fake_ttl", nsrc.id),
+                format!("Источник «{}» desync_udp_fake_ttl", nsrc.id),
+                bsrc.desync_udp_fake_ttl.to_string(),
+                nsrc.desync_udp_fake_ttl.to_string(),
+            );
+            push(
+                format!("outbound_sources[{}].desync_host_fake", nsrc.id),
+                format!("Источник «{}» desync_host_fake", nsrc.id),
+                bsrc.desync_host_fake.to_string(),
+                nsrc.desync_host_fake.to_string(),
+            );
+            push(
+                format!("outbound_sources[{}].desync_wscale", nsrc.id),
+                format!("Источник «{}» desync_wscale", nsrc.id),
+                bsrc.desync_wscale
+                    .map(|v| v.to_string())
+                    .unwrap_or_default(),
+                nsrc.desync_wscale
+                    .map(|v| v.to_string())
+                    .unwrap_or_default(),
             );
             if bsrc.outbound_jsons != nsrc.outbound_jsons {
                 push(
@@ -2524,7 +2702,7 @@ pub(super) fn count_target_findings(
 }
 
 #[inline(never)]
-pub(super) fn store_data_changed(prev: &RouterStoreData, cur: &RouterStoreData) -> bool {
+pub(crate) fn store_data_changed(prev: &RouterStoreData, cur: &RouterStoreData) -> bool {
     let Ok(prev_bytes) = crate::store::to_json_vec_pretty_via_compact(prev) else {
         return true;
     };
@@ -2567,7 +2745,7 @@ async fn restore_firewall_flow_offloading(sw: bool, hw: bool) -> bool {
 
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
-pub(super) fn record_quick_fix_incident_boxed<'a>(
+pub(crate) fn record_quick_fix_incident_boxed<'a>(
     state: &'a Arc<AppState>,
     fix_id: &'a str,
     trigger: &'a str,

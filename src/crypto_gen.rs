@@ -188,6 +188,12 @@ pub fn is_sensitive_key(key: &str) -> bool {
         || k.contains("secret")
         || k.contains("private_key")
         || k.contains("preshared_key")
+        || k.contains("pre_shared_key")
+        || k.contains("client_key")
+        || k.contains("static_key")
+        || k.contains("tls_auth_key")
+        || k.contains("tls_crypt_key")
+        || k == "key"
         || k.contains("api_key")
         || k.contains("bot_token")
         || k.contains("auth_key")
@@ -2118,5 +2124,26 @@ mod tests {
         assert_eq!(ss["amnezia_wg_privkey"], "***");
         assert_eq!(ss["amnezia_xray_uuid"], "***");
         assert_eq!(ss["amnezia_device_uuid"], "***");
+    }
+
+    #[test]
+    fn redact_json_value_masks_preshared_client_static_and_literal_key() {
+        let input = serde_json::json!({
+            "pre_shared_key": "wg-psk-123",
+            "client_key": "pem-client-key",
+            "static_key": "ovpn-static-key",
+            "tls_auth_key": "ovpn-tls-auth",
+            "tls_crypt_key": "ovpn-tls-crypt",
+            "key": "raw-secret-key",
+            "public_label": "safe-value"
+        });
+        let redacted = redact_json_value(&input);
+        assert_eq!(redacted["pre_shared_key"], "[REDACTED]");
+        assert_eq!(redacted["client_key"], "[REDACTED]");
+        assert_eq!(redacted["static_key"], "[REDACTED]");
+        assert_eq!(redacted["tls_auth_key"], "[REDACTED]");
+        assert_eq!(redacted["tls_crypt_key"], "[REDACTED]");
+        assert_eq!(redacted["key"], "[REDACTED]");
+        assert_eq!(redacted["public_label"], "safe-value");
     }
 }

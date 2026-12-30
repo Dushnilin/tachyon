@@ -3746,6 +3746,19 @@ pub(super) async fn dispatch_api(
                 send_json(stream, 200, &res).await
             }
         }
+        ("POST", "/api/diagnostics/ai-chat") => {
+            #[cfg(not(feature = "ai-doctor"))]
+            {
+                let _ = (body, state, core);
+                send_requires_full(stream).await
+            }
+            #[cfg(feature = "ai-doctor")]
+            {
+                let val = serde_json::from_slice::<Value>(body).unwrap_or_else(|_| json!({}));
+                let res = Box::pin(ai_doctor::run_ai_chat(state, core, &val)).await;
+                send_json(stream, 200, &res).await
+            }
+        }
         ("POST", "/api/diagnostics/quick-fix")
         | ("POST", "/api/agent/v1/ai-doctor/fix")
         | ("POST", "/api/agent/v1/heal") => {
@@ -5751,8 +5764,61 @@ pub(super) async fn execute_remediation_plan(
         .unwrap_or_default();
 
     let mut results = Vec::new();
+    let mut skipped = Vec::new();
     let mut all_ok = true;
     for step in steps.into_iter().take(8) {
+        if let Some(patch_val) = step.get("patch").filter(|v| v.is_object()) {
+            let patch: crate::remediation::TypedConfigPatch =
+                match serde_json::from_value(patch_val.clone()) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        all_ok = false;
+                        results.push(json!({
+                            "ok": false,
+                            "risk_tier": "config_change",
+                            "error": format!("Некорректный формат patch: {e}"),
+                        }));
+                        continue;
+                    }
+                };
+            let fix_id = crate::remediation::typed_patch_fix_id(&patch);
+            if !dry_run && !confirm_high_risk {
+                all_ok = false;
+                let item = json!({
+                    "ok": false,
+                    "fix_id": fix_id,
+                    "risk_tier": "config_change",
+                    "requires_confirmation": true,
+                    "message": "Требуется подтверждение confirm_high_risk: true для изменения конфигурации (TypedConfigPatch)",
+                });
+                skipped.push(item.clone());
+                results.push(item);
+                continue;
+            }
+            match Box::pin(crate::remediation::apply_typed_config_patch_verified(
+                state, core, &patch, dry_run, "api",
+            ))
+            .await
+            {
+                Ok(res) => {
+                    if !res.ok {
+                        all_ok = false;
+                    }
+                    results.push(json!(res));
+                }
+                Err(e) => {
+                    all_ok = false;
+                    results.push(json!({
+                        "ok": false,
+                        "fix_id": fix_id,
+                        "risk_tier": "config_change",
+                        "error": e.to_string(),
+                    }));
+                }
+            }
+            continue;
+        }
+
         let fix_id = step
             .get("fix_id")
             .and_then(Value::as_str)
@@ -5763,19 +5829,26 @@ pub(super) async fn execute_remediation_plan(
             continue;
         }
         let risk = crate::remediation::risk_tier_str(&fix_id);
-        if risk == "config_change" && !dry_run && !confirm_high_risk {
+        if (risk == "config_change" || risk == "disruptive") && !dry_run && !confirm_high_risk {
             all_ok = false;
-            results.push(json!({
+            let item = json!({
                 "ok": false,
                 "fix_id": fix_id,
                 "risk_tier": risk,
                 "requires_confirmation": true,
-                "message": "Требуется подтверждение confirm_high_risk: true для шага изменения конфигурации",
-            }));
+                "message": "Требуется подтверждение confirm_high_risk: true для шага повышенного риска",
+            });
+            skipped.push(item.clone());
+            results.push(item);
             continue;
         }
         match Box::pin(diagnostics::apply_quick_fix_verified_with_trigger(
-            state, core, &fix_id, dry_run, false, "api",
+            state,
+            core,
+            &fix_id,
+            dry_run,
+            confirm_high_risk,
+            "api",
         ))
         .await
         {
@@ -5800,6 +5873,7 @@ pub(super) async fn execute_remediation_plan(
         "ok": all_ok,
         "dry_run": dry_run,
         "results": results,
+        "skipped": skipped,
     })
 }
 

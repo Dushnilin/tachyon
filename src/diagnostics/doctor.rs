@@ -5668,7 +5668,7 @@ pub(super) fn read_firewall_flow_offloading() -> (bool, bool) {
     (sw || hw, hw)
 }
 
-#[cfg(feature = "ai-doctor")]
+#[cfg(all(test, feature = "ai-doctor"))]
 #[derive(Debug, Clone)]
 pub(super) struct AiDoctorSnapshot {
     pub(super) proxy_mode: String,
@@ -5685,7 +5685,7 @@ pub(super) struct AiDoctorSnapshot {
     pub(super) total_down_bytes: u64,
 }
 
-#[cfg(feature = "ai-doctor")]
+#[cfg(all(test, feature = "ai-doctor"))]
 pub(super) async fn build_ai_doctor_snapshot(state: &AppState) -> AiDoctorSnapshot {
     let (proxy_mode, ai_doctor_provider, ai_doctor_model, active_sections) = {
         let store = state.data.read().await;
@@ -5716,138 +5716,6 @@ pub(super) async fn build_ai_doctor_snapshot(state: &AppState) -> AiDoctorSnapsh
         total_up_bytes: live.total_up_bytes,
         total_down_bytes: live.total_down_bytes,
     }
-}
-
-/// AI Doctor v3.0 with optional live `tachyon-core` health and anomaly probing.
-#[cfg(feature = "ai-doctor")]
-pub async fn run_ai_doctor_with_core(
-    state: &Arc<AppState>,
-    core: Option<&Arc<CoreManager>>,
-    user_query: Option<&str>,
-) -> Value {
-    let report = match core {
-        Some(c) => Box::pin(run_local_doctor_with_core(state, c)).await,
-        None => run_local_doctor(state).await,
-    };
-    let snapshot = build_ai_doctor_snapshot(state).await;
-    let sys = sys_info::collect_host_info();
-
-    let query_str = user_query.unwrap_or("Проведи полную диагностику маршрутизации и сети роутера");
-    let rag_hits = search_knowledge_docs(query_str);
-
-    let mut recommendations: Vec<Value> = Vec::new();
-    for f in &report.findings {
-        recommendations.push(json!({
-            "fix_id": f.quick_fix_id,
-            "label": f.quick_fix_label,
-            "reason": f.title,
-            "severity": f.severity
-        }));
-    }
-    if recommendations.is_empty() {
-        recommendations.push(json!({
-            "fix_id": "optimize_memory",
-            "label": "Сжать буферы памяти",
-            "reason": "Профилактическая оптимизация ОЗУ",
-            "severity": "info"
-        }));
-        recommendations.push(json!({
-            "fix_id": "update_subscriptions",
-            "label": "Обновить подписки и списки",
-            "reason": "Проверка актуальности узлов",
-            "severity": "info"
-        }));
-    }
-
-    let mem_mb = snapshot.core_rss_bytes as f64 / (1024.0 * 1024.0);
-    let active_secs = &snapshot.active_sections;
-
-    let is_iptables = crate::platform::firewall_kind() == crate::platform::FirewallKind::Iptables;
-    let fw_diag = if is_iptables {
-        format!(
-            "iptables `TACHYON_*`: {}",
-            if snapshot.nft_table_active {
-                "активны"
-            } else {
-                "не активны"
-            }
-        )
-    } else {
-        format!(
-            "nftables `inet TachyonTable`: {}",
-            if snapshot.nft_table_active {
-                "активна"
-            } else {
-                "не активна"
-            }
-        )
-    };
-    let analysis_text = format!(
-        "### Диагностическое заключение AI Doctor v3.0\n\n\
-         - **Статус ядра `tachyon-core`**: {} (PID: {}, Uptime: {} с, RSS: {:.2} МБ)\n\
-         - **Режим перехвата**: `{}` ({})\n\
-         - **Активные секции ({})**: {}\n\
-         - **Активных сессий**: {} (Трафик: ↑ {} байт / ↓ {} байт)\n\
-         - **Запрос**: _{}_\n\n\
-         #### Анализ и рекомендации\n\
-         {}\n",
-        if snapshot.core_running {
-            "РАБОТАЕТ"
-        } else {
-            "ОСТАНОВЛЕНО"
-        },
-        snapshot
-            .core_pid
-            .map(|p| p.to_string())
-            .unwrap_or_else(|| "—".to_string()),
-        snapshot.core_uptime_secs,
-        mem_mb,
-        snapshot.proxy_mode,
-        fw_diag,
-        active_secs.len(),
-        if active_secs.is_empty() {
-            "нет".to_string()
-        } else {
-            active_secs.join(", ")
-        },
-        snapshot.active_connections,
-        snapshot.total_up_bytes,
-        snapshot.total_down_bytes,
-        crypto_gen::redact_string(query_str),
-        if report.findings.is_empty() {
-            "Критических сбоев не обнаружено. Конфигурация секций, DNS FakeIP (`198.18.0.0/15`) и балансировщиков согласована.".to_string()
-        } else {
-            report
-                .findings
-                .iter()
-                .map(|f| {
-                    format!(
-                        "- **[{}]** {}: {} → Рекомендуется `{}`",
-                        f.severity.to_uppercase(),
-                        f.title,
-                        f.detail,
-                        f.quick_fix_label
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join("\n")
-        }
-    );
-
-    json!({
-        "ok": true,
-        "provider": snapshot.ai_doctor_provider,
-        "model": snapshot.ai_doctor_model,
-        "healthy": report.healthy,
-        "analysis": analysis_text,
-        "recommendations": recommendations,
-        "rag_docs": rag_hits,
-        "system": {
-            "hostname": sys.router_model,
-            "mem_available_bytes": sys.mem_total_bytes.saturating_sub(sys.mem_used_bytes),
-            "mem_total_bytes": sys.mem_total_bytes
-        }
-    })
 }
 
 /// Built-in Knowledge Base RAG search (`/api/agent/v1/docs/search`).

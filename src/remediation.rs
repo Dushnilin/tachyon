@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 
 use crate::core_mgr::CoreManager;
 use crate::diagnostics::{self, DoctorReport, VerifiedFixResult};
+pub use crate::remediation_patch::*;
 use crate::store::AppState;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1480,7 +1481,7 @@ pub fn catalog_json_for_current_host(en: bool) -> Vec<Value> {
         .collect()
 }
 
-#[cfg_attr(not(any(feature = "ai-doctor", test)), allow(dead_code))]
+#[cfg(test)]
 pub fn ai_doctor_allowed_fix_ids(is_entware: bool) -> String {
     let is_keenetic = is_entware && crate::platform::is_keenetic();
     let mut ids = Vec::new();
@@ -1497,6 +1498,34 @@ pub fn ai_doctor_allowed_fix_ids(is_entware: bool) -> String {
         }
     }
     ids.join(", ")
+}
+
+#[cfg_attr(not(feature = "ai-doctor"), allow(dead_code))]
+pub fn ai_doctor_allowed_fixes_catalog(is_entware: bool, en: bool) -> String {
+    let is_keenetic = is_entware && crate::platform::is_keenetic();
+    let mut lines = Vec::new();
+    for s in FIX_CATALOG {
+        if !s.ai_exposed
+            || !is_applicable_for_platform(s, is_entware, is_keenetic)
+            || !is_applicable_for_edition(s)
+        {
+            continue;
+        }
+        let arg = if s.accepts_arg { ":<arg>" } else { "-" };
+        let desc = if en {
+            s.description_en
+        } else {
+            s.description_ru
+        };
+        lines.push(format!(
+            "{} | {} | {} | {}",
+            s.id,
+            s.risk_tier.as_str(),
+            desc,
+            arg
+        ));
+    }
+    lines.join("\n")
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1989,5 +2018,499 @@ mod tests {
                 .all(|v| v.get("applicable").and_then(Value::as_bool).is_some())
         );
         assert!(!items.iter().any(|v| v["id"] == "fix_uci_config"));
+    }
+
+    #[test]
+    fn typed_config_patch_validation_and_desync_whitelist() {
+        let mut store = crate::store::RouterStoreData::default();
+        store.sections.push(crate::store::RoutingSection {
+            id: "sec_yt".to_string(),
+            label: "YouTube".to_string(),
+            ..Default::default()
+        });
+        store.sections.push(crate::store::RoutingSection {
+            id: "sec_backup".to_string(),
+            label: "Backup".to_string(),
+            ..Default::default()
+        });
+        store.balancers.push(crate::store::BalancerConfig {
+            id: "bal_main".to_string(),
+            name: "Main".to_string(),
+            ..Default::default()
+        });
+        store.outbound_sources.push(crate::store::OutboundSource {
+            id: "src_desync".to_string(),
+            name: "Desync".to_string(),
+            source_type: "desync".to_string(),
+            ..Default::default()
+        });
+        store.outbound_sources.push(crate::store::OutboundSource {
+            id: "src_vless".to_string(),
+            name: "VLESS".to_string(),
+            source_type: "proxy_links".to_string(),
+            ..Default::default()
+        });
+        store.outbound_sources.push(crate::store::OutboundSource {
+            id: "src_dns".to_string(),
+            name: "DNS".to_string(),
+            source_type: "dns".to_string(),
+            ..Default::default()
+        });
+        store.outbound_sources.push(crate::store::OutboundSource {
+            id: "src_hosts".to_string(),
+            name: "Hosts".to_string(),
+            source_type: "hosts".to_string(),
+            ..Default::default()
+        });
+        store.outbound_sources.push(crate::store::OutboundSource {
+            id: "src_zapret".to_string(),
+            name: "Zapret".to_string(),
+            source_type: "zapret2".to_string(),
+            ..Default::default()
+        });
+
+        assert!(
+            validate_typed_patch(
+                &store,
+                &TypedConfigPatch::SetSectionFallback {
+                    section_id: "sec_yt".into(),
+                    fallback_outbound: "sec_backup".into(),
+                }
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_typed_patch(
+                &store,
+                &TypedConfigPatch::SetSectionFallback {
+                    section_id: "sec_yt".into(),
+                    fallback_outbound: "sec_yt".into(),
+                }
+            )
+            .is_err()
+        );
+        assert!(
+            validate_typed_patch(
+                &store,
+                &TypedConfigPatch::SetSectionOutbound {
+                    section_id: "sec_yt".into(),
+                    outbound_tag: "bal_main".into(),
+                }
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_typed_patch(
+                &store,
+                &TypedConfigPatch::SetSectionOutbound {
+                    section_id: "sec_yt".into(),
+                    outbound_tag: "ghost_outbound".into(),
+                }
+            )
+            .is_err()
+        );
+        assert!(
+            validate_typed_patch(
+                &store,
+                &TypedConfigPatch::SetDnsServers {
+                    dns_type: Some("doh".into()),
+                    servers: vec!["https://1.1.1.1/dns-query".into()],
+                }
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_typed_patch(
+                &store,
+                &TypedConfigPatch::SetDnsServers {
+                    dns_type: Some("bogus".into()),
+                    servers: vec!["https://1.1.1.1/dns-query".into()],
+                }
+            )
+            .is_err()
+        );
+        assert!(
+            validate_typed_patch(
+                &store,
+                &TypedConfigPatch::SetBootstrapDns {
+                    servers: vec!["77.88.8.8".into(), "1.1.1.1".into()],
+                }
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_typed_patch(
+                &store,
+                &TypedConfigPatch::SetBootstrapDns {
+                    servers: vec!["dns.google".into()],
+                }
+            )
+            .is_err()
+        );
+        assert!(
+            validate_typed_patch(
+                &store,
+                &TypedConfigPatch::SetDesyncOption {
+                    source_id: "src_desync".into(),
+                    key: "desync_ttl".into(),
+                    value: "4".into(),
+                }
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_typed_patch(
+                &store,
+                &TypedConfigPatch::SetDesyncOption {
+                    source_id: "src_desync".into(),
+                    key: "desync_opts".into(),
+                    value: "--evil".into(),
+                }
+            )
+            .is_err()
+        );
+        assert!(
+            validate_typed_patch(
+                &store,
+                &TypedConfigPatch::SetDesyncOption {
+                    source_id: "src_desync".into(),
+                    key: "desync_ttl".into(),
+                    value: "255".into(),
+                }
+            )
+            .is_err()
+        );
+        assert!(
+            validate_typed_patch(
+                &store,
+                &TypedConfigPatch::SetDesyncOption {
+                    source_id: "src_vless".into(),
+                    key: "desync_ttl".into(),
+                    value: "4".into(),
+                }
+            )
+            .is_err()
+        );
+        for bad_src in ["src_dns", "src_hosts"] {
+            assert!(
+                validate_typed_patch(
+                    &store,
+                    &TypedConfigPatch::SetSectionOutbound {
+                        section_id: "sec_yt".into(),
+                        outbound_tag: bad_src.into(),
+                    }
+                )
+                .is_err(),
+                "expected non-routable source '{bad_src}' to be rejected"
+            );
+        }
+        let mut zap_store = store.clone();
+        apply_typed_patch_to_store(
+            &mut zap_store,
+            &TypedConfigPatch::SetSectionOutbound {
+                section_id: "sec_yt".into(),
+                outbound_tag: "src_zapret".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(zap_store.sections[0].connection_type, "desync");
+        assert!(
+            validate_typed_patch(
+                &store,
+                &TypedConfigPatch::SetDnsServers {
+                    dns_type: Some("h3".into()),
+                    servers: vec!["h3://1.1.1.1/dns-query".into()],
+                }
+            )
+            .is_ok()
+        );
+        for bad_dns in [
+            "https://user@1.1.1.1/dns-query",
+            "https://1.1.1.1/dns-query;id",
+            "https://1.1.1.1/<script>",
+            "https://1.1.1.1/{foo}",
+            "https://1.1.1.1/\"quote\"",
+        ] {
+            assert!(
+                validate_typed_patch(
+                    &store,
+                    &TypedConfigPatch::SetDnsServers {
+                        dns_type: Some("doh".into()),
+                        servers: vec![bad_dns.into()],
+                    }
+                )
+                .is_err(),
+                "expected unsafe dns entry '{bad_dns}' to be rejected"
+            );
+        }
+        let mut h3_store = store.clone();
+        apply_typed_patch_to_store(
+            &mut h3_store,
+            &TypedConfigPatch::SetDnsServers {
+                dns_type: Some("h3".into()),
+                servers: vec!["h3://1.1.1.1/dns-query".into()],
+            },
+        )
+        .unwrap();
+        assert_eq!(h3_store.settings.dns_type, "h3");
+    }
+
+    #[tokio::test]
+    async fn typed_config_patch_dry_run_apply_and_rollback() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let dir = std::env::temp_dir().join(format!("tachyon-patch-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::create_dir_all(&dir);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let cfg_file = dir.join("core-cfg.json");
+        std::fs::write(
+            &cfg_file,
+            json!({
+                "experimental": {
+                    "clash_api": { "external_controller": addr.to_string(), "secret": "" }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let state = AppState::load_or_create(dir.join("tachyon.json")).unwrap();
+        let seen_put = Arc::new(std::sync::Mutex::new(Vec::<(String, String)>::new()));
+        let seen_put_c = Arc::clone(&seen_put);
+        let fail_configs = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let fail_configs_c = Arc::clone(&fail_configs);
+
+        let srv = tokio::spawn(async move {
+            while let Ok((mut s, _)) = listener.accept().await {
+                let seen_put_conn = Arc::clone(&seen_put_c);
+                let fail_cfg_conn = Arc::clone(&fail_configs_c);
+                tokio::spawn(async move {
+                    let mut buf = Vec::new();
+                    let mut tmp = [0u8; 4096];
+                    let mut header_end = None;
+                    let mut content_len = 0usize;
+                    while let Ok(n) = s.read(&mut tmp).await {
+                        if n == 0 {
+                            break;
+                        }
+                        buf.extend_from_slice(&tmp[..n]);
+                        if header_end.is_none()
+                            && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
+                        {
+                            header_end = Some(pos + 4);
+                            let hdr = String::from_utf8_lossy(&buf[..pos]);
+                            for line in hdr.lines() {
+                                if let Some((k, v)) = line.split_once(':')
+                                    && k.trim().eq_ignore_ascii_case("content-length")
+                                {
+                                    content_len = v.trim().parse().unwrap_or(0);
+                                }
+                            }
+                        }
+                        if let Some(he) = header_end
+                            && buf.len() >= he + content_len
+                        {
+                            break;
+                        }
+                    }
+                    let req = String::from_utf8_lossy(&buf).to_string();
+                    let first = req.lines().next().unwrap_or("");
+                    let body = req.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("");
+                    if first.starts_with("PUT /proxies/") {
+                        seen_put_conn
+                            .lock()
+                            .unwrap()
+                            .push((first.to_string(), body.to_string()));
+                    }
+                    let (status_line, resp) = if first.starts_with("GET /proxies/") {
+                        ("HTTP/1.1 200 OK", br#"{"now":"node-prev-0"}"#.as_slice())
+                    } else if first.starts_with("PUT /configs")
+                        && fail_cfg_conn.load(std::sync::atomic::Ordering::SeqCst)
+                    {
+                        (
+                            "HTTP/1.1 500 Internal Server Error",
+                            br#"{"ok":false}"#.as_slice(),
+                        )
+                    } else {
+                        ("HTTP/1.1 200 OK", br#"{"ok":true}"#.as_slice())
+                    };
+                    let hdr = format!(
+                        "{status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        resp.len()
+                    );
+                    let _ = s.write_all(hdr.as_bytes()).await;
+                    let _ = s.write_all(resp).await;
+                    let _ = s.shutdown().await;
+                });
+            }
+        });
+
+        {
+            let mut d = state.data.write().await;
+            d.settings.core_config_path = cfg_file.to_string_lossy().into_owned();
+            d.settings.clash_api_addr = addr.to_string();
+            d.settings.clash_api_secret.clear();
+            d.sections.push(crate::store::RoutingSection {
+                id: "sec_yt".to_string(),
+                label: "YouTube".to_string(),
+                disable_fakeip: false,
+                ..Default::default()
+            });
+            d.balancers.push(crate::store::BalancerConfig {
+                id: "bal_main".to_string(),
+                name: "Main".to_string(),
+                ..Default::default()
+            });
+        }
+        let core = CoreManager::new(Arc::clone(&state));
+
+        // 1. Dry-run returns structured diff without mutating store
+        let fakeip_patch = TypedConfigPatch::SetSectionFakeip {
+            section_id: "sec_yt".into(),
+            disable_fakeip: true,
+        };
+        let dry = apply_typed_config_patch_verified(&state, &core, &fakeip_patch, true, "test")
+            .await
+            .unwrap();
+        assert!(dry.ok);
+        assert!(dry.dry_run);
+        let preview = dry.preview.expect("dry_run must include preview");
+        assert!(preview.writes_flash);
+        assert!(
+            preview
+                .changes
+                .iter()
+                .any(|c| c.path == "sections[sec_yt].disable_fakeip" && c.after == "true")
+        );
+        assert!(
+            !state
+                .data
+                .read()
+                .await
+                .sections
+                .iter()
+                .find(|s| s.id == "sec_yt")
+                .unwrap()
+                .disable_fakeip
+        );
+
+        // 2. Real apply on SelectBalancerNode calls PUT /proxies/bal_main
+        let sel_patch = TypedConfigPatch::SelectBalancerNode {
+            balancer_id: "bal_main".into(),
+            node_tag: "node-eu-1".into(),
+        };
+        let sel_res = apply_typed_config_patch_verified(&state, &core, &sel_patch, false, "test")
+            .await
+            .unwrap();
+        assert!(sel_res.ok, "select balancer failed: {}", sel_res.message);
+        assert_eq!(sel_res.status, "resolved");
+        {
+            let puts = seen_put.lock().unwrap();
+            assert_eq!(puts.len(), 1);
+            assert!(puts[0].0.contains("bal_main"));
+            assert!(puts[0].1.contains("node-eu-1"));
+        }
+
+        // 3. Real apply on store patch succeeds when core reload returns 200
+        let applied =
+            apply_typed_config_patch_verified(&state, &core, &fakeip_patch, false, "test")
+                .await
+                .unwrap();
+        assert!(applied.ok, "expected apply ok, got: {}", applied.message);
+        assert_eq!(applied.status, "resolved");
+        assert!(
+            state
+                .data
+                .read()
+                .await
+                .sections
+                .iter()
+                .find(|s| s.id == "sec_yt")
+                .unwrap()
+                .disable_fakeip
+        );
+
+        // 4. Store patch when core reload fails must roll back cleanly
+        fail_configs.store(true, std::sync::atomic::Ordering::SeqCst);
+        let revert_patch = TypedConfigPatch::SetSectionFakeip {
+            section_id: "sec_yt".into(),
+            disable_fakeip: false,
+        };
+        let failed = apply_typed_config_patch_verified(&state, &core, &revert_patch, false, "test")
+            .await
+            .unwrap();
+        assert!(!failed.ok);
+        assert!(failed.rolled_back);
+        assert_eq!(failed.status, "rolled_back");
+        assert!(
+            state
+                .data
+                .read()
+                .await
+                .sections
+                .iter()
+                .find(|s| s.id == "sec_yt")
+                .unwrap()
+                .disable_fakeip
+        );
+
+        srv.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn execute_remediation_plan_supports_fix_outside_findings_and_typed_patch() {
+        let dir = std::env::temp_dir().join(format!("tachyon-exec-plan-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let state = AppState::load_or_create(dir.join("tachyon.json")).unwrap();
+        {
+            let mut d = state.data.write().await;
+            d.sections.push(crate::store::RoutingSection {
+                id: "sec_media".to_string(),
+                label: "Media".to_string(),
+                ..Default::default()
+            });
+        }
+        let core = CoreManager::new(Arc::clone(&state));
+
+        // Without confirm_high_risk, config_change/disruptive/patch are skipped
+        let blocked = crate::api::dispatch_test_execute_remediation_plan(
+            &state,
+            &core,
+            &json!({
+                "dry_run": false,
+                "confirm_high_risk": false,
+                "steps": [
+                    { "fix_id": "switch_to_doh" },
+                    { "patch": { "op": "set_section_fakeip", "section_id": "sec_media", "disable_fakeip": true } }
+                ]
+            }),
+        )
+        .await;
+        assert_eq!(blocked["ok"], false);
+        assert_eq!(blocked["skipped"].as_array().unwrap().len(), 2);
+
+        // Dry-run works for both fix_id outside DoctorReport.findings and TypedConfigPatch
+        let preview = crate::api::dispatch_test_execute_remediation_plan(
+            &state,
+            &core,
+            &json!({
+                "dry_run": true,
+                "confirm_high_risk": false,
+                "steps": [
+                    { "fix_id": "capture_blackbox" },
+                    { "patch": { "op": "set_section_fakeip", "section_id": "sec_media", "disable_fakeip": true } }
+                ]
+            }),
+        )
+        .await;
+        assert_eq!(preview["ok"], true);
+        assert_eq!(preview["dry_run"], true);
+        assert_eq!(preview["results"].as_array().unwrap().len(), 2);
+        assert!(preview["results"][1]["preview"]["changes"].is_array());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

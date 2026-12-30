@@ -661,16 +661,32 @@ async fn render_ai_doctor(
     };
     #[cfg(not(feature = "ai-doctor"))]
     {
-        let _ = (core, query);
-        return BotReply::with_kb(
-            format!(
-                "[!] {}",
-                tr(
-                    ru,
-                    "AI Doctor отключён в этой сборке.",
-                    "AI Doctor is disabled in this build."
-                )
+        let _ = query;
+        let report = Box::pin(diagnostics::run_local_doctor_with_core(state, core)).await;
+        let mut lines = vec![format!(
+            "<i>{}</i>\n\n{}",
+            tr(
+                ru,
+                "AI Doctor отключён в этой сборке — выполнен локальный отчёт диагностики.",
+                "AI Doctor is disabled in this build — showing local Doctor report."
             ),
+            report.summary
+        )];
+        for f in report
+            .findings
+            .iter()
+            .filter(|f| f.suppressed_by.is_none())
+            .take(6)
+        {
+            lines.push(format!("- [{}] {}", f.severity.to_uppercase(), f.title));
+        }
+        let body = format!(
+            "<b>{}</b>\n<pre>{}</pre>",
+            tr(ru, "Диагностика (локальный режим)", "Doctor (local mode)"),
+            escape_html(&truncate_plain_for_tg(&lines.join("\n"), 3200))
+        );
+        return BotReply::with_kb(
+            body,
             inline_kb(vec![
                 vec![cb_btn(tr(ru, "Диагностика", "Doctor"), "doc_run")],
                 vec![cb_btn(tr(ru, "Главное меню", "Main Menu"), "menu")],
@@ -680,20 +696,20 @@ async fn render_ai_doctor(
     #[cfg(feature = "ai-doctor")]
     {
         let clean_query = query.map(str::trim).filter(|s| !s.is_empty());
-        let res = Box::pin(diagnostics::run_ai_doctor_with_core(
-            state,
-            Some(core),
-            clean_query,
-        ))
-        .await;
+        let res = Box::pin(crate::ai_doctor::run_ai_doctor_v4(state, core, clean_query)).await;
         let analysis = res.get("analysis").and_then(Value::as_str).unwrap_or("OK");
 
         let mut rows: Vec<Vec<Value>> = Vec::new();
         let mut rec_btns: Vec<Value> = Vec::new();
         let mut seen: HashSet<String> = HashSet::new();
+        let mut has_patch_recs = false;
         if let Some(recs) = res.get("recommendations").and_then(Value::as_array) {
             for r in recs.iter().take(6) {
                 let fid = r.get("fix_id").and_then(Value::as_str).unwrap_or("").trim();
+                if r.get("patch").is_some() || fid.starts_with("patch:") {
+                    has_patch_recs = true;
+                    continue;
+                }
                 if fid.is_empty() || !seen.insert(fid.to_string()) {
                     continue;
                 }
@@ -717,8 +733,20 @@ async fn render_ai_doctor(
             cb_btn(tr(ru, "Главное меню", "Main Menu"), "menu"),
         ]);
 
+        let patch_note = if has_patch_recs {
+            format!(
+                "\n<i>{}</i>",
+                tr(
+                    ru,
+                    "Рекомендуемые изменения конфигурации (patch) применяйте через веб-панель с превью изменений.",
+                    "Apply recommended configuration patches via the web panel with diff preview."
+                )
+            )
+        } else {
+            String::new()
+        };
         let body = format!(
-            "<b>{}</b>\n<pre>{}</pre>",
+            "<b>{}</b>\n<pre>{}</pre>{patch_note}",
             tr(ru, "Заключение AI Doctor", "AI Doctor Report"),
             escape_html(&truncate_plain_for_tg(analysis, 3200))
         );

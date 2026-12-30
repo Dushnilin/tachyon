@@ -34,6 +34,7 @@ mod net_stack_iptables;
 mod platform;
 mod platform_keenetic;
 mod remediation;
+mod remediation_patch;
 #[cfg(feature = "monitoring-full")]
 mod route_guard;
 mod routing_profiles;

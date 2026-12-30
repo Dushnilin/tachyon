@@ -1079,3 +1079,12 @@ use auth::*;
 use dispatch::dispatch_api;
 use http::*;
 use payloads::*;
+
+#[cfg(test)]
+pub(crate) async fn dispatch_test_execute_remediation_plan(
+    state: &Arc<AppState>,
+    core: &Arc<CoreManager>,
+    val: &Value,
+) -> Value {
+    dispatch::execute_remediation_plan(state, core, val).await
+}
