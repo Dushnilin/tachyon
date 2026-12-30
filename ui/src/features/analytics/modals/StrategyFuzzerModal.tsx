@@ -9,7 +9,7 @@ import {
   IconPlus,
   IconShield,
   IconSparkles,
-  IconSquare,
+  IconCircleStop,
   IconWrench,
   IconZap,
 } from '../../../components/Icons';
@@ -970,7 +970,7 @@ export function StrategyFuzzerModalContent({
                 title={!coreInstalled ? tr('Сначала установите Tachyon Core', 'Install Tachyon Core first') : undefined}
                 onClick={() => void handleStartBenchmark()}
               >
-                {running ? <IconSquare size={13} /> : <IconZap size={13} />}
+                {running ? <IconCircleStop size={13} /> : <IconZap size={13} />}
                 {running
                   ? tr('Остановить', 'Stop Benchmark')
                   : tr('Запустить бенчмарк', 'Start Benchmark')}

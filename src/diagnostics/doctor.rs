@@ -4502,6 +4502,7 @@ pub(super) fn doctor_check_runtime_and_rulesets(
     #[cfg(feature = "stream")]
     if !cfg!(test)
         && d.settings.stream_enabled
+        && !crate::stream_mgr::is_stream_running()
         && crate::sys_info::count_running_processes_by_name("tachyon-stream") == 0
     {
         push_finding(
@@ -4515,9 +4516,9 @@ pub(super) fn doctor_check_runtime_and_rulesets(
                 "Сервис tachyon-stream остановлен"
             },
             if en {
-                "stream_enabled is on in settings, but tachyon-stream process is not running."
+                "stream_enabled is on in settings, but tachyon-stream service is not running."
             } else {
-                "В настройках включён stream_enabled, но процесс tachyon-stream не запущен."
+                "В настройках включён stream_enabled, но встроенный сервис tachyon-stream не запущен."
             },
             "restart_stream_service",
             if en {

@@ -37,12 +37,13 @@ export function parseFixOutcome(res: JsonRecord): FixOutcomeInfo {
     fb = badge,
   ): FixOutcomeInfo => ({ state, tone, badge, text: `${msg || fb}${tail}`, delta });
 
+  const errLbl = tr('Ошибка', 'Error');
   if (asBool(res.cooldown_blocked, false)) return mk('cooldown', 'warn', 'Cooldown');
   if (st === 'rolled_back' || asBool(res.rolled_back, false)) return mk('rollback', 'warn', tr('Откат', 'Rollback'));
-  if (st === 'failed' || Boolean(res.error) || asBool(res.requires_confirmation, false)) return mk('error', 'error', tr('Ошибка', 'Error'));
+  if (st === 'failed' || Boolean(res.error) || asBool(res.requires_confirmation, false)) return mk('error', 'error', errLbl);
   if (st === 'unresolved' || res.target_resolved === false) return mk('unresolved', 'warn', tr('Сохраняется', 'Unresolved'), UNRESOLVED_MSG());
   if (st === 'resolved' || asBool(res.ok, false)) return mk('resolved', 'success', tr('Исправлено', 'Fixed'));
-  return mk('error', 'error', tr('Ошибка', 'Error'));
+  return mk('error', 'error', errLbl);
 }
 
 export async function runRemediationWithPreview(opts: {

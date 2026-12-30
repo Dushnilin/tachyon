@@ -32,7 +32,7 @@ import {
   IconShuffle,
   IconSliders,
   IconSparkles,
-  IconSquare,
+  IconCircleStop,
   IconUsers,
   IconWifi,
   IconWrench,
@@ -808,7 +808,7 @@ export function AppShell({ onOpenWizard, children }: AppShellProps) {
             title={tr('Остановить службу Tachyon', 'Stop Tachyon service')}
             onClick={() => void handleServiceAction('stop')}
           >
-            <IconSquare size={12} />
+            <IconCircleStop size={12} />
             <span>{tr('Остановить', 'Stop')}</span>
           </button>
           <button

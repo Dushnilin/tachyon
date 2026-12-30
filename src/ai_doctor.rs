@@ -167,7 +167,11 @@ fn default_model_for_provider(provider: &str) -> &'static str {
     }
 }
 
-fn is_model_incompatible_with_provider(provider: &str, model: &str) -> bool {
+fn is_model_incompatible_with_provider(
+    provider: &str,
+    model: &str,
+    has_custom_endpoint: bool,
+) -> bool {
     let m = model.trim().to_ascii_lowercase();
     if m.is_empty() {
         return false;
@@ -186,7 +190,13 @@ fn is_model_incompatible_with_provider(provider: &str, model: &str) -> bool {
         "openai" => is_deepseek || is_anthropic || is_gemini,
         "anthropic" => is_deepseek || is_openai || is_gemini,
         "gemini" => is_deepseek || is_openai || is_anthropic,
-        "deepseek" => is_openai || is_anthropic || is_gemini,
+        "deepseek" => {
+            if has_custom_endpoint {
+                is_openai || is_anthropic || is_gemini
+            } else {
+                !is_deepseek
+            }
+        }
         "lmstudio" | "ollama" => is_deepseek,
         _ => false,
     }
@@ -226,10 +236,14 @@ fn resolve_provider_target(d: &RouterStoreData, endpoint_override: Option<&str>)
     } else {
         raw_provider
     };
+    let custom_url = d.settings.ai_doctor_custom_url.trim();
+    let has_custom_endpoint =
+        !custom_url.is_empty() || endpoint_override.is_some_and(|s| !s.is_empty());
     let configured_model = d.settings.ai_doctor_model.trim();
     let (model, model_adjusted) = if configured_model.is_empty() {
         (default_model_for_provider(&provider).to_string(), None)
-    } else if is_model_incompatible_with_provider(&provider, configured_model) {
+    } else if is_model_incompatible_with_provider(&provider, configured_model, has_custom_endpoint)
+    {
         let fallback = default_model_for_provider(&provider);
         (
             fallback.to_string(),
@@ -239,7 +253,6 @@ fn resolve_provider_target(d: &RouterStoreData, endpoint_override: Option<&str>)
         (configured_model.to_string(), None)
     };
 
-    let custom_url = d.settings.ai_doctor_custom_url.trim();
     let kind = match provider.as_str() {
         "anthropic" => ProviderKind::Anthropic,
         "gemini" => ProviderKind::Gemini,
@@ -3569,6 +3582,23 @@ mod tests {
         let lm = resolve_provider_target(&store, None);
         assert_eq!(lm.url, "http://127.0.0.1:1234/v1/chat/completions");
         assert!(!lm.key_required);
+
+        // Official DeepSeek endpoint normalizes unrelated local model names to deepseek-chat,
+        // while a custom endpoint preserves user-selected third-party model names.
+        store.settings.ai_doctor_provider = "deepseek".to_string();
+        store.settings.ai_doctor_custom_url.clear();
+        store.settings.ai_doctor_model = "gemma-4-e4b-it-obliterated".to_string();
+        let ds_official = resolve_provider_target(&store, None);
+        assert_eq!(ds_official.model, "deepseek-chat");
+        assert_eq!(
+            ds_official.model_adjusted.as_deref(),
+            Some("gemma-4-e4b-it-obliterated -> deepseek-chat")
+        );
+
+        store.settings.ai_doctor_custom_url = "http://192.168.1.50:1234/v1".to_string();
+        let ds_custom = resolve_provider_target(&store, None);
+        assert_eq!(ds_custom.model, "gemma-4-e4b-it-obliterated");
+        assert!(ds_custom.model_adjusted.is_none());
     }
 
     #[test]

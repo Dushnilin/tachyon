@@ -1,6 +1,7 @@
 //! Built-in Full-only management helpers for the embedded `tachyon-stream` BitTorrent engine.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -22,9 +23,15 @@ struct RunningStream {
 }
 
 static STREAM_CTRL: OnceLock<Mutex<Option<RunningStream>>> = OnceLock::new();
+static STREAM_RUNNING: AtomicBool = AtomicBool::new(false);
 
 fn stream_ctrl() -> &'static Mutex<Option<RunningStream>> {
     STREAM_CTRL.get_or_init(|| Mutex::new(None))
+}
+
+/// Fast non-blocking check whether the embedded `tachyon-stream` engine is running.
+pub fn is_stream_running() -> bool {
+    STREAM_RUNNING.load(Ordering::Acquire)
 }
 
 /// Persistent directory where `tachyon-stream` stores metadata and `settings.json`.
@@ -254,6 +261,7 @@ async fn start_stream_at(state: &AppState, bind_port: u16, dir: PathBuf) -> Resu
     let engine_srv = Arc::clone(&engine);
     let task = tokio::spawn(async move {
         let _ = tachyon_stream::http_api::serve_http(listener, engine_srv, stop_rx).await;
+        STREAM_RUNNING.store(false, Ordering::Release);
     });
 
     *ctrl = Some(RunningStream {
@@ -263,6 +271,7 @@ async fn start_stream_at(state: &AppState, bind_port: u16, dir: PathBuf) -> Resu
         stop_tx,
         task,
     });
+    STREAM_RUNNING.store(true, Ordering::Release);
     Ok(())
 }
 
@@ -278,7 +287,9 @@ async fn start_stream_inner(state: &AppState) -> Result<(), String> {
 async fn stop_stream_inner() {
     let running = {
         let mut ctrl = stream_ctrl().lock().await;
-        ctrl.take()
+        let prev = ctrl.take();
+        STREAM_RUNNING.store(false, Ordering::Release);
+        prev
     };
     if let Some(mut handle) = running {
         let _ = handle.stop_tx.send(true);
@@ -289,6 +300,7 @@ async fn stop_stream_inner() {
         {
             handle.task.abort();
         }
+        STREAM_RUNNING.store(false, Ordering::Release);
     }
 }
 

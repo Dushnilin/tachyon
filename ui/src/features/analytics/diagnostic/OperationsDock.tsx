@@ -5,16 +5,18 @@ import {
   IconBookOpen,
   IconBot,
   IconCheck,
+  IconCirclePlay,
+  IconCircleStop,
   IconDownload,
   IconFileText,
   IconGlobe,
   IconHeart,
   IconList,
+  IconPause,
   IconPlay,
   IconRefresh,
   IconSend,
   IconSettings,
-  IconSquare,
   IconWrench,
   IconZap,
 } from '../../../components/Icons';
@@ -97,11 +99,12 @@ export function OperationsDock(props: OperationsDockProps) {
     }
   };
 
+  const restoreLbl = tr('Вернуть обычный интернет', 'Restore Native Internet');
   const handleRestoreNativeInternet = async () => {
     const ok = await confirmDialog({
-      title: tr('Вернуть обычный интернет', 'Restore Native Internet'),
+      title: restoreLbl,
       message: tr('Восстановление прямого интернета (остановка Tachyon)...', 'Restoring native direct internet (stopping Tachyon)...'),
-      confirmLabel: tr('Вернуть обычный интернет', 'Restore Native Internet'),
+      confirmLabel: restoreLbl,
       danger: true,
     });
     if (!ok) return;
@@ -138,12 +141,12 @@ export function OperationsDock(props: OperationsDockProps) {
             </button>
             {coreRunning ? (
               <button type="button" class="btn tachyon-diag-btn--danger" disabled={busyAction !== null} onClick={() => void runCoreAction('stop')}>
-                <IconSquare size={13} />
+                <IconCircleStop size={13} />
                 {tr('Остановить Tachyon', 'Stop Tachyon')}
               </button>
             ) : (
               <button type="button" class="btn tachyon-diag-btn--success" disabled={busyAction !== null} onClick={() => void runCoreAction('start')}>
-                <IconPlay size={13} />
+                <IconCirclePlay size={13} />
                 {tr('Запустить Tachyon', 'Start Tachyon')}
               </button>
             )}
@@ -153,12 +156,12 @@ export function OperationsDock(props: OperationsDockProps) {
               disabled={busyAction !== null}
               onClick={() => void handleToggleAutostart(!autostartEnabled)}
             >
-              {autostartEnabled ? <IconSquare size={13} /> : <IconPlay size={13} />}
+              {autostartEnabled ? <IconPause size={13} /> : <IconPlay size={13} />}
               {autostartEnabled ? tr('Отключить автостарт', 'Disable autostart') : tr('Включить автостарт', 'Enable autostart')}
             </button>
             <button type="button" class="btn tachyon-diag-btn--danger" disabled={busyAction !== null} onClick={() => void handleRestoreNativeInternet()}>
-              <IconSquare size={13} />
-              {tr('Вернуть обычный интернет', 'Restore Native Internet')}
+              <IconCircleStop size={13} />
+              {restoreLbl}
             </button>
           </div>
         </section>
@@ -237,7 +240,7 @@ export function OperationsDock(props: OperationsDockProps) {
             {/* @tachyon-full-only:start */}
             {canFuzzer && props.onOpenFuzzer && (
               <button type="button" class="btn tachyon-diag-btn--action" onClick={props.onOpenFuzzer}>
-                <IconPlay size={13} />
+                <IconCirclePlay size={13} />
                 {tr('Подбор профилей десинхронизации', 'Desync Strategy Fuzzer')}
               </button>
             )}

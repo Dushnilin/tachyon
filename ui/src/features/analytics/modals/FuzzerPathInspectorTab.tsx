@@ -1,7 +1,7 @@
 /* @tachyon-full-only:start */
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { endpoints } from '../../../api/endpoints';
-import { IconCheck, IconGlobe, IconSquare } from '../../../components/Icons';
+import { IconCheck, IconGlobe, IconCircleStop } from '../../../components/Icons';
 import { tr } from '../../../i18n';
 import { showToast } from '../../../store/toastStore';
 import { asArray, asBool, asNumber, asRecord, asString, extractErrorMessage } from '../helpers';
@@ -426,7 +426,7 @@ export function FuzzerPathInspectorTab(props: FuzzerPathInspectorTabProps) {
             {tr('Запустить инспектор', 'Run Path Inspector')}
           </button>
           <button type="button" class="btn btn-danger btn-sm" disabled={!running} onClick={() => void handleStop()}>
-            <IconSquare size={13} />
+            <IconCircleStop size={13} />
             {tr('Остановить', 'Stop')}
           </button>
         </div>
