@@ -37,6 +37,7 @@ import {
   makeId,
   mapPairs,
   normalizeKeepSocket,
+  normalizeSourceType,
   parseLineList,
   parseStringList,
   sectionActionValue,
@@ -55,7 +56,7 @@ export interface SectionModalProps {
   onSaved: () => void;
 }
 
-type SectionTab = 'settings' | 'conditions' | 'servers' | 'awg_manual';
+type SectionTab = 'settings' | 'conditions' | 'servers';
 
 interface ModeOverrideEntry {
   mode: string;
@@ -73,9 +74,14 @@ interface ProfileChoice {
 }
 
 const NON_TUNNEL_RE = /^(block|bypass|direct|dns|desync|hosts)$/;
-const NO_SERVER_TAB_RE = /^(block|bypass|direct|dns|hosts)$/;
 const FILTER_CAPABLE_RE = /^(connection|proxy|outbound|vpn|fptn|group)$/;
-const DETOUR_CAPABLE_RE = /^(connection|proxy|outbound|vpn|fptn|awg|csqtt)$/;
+
+function isSectionDesync(rec: JsonRecord): boolean {
+  return (
+    asString(rec.action).toLowerCase() === 'desync' ||
+    asString(rec.connection_type).toLowerCase() === 'desync'
+  );
+}
 
 function normalizeSelectionMode(raw: unknown): string {
   const s = asString(raw, 'auto').trim().toLowerCase();
@@ -152,10 +158,10 @@ export function SectionModal({
 }: SectionModalProps) {
   const isNew = !initial || !entityId(initial);
   const [tab, setTab] = useState<SectionTab>(() => {
-    const startTab = initialTab === 'manual' ? 'awg_manual' : (initialTab ?? 'settings');
-    return NO_SERVER_TAB_RE.test(sectionActionValue(initial ?? {})) && (startTab === 'servers' || startTab === 'awg_manual')
-      ? 'settings'
-      : startTab;
+    const startTab: SectionTab = initialTab === 'manual' ? 'settings' : (initialTab ?? 'settings');
+    const initRec = initial ?? {};
+    const initKind = isSectionDesync(initRec) ? 'desync' : sectionActionValue(initRec);
+    return NON_TUNNEL_RE.test(initKind) && startTab === 'servers' ? 'settings' : startTab;
   });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -193,7 +199,12 @@ export function SectionModal({
 
   const [draft, setDraft] = useState<JsonRecord>(() => {
     const base: JsonRecord = initial ? { ...initial } : {};
-    const action = sectionActionValue(base);
+    const initDesync = isSectionDesync(base);
+    const action = initDesync ? 'desync' : sectionActionValue(base);
+    const initAction = asString(base.action).toLowerCase() || action;
+    const initConnType = initDesync
+      ? 'desync'
+      : asString(base.connection_type).toLowerCase() || (initAction === 'connection' ? 'proxy' : action);
     const out: JsonRecord = { ...base };
     for (const k of 'description icon_domain prefix_text condition_expression section_health_url fail_policy outbound_detour_section ipv6_support bind_interface desync_fooling desync_fake_sni desync_fake_payload nfqws2_opt fptn_access_token fptn_sni dns_hosts dns_detour_section fptn_preferred_server desync_udp_fake_payload desync_udp_out_range desync_opts fail_policy_expected_status packet_encoding override_address udp_timeout mixed_proxy_username mixed_proxy_password dashboard_filter_mode dashboard_detect_server_country'.split(' ')) out[k] = asString(base[k], '');
     for (const k of 'mixed_proxy_port desync_fake_ttl desync_repeats desync_split_delay_ms desync_seqovl desync_wsize desync_udp_repeats desync_udp_fake_ttl desync_udplen fail_policy_timeout fail_policy_threshold fail_policy_recover_threshold fail_policy_cooldown fail_policy_check_interval fail_policy_recover_interval override_port'.split(' ')) out[k] = asNumber(base[k], 0);
@@ -205,8 +216,8 @@ export function SectionModal({
       id: entityId(base) || makeId('sec'),
       enabled: base.enabled === undefined ? true : asBool(base.enabled, true),
       label: asString(base.label || base.name, ''),
-      connection_type: action,
-      action,
+      connection_type: initConnType,
+      action: initAction,
       condition_operator: asString(base.condition_operator, 'or'),
       section_selection_mode: normalizeSelectionMode(base.section_selection_mode),
       desync_preset: asString(base.desync_preset, 'auto'),
@@ -237,17 +248,41 @@ export function SectionModal({
   });
 
   const patch = (partial: JsonRecord) => setDraft((prev) => ({ ...prev, ...partial }));
-  const action = sectionActionValue(draft);
-  const isDesync = action === 'desync';
+  const isDesync = isSectionDesync(draft);
+  const action = isDesync
+    ? 'desync'
+    : (asString(draft.action) || asString(draft.connection_type) || 'proxy').toLowerCase();
+  const showServersTab = !NON_TUNNEL_RE.test(action);
+
+  useEffect(() => {
+    if (!showServersTab && tab === 'servers') {
+      setTab('settings');
+    }
+  }, [showServersTab, tab]);
 
   const conditionChoices = useMemo(
     () => conditions.map((c) => ({ value: entityId(c), label: entityLabel(c), badge: asString(c.condition_type, 'atomic') })),
     [conditions],
   );
-  const sourceChoices = useMemo(
-    () => sources.map((s) => ({ value: entityId(s), label: entityLabel(s), badge: asString(s.source_type, 'subscription') })),
+  const desyncSources = useMemo(
+    () =>
+      sources
+        .filter((s) => normalizeSourceType(s.source_type) === 'desync' && Boolean(entityId(s)))
+        .map((s) => ({ value: entityId(s), label: entityLabel(s) })),
     [sources],
   );
+  const poolSourceChoices = useMemo(
+    () =>
+      sources
+        .filter((s) => normalizeSourceType(s.source_type) !== 'desync')
+        .map((s) => ({ value: entityId(s), label: entityLabel(s), badge: asString(s.source_type, 'subscription') })),
+    [sources],
+  );
+  const selectedDesyncSource = useMemo(() => {
+    const refs = parseStringList(draft.outbound_source_refs);
+    const desyncIds = new Set(desyncSources.map((s) => s.value));
+    return refs.find((id) => desyncIds.has(id)) ?? '';
+  }, [draft.outbound_source_refs, desyncSources]);
   const balancerChoices = useMemo(
     () => balancers.map((b) => ({ value: entityId(b), label: entityLabel(b), badge: asString(b.balancer_type, 'urltest') })),
     [balancers],
@@ -261,7 +296,7 @@ export function SectionModal({
     [allSections, draft],
   );
   const tunnelOtherSections = useMemo(
-    () => otherSections.filter((s) => !NON_TUNNEL_RE.test(sectionActionValue(s))),
+    () => otherSections.filter((s) => !isSectionDesync(s) && !NON_TUNNEL_RE.test(sectionActionValue(s))),
     [otherSections],
   );
   const dnsProtocol = asString(draft.dns_type, 'udp').toLowerCase();
@@ -431,11 +466,21 @@ export function SectionModal({
           condition_refs: ov.condition_refs,
         }));
 
+      const hasDesyncRef = isDesync && Boolean(selectedDesyncSource);
+      const saveAction = isDesync ? (hasDesyncRef ? 'connection' : 'desync') : action;
+      const saveConnType = isDesync
+        ? 'desync'
+        : action === 'connection'
+          ? (asString(draft.connection_type).toLowerCase() && asString(draft.connection_type).toLowerCase() !== 'desync'
+              ? asString(draft.connection_type).toLowerCase()
+              : 'proxy')
+          : action;
+
       const payload: JsonRecord = {
         ...draft,
         label,
-        connection_type: action,
-        action,
+        connection_type: saveConnType,
+        action: saveAction,
         override_port: Math.max(0, Math.min(65535, Math.floor(Number(draft.override_port) || 0))),
         desync_udp_keep_socket: normalizeKeepSocket(draft.desync_udp_keep_socket),
         desync_wscale: draft.desync_wscale === '' || draft.desync_wscale == null ? null : Math.min(14, Math.max(0, Math.floor(Number(draft.desync_wscale) || 0))),
@@ -462,16 +507,15 @@ export function SectionModal({
     }
   };
 
-  const tabs: Array<[SectionTab, string]> = NO_SERVER_TAB_RE.test(action)
+  const tabs: Array<[SectionTab, string]> = showServersTab
     ? [
         ['settings', tr('Настройки', 'Settings')],
         ['conditions', tr('Условия', 'Conditions')],
+        ['servers', tr('Серверы', 'Servers')],
       ]
     : [
         ['settings', tr('Настройки', 'Settings')],
         ['conditions', tr('Условия', 'Conditions')],
-        ['servers', tr('Серверы', 'Servers')],
-        ['awg_manual', tr('Ручная настройка', 'Manual setup')],
       ];
   const selMode = normalizeSelectionMode(draft.section_selection_mode);
   const filterMode = normalizeSectionFilterMode(draft.section_filter_mode);
@@ -533,7 +577,7 @@ export function SectionModal({
     return refs.map((id) => byId.get(id) ?? id);
   }, [draft.outbound_source_refs, sources]);
 
-  const sectionActionOpts = [
+  const baseActionOpts = [
     { value: 'connection', label: tr('Подключение', 'Connection') },
     { value: 'proxy', label: tr('Прокси / Туннель', 'Proxy / Tunnel') },
     { value: 'group', label: tr('Группа секций', 'Section group') },
@@ -542,8 +586,43 @@ export function SectionModal({
     { value: 'direct', label: tr('Напрямую', 'Direct') },
     { value: 'block', label: tr('Блокировать', 'Block') },
     { value: 'dns', label: tr('Только DNS', 'DNS only') },
-    ...mapPairs('hosts:Hosts;awg:AmneziaWG;warp:Cloudflare WARP;masque:MASQUE;naive:NaiveProxy;anytls:AnyTLS;snell:Snell;mieru:Mieru;shadowtls:ShadowTLS;trusttunnel:TrustTunnel;tewfai:TewFai;csqtt:CSQTT;wdtt:WDTT;openconnect:OpenConnect;openvpn:OpenVPN;fptn:FPTN;tailscale:Tailscale'),
+    { value: 'hosts', label: 'Hosts' },
+    { value: 'fptn', label: 'FPTN' },
   ];
+  const sectionActionOpts = baseActionOpts.some((o) => o.value === action)
+    ? baseActionOpts
+    : [...baseActionOpts, { value: action, label: action.toUpperCase() }];
+
+  const handleActionChange = (val: string) => {
+    const desyncIds = new Set(desyncSources.map((s) => s.value));
+    const curRefs = parseStringList(draft.outbound_source_refs);
+    if (val === 'desync') {
+      const keptDesync = curRefs.filter((id) => desyncIds.has(id));
+      patch({
+        action: keptDesync.length > 0 ? 'connection' : 'desync',
+        connection_type: 'desync',
+        outbound_source_refs: keptDesync,
+        balancer_refs: [],
+        outbound_group_ref: '',
+        outbound_group_refs: [],
+      });
+      return;
+    }
+    const nextRefs = curRefs.filter((id) => !desyncIds.has(id));
+    const nextConnType =
+      val === 'connection' || val === 'proxy'
+        ? (asString(draft.connection_type).toLowerCase() === 'desync' || !asString(draft.connection_type)
+            ? 'proxy'
+            : val === 'proxy'
+              ? 'proxy'
+              : asString(draft.connection_type).toLowerCase())
+        : val;
+    patch({
+      action: val,
+      connection_type: nextConnType,
+      outbound_source_refs: nextRefs,
+    });
+  };
 
   const netIfaces = useNetworkInterfaces();
   const bindIfaceOpts = useMemo(() => {
@@ -569,11 +648,13 @@ export function SectionModal({
 
   const rowTxt = (k: string, lbl: string, ph?: string, cls = '', type = 'text', df?: string) => (
     <FormRow key={k} label={lbl} desc={getFieldDesc(k)}>
-      <input type={type} class={`ty-input${cls ? ` ${cls}` : ''}`} data-field={df} value={asString(draft[k])} placeholder={ph} onInput={(e) => patch({ [k]: (e.currentTarget as HTMLInputElement).value })} />
+      <input type={type} class={`ty-input${cls ? ` ${cls}` : ''}`} data-field={df ?? k} value={asString(draft[k])} placeholder={ph} onInput={(e) => patch({ [k]: (e.currentTarget as HTMLInputElement).value })} />
     </FormRow>
   );
   const rowSw = (k: string, lbl: string, def = false) => (
-    <SwitchRow key={k} label={lbl} desc={getFieldDesc(k)} checked={asBool(draft[k], def)} onChange={(next) => patch({ [k]: next })} />
+    <div key={k} data-field={k}>
+      <SwitchRow label={lbl} desc={getFieldDesc(k)} checked={asBool(draft[k], def)} onChange={(next) => patch({ [k]: next })} />
+    </div>
   );
   const rowLines = (k: string, lbl: string, rows: number, ph?: string, df?: string) => (
     <FormRow key={k} label={lbl} desc={getFieldDesc(k)}>
@@ -581,7 +662,7 @@ export function SectionModal({
     </FormRow>
   );
   const rowSel = (k: string, lbl: string, options: Array<{ value: string; label: string }>, def = '') => (
-    <FormRow key={k} label={lbl} desc={getFieldDesc(k)}>
+    <FormRow key={k} label={lbl} desc={getFieldDesc(k)} dataField={k}>
       <Select value={asString(draft[k], def) || def} onChange={(val) => patch({ [k]: val })} options={options} />
     </FormRow>
   );
@@ -625,8 +706,9 @@ export function SectionModal({
           {rowSw('hidden', tr('Скрыть на дашборде', 'Hide on dashboard'))}
           {rowTxt('label', tr('Имя секции', 'Section name'), tr('Например: Видео и стриминг', 'e.g. Streaming'), '', 'text', 'label')}
           <FormRow label={tr('Действие', 'Action')} desc={getFieldDesc('action')}>
-            <Select value={action} onChange={(val) => patch({ connection_type: val, action: val })} options={sectionActionOpts} />
+            <Select value={action} onChange={handleActionChange} options={sectionActionOpts} />
           </FormRow>
+          {rowTxt('description', tr('Описание', 'Description'), undefined, '', 'text', 'description')}
           <FormRow label={tr('Домен иконки сайта (favicon.ico)', 'Site icon domain (favicon.ico)')} desc={getFieldDesc('icon_domain')}>
             <input type="text" class="ty-input" list="ty-icon-domains" value={asString(draft.icon_domain)} placeholder="youtube.com" onInput={(e) => patch({ icon_domain: (e.currentTarget as HTMLInputElement).value })} />
             <datalist id="ty-icon-domains">{ICON_DOMAINS.map((d) => <option key={d} value={d} />)}</datalist>
@@ -949,47 +1031,91 @@ export function SectionModal({
           )}
 
           {isDesync && (
-            <DesyncFields
-              draft={draft}
-              patch={patch}
-              ttlKey="desync_fake_ttl"
-              udpFakeKey="desync_udp_fake"
-              fuzzerBtnAttr
-              linkedSourceNames={linkedDesyncNames}
-            />
+            <>
+              <FormRow label={tr('Профиль Desync', 'Desync profile')} dataField="desync_profile">
+                <Select
+                  value={selectedDesyncSource}
+                  onChange={(selectedId) => {
+                    if (selectedId) {
+                      patch({ outbound_source_refs: [selectedId], action: 'connection', connection_type: 'desync' });
+                    } else {
+                      patch({ outbound_source_refs: [], action: 'desync', connection_type: 'desync' });
+                    }
+                  }}
+                  options={[
+                    { value: '', label: tr('Встроенные параметры секции', 'Inline section parameters') },
+                    ...desyncSources,
+                  ]}
+                />
+              </FormRow>
+              <DesyncFields
+                draft={draft}
+                patch={patch}
+                ttlKey="desync_fake_ttl"
+                udpFakeKey="desync_udp_fake"
+                fuzzerBtnAttr
+                linkedSourceNames={linkedDesyncNames}
+              />
+              {rowTxt('nfqws2_opt', tr('Дополнительные параметры Desync', 'Additional Desync parameters'), undefined, 'mono', 'text', 'nfqws2_opt')}
+            </>
           )}
 
-          {rowSel('fail_policy', tr('Политика отказа секции', 'Section fail policy'), [
-            { value: 'keep', label: tr('Сохранить (по умолчанию)', 'Keep (default behavior)') },
-            { value: 'block', label: tr('Fail-Closed (блокировать)', 'Fail-Closed (block)') },
-            { value: 'direct', label: tr('Fail-Open (напрямую)', 'Fail-Open (direct)') },
-          ], 'keep')}
-          {(asString(draft.fail_policy) === 'block' || asString(draft.fail_policy) === 'direct') && (
-            <div class="ty-stack" data-section-fail-policy-tuning style={{ paddingLeft: '12px', borderLeft: '2px solid var(--border)' }}>
-              {failTuningNums.map(([k, label]) => (
-                <FormRow key={k} label={label} desc={getFieldDesc(k)}>
-                  <input type="number" min={0} class="ty-input ty-tabnum" data-field={k} value={asNumber(draft[k], 0) || ''} onInput={(e) => patch({ [k]: Number((e.currentTarget as HTMLInputElement).value) || 0 })} />
-                </FormRow>
-              ))}
-              {rowTxt('fail_policy_expected_status', tr('Ожидаемые HTTP-коды ответа', 'Expected HTTP status'), '200,204', 'mono', 'text', 'fail_policy_expected_status')}
-              {rowLst('fail_policy_urls', tr('URL проверки политики отказа', 'Fail policy check URLs'), 'https://www.gstatic.com/generate_204', HEALTH_URL_MAP)}
-              {asString(draft.fail_policy) === 'direct' &&
-                rowSw('fail_policy_check_direct', tr('Проверять прямое соединение WAN', 'Check direct WAN connectivity'))}
-            </div>
+          {showServersTab && (
+            <>
+              {rowSel('bind_interface', tr('Исходящий интерфейс', 'Bind interface'), bindIfaceOpts)}
+              {rowSw('mixed_proxy_enabled', tr('Включить смешанный прокси', 'Enable mixed proxy'))}
+              {asBool(draft.mixed_proxy_enabled, false) && (
+                <>
+                  <FormRow label={tr('Порт смешанного прокси', 'Mixed proxy port')} desc={getFieldDesc('mixed_proxy_port')}>
+                    <input type="number" min={0} max={65535} class="ty-input ty-tabnum" data-field="mixed_proxy_port" value={asNumber(draft.mixed_proxy_port, 0) || ''} onInput={(e) => patch({ mixed_proxy_port: Number((e.currentTarget as HTMLInputElement).value) || 0 })} />
+                  </FormRow>
+                  {rowSw('mixed_proxy_auth_enabled', tr('Включить аутентификацию смешанного прокси', 'Enable mixed proxy authentication'))}
+                  {asBool(draft.mixed_proxy_auth_enabled, false) && (
+                    <>
+                      {rowTxt('mixed_proxy_username', tr('Имя пользователя смешанного прокси', 'Mixed proxy username'))}
+                      {rowTxt('mixed_proxy_password', tr('Пароль смешанного прокси', 'Mixed proxy password'), undefined, '', 'password')}
+                    </>
+                  )}
+                </>
+              )}
+              {rowSel('fail_policy', tr('Политика отказа секции', 'Section fail policy'), [
+                { value: 'keep', label: tr('Сохранить (по умолчанию)', 'Keep (default behavior)') },
+                { value: 'block', label: tr('Fail-Closed (блокировать)', 'Fail-Closed (block)') },
+                { value: 'direct', label: tr('Fail-Open (напрямую)', 'Fail-Open (direct)') },
+              ], 'keep')}
+              {(asString(draft.fail_policy) === 'block' || asString(draft.fail_policy) === 'direct') && (
+                <div class="ty-stack" data-section-fail-policy-tuning style={{ paddingLeft: '12px', borderLeft: '2px solid var(--border)' }}>
+                  {failTuningNums.map(([k, label]) => (
+                    <FormRow key={k} label={label} desc={getFieldDesc(k)}>
+                      <input type="number" min={0} class="ty-input ty-tabnum" data-field={k} value={asNumber(draft[k], 0) || ''} onInput={(e) => patch({ [k]: Number((e.currentTarget as HTMLInputElement).value) || 0 })} />
+                    </FormRow>
+                  ))}
+                  {rowTxt('fail_policy_expected_status', tr('Ожидаемые HTTP-коды ответа', 'Expected HTTP status'), '200,204', 'mono', 'text', 'fail_policy_expected_status')}
+                  {rowLst('fail_policy_urls', tr('URL проверки политики отказа', 'Fail policy check URLs'), 'https://www.gstatic.com/generate_204', HEALTH_URL_MAP)}
+                  {asString(draft.fail_policy) === 'direct' &&
+                    rowSw('fail_policy_check_direct', tr('Проверять прямое соединение WAN', 'Check direct WAN connectivity'))}
+                </div>
+              )}
+            </>
           )}
-          {rowSel('ipv6_support', tr('IPv6 в секции', 'Section IPv6'), [
-            { value: '', label: tr('Авто', 'Auto') },
-            { value: 'true', label: tr('Включён', 'Enabled') },
-            { value: 'false', label: tr('Отключён', 'Disabled') },
-          ])}
-          {rowSel('packet_encoding', tr('UDP over TCP (инкапсуляция UDP)', 'UDP over TCP (UDP encapsulation)'), [
-            { value: '', label: tr('Авто', 'Auto') },
-            { value: 'packetaddr', label: 'packetaddr' },
-            { value: 'xudp', label: 'xudp' },
-            { value: 'disabled', label: tr('Отключено', 'Disabled') },
-          ])}
-          {rowSw('sort_by_latency', tr('Сортировать по задержке', 'Sort by latency'))}
-          {rowSw('resolve_real_ip_for_routing', tr('Разрешать реальный IP для маршрутизации', 'Resolve real IP for routing'))}
+          {action !== 'block' && action !== 'hosts' && action !== 'dns' &&
+            rowSel('ipv6_support', tr('IPv6 в секции', 'Section IPv6'), [
+              { value: '', label: tr('Авто', 'Auto') },
+              { value: 'true', label: tr('Включён', 'Enabled') },
+              { value: 'false', label: tr('Отключён', 'Disabled') },
+            ])}
+          {showServersTab && (
+            <>
+              {rowSel('packet_encoding', tr('UDP over TCP (инкапсуляция UDP)', 'UDP over TCP (UDP encapsulation)'), [
+                { value: '', label: tr('Авто', 'Auto') },
+                { value: 'packetaddr', label: 'packetaddr' },
+                { value: 'xudp', label: 'xudp' },
+                { value: 'disabled', label: tr('Отключено', 'Disabled') },
+              ])}
+              {rowSw('sort_by_latency', tr('Сортировать по задержке', 'Sort by latency'))}
+              {rowSw('resolve_real_ip_for_routing', tr('Разрешать реальный IP для маршрутизации', 'Resolve real IP for routing'))}
+            </>
+          )}
           {(FILTER_CAPABLE_RE.test(action) || action === 'fptn') && (
             <details
               data-dashboard-server-filter
@@ -1071,101 +1197,126 @@ export function SectionModal({
               )}
             </div>
           </FormRow>
-          {rowSel('geoip_mode', tr('Режим GeoIP', 'GeoIP mode'), getGeoipModeOptions(), action === 'bypass' || action === 'block' ? 'include' : 'exclude')}
-          {rowMulti('geoip_codes', tr('Коды GeoIP', 'GeoIP codes'), GEOIP_COUNTRY_CHOICES, tr('Код страны (например: ru, us, de)', 'Country code (e.g. ru, us, de)'), true, 'geoip_codes')}
-          {rowLines('domains', tr('Домены', 'Domains'), 5, 'example.com\nsub.example.org')}
-          {showUserDomains && rowLines('user_domains', tr('Автоопределённые домены', 'Auto-detected domains'), 3, 'example.com')}
-          {rowLines('user_subnets', tr('Подсети назначения (CIDR)', 'Destination subnets (CIDR)'), 3, '1.1.1.0/24')}
-          <FormRow label={tr('Списки сервисов сообщества', 'Community service lists')} desc={getFieldDesc('community_lists')}>
-            <CommunityListPicker values={parseStringList(draft.community_lists)} onChange={(next) => patch({ community_lists: next })} />
-          </FormRow>
-          {rowSw('community_subnets', tr('Маршрутизировать подсети из списков сообщества', 'Route subnets from community lists'), true)}
-          {condListGroups.lists.map(([k, label, ph]) =>
-            rowLst(
-              k,
-              label,
-              ph,
-              k === 'rule_set_urls' ? trsPresetMap : k === 'domain_ip_lists' ? BUILT_IN_LST_PRESETS : undefined,
-            ),
-          )}
-          {condListGroups.devices.map(([k, label, ph, useLan]) => rowLst(k, label, ph, useLan ? lanChoices : undefined))}
-          {rowLines('exclude_domains', tr('Исключённые домены', 'Excluded domains'), 3, 'example.com')}
-          {rowSw('match_all', tr('Маршрутизировать весь трафик (глобальное правило)', 'Route all traffic (global rule)'))}
-          {rowSw('routed_dns_enabled', tr('Маршрутизированный DNS', 'Routed DNS'))}
-          {asBool(draft.routed_dns_enabled, false) && (
+          {action === 'dns' ? (
             <>
-              {rowSw('routed_dns_use_global', tr('Использовать глобальные DNS-серверы', 'Use global DNS servers'))}
-              {!asBool(draft.routed_dns_use_global, false) && (
+              {rowLines('domains', tr('Домены', 'Domains'), 5, 'example.com\nsub.example.org')}
+              <FormRow label={tr('Списки сервисов сообщества', 'Community service lists')} desc={getFieldDesc('community_lists')}>
+                <CommunityListPicker values={parseStringList(draft.community_lists)} onChange={(next) => patch({ community_lists: next })} />
+              </FormRow>
+              {rowLst('rule_set_urls', tr('Ссылки на наборы правил', 'Rule-set URLs'), 'https://.../list.trs', trsPresetMap)}
+              {rowLst('domain_ip_lists', tr('Текстовые списки доменов и IP (.lst / .txt)', 'Text domain and IP lists (.lst / .txt)'), 'https://.../list.txt', BUILT_IN_LST_PRESETS)}
+              {rowLst('source_ip_cidr', tr('Подсети источников (CIDR)', 'Source IP CIDR'), '192.168.1.50', lanChoices)}
+              {rowLst('fully_routed_ips', tr('Полностью маршрутизируемые IP / хосты', 'Fully routed IPs / hosts'), '192.168.1.50', lanChoices)}
+            </>
+          ) : (
+            <>
+              {action !== 'block' && action !== 'hosts' && (
                 <>
-                  {rowSel('routed_dns_type', tr('Протокол маршрутизированного DNS', 'Routed DNS protocol'), mapPairs('udp:UDP;dot:DoT;doh:DoH;doq:DoQ'), 'udp')}
-                  {rowLst('routed_dns_servers', tr('Серверы маршрутизированного DNS', 'Routed DNS servers'), '1.1.1.1 / https://dns.google/dns-query', routedDnsPresetMap)}
+                  {rowSel('geoip_mode', tr('Режим GeoIP', 'GeoIP mode'), getGeoipModeOptions(), action === 'bypass' ? 'include' : 'exclude')}
+                  {rowMulti('geoip_codes', tr('Коды GeoIP', 'GeoIP codes'), GEOIP_COUNTRY_CHOICES, tr('Код страны (например: ru, us, de)', 'Country code (e.g. ru, us, de)'), true, 'geoip_codes')}
                 </>
               )}
+              {rowLines('domains', tr('Домены', 'Domains'), 5, 'example.com\nsub.example.org')}
+              {showUserDomains && rowLines('user_domains', tr('Автоопределённые домены', 'Auto-detected domains'), 3, 'example.com')}
+              {rowLines('user_subnets', tr('Подсети назначения (CIDR)', 'Destination subnets (CIDR)'), 3, '1.1.1.0/24')}
+              <FormRow label={tr('Списки сервисов сообщества', 'Community service lists')} desc={getFieldDesc('community_lists')}>
+                <CommunityListPicker values={parseStringList(draft.community_lists)} onChange={(next) => patch({ community_lists: next })} />
+              </FormRow>
+              {rowSw('community_subnets', tr('Маршрутизировать подсети из списков сообщества', 'Route subnets from community lists'), true)}
+              {condListGroups.lists.map(([k, label, ph]) =>
+                rowLst(
+                  k,
+                  label,
+                  ph,
+                  k === 'rule_set_urls' ? trsPresetMap : k === 'domain_ip_lists' ? BUILT_IN_LST_PRESETS : undefined,
+                ),
+              )}
+              {condListGroups.devices.map(([k, label, ph, useLan]) => rowLst(k, label, ph, useLan ? lanChoices : undefined))}
+              {rowLines('exclude_domains', tr('Исключённые домены', 'Excluded domains'), 3, 'example.com')}
+              {rowSw('match_all', tr('Маршрутизировать весь трафик (глобальное правило)', 'Route all traffic (global rule)'))}
+              {showServersTab && (
+                <>
+                  {rowSw('routed_dns_enabled', tr('Маршрутизированный DNS', 'Routed DNS'))}
+                  {asBool(draft.routed_dns_enabled, false) && (
+                    <>
+                      {rowSw('routed_dns_use_global', tr('Использовать глобальные DNS-серверы', 'Use global DNS servers'))}
+                      {!asBool(draft.routed_dns_use_global, false) && (
+                        <>
+                          {rowSel('routed_dns_type', tr('Протокол маршрутизированного DNS', 'Routed DNS protocol'), mapPairs('udp:UDP;dot:DoT;doh:DoH;doq:DoQ'), 'udp')}
+                          {rowLst('routed_dns_servers', tr('Серверы маршрутизированного DNS', 'Routed DNS servers'), '1.1.1.1 / https://dns.google/dns-query', routedDnsPresetMap)}
+                        </>
+                      )}
+                    </>
+                  )}
+                </>
+              )}
+              {condListGroups.net.map(([k, label, ph]) => rowLst(k, label, ph, k === 'dscp' ? DSCP_CHOICES : k === 'ports' ? PORT_PRESET_MAP : undefined))}
+              {([
+                ['protocol', tr('Типы трафика', 'Traffic types'), trafficChoices, false],
+                ['excluded_protocol', tr('Исключённые типы трафика', 'Excluded traffic types'), trafficChoices, false],
+                ['source_inbounds', tr('Входящие серверы', 'Inbound servers'), inboundChoices, true],
+                ['clash_modes', tr('Режимы Clash API', 'Clash API modes'), clashChoices, true],
+              ] as const).map(([k, lbl, ch, custom]) => rowMulti(k, lbl, ch, undefined, custom, k))}
+              {condListGroups.extra
+                .filter(([k]) => showServersTab || k !== 'server_domain_rules')
+                .map(([k, label, ph]) => rowLst(k, label, ph))}
+              {showKeenetic && rowLst('source_policies', tr('Политики Keenetic', 'Keenetic policies'), 'Policy0')}
+              {rowTxt('override_address', tr('Подмена адреса назначения', 'Override destination address'), '127.0.0.1', 'mono')}
+              <FormRow label={tr('Подмена порта назначения', 'Override destination port')} desc={getFieldDesc('override_port')}>
+                <input type="number" min={0} max={65535} class="ty-input mono ty-tabnum" placeholder="0" data-field="override_port" value={asNumber(draft.override_port, 0) || ''} onInput={(e) => patch({ override_port: Math.max(0, Math.min(65535, Math.floor(Number((e.currentTarget as HTMLInputElement).value) || 0))) })} />
+              </FormRow>
+              {rowTxt('udp_timeout', tr('Таймаут UDP-сессии', 'UDP session timeout'), '5m', 'mono')}
+              <div class="ty-stack" style={{ gap: '6px' }} data-field="mode_overrides">
+                <div style={{ fontSize: '12.5px', fontWeight: 500 }}>
+                  {tr('Поведение в сценариях (Резерв / Белые списки)', 'Scenario overrides (Fallback / Allowlists)')}
+                </div>
+                {getFieldDesc('mode_overrides_json') && (
+                  <div class="ty-form-row__desc" style={{ marginTop: 0 }}>
+                    {getFieldDesc('mode_overrides_json')}
+                  </div>
+                )}
+                {profileChoices.map((profile) => {
+                  const cur = modeOverrides.find((o) => o.mode === profile.id);
+                  const behavior = cur?.behavior ?? 'inherit';
+                  return (
+                    <FormRow key={profile.id} label={profile.name}>
+                      <div class="ty-stack" style={{ gap: '6px' }} data-mode-override-row={profile.id}>
+                        <Select
+                          value={behavior}
+                          onChange={(val) => setProfileOverride(profile.id, val)}
+                          options={[
+                            { value: 'inherit', label: tr('Как обычно (без изменений)', 'Default (no override)') },
+                            { value: 'disable', label: tr('Отключить секцию в сценарии', 'Disable section in scenario') },
+                            { value: 'direct', label: tr('Напрямую (без прокси)', 'Direct (no proxy)') },
+                            { value: 'block', label: tr('Блокировать', 'Block') },
+                            { value: 'section', label: tr('Перенаправить в другую секцию', 'Redirect to another section') },
+                          ]}
+                        />
+                        {behavior === 'section' && (
+                          <Select
+                            value={cur?.target_section_id ?? ''}
+                            onChange={(val) => setProfileOverride(profile.id, 'section', val)}
+                            options={[
+                              { value: '', label: tr('— Выберите секцию —', '— Select section —') },
+                              ...otherSections.map((s) => ({ value: entityId(s), label: entityLabel(s) })),
+                            ]}
+                          />
+                        )}
+                      </div>
+                    </FormRow>
+                  );
+                })}
+              </div>
             </>
           )}
-          {condListGroups.net.map(([k, label, ph]) => rowLst(k, label, ph, k === 'dscp' ? DSCP_CHOICES : k === 'ports' ? PORT_PRESET_MAP : undefined))}
-          {([
-            ['protocol', tr('Типы трафика', 'Traffic types'), trafficChoices, false],
-            ['excluded_protocol', tr('Исключённые типы трафика', 'Excluded traffic types'), trafficChoices, false],
-            ['source_inbounds', tr('Входящие серверы', 'Inbound servers'), inboundChoices, true],
-            ['clash_modes', tr('Режимы Clash API', 'Clash API modes'), clashChoices, true],
-          ] as const).map(([k, lbl, ch, custom]) => rowMulti(k, lbl, ch, undefined, custom, k))}
-          {condListGroups.extra.map(([k, label, ph]) => rowLst(k, label, ph))}
-          {showKeenetic && rowLst('source_policies', tr('Политики Keenetic', 'Keenetic policies'), 'Policy0')}
-          {rowTxt('override_address', tr('Подмена адреса назначения', 'Override destination address'), '127.0.0.1', 'mono')}
-          <FormRow label={tr('Подмена порта назначения', 'Override destination port')} desc={getFieldDesc('override_port')}>
-            <input type="number" min={0} max={65535} class="ty-input mono ty-tabnum" placeholder="0" data-field="override_port" value={asNumber(draft.override_port, 0) || ''} onInput={(e) => patch({ override_port: Math.max(0, Math.min(65535, Math.floor(Number((e.currentTarget as HTMLInputElement).value) || 0))) })} />
-          </FormRow>
-          {rowTxt('udp_timeout', tr('Таймаут UDP-сессии', 'UDP session timeout'), '5m', 'mono')}
-          <div class="ty-stack" style={{ gap: '6px' }} data-field="mode_overrides">
-            <div style={{ fontSize: '12.5px', fontWeight: 500 }}>
-              {tr('Поведение в сценариях (Резерв / Белые списки)', 'Scenario overrides (Fallback / Allowlists)')}
-            </div>
-            {getFieldDesc('mode_overrides_json') && (
-              <div class="ty-form-row__desc" style={{ marginTop: 0 }}>
-                {getFieldDesc('mode_overrides_json')}
-              </div>
-            )}
-            {profileChoices.map((profile) => {
-              const cur = modeOverrides.find((o) => o.mode === profile.id);
-              const behavior = cur?.behavior ?? 'inherit';
-              return (
-                <FormRow key={profile.id} label={profile.name}>
-                  <div class="ty-stack" style={{ gap: '6px' }} data-mode-override-row={profile.id}>
-                    <Select
-                      value={behavior}
-                      onChange={(val) => setProfileOverride(profile.id, val)}
-                      options={[
-                        { value: 'inherit', label: tr('Как обычно (без изменений)', 'Default (no override)') },
-                        { value: 'disable', label: tr('Отключить секцию в сценарии', 'Disable section in scenario') },
-                        { value: 'direct', label: tr('Напрямую (без прокси)', 'Direct (no proxy)') },
-                        { value: 'block', label: tr('Блокировать', 'Block') },
-                        { value: 'section', label: tr('Перенаправить в другую секцию', 'Redirect to another section') },
-                      ]}
-                    />
-                    {behavior === 'section' && (
-                      <Select
-                        value={cur?.target_section_id ?? ''}
-                        onChange={(val) => setProfileOverride(profile.id, 'section', val)}
-                        options={[
-                          { value: '', label: tr('— Выберите секцию —', '— Select section —') },
-                          ...otherSections.map((s) => ({ value: entityId(s), label: entityLabel(s) })),
-                        ]}
-                      />
-                    )}
-                  </div>
-                </FormRow>
-              );
-            })}
-          </div>
         </div>
       )}
 
-      {tab === 'servers' && (
+      {showServersTab && tab === 'servers' && (
         <div class="ty-schema-form">
-          {rowMulti('outbound_source_refs', tr('Подключения из пула (по порядку приоритета)', 'Pool connections (in priority order)'), sourceChoices, tr('Выберите источники…', 'Select sources…'))}
-          {rowMulti('balancer_refs', tr('Балансировщики (URLTest / Priority)', 'Balancers (URLTest / Priority)'), balancerChoices, tr('Выберите балансировщики…', 'Select balancers…'))}
-          {rowMulti('outbound_group_refs', tr('Группы серверов из пула (опционально)', 'Pool server groups (optional)'), groupChoices, tr('Выберите группы…', 'Select groups…'))}
+          {rowMulti('outbound_source_refs', tr('Подключения из пула (по порядку приоритета)', 'Pool connections (in priority order)'), poolSourceChoices, tr('Выберите источники…', 'Select sources…'), false, 'outbound_source_refs')}
+          {rowMulti('balancer_refs', tr('Балансировщики (URLTest / Priority)', 'Balancers (URLTest / Priority)'), balancerChoices, tr('Выберите балансировщики…', 'Select balancers…'), false, 'balancer_refs')}
+          {rowMulti('outbound_group_refs', tr('Группы серверов из пула (опционально)', 'Pool server groups (optional)'), groupChoices, tr('Выберите группы…', 'Select groups…'), false, 'outbound_group_refs')}
           {(groupLevelsList.length > 0 || selMode === 'priority_failover') && (
             <FormRow label={tr('Ступени приоритета (группы / источники / серверы)', 'Priority tiers (groups / sources / servers)')} desc={getFieldDesc('outbound_group_levels')} dataField="outbound_group_levels">
               <div class="ty-stack" style={{ gap: '6px' }}>
@@ -1247,10 +1398,10 @@ export function SectionModal({
             </FormRow>
           )}
           {rowSw('selector_auto_failover', tr('Автопереключение при сбое (в ручном выборе)', 'Auto failover on error (selector mode)'))}
-          {DETOUR_CAPABLE_RE.test(action) && (
+          {showServersTab && (
             <>
               {rowSw('outbound_detour_enabled', tr('Каскадное подключение', 'Cascade connection'))}
-              {asBool(draft.outbound_detour_enabled, false) && rowSel('outbound_detour_section', tr('Подключаться через', 'Connect via'), [{ value: '', label: '—' }, ...otherSections.map((s) => ({ value: entityId(s), label: entityLabel(s) }))])}
+              {asBool(draft.outbound_detour_enabled, false) && rowSel('outbound_detour_section', tr('Каскадное подключение через секцию', 'Connect via section'), [{ value: '', label: '—' }, ...tunnelOtherSections.map((s) => ({ value: entityId(s), label: entityLabel(s) }))])}
             </>
           )}
           {FILTER_CAPABLE_RE.test(action) && (
@@ -1284,42 +1435,6 @@ export function SectionModal({
               {rowLst('interfaces', tr('Интерфейсы', 'Interfaces'), 'wg0 / awg0 / tun0', ifaceChoicesMap)}
             </>
           )}
-        </div>
-      )}
-
-      {tab === 'awg_manual' && (
-        <div class="ty-schema-form">
-          <div class="ty-device-card ty-stack" style={{ gap: '4px', marginBottom: '8px' }} data-section-awg-info>
-            <strong style={{ fontSize: '12.5px' }}>AmneziaWG 2.0 / 3.0 / 3.1</strong>
-            <span style={{ fontSize: '12.5px', color: 'var(--text2)' }}>
-              {tr(
-                'Ключи и обфускация AmneziaWG задаются в разделе «Узлы и подписки».',
-                'AmneziaWG keys and obfuscation are configured under "Nodes & Subscriptions".',
-              )}
-            </span>
-          </div>
-          {rowSel('bind_interface', tr('Исходящий интерфейс', 'Bind interface'), bindIfaceOpts)}
-          {!NON_TUNNEL_RE.test(action) && (
-            <>
-              {rowSw('mixed_proxy_enabled', tr('Включить смешанный прокси', 'Enable mixed proxy'))}
-              {asBool(draft.mixed_proxy_enabled, false) && (
-                <>
-                  <FormRow label={tr('Порт смешанного прокси', 'Mixed proxy port')} desc={getFieldDesc('mixed_proxy_port')}>
-                    <input type="number" min={0} max={65535} class="ty-input ty-tabnum" value={asNumber(draft.mixed_proxy_port, 0) || ''} onInput={(e) => patch({ mixed_proxy_port: Number((e.currentTarget as HTMLInputElement).value) || 0 })} />
-                  </FormRow>
-                  {rowSw('mixed_proxy_auth_enabled', tr('Включить аутентификацию смешанного прокси', 'Enable mixed proxy authentication'))}
-                  {asBool(draft.mixed_proxy_auth_enabled, false) && (
-                    <>
-                      {rowTxt('mixed_proxy_username', tr('Имя пользователя смешанного прокси', 'Mixed proxy username'))}
-                      {rowTxt('mixed_proxy_password', tr('Пароль смешанного прокси', 'Mixed proxy password'), undefined, '', 'password')}
-                    </>
-                  )}
-                </>
-              )}
-            </>
-          )}
-          {rowTxt('description', tr('Описание', 'Description'))}
-          {isDesync && rowTxt('nfqws2_opt', tr('Ручные аргументы Desync', 'Manual Desync flags'), undefined, 'mono')}
         </div>
       )}
 

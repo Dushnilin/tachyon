@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { endpoints } from '../../api/endpoints';
 import type { JsonRecord, RuntimeSectionStateResponse } from '../../api/types';
-import { IconCopy, IconFileText, IconGamepad, IconGlobe, IconSearch, IconWarning } from '../../components/Icons';
+import { IconCopy, IconFileText, IconGamepad, IconGlobe, IconLink, IconSearch, IconWarning } from '../../components/Icons';
 import { Switch } from '../../components/Switch';
 import { tr } from '../../i18n';
 import type { ScreenProps } from '../../shell/screenRegistry';
@@ -334,6 +334,10 @@ export default function SectionsView(_props: ScreenProps) {
         key={sid}
         draggable={!reordering}
         onDragStart={(e: DragEvent) => {
+          if ((e.target as HTMLElement | null)?.closest('input, textarea, select, button')) {
+            e.preventDefault();
+            return;
+          }
           dragIdRef.current = sid;
           if (e.dataTransfer) {
             e.dataTransfer.effectAllowed = 'move';
@@ -599,6 +603,17 @@ export default function SectionsView(_props: ScreenProps) {
         extraActions={
           <>
             <StudioRouteActions wizardAttr="" ticketAttr="" />
+            {/* @tachyon-full-only:start */}
+            <button
+              type="button"
+              class="tachyon-studio-btn tachyon-studio-btn--ghost"
+              data-connect-telegram-btn
+              onClick={() => appStore.setState({ activeNav: 'telegram' })}
+            >
+              <IconLink size={14} />
+              <span>{tr('Подключить через Telegram', 'Connect via Telegram')}</span>
+            </button>
+            {/* @tachyon-full-only:end */}
             <button type="button" class="tachyon-studio-btn tachyon-studio-btn--ghost" data-anticheat-toggle onClick={toggleAntiCheat}>
               <IconGamepad size={14} />
               <span>{acEnabled ? tr('Античиты: Direct вкл.', 'Anti-Cheat: Direct On') : tr('Исключить игровые античиты', 'Bypass Gaming Anti-Cheat')}</span>

@@ -745,7 +745,9 @@ describe('DashboardView (1-to-1 with v2.0.5-beta.8)', () => {
     act(() => {
       (root.querySelector('#dashboard-section-types-filter-button') as HTMLButtonElement).click();
     });
-    expect(document.querySelector('[data-modal-id="section-types"]')).not.toBeNull();
+    await vi.waitFor(() => {
+      expect(document.querySelector('[data-modal-id="section-types"]')).not.toBeNull();
+    });
     act(() => {
       closeAllModals();
     });
@@ -754,7 +756,9 @@ describe('DashboardView (1-to-1 with v2.0.5-beta.8)', () => {
     act(() => {
       (root.querySelector('.tachyon-adblock-link-btn') as HTMLButtonElement).click();
     });
-    expect(document.querySelector('[data-modal-id="adguard-journal"]')).not.toBeNull();
+    await vi.waitFor(() => {
+      expect(document.querySelector('[data-modal-id="adguard-journal"]')).not.toBeNull();
+    });
     act(() => {
       closeAllModals();
     });
@@ -763,7 +767,9 @@ describe('DashboardView (1-to-1 with v2.0.5-beta.8)', () => {
     act(() => {
       (root.querySelector('.tachyon-strategy-btn') as HTMLButtonElement).click();
     });
-    expect(document.querySelector('[data-modal-id="urltest-details"]')).not.toBeNull();
+    await vi.waitFor(() => {
+      expect(document.querySelector('[data-modal-id="urltest-details"]')).not.toBeNull();
+    });
     expect(
       document.querySelector(
         '[data-modal-id="urltest-details"] .tachyon_dashboard-page__outbound-grid__item__snake',
@@ -986,8 +992,11 @@ describe('DashboardView (1-to-1 with v2.0.5-beta.8)', () => {
     act(() => {
       (root.querySelector('.tachyon-strategy-btn') as HTMLButtonElement).click();
     });
-    const modal = document.querySelector('[data-modal-id="urltest-details"]') as HTMLElement;
-    expect(modal).not.toBeNull();
+    let modal!: HTMLElement;
+    await vi.waitFor(() => {
+      modal = document.querySelector('[data-modal-id="urltest-details"]') as HTMLElement;
+      expect(modal).not.toBeNull();
+    });
 
     // Pin domain -> must write `<tag>=<domain1, domain2>` and remove duplicate from other rule
     const pinInput = modal.querySelector('input[placeholder="example.com"]') as HTMLInputElement;
@@ -2691,5 +2700,312 @@ describe('DashboardView (1-to-1 with v2.0.5-beta.8)', () => {
     const pinEmpty = document.querySelector('[data-modal-id="pin-sites-modal"]') as HTMLElement;
     expect(Array.from(pinEmpty.querySelectorAll('button')).some((b) => b.textContent === 'Очистить')).toBe(false);
     act(() => closeAllModals());
+  });
+
+  it('Bug Report #1 & Dashboard parity TDD: partial section_cache, merged subs, wildcard/balancer/section refs, fallback subscriptionMeta, store_generation auto-refresh, lazy DashboardModals, service section click & tab label, RoutingSummaryCard no slice', async () => {
+    const { RoutingSectionsCard } = await import('./RoutingSectionsCard');
+
+    // 1. helpers.ts: partial section_cache does not hide other cached_nodes, expands merged_subscription_ids,
+    // wildcard source_refs '*', balancer_refs, section_refs (with cycle guard), and synthesizes fallback subscriptionMeta.
+    const complexStore = {
+      settings: {},
+      sections: [
+        {
+          id: 'sec_main',
+          name: 'Main',
+          label: 'Main',
+          enabled: true,
+          connection_type: 'proxy',
+          outbound_source_refs: ['src_merged'],
+          outbound_group_ref: 'grp_wildcard',
+          balancer_refs: ['bal_refs'],
+          section_refs: ['sec_ref_a'],
+        },
+        {
+          id: 'sec_ref_a',
+          name: 'RefA',
+          label: 'RefA',
+          enabled: true,
+          connection_type: 'proxy',
+          outbound_source_refs: ['src_from_sec'],
+          section_refs: ['sec_main'], // cycle back to sec_main
+        },
+        {
+          id: 'sec_direct',
+          name: 'Direct',
+          label: 'Direct',
+          enabled: true,
+          connection_type: 'direct',
+        },
+        {
+          id: 'sec_desync_only',
+          name: 'Desync',
+          label: 'Desync',
+          enabled: true,
+          connection_type: 'desync',
+          desync_preset: 'auto',
+          outbounds: [{ tag: 'desync-tag', protocol: 'desync', label: 'Desync' }],
+        },
+      ],
+      outbound_sources: [
+        {
+          id: 'src_merged',
+          enabled: true,
+          name: 'Merged Sub',
+          source_type: 'merged_subscription',
+          merged_subscription_ids: ['src_sub_partial', 'src_sub_child'],
+        },
+        {
+          id: 'src_sub_partial',
+          enabled: true,
+          name: 'Partial Sub',
+          sub_profile_title: 'Provider Alpha',
+          source_type: 'subscription',
+          updated_unix: 1700000100,
+          sub_expire_unix: 1800000000,
+          sub_traffic_used: 512,
+          sub_traffic_total: 2048,
+          sub_web_page_url: 'https://alpha.example',
+          sub_support_url: 'https://t.me/alpha',
+          sub_announce: 'Maintenance notice',
+          sub_last_error: 'Timeout once',
+          cached_nodes: [
+            { tag: 'alpha-1', protocol: 'vless', name: 'Alpha 1' },
+            { tag: 'alpha-2', protocol: 'vless', name: 'Alpha 2' },
+          ],
+        },
+        {
+          id: 'src_sub_child',
+          enabled: true,
+          name: 'Child Sub',
+          source_type: 'subscription',
+          cached_nodes: [{ tag: 'child-1', protocol: 'trojan', name: 'Child 1' }],
+        },
+        {
+          id: 'src_wild',
+          enabled: true,
+          name: 'Wildcard Proxy',
+          source_type: 'proxy_links',
+          cached_nodes: [{ tag: 'wild-1', protocol: 'vless', name: 'Wild 1' }],
+        },
+        {
+          id: 'src_desync_skip',
+          enabled: true,
+          name: 'Desync Src',
+          source_type: 'desync',
+          cached_nodes: [{ tag: 'should-not-appear-via-wildcard', protocol: 'desync' }],
+        },
+        {
+          id: 'src_disabled',
+          enabled: false,
+          name: 'Disabled Src',
+          source_type: 'subscription',
+          cached_nodes: [{ tag: 'disabled-1', protocol: 'vless' }],
+        },
+        {
+          id: 'src_bal',
+          enabled: true,
+          name: 'Bal Src',
+          source_type: 'proxy_links',
+          cached_nodes: [{ tag: 'bal-node-1', protocol: 'hy2', name: 'Bal 1' }],
+        },
+        {
+          id: 'src_from_sec',
+          enabled: true,
+          name: 'Sec Ref Src',
+          source_type: 'proxy_links',
+          cached_nodes: [{ tag: 'secref-1', protocol: 'tuic', name: 'SecRef 1' }],
+        },
+      ],
+      outbound_groups: [
+        { id: 'grp_wildcard', enabled: true, name: 'Wildcard', source_refs: ['*'] },
+        { id: 'grp_from_bal', enabled: true, name: 'FromBal', source_refs: ['src_bal'] },
+      ],
+      balancers: [
+        {
+          id: 'bal_refs',
+          enabled: true,
+          name: 'BalRefs',
+          balancer_type: 'urltest',
+          source_refs: ['src_bal'],
+          outbound_group_refs: ['grp_from_bal'],
+        },
+      ],
+      conditions: [],
+    };
+
+    // Cold/partial runtimeState: only alpha-1 is in outboundMetadata.source_ids, and subscriptionMetadata is empty!
+    const partialRuntime = {
+      ok: true,
+      priority: {},
+      errors: {},
+      section_cache: {
+        sec_main: {
+          outboundMetadata: {
+            names: { 'alpha-1': 'Alpha 1' },
+            source_ids: { 'alpha-1': 'src_sub_partial' },
+          },
+        },
+      },
+    };
+
+    const built = buildDashboardSections(
+      complexStore,
+      partialRuntime,
+      parseConnectionsSnapshot(null, complexStore, {}),
+      new Map(),
+      new Map(),
+      {},
+      [],
+    );
+    const mainSec = built.find((s) => s.id === 'sec_main')!;
+    const tags = mainSec.members.map((m) => m.tag);
+    expect(tags).toEqual(
+      expect.arrayContaining(['alpha-1', 'alpha-2', 'child-1', 'wild-1', 'bal-node-1', 'secref-1']),
+    );
+    expect(tags).not.toContain('should-not-appear-via-wildcard');
+    expect(tags).not.toContain('disabled-1');
+
+    // Fallback subscriptionMeta synthesized from store.outbound_sources
+    const alphaMeta = mainSec.subscriptionMeta.find((sm) => sm.sourceId === 'src_sub_partial');
+    expect(alphaMeta).toBeDefined();
+    expect(alphaMeta?.title).toBe('Provider Alpha');
+    expect(alphaMeta?.nodeCount).toBe(2);
+    expect(alphaMeta?.traffic.used).toBe(512);
+    expect(alphaMeta?.traffic.total).toBe(2048);
+    expect(alphaMeta?.webPageUrl).toBe('https://alpha.example');
+    expect(alphaMeta?.supportUrl).toBe('https://t.me/alpha');
+    expect(alphaMeta?.announce).toBe('Maintenance notice');
+    expect(alphaMeta?.guardReason).toBe('Timeout once');
+    expect(mainSec.members.find((m) => m.tag === 'alpha-2')?.sourceKey).toBe(alphaMeta?.sourceKey);
+
+    // 2. DashboardView: store_generation advance reloads store + sectionState, and no duplicate bottom customize button
+    setupRealBackendMocks();
+    const storeGetSpy = vi.spyOn(endpoints.store, 'get').mockResolvedValue({
+      ...appStore.getState().store!,
+      outbound_sources: [
+        {
+          id: 'src_eu',
+          enabled: true,
+          name: 'EU Sub',
+          source_type: 'subscription',
+          cached_nodes: [
+            { tag: 'node-de-1', protocol: 'vless', name: 'DE-1' },
+            { tag: 'node-nl-1', protocol: 'vless', name: 'NL-1' },
+            { tag: 'node-sg-new', protocol: 'vless', name: 'SG-NEW' },
+          ],
+        },
+      ],
+    });
+    const rtSpy = vi.spyOn(endpoints.runtime, 'sectionState');
+    vi.spyOn(endpoints.monitoring, 'telemetry').mockResolvedValue({
+      system: { cpu_temp_c: 50, inbound_mode: 'ebpf' },
+      live: { core_running: true, store_generation: 7 },
+    });
+
+    const dashRoot = mount(
+      <>
+        <DashboardView navKey="dashboard" />
+        <ModalHost />
+        <ToastHost />
+      </>,
+    );
+    await flushPromises(10);
+    expect(storeGetSpy).toHaveBeenCalledTimes(1);
+    expect(rtSpy).toHaveBeenCalled();
+    expect(dashRoot.querySelector('[data-dashboard-customize-trigger]')).toBeNull();
+
+    // 3. Test all sections only tests proxy sections with members > 0 (not dpi/desync or empty proxy)
+    const testAllSpy = vi.fn();
+    const dpiSec = built.find((s) => s.id === 'sec_desync_only')!;
+    const emptyProxy = { ...mainSec, id: 'sec_empty', members: [] };
+    const cardOnlyNonProxy = mount(
+      <RoutingSectionsCard
+        sections={[dpiSec, emptyProxy]}
+        typeFilter={{ ...DEFAULT_SECTION_TYPE_FILTER, direct: true }}
+        showHidden={false}
+        testingAll={false}
+        onOpenSectionTypes={vi.fn()}
+        onToggleShowHidden={vi.fn()}
+        onTestAll={testAllSpy}
+        onOpenStrategyModal={vi.fn()}
+        onTestSectionLatency={vi.fn()}
+        onOpenRoutes={vi.fn()}
+      />,
+    );
+    expect(cardOnlyNonProxy.querySelector('#dashboard-test-all-sections-button')).toBeNull();
+
+    // 4. Clicking service section row or latency button calls onToggleExpand rather than onOpenRoutes
+    const directSec = built.find((s) => s.id === 'sec_direct')!;
+    const onToggleExpand = vi.fn();
+    const onOpenRoutes = vi.fn();
+    const svcGridRoot = mount(
+      <RoutingSectionsCard
+        sections={[directSec]}
+        typeFilter={{ ...DEFAULT_SECTION_TYPE_FILTER, direct: true }}
+        showHidden={false}
+        testingAll={false}
+        viewMode="cards_grid"
+        onToggleExpand={onToggleExpand}
+        onOpenSectionTypes={vi.fn()}
+        onToggleShowHidden={vi.fn()}
+        onTestAll={vi.fn()}
+        onOpenStrategyModal={vi.fn()}
+        onTestSectionLatency={vi.fn()}
+        onOpenRoutes={onOpenRoutes}
+      />,
+    );
+    // Hides .tachyon-section-card__foot when hideTrafficAndConns is true
+    expect(svcGridRoot.querySelector('.tachyon-section-card__foot')).toBeNull();
+    act(() => {
+      (svcGridRoot.querySelector('[data-row-metric="latency"]') as HTMLButtonElement).click();
+    });
+    expect(onToggleExpand).toHaveBeenCalledWith('sec_direct');
+    expect(onOpenRoutes).not.toHaveBeenCalled();
+
+    // 5. SectionAccordion first tab is 'Статус секции' when section.category !== 'proxy'
+    const svcAccRoot = mount(
+      <SectionAccordion
+        section={directSec}
+        onSelectNode={vi.fn()}
+        onTestSectionLatency={vi.fn()}
+        onTestNodeLatency={vi.fn()}
+        onRefreshSubs={vi.fn()}
+        onCopyNodeLink={vi.fn()}
+        onPinSites={vi.fn()}
+        onProbeExitCountry={vi.fn()}
+        onOpenAutoGroupDetails={vi.fn()}
+        onOpenRoutes={vi.fn()}
+      />,
+    );
+    expect(svcAccRoot.querySelector('[data-accordion-tab="nodes"]')?.textContent).toBe('Статус секции');
+
+    // 6. RoutingSummaryCard renders all 10 items (including Platform when cpuText & platformBadge exist)
+    const sumRoot = mount(
+      <RoutingSummaryCard
+        isRunning={true}
+        isLiteMode={false}
+        mode="rule"
+        modeList={['rule', 'global', 'direct']}
+        profilesOverview={null}
+        connectionsCount={5}
+        activeSectionsCount={2}
+        activeClientsCount={1}
+        cpuLoadPercent={25}
+        cpuTempC={52}
+        settings={{ proxy_mode: 'tproxy', ipv6_mode: 'auto' }}
+        system={{ platform: 'aarch64-openwrt' }}
+        exitCountry={{ ok: true, country_code: 'DE', ip: '1.2.3.4' }}
+        exitCountryLoading={false}
+        privacyMode={false}
+        viewMode="card"
+        onRefreshExitCountry={vi.fn()}
+        onChangeMode={vi.fn()}
+        onActivateProfile={vi.fn()}
+        onToggleLiteMode={vi.fn()}
+      />,
+    );
+    expect(sumRoot.querySelectorAll('.tachyon-summary-row').length).toBe(10);
+    expect(sumRoot.textContent).toContain('aarch64-openwrt');
   });
 });

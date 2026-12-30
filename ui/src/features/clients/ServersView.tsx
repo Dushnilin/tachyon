@@ -2,12 +2,10 @@ import { useEffect, useMemo, useState } from 'preact/hooks';
 import { endpoints } from '../../api/endpoints';
 import type { JsonRecord, RuntimeSectionStateResponse } from '../../api/types';
 import { confirmDialog } from '../../components/ConfirmDialog';
-import { FormRow, SwitchRow } from '../../components/FormRow';
 import {
   IconEdit,
   IconQrCode,
   IconRocket,
-  IconSend,
   IconShield,
   IconSparkles,
   IconTrash,
@@ -36,7 +34,6 @@ import { InboundServersStrip } from '../dashboard/InboundServersStrip';
 import { StudioDeckHeader } from '../routes/StudioDeckHeader';
 import { StudioDisabledTray, StudioOrderControls, openSetupWizard, pluralRu, useSavedOrder } from '../routes/studioHelpers';
 import { entityId, entityLabel, refreshStoreSnapshot } from '../routes/types';
-import { DeviceEnrollModal } from './DeviceEnrollModal';
 import { ServerClientsModal } from './ServerClientsModal';
 import { ServerModal } from './ServerModal';
 import { ServerShareModal } from './ServerShareModal';
@@ -44,6 +41,24 @@ import { ServerSubscriptionModal } from './ServerSubscriptionModal';
 import { getProtocolLabel, readClientsEntities } from './types';
 
 const SERVERS_ORDER_KEY = 'tachyon_servers_order_v1';
+const MULTI_USER_SERVER_PROTOCOLS = new Set([
+  'vless',
+  'vmess',
+  'trojan',
+  'hysteria2',
+  'tuic',
+  'anytls',
+  'shadowsocks',
+  'http',
+  'socks',
+  'mixed',
+  'naive',
+  'mieru',
+  'tewfai',
+  'wdtt',
+  'awg',
+  'wireguard',
+]);
 const STREAM_TRANSPORT_PROTOS = new Set([
   'vless',
   'vmess',
@@ -104,15 +119,6 @@ export default function ServersView(_props: ScreenProps) {
   const [connectionsRaw, setConnectionsRaw] = useState<JsonRecord | null>(null);
   const [runtimeState, setRuntimeState] = useState<RuntimeSectionStateResponse | null>(null);
 
-  const [subWanOpen, setSubWanOpen] = useState(false);
-  const [subWanEnabled, setSubWanEnabled] = useState(false);
-  const [subWanDomain, setSubWanDomain] = useState('');
-  const [subWanPort, setSubWanPort] = useState('8449');
-  const [subWanCert, setSubWanCert] = useState('');
-  const [subWanKey, setSubWanKey] = useState('');
-  const [subWanStatusText, setSubWanStatusText] = useState('');
-  const [subWanBusy, setSubWanBusy] = useState(false);
-
   const entities = useMemo(() => readClientsEntities(store), [store]);
   const isRunning = asBool(status?.running, true);
 
@@ -124,26 +130,6 @@ export default function ServersView(_props: ScreenProps) {
 
   useEffect(() => {
     let active = true;
-    endpoints.servers
-      .subWanStatus()
-      .then((res) => {
-        if (!active) return;
-        const sw = asRecord(res.sub_wan);
-        setSubWanEnabled(asBool(sw.enabled, false));
-        if (asString(sw.domain)) setSubWanDomain(asString(sw.domain));
-        if (asNumber(sw.port, 0)) setSubWanPort(String(asNumber(sw.port, 8449)));
-        if (asString(sw.cert_path)) setSubWanCert(asString(sw.cert_path));
-        if (asString(sw.key_path)) setSubWanKey(asString(sw.key_path));
-        const issues = Array.isArray(sw.issues) ? sw.issues.map(String) : [];
-        if (issues.length > 0) {
-          setSubWanStatusText(`${tr('Проверка', 'Preflight')}: ${issues.join('; ')}`);
-        } else if (asBool(sw.enabled, false)) {
-          setSubWanStatusText(`${tr('Активно', 'Active')}: ${asString(sw.wan_url)}`);
-        } else {
-          setSubWanStatusText(tr('Готово (сейчас отключено)', 'Preflight OK (disabled)'));
-        }
-      })
-      .catch(() => null);
 
     const loadRuntime = () => {
       Promise.allSettled([endpoints.core.connections(), endpoints.runtime.sectionState()]).then(
@@ -217,32 +203,6 @@ export default function ServersView(_props: ScreenProps) {
     setDragId(null);
   };
 
-  const handleApplySubWan = async () => {
-    setSubWanBusy(true);
-    try {
-      const res = await endpoints.servers.subWanApply({
-        enabled: subWanEnabled,
-        domain: subWanDomain.trim(),
-        port: Number(subWanPort) || 8449,
-        cert_path: subWanCert.trim(),
-        key_path: subWanKey.trim(),
-      });
-      const sw = asRecord(res.sub_wan);
-      setSubWanStatusText(
-        subWanEnabled
-          ? `${tr('Публикация применена', 'WAN listener applied')}: ${asString(sw.wan_url)}`
-          : tr('Публикация подписок отключена', 'WAN listener disabled'),
-      );
-      showToast(tr('Настройки Sub-WAN сохранены', 'Sub-WAN settings applied'), 'success');
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : tr('Ошибка Sub-WAN', 'Sub-WAN error');
-      setSubWanStatusText(msg);
-      showToast(msg, 'error');
-    } finally {
-      setSubWanBusy(false);
-    }
-  };
-
   const handleToggle = async (srv: JsonRecord, next: boolean) => {
     try {
       await endpoints.servers.save({ ...srv, id: entityId(srv), enabled: next });
@@ -259,9 +219,9 @@ export default function ServersView(_props: ScreenProps) {
     const srvId = entityId(srv);
     const ok = await confirmDialog({
       title: tr('Удалить сервер', 'Delete server'),
-      message: tr(
-        `Удалить входящий сервер «${entityLabel(srv)}»?`,
-        `Delete inbound server "${entityLabel(srv)}"?`,
+      message: tr('Удалить входящий сервер «{name}»?', 'Delete inbound server "{name}"?').replace(
+        '{name}',
+        entityLabel(srv),
       ),
       confirmLabel: tr('Удалить', 'Delete'),
       danger: true,
@@ -364,19 +324,13 @@ export default function ServersView(_props: ScreenProps) {
     });
   };
 
-  const openEnrollModal = () => {
-    const id = openModal({
-      title: tr('Подключить через Telegram', 'Connect via Telegram'),
-      size: 'md',
-      content: <DeviceEnrollModal onClose={() => closeModal(id)} />,
-    });
-  };
-
   const renderServerCard = (srv: JsonRecord, idx: number, total: number) => {
     const srvId = entityId(srv);
     const enabled = asBool(srv.enabled, true);
     const proto = asString(srv.protocol, 'vless').toLowerCase();
     const isWg = proto === 'awg' || proto === 'wireguard';
+    const canShare = proto !== 'tailscale' && proto !== 'json_inbound';
+    const canManageClients = MULTI_USER_SERVER_PROTOCOLS.has(proto);
     const clientsCount = Array.isArray(srv.clients) ? srv.clients.length : 0;
     const country = asString(srv.country).toUpperCase();
     const port = asNumber(srv.listen_port, 0);
@@ -384,11 +338,12 @@ export default function ServersView(_props: ScreenProps) {
     const showTransport = Boolean(transport) && STREAM_TRANSPORT_PROTOS.has(proto);
     const secRaw = asString(srv.security).trim();
     const secNorm = secRaw.toLowerCase();
+    const awgVer = asString(srv.awg_version, '2.0').trim() || '2.0';
     const secBadge =
       secNorm && secNorm !== 'none'
         ? secRaw.toUpperCase()
         : proto === 'awg'
-          ? 'AWG 2.0'
+          ? `AWG ${awgVer}`
           : '';
     const routeMode = asString(srv.routing_mode, 'rules');
     const routeText =
@@ -460,14 +415,18 @@ export default function ServersView(_props: ScreenProps) {
         )}
 
         <div class="tachyon-studio-card__footer">
-          <button type="button" class="tachyon-studio-action-btn" onClick={() => openShareModal(srv)}>
-            <IconQrCode size={12} />
-            <span>{tr('QR / Подключение', 'Share / QR')}</span>
-          </button>
-          <button type="button" class="tachyon-studio-action-btn" onClick={() => openClientsModal(srv)}>
-            <IconUsers size={12} />
-            <span>{isWg ? tr('Пиры', 'Peers') : tr('Клиенты', 'Clients')}</span>
-          </button>
+          {canShare && (
+            <button type="button" class="tachyon-studio-action-btn" onClick={() => openShareModal(srv)}>
+              <IconQrCode size={12} />
+              <span>{tr('QR / Подключение', 'Share / QR')}</span>
+            </button>
+          )}
+          {canManageClients && (
+            <button type="button" class="tachyon-studio-action-btn" onClick={() => openClientsModal(srv)}>
+              <IconUsers size={12} />
+              <span>{isWg ? tr('Пиры', 'Peers') : tr('Клиенты', 'Clients')}</span>
+            </button>
+          )}
           <button type="button" class="tachyon-studio-action-btn tachyon-studio-action-btn--primary" onClick={() => openServerModal(srv)}>
             <IconEdit size={12} />
             <span>{tr('Изменить', 'Edit')}</span>
@@ -510,65 +469,6 @@ export default function ServersView(_props: ScreenProps) {
         }}
       />
 
-      {subWanOpen && (
-        <div class="tachyon-studio-panel" data-sub-wan-panel="true">
-          <div class="ty-row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', marginBottom: '6px' }}>
-            <strong>{tr('Изолированная публикация подписок по HTTPS (Sub-WAN)', 'Isolated WAN HTTPS Subscription Listener')}</strong>
-          </div>
-          <SwitchRow
-            id="ty-sub-wan-enabled"
-            label={tr('Включить изолированную публикацию HTTPS', 'Enable isolated WAN HTTPS publication')}
-            desc={tr(
-              'Публикует ТОЛЬКО /sub/<token> по HTTPS на отдельном изолированном слушателе и точечном правиле fw4. Панель, API и ubus остаются закрытыми из WAN.',
-              'Publishes ONLY /sub/<token> over HTTPS on a separate isolated listener and targeted fw4 port rule. Panel, API, and ubus remain blocked from WAN.',
-            )}
-            checked={subWanEnabled}
-            onChange={setSubWanEnabled}
-          />
-          <div class="ty-row ty-g8 ty-fw">
-            <FormRow
-              htmlFor="ty-sub-wan-domain"
-              label={tr('Внешний домен', 'External domain')}
-              desc={tr('Доменное имя или DDNS, для которого выпущен TLS-сертификат.', 'Domain name or DDNS matching the TLS certificate.')}
-              className="ty-flex-2"
-            >
-              <input id="ty-sub-wan-domain" type="text" class="ty-input mono" style={{ minWidth: '160px' }} placeholder="sub.example.com" value={subWanDomain} onInput={(ev) => setSubWanDomain((ev.currentTarget as HTMLInputElement).value)} />
-            </FormRow>
-            <FormRow
-              htmlFor="ty-sub-wan-port"
-              label={tr('HTTPS-порт', 'HTTPS port')}
-              desc={tr('Порт изолированного HTTPS-слушателя (по умолчанию 8449).', 'Port for the isolated HTTPS subscription listener (default 8449).')}
-            >
-              <input id="ty-sub-wan-port" type="number" min={443} max={65535} class="ty-input ty-tabnum" style={{ maxWidth: '110px' }} value={subWanPort} onInput={(ev) => setSubWanPort((ev.currentTarget as HTMLInputElement).value)} />
-            </FormRow>
-          </div>
-          <div class="ty-row ty-g8 ty-fw">
-            <FormRow
-              htmlFor="ty-sub-wan-cert"
-              label={tr('TLS-сертификат (PEM)', 'TLS certificate path (PEM)')}
-              desc={tr('Путь на роутере к цепочке сертификатов (fullchain.cer / .crt).', 'Path on the router to the certificate chain (fullchain.cer / .crt).')}
-              className="ty-flex-1"
-            >
-              <input id="ty-sub-wan-cert" type="text" class="ty-input mono" style={{ minWidth: '180px' }} placeholder="/etc/acme/example.com/fullchain.cer" value={subWanCert} onInput={(ev) => setSubWanCert((ev.currentTarget as HTMLInputElement).value)} />
-            </FormRow>
-            <FormRow
-              htmlFor="ty-sub-wan-key"
-              label={tr('Приватный ключ TLS (PEM)', 'TLS private key path (PEM)')}
-              desc={tr('Путь на роутере к приватному ключу сертификата (.key).', 'Path on the router to the TLS private key (.key).')}
-              className="ty-flex-1"
-            >
-              <input id="ty-sub-wan-key" type="text" class="ty-input mono" style={{ minWidth: '180px' }} placeholder="/etc/acme/example.com/example.com.key" value={subWanKey} onInput={(ev) => setSubWanKey((ev.currentTarget as HTMLInputElement).value)} />
-            </FormRow>
-          </div>
-          <div class="ty-row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
-            <span class="ty-muted ty-f12">{subWanStatusText}</span>
-            <button type="button" class="tachyon-studio-btn tachyon-studio-btn--primary" disabled={subWanBusy} onClick={() => void handleApplySubWan()}>
-              {tr('Применить Sub-WAN', 'Apply Sub-WAN')}
-            </button>
-          </div>
-        </div>
-      )}
-
       <StudioDeckHeader
         kicker={tr('ВХОДЯЩИЕ СЕРВЕРЫ', 'INBOUND SERVER HUB')}
         title={tr('Настройки входящих серверов (Inbound)', 'Inbound servers settings')}
@@ -599,20 +499,9 @@ export default function ServersView(_props: ScreenProps) {
               <IconSparkles size={13} />
               <span>{tr('Быстрый мастер настройки', 'Setup Wizard')}</span>
             </button>
-            <button type="button" class="tachyon-studio-btn tachyon-studio-btn--ghost" data-servers-telegram-enroll onClick={openEnrollModal}>
-              <IconSend size={13} />
-              <span>{tr('Подключить через Telegram', 'Connect via Telegram')}</span>
-            </button>
             <button type="button" class="tachyon-studio-btn tachyon-studio-btn--ghost" onClick={openSubscriptionModal}>
               <IconQrCode size={13} />
               <span>{tr('Настроить подписку', 'Configure subscription')}</span>
-            </button>
-            <button type="button" class="tachyon-studio-btn tachyon-studio-btn--ghost" onClick={() => setSubWanOpen((p) => !p)}>
-              <IconShield size={13} />
-              <span>{tr('Sub-WAN HTTPS', 'Sub-WAN HTTPS')}</span>
-            </button>
-            <button type="button" class="tachyon-studio-btn tachyon-studio-btn--ghost" data-quick-server-toggle onClick={openQuickCreateServer}>
-              <span>{tr('Шаблоны', 'Templates')}</span>
             </button>
           </>
         }

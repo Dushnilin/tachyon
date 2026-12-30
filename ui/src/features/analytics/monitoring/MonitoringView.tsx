@@ -18,12 +18,12 @@ import '../../../styles/analytics.css';
 import { openRouteExplainModal } from '../diagnostic/RoutingModals';
 import {
   asArray,
+  asBool,
   asRecord,
   asString,
   extractErrorMessage,
   formatTimestamp,
   humanizeRouteTag,
-  isLoopbackIp,
   maskIp,
   parseConnectionsPayload,
   parseDnsBlockStats,
@@ -145,6 +145,8 @@ function MultiSelectDropdown({
 
 export default function MonitoringView(_props: ScreenProps) {
   const storeDevices = useAppSelector((s) => s.store?.devices);
+  const status = useAppSelector((s) => s.status);
+  const coreRunning = asBool(status?.running ?? status?.core_running, false);
   const edition = useAppSelector((s) => s.edition);
   const capabilities = useAppSelector((s) => s.capabilities);
   const hasAdguardHosts =
@@ -158,7 +160,6 @@ export default function MonitoringView(_props: ScreenProps) {
   const [closedLimit, setClosedLimit] = useState(CLOSED_PAGE_STEP);
   const [connStreamState, setConnStreamState] = useState<WsStreamState>('connecting');
   const [paused, setPaused] = useState(false);
-  const [showRouterConns, setShowRouterConns] = useState(false);
   const [search, setSearch] = useState('');
   const [srcIpFilter, setSrcIpFilter] = useState('');
   const [dstFilter, setDstFilter] = useState('');
@@ -272,13 +273,7 @@ export default function MonitoringView(_props: ScreenProps) {
     return () => stream.stop();
   }, []);
 
-  const baseConnections = useMemo(
-    () =>
-      showRouterConns
-        ? connections
-        : connections.filter((c) => !isLoopbackIp(c.srcIp) && c.inbound.toLowerCase() !== 'service-mixed-in'),
-    [connections, showRouterConns],
-  );
+  const baseConnections = connections;
 
   const sourceCounts = useMemo(() => {
     let core = 0;
@@ -674,7 +669,7 @@ export default function MonitoringView(_props: ScreenProps) {
               type="button"
               class="btn tachyon_monitoring-page__toolbar-btn"
               title={tr('Сбросить соединения по текущему фильтру (с предпросмотром)', 'Close filtered connections (with dry-run preview)')}
-              disabled={closingFiltered || !hasAnyFilter || activeTab !== 'connections'}
+              disabled={!coreRunning || closingFiltered || !hasAnyFilter || activeTab !== 'connections'}
               onClick={() => void handleCloseFiltered()}
             >
               {closingFiltered ? tr('Запрос...', 'Loading...') : tr('Сброс фильтра', 'Close filtered')}
@@ -685,7 +680,7 @@ export default function MonitoringView(_props: ScreenProps) {
               class="btn tachyon_monitoring-page__icon-button"
               title={tr('Закрыть все соединения', 'Close all connections')}
               aria-label={tr('Закрыть все соединения', 'Close all connections')}
-              disabled={closingAll || connections.length === 0 || activeTab !== 'connections'}
+              disabled={!coreRunning || closingAll || connections.length === 0 || activeTab !== 'connections'}
               onClick={() => void handleCloseAll()}
             >
               <IconTrash size={16} />
@@ -772,19 +767,6 @@ export default function MonitoringView(_props: ScreenProps) {
                   })}
                 </div>
 
-                <label
-                  class={`tachyon_monitoring-page__router-chip${showRouterConns ? ' tachyon_monitoring-page__router-chip--checked' : ''}`}
-                  title={tr('Показывать соединения роутера', 'Show router connections')}
-                >
-                  <input
-                    type="checkbox"
-                    class="tachyon_monitoring-page__proto-checkbox"
-                    checked={showRouterConns}
-                    onChange={(e) => setShowRouterConns((e.currentTarget as HTMLInputElement).checked)}
-                  />
-                  <span>{tr('Роутер', 'Router')}</span>
-                </label>
-
                 <label class="tachyon_monitoring-page__search tachyon_monitoring-page__search--compact">
                   <span class="tachyon_monitoring-page__search-icon"><IconSearch size={14} /></span>
                   <input
@@ -836,6 +818,7 @@ export default function MonitoringView(_props: ScreenProps) {
             <ConnectionsTable
               connections={filteredConnections}
               closingId={closingId}
+              coreRunning={coreRunning}
               deviceNames={deviceNames}
               desyncDomains={desyncDomains}
               onCloseConnection={(id) => void handleCloseConnection(id)}

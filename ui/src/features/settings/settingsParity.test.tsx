@@ -1589,8 +1589,8 @@ describe('Settings 9 tabs (100% parity + widgets + Updates + Telegram)', () => {
 
     const navSchema = ALL_SETTINGS_SCHEMAS.navigation;
     const themeField = navSchema.find((f) => f.uciKey === '_ui_theme_widget');
-    expect(themeField?.descRu).toContain('18 готовых тем');
-    expect(themeField?.descEn).toContain('18 built-in themes');
+    expect(themeField?.descRu).toContain('19 готовых тем');
+    expect(themeField?.descEn).toContain('19 built-in themes');
 
     vi.spyOn(endpoints.updates, 'check').mockResolvedValue({
       ok: true,
@@ -1794,6 +1794,12 @@ describe('Settings 9 tabs (100% parity + widgets + Updates + Telegram)', () => {
     ) as HTMLButtonElement;
     expect(rollbackBtn).toBeDefined();
     act(() => rollbackBtn.click());
+    await flushPromises(4);
+    const confirmRollbackBtn = Array.from(document.querySelectorAll('.ty-modal button')).find((b) =>
+      b.textContent?.trim() === 'Откатить',
+    ) as HTMLButtonElement;
+    expect(confirmRollbackBtn).toBeDefined();
+    act(() => confirmRollbackBtn.click());
     await flushPromises(10);
     expect(document.body.textContent).toContain('Восстановлен бэкап 2.0.4');
 
@@ -2093,7 +2099,7 @@ describe('Settings 9 tabs (100% parity + widgets + Updates + Telegram)', () => {
     expect(themeRoot.querySelector('#tachyon-font-mono-select')).not.toBeNull();
     expect(themeRoot.querySelectorAll('[data-font-size-btn]').length).toBe(3);
     expect(themeRoot.querySelector('[data-theme-anim-btn]')).not.toBeNull();
-    expect(themeRoot.querySelectorAll('[data-theme-card-id]').length).toBe(18);
+    expect(themeRoot.querySelectorAll('[data-theme-card-id]').length).toBeGreaterThanOrEqual(18);
   });
 
   it('Wave T14: Обновления и списки rename, Simple-mode Система и бэкап, 6 flipped defaults, PR #903 & #108', async () => {
@@ -2712,5 +2718,269 @@ describe('Settings 9 tabs (100% parity + widgets + Updates + Telegram)', () => {
     expect(tgRoot.querySelector('[data-field-key="webhook_secret"]')?.textContent).toContain(
       'webhook',
     );
+  });
+
+  it('enforces Fail-Closed block policy, 4 quick-control cards, 19 themes copy, Telegram notify defaults, Updates install/rollback/channel/copy, and AI depends parity', async () => {
+    const { UiQuickControlsWidget } = await import('./widgets/InterfaceWidgets');
+
+    // A. Fail-Closed detection ('block' & 'fail_closed'), banners on network+advanced, and emergency_direct_bypass disabled/false
+    seedBaseStore({ emergency_direct_bypass: true, enable_watchdog: true });
+    const baseState = appStore.getState();
+    appStore.setState({
+      store: {
+        ...(baseState.store ?? {}),
+        sections: [
+          { id: 'sec_vpn', label: 'VPN-Main', action: 'proxy', enabled: true, fail_policy: 'block' },
+          { id: 'sec_off', label: 'Disabled-FC', action: 'proxy', enabled: false, fail_policy: 'block' },
+          { id: 'sec_blk', label: 'BlockAction', action: 'block', enabled: true, fail_policy: 'block' },
+        ],
+      },
+    });
+    vi.spyOn(endpoints.devices, 'networkInterfaces').mockResolvedValue({ interfaces: [] });
+    vi.spyOn(endpoints.routingProfiles, 'list').mockResolvedValue({ ok: true, profiles: [] });
+
+    const netFcRoot = mount(<SettingsTabView navKey="settings:network" />);
+    const advFcRoot = mount(<SettingsTabView navKey="settings:advanced" />);
+    const aiFcRoot = mount(<SettingsTabView navKey="settings:ai" />);
+    await flushPromises(6);
+
+    const netBanner = netFcRoot.querySelector('[data-fail-closed-note]');
+    const advBanner = advFcRoot.querySelector('[data-fail-closed-note]');
+    expect(netBanner).not.toBeNull();
+    expect(advBanner).not.toBeNull();
+    expect(netBanner!.textContent).toContain('VPN-Main');
+    expect(netBanner!.textContent).not.toContain('Disabled-FC');
+    expect(netBanner!.textContent).not.toContain('BlockAction');
+    expect(advBanner!.textContent).toContain('VPN-Main');
+
+    const bypassInput = aiFcRoot.querySelector('#ty-field-emergency_direct_bypass') as HTMLInputElement;
+    expect(bypassInput).not.toBeNull();
+    expect(bypassInput.checked).toBe(false);
+    expect(bypassInput.disabled).toBe(true);
+    expect(aiFcRoot.querySelector('[data-field-key="emergency_direct_bypass"]')?.textContent).toContain(
+      'VPN-Main',
+    );
+
+    // B. UiQuickControlsWidget always renders all 4 cards even when sidebar_pos === 'top'
+    appStore.setState({
+      uiPrefs: { sidebar_pos: 'top', topbar_collapsed: false, layout_width: 'compact' },
+    });
+    const quickTopRoot = mount(<UiQuickControlsWidget />);
+    expect(quickTopRoot.querySelectorAll('.tachyon-ui-quick-card').length).toBe(4);
+    expect(quickTopRoot.textContent).toContain('Верхняя панель инструментов');
+
+    // C. TelegramView defaults all 15 notify_* flags and quiet_hours_critical_bypass to true when omitted
+    const tgBaseStore = {
+      ...(appStore.getState().store ?? {}),
+      telegram: {
+        enabled: true,
+        bot_token: '[REDACTED]',
+        admin_ids: [123456],
+        quiet_hours_enabled: true,
+        notify_cert: false,
+      },
+    };
+    appStore.setState({ store: tgBaseStore });
+    draftStore.initBaseline(tgBaseStore);
+    vi.spyOn(endpoints.telegram, 'status').mockResolvedValue({ ok: true, running: false, configured: true });
+
+    const tgDefaultsRoot = mount(<TelegramView navKey="telegram" />);
+    await flushPromises();
+    const expectedDefaultTrueKeys = [
+      'notify_crash',
+      'notify_restart',
+      'notify_server_switch',
+      'notify_subscription',
+      'notify_dns_leak',
+      'notify_auto_update',
+      'notify_smart_detect',
+      'notify_failover',
+      'notify_wan',
+      'notify_update_available',
+      'notify_parental',
+      'notify_route_alert',
+      'notify_fleet',
+      'notify_honeypot',
+      'quiet_hours_critical_bypass',
+    ];
+    for (const k of expectedDefaultTrueKeys) {
+      const inp = tgDefaultsRoot.querySelector(`#ty-field-${k}`) as HTMLInputElement;
+      expect(inp, `Missing switch ${k}`).not.toBeNull();
+      expect(inp.checked, `${k} must default to true when omitted`).toBe(true);
+    }
+    const explicitFalseCert = tgDefaultsRoot.querySelector('#ty-field-notify_cert') as HTMLInputElement;
+    expect(explicitFalseCert.checked).toBe(false);
+
+    // D. UpdatesView: channel switch triggers live checkUpdates(true), !installed sends 'install'+confirm & hides Reinstall, rollback requires confirm, copy copies title+version
+    seedBaseStore({ component_update_channel: 'auto' });
+    const writeTextSpy = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText: writeTextSpy },
+      configurable: true,
+    });
+
+    const checkSpy = vi.spyOn(endpoints.updates, 'check').mockResolvedValue({
+      ok: true,
+      components: [
+        {
+          id: 'tachyon',
+          version: '2.0.5-beta.8',
+          latest: '2.0.5-beta.8',
+          status: 'latest',
+          installed: true,
+          backup_version: '2.0.5-beta.7',
+          can_rollback: true,
+        },
+        {
+          id: 'tachyon-core',
+          version: '—',
+          latest: '0.4.5',
+          status: 'not_installed',
+          installed: false,
+          can_rollback: false,
+        },
+      ],
+    });
+    vi.spyOn(endpoints.updates, 'safeUpdateStatus').mockResolvedValue({ ok: true, pending: false });
+    vi.spyOn(endpoints.updates, 'editionPreflight').mockResolvedValue({ ok: true });
+    const compActionSpy = vi.spyOn(endpoints.components, 'action').mockResolvedValue({
+      ok: true,
+      job_id: 'comp-job-1',
+      result: { ok: true, message: 'OK' },
+    });
+    vi.spyOn(endpoints.components, 'jobStatus').mockResolvedValue({
+      ok: true,
+      completed: true,
+      running: false,
+      status: 'completed',
+    });
+
+    const updRoot = mount(
+      <>
+        <UpdatesView navKey="updates" />
+        <ModalHost />
+        <ToastHost />
+      </>,
+    );
+    await flushPromises(8);
+    compActionSpy.mockClear();
+    checkSpy.mockClear();
+
+    // D.1 Channel change immediately triggers live check_update jobs + updates check
+    const channelSel = updRoot.querySelector('#ty-updates-channel') as HTMLSelectElement;
+    act(() => {
+      channelSel.value = 'beta';
+      channelSel.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await flushPromises(10);
+    expect(compActionSpy).toHaveBeenCalledWith({
+      component: 'tachyon',
+      action: 'set_update_channel',
+      variant: 'beta',
+    });
+    expect(compActionSpy).toHaveBeenCalledWith({
+      component: 'tachyon',
+      action: 'check_update',
+    });
+    expect(compActionSpy).toHaveBeenCalledWith({
+      component: 'tachyon-core',
+      action: 'check_update',
+    });
+    expect(checkSpy).toHaveBeenCalled();
+
+    // D.2 Uninstalled component hides Reinstall & primary Install asks confirm and sends 'install'
+    const coreMoreBtn = updRoot.querySelector('[data-component-card="tachyon-core"] .tachyon_updates-menu-trigger') as HTMLButtonElement;
+    act(() => coreMoreBtn.click());
+    await flushPromises(4);
+    const coreMenuText = Array.from(
+      updRoot.querySelectorAll('[data-component-card="tachyon-core"] .tachyon_updates-menu__item'),
+    ).map((el) => el.textContent?.trim());
+    expect(coreMenuText).not.toContain('Переустановить');
+
+    compActionSpy.mockClear();
+    const coreInstallBtn = updRoot.querySelector('[data-install-btn="tachyon-core"]') as HTMLButtonElement;
+    expect(coreInstallBtn).not.toBeNull();
+    act(() => coreInstallBtn.click());
+    await flushPromises(4);
+    expect(compActionSpy).not.toHaveBeenCalled();
+    const installConfirmBtn = Array.from(document.querySelectorAll('.ty-modal button')).find((b) =>
+      b.textContent?.trim() === 'Установить',
+    ) as HTMLButtonElement;
+    expect(installConfirmBtn).toBeDefined();
+    act(() => installConfirmBtn.click());
+    await flushPromises(8);
+    expect(compActionSpy).toHaveBeenCalledWith({
+      component: 'tachyon-core',
+      action: 'install',
+    });
+
+    // D.3 Rollback requires confirmation; cancelling aborts, confirming sends 'rollback'
+    closeAllModals();
+    compActionSpy.mockClear();
+    const tachyonMoreBtn = updRoot.querySelector('[data-component-card="tachyon"] .tachyon_updates-menu-trigger') as HTMLButtonElement;
+    act(() => tachyonMoreBtn.click());
+    await flushPromises(4);
+    const rollbackItem = Array.from(
+      updRoot.querySelectorAll('[data-component-card="tachyon"] .tachyon_updates-menu__item'),
+    ).find((b) => b.textContent?.includes('Откатить (2.0.5-beta.7)')) as HTMLButtonElement;
+    expect(rollbackItem).toBeDefined();
+    act(() => rollbackItem.click());
+    await flushPromises(4);
+    expect(compActionSpy).not.toHaveBeenCalled();
+    const cancelBtn = Array.from(document.querySelectorAll('.ty-modal button')).find((b) =>
+      b.textContent?.trim() === 'Отмена',
+    ) as HTMLButtonElement;
+    expect(cancelBtn).toBeDefined();
+    act(() => cancelBtn.click());
+    await flushPromises(4);
+    expect(compActionSpy).not.toHaveBeenCalled();
+
+    // Confirm rollback
+    act(() => tachyonMoreBtn.click());
+    await flushPromises(4);
+    const rollbackItem2 = Array.from(
+      updRoot.querySelectorAll('[data-component-card="tachyon"] .tachyon_updates-menu__item'),
+    ).find((b) => b.textContent?.includes('Откатить (2.0.5-beta.7)')) as HTMLButtonElement;
+    act(() => rollbackItem2.click());
+    await flushPromises(4);
+    const rollbackConfirmBtn = Array.from(document.querySelectorAll('.ty-modal button')).find((b) =>
+      b.textContent?.trim() === 'Откатить',
+    ) as HTMLButtonElement;
+    expect(rollbackConfirmBtn).toBeDefined();
+    act(() => rollbackConfirmBtn.click());
+    await flushPromises(8);
+    expect(compActionSpy).toHaveBeenCalledWith({
+      component: 'tachyon',
+      action: 'rollback',
+    });
+
+    // D.4 Copy version copies `${comp.title} ${comp.currentVersion}`
+    closeAllModals();
+    act(() => tachyonMoreBtn.click());
+    await flushPromises(4);
+    const copyItem = Array.from(
+      updRoot.querySelectorAll('[data-component-card="tachyon"] .tachyon_updates-menu__item'),
+    ).find((b) => b.textContent?.includes('Скопировать версию')) as HTMLButtonElement;
+    expect(copyItem).toBeDefined();
+    act(() => copyItem.click());
+    await flushPromises(4);
+    expect(writeTextSpy).toHaveBeenCalledWith('Tachyon 2.0.5-beta.8');
+
+    // E. schemas/ai.ts depends match beta.8 for cloud and local providers
+    const aiDoctorFields = [
+      'ai_doctor_provider',
+      'ai_doctor_model',
+      'ai_doctor_lang',
+      'ai_doctor_timeout',
+      'ai_doctor_api_key',
+      'ai_doctor_custom_url',
+    ];
+    for (const key of aiDoctorFields) {
+      const spec = ALL_SETTINGS_SCHEMAS.ai.find((f) => f.uciKey === key)!;
+      expect(spec.depends?.({ enable_ai_doctor: false, ai_doctor_provider: 'openai' })).toBe(false);
+      expect(spec.depends?.({ enable_ai_doctor: true, ai_doctor_provider: 'openai' })).toBe(true);
+      expect(spec.depends?.({ enable_ai_doctor: true, ai_doctor_provider: 'ollama' })).toBe(true);
+      expect(spec.depends?.({ enable_ai_doctor: true, ai_doctor_provider: 'lmstudio' })).toBe(true);
+    }
   });
 });

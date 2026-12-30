@@ -40,6 +40,15 @@ function ScreenPlaceholder({ navKey }: ScreenProps) {
 }
 
 const loaderCache = new Map<ScreenLoader, ScreenComponent>();
+const CHUNK_RELOAD_TS_KEY = 'tachyon_chunk_reload_ts';
+const CHUNK_RELOAD_WINDOW_MS = 15_000;
+
+function isChunkLoadError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  return /Failed to fetch dynamically imported module|Importing a module script failed|Loading chunk/i.test(
+    msg,
+  );
+}
 
 export function lazyScreen(loader: ScreenLoader): ScreenComponent {
   return function LazyScreenWrapper(props: ScreenProps) {
@@ -47,6 +56,7 @@ export function lazyScreen(loader: ScreenLoader): ScreenComponent {
       () => loaderCache.get(loader) ?? null,
     );
     const [failed, setFailed] = useState(false);
+    const [attempt, setAttempt] = useState(0);
 
     useEffect(() => {
       const cached = loaderCache.get(loader);
@@ -61,13 +71,32 @@ export function lazyScreen(loader: ScreenLoader): ScreenComponent {
           loaderCache.set(loader, mod.default);
           if (active) setComp(() => mod.default);
         })
-        .catch(() => {
-          if (active) setFailed(true);
+        .catch((err) => {
+          if (!active) return;
+          if (isChunkLoadError(err) && typeof sessionStorage !== 'undefined') {
+            try {
+              const raw = sessionStorage.getItem(CHUNK_RELOAD_TS_KEY);
+              const prevTs = raw ? Number(raw) : 0;
+              const now = Date.now();
+              if (
+                !Number.isFinite(prevTs) ||
+                prevTs <= 0 ||
+                now - prevTs >= CHUNK_RELOAD_WINDOW_MS
+              ) {
+                sessionStorage.setItem(CHUNK_RELOAD_TS_KEY, String(now));
+                window.location.reload();
+                return;
+              }
+            } catch {
+              // Ignore sessionStorage errors and show fallback UI.
+            }
+          }
+          setFailed(true);
         });
       return () => {
         active = false;
       };
-    }, []);
+    }, [attempt]);
 
     if (failed) {
       return (
@@ -78,6 +107,22 @@ export function lazyScreen(loader: ScreenLoader): ScreenComponent {
           <p class="ty-muted" style={{ margin: 0, fontSize: '12.5px' }}>
             {props.navKey}
           </p>
+          <div class="ty-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              class="btn btn-sm"
+              onClick={() => setAttempt((n) => n + 1)}
+            >
+              {tr('Повторить', 'Retry')}
+            </button>
+            <button
+              type="button"
+              class="btn btn-sm btn-primary"
+              onClick={() => window.location.reload()}
+            >
+              {tr('Обновить страницу', 'Reload page')}
+            </button>
+          </div>
         </div>
       );
     }

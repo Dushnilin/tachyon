@@ -241,6 +241,17 @@ export default function TelegramView(_props: ScreenProps) {
       ? (rawValues.admin_ids as Array<string | number>).map((v) => String(v))
       : [],
   };
+  for (const item of NOTIFY_KEYS) {
+    if (formValues[item.key] === undefined || formValues[item.key] === null) {
+      formValues[item.key] = true;
+    }
+  }
+  if (
+    formValues.quiet_hours_critical_bypass === undefined ||
+    formValues.quiet_hours_critical_bypass === null
+  ) {
+    formValues.quiet_hours_critical_bypass = true;
+  }
 
   const isBotEnabled = (vals: Record<string, unknown>) => isEnabledFlag(vals.enabled);
   const configuredToken = Boolean(status?.configured) || rawValues.bot_token === '[REDACTED]';

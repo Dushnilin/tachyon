@@ -1,4 +1,4 @@
-import type { ComponentChildren } from 'preact';
+import type { ComponentChildren, ComponentType } from 'preact';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { endpoints } from '../api/endpoints';
 import type { SidebarPos, UiMode } from '../api/types';
@@ -52,6 +52,11 @@ import { appStore, useAppSelector } from '../store/appStore';
 import { draftStore, useDraft } from '../store/draftStore';
 import { showToast } from '../store/toastStore';
 import { getAllThemes, loadThemeConfig } from '../theme/engine';
+import {
+  nextHolidayGreeting,
+  triggerHolidayFireworks,
+  useHolidayState,
+} from '../theme/holiday';
 import {
   NAV_GROUPS,
   collectAvailableUpdates,
@@ -175,7 +180,13 @@ function NavIcon({ name, size = 15 }: { name: NavIconName; size?: number }) {
   }
 }
 
-function TachyonMark({ size = 20 }: { size?: number }) {
+function TachyonMark({
+  size = 20,
+  holidayActive = false,
+}: {
+  size?: number;
+  holidayActive?: boolean;
+}) {
   return (
     <svg
       viewBox="0 0 24 24"
@@ -188,11 +199,46 @@ function TachyonMark({ size = 20 }: { size?: number }) {
       stroke-linejoin="round"
       class="tachyon-ui-mark"
       aria-label="Tachyon"
-      style={{ color: 'var(--accent)', flexShrink: 0 }}
+      style={{ color: 'var(--accent)', flexShrink: 0, overflow: 'visible' }}
     >
       <circle cx="12" cy="12" r="10" />
       <path d="m8 12 4-8 1 6h3l-4 8-1-6z" />
+      {holidayActive && (
+        <g data-holiday-cap="1" stroke-width="1.6">
+          <path
+            d="M11.5 5.2 C13.5 1.2, 18.8 1.5, 20.8 5.6 L19.2 8.2 Z"
+            fill="#dc2626"
+            stroke="#dc2626"
+            stroke-linejoin="round"
+          />
+          <path
+            d="M10.8 5.4 L19.8 8.6"
+            stroke="#f8fafc"
+            stroke-linecap="round"
+          />
+          <circle cx="21.2" cy="6.2" r="1.5" fill="#f8fafc" stroke="none" />
+        </g>
+      )}
     </svg>
+  );
+}
+
+const GARLAND_COLORS = ['var(--accent)', 'var(--success)', 'var(--warn)'] as const;
+
+function HolidayGarland() {
+  return (
+    <div class="ty-holiday-garland" aria-hidden="true">
+      {Array.from({ length: 12 }, (_, idx) => (
+        <span
+          key={idx}
+          class="ty-holiday-garland__led"
+          style={{
+            background: GARLAND_COLORS[idx % GARLAND_COLORS.length],
+            animationDelay: `${(idx % 4) * 0.45}s`,
+          }}
+        />
+      ))}
+    </div>
   );
 }
 
@@ -352,6 +398,27 @@ export function AppShell({ onOpenWizard, children }: AppShellProps) {
   const langWrapRef = useRef<HTMLDivElement>(null);
   const themeWrapRef = useRef<HTMLDivElement>(null);
   const lastChildByParentRef = useRef<Partial<Record<ParentMenuId, NavKey>>>({});
+  const brandClicksRef = useRef<number[]>([]);
+  const holiday = useHolidayState();
+  const [HolidayOverlay, setHolidayOverlay] = useState<ComponentType | null>(
+    null,
+  );
+
+  useEffect(() => {
+    if (!holiday.active) {
+      setHolidayOverlay(null);
+      return;
+    }
+    let alive = true;
+    void import('../effects/holidayCanvas')
+      .then((mod) => {
+        if (alive) setHolidayOverlay(() => mod.HolidayCanvas);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [holiday.active]);
 
   const liveSettings = {
     ...(store?.settings ?? {}),
@@ -711,7 +778,7 @@ export function AppShell({ onOpenWizard, children }: AppShellProps) {
         : [],
     [visibleItems, activeParentId],
   );
-  const showSaveBar = isSaveBarNavKey(resolvedNavKey) || dirtyCount > 0;
+  const showSaveBar = isSaveBarNavKey(resolvedNavKey);
   const showSubnavTabs = sidebarPos === 'top' ? subItems.length > 0 : subItems.length > 1;
   const showSubnavRow = showSubnavTabs || showSaveBar;
 
@@ -1086,7 +1153,14 @@ export function AppShell({ onOpenWizard, children }: AppShellProps) {
                         style={{ background: t.colors.accent }}
                       />
                     </span>
-                    <span class="tachyon-theme-menu__label">{t.name}</span>
+                    <span class="tachyon-theme-menu__label">
+                      {t.id === 'winter-frost' ? tr('Зимняя ночь', 'Winter Frost') : t.name}
+                      {t.seasonal && (
+                        <span class="tachyon-theme-card__seasonal-badge">
+                          {tr('Сезонная', 'Seasonal')}
+                        </span>
+                      )}
+                    </span>
                     {isCurrent && checkMark}
                   </button>
                 );
@@ -1189,6 +1263,32 @@ export function AppShell({ onOpenWizard, children }: AppShellProps) {
     </>
   );
 
+  const handleBrandClick = useCallback(() => {
+    const now = Date.now();
+    const recent = brandClicksRef.current.filter((ts) => now - ts <= 1600);
+    recent.push(now);
+    if (recent.length >= 5) {
+      brandClicksRef.current = [];
+      if (holiday.active) {
+        triggerHolidayFireworks(3200);
+        showToast(nextHolidayGreeting(), 'info');
+      }
+    } else {
+      brandClicksRef.current = recent;
+    }
+    if (sidebarCollapsed && sidebarPos === 'left') {
+      handleToggleSidebarCollapsed();
+    } else {
+      navigateTo('dashboard');
+    }
+  }, [
+    holiday.active,
+    sidebarCollapsed,
+    sidebarPos,
+    handleToggleSidebarCollapsed,
+    navigateTo,
+  ]);
+
   const renderBrandBlock = (inlineStatus: boolean) => {
     const logoLabel = sidebarCollapsed
       ? tr('Развернуть боковое меню', 'Expand sidebar')
@@ -1201,26 +1301,19 @@ export function AppShell({ onOpenWizard, children }: AppShellProps) {
           tabIndex={0}
           title={logoLabel}
           aria-label={logoLabel}
-        onClick={() => {
-          if (sidebarCollapsed && sidebarPos === 'left') {
-            handleToggleSidebarCollapsed();
-          } else {
-            navigateTo('dashboard');
-          }
-        }}
-        onKeyDown={(ev) => {
-          if (ev.key === 'Enter' || ev.key === ' ') {
-            ev.preventDefault();
-            if (sidebarCollapsed && sidebarPos === 'left') {
-              handleToggleSidebarCollapsed();
-            } else {
-              navigateTo('dashboard');
+          onClick={handleBrandClick}
+          onKeyDown={(ev) => {
+            if (ev.key === 'Enter' || ev.key === ' ') {
+              ev.preventDefault();
+              handleBrandClick();
             }
-          }
-        }}
-      >
-        <TachyonMark size={sidebarCollapsed ? 22 : 20} />
-      </div>
+          }}
+        >
+          <TachyonMark
+            size={sidebarCollapsed ? 22 : 20}
+            holidayActive={holiday.active}
+          />
+        </div>
       <div class="tachyon-sidebar__brand-text">
         <div class="tachyon-sidebar__brand-title">
           <span class="tachyon-sidebar__brand-name">Tachyon</span>
@@ -1407,6 +1500,7 @@ export function AppShell({ onOpenWizard, children }: AppShellProps) {
       data-topbar-collapsed={String(topbarCollapsed && sidebarPos === 'left')}
     >
       <BackgroundLayer />
+      {holiday.active && HolidayOverlay && <HolidayOverlay />}
 
       {sidebarPos === 'top' && (
         <header class="tachyon-topbar tachyon-mobile-header">
@@ -1423,9 +1517,9 @@ export function AppShell({ onOpenWizard, children }: AppShellProps) {
             <button
               type="button"
               class="tachyon-topbar__brand-btn"
-              onClick={() => navigateTo('dashboard')}
+              onClick={handleBrandClick}
             >
-              <TachyonMark size={18} />
+              <TachyonMark size={18} holidayActive={holiday.active} />
               <span class="tachyon-topbar__brand-name">Tachyon</span>
             </button>
             {activeItem && (
@@ -1449,6 +1543,7 @@ export function AppShell({ onOpenWizard, children }: AppShellProps) {
         <aside
           class={`tachyon-sidebar${mobileMenuOpen ? ' is-mobile-open' : ''}`}
         >
+          {sidebarPos === 'top' && holiday.active && <HolidayGarland />}
           {renderBrandBlock(sidebarPos === 'top')}
           {renderSidebarNav()}
           <div class="tachyon-sidebar__footer">
@@ -1476,6 +1571,7 @@ export function AppShell({ onOpenWizard, children }: AppShellProps) {
             <header
               class={`tachyon-topbar${topbarCollapsed ? ' is-collapsed' : ''}`}
             >
+              {holiday.active && <HolidayGarland />}
               <div class="tachyon-topbar__left">
                 <button
                   type="button"
@@ -1562,18 +1658,6 @@ export function AppShell({ onOpenWizard, children }: AppShellProps) {
 
               {showSaveBar && (
                 <div class="tachyon-subnav-actions">
-                  {uiMode === 'simple' && isSaveBarNavKey(resolvedNavKey) && (
-                    <button
-                      type="button"
-                      class="tachyon-pane-quickbar__mode-hint"
-                      onClick={() => handleSetUiMode('advanced')}
-                    >
-                      {tr(
-                        'Нужны тонкие параметры? Расширенный режим →',
-                        'Need expert knobs? Advanced Mode →',
-                      )}
-                    </button>
-                  )}
                   {/* @tachyon-full-only:start */}
                   {renderHistoryButton('tachyon-subnav-history-btn', false)}
                   {/* @tachyon-full-only:end */}

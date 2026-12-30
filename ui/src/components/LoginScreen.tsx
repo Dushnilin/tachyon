@@ -1,10 +1,29 @@
+import type { ComponentType } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { ApiError, AuthRequiredError, apiClient } from '../api/client';
 import { endpoints } from '../api/endpoints';
 import { tr } from '../i18n';
 import { appStore } from '../store/appStore';
 import { draftStore } from '../store/draftStore';
+import { useHolidayState } from '../theme/holiday';
 import { IconEye } from './Icons';
+
+function getLoginHolidayGreeting(): string {
+  const now = new Date();
+  if (now.getMonth() === 11) {
+    return tr('С наступающим {year} годом', 'Happy upcoming {year}').replace(
+      '{year}',
+      String(now.getFullYear() + 1),
+    );
+  }
+  if (now.getMonth() === 0) {
+    return tr('С Новым {year} годом', 'Happy New Year {year}').replace(
+      '{year}',
+      String(now.getFullYear()),
+    );
+  }
+  return tr('Праздничный режим активен', 'Holiday mode active');
+}
 
 export interface LoginScreenProps {
   onSuccess?: () => void | Promise<void>;
@@ -17,6 +36,10 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const mountedRef = useRef(true);
+  const holiday = useHolidayState();
+  const [HolidayOverlay, setHolidayOverlay] = useState<ComponentType | null>(
+    null,
+  );
 
   useEffect(() => {
     mountedRef.current = true;
@@ -24,6 +47,22 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
       mountedRef.current = false;
     };
   }, []);
+
+  useEffect(() => {
+    if (!holiday.active) {
+      setHolidayOverlay(null);
+      return;
+    }
+    let alive = true;
+    void import('../effects/holidayCanvas')
+      .then((mod) => {
+        if (alive) setHolidayOverlay(() => mod.HolidayCanvas);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [holiday.active]);
 
   const handleSubmit = async (ev: Event) => {
     ev.preventDefault();
@@ -70,6 +109,7 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
 
   return (
     <div class="ty-login-screen">
+      {holiday.active && HolidayOverlay && <HolidayOverlay />}
       <div class="ty-login-card">
         <div class="ty-row" style={{ gap: '10px' }}>
           <svg
@@ -83,10 +123,26 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
             stroke-linejoin="round"
             class="tachyon-ui-mark"
             aria-label="Tachyon"
-            style={{ color: 'var(--accent)', flexShrink: 0 }}
+            style={{ color: 'var(--accent)', flexShrink: 0, overflow: 'visible' }}
           >
             <circle cx="12" cy="12" r="10" />
             <path d="m8 12 4-8 1 6h3l-4 8-1-6z" />
+            {holiday.active && (
+              <g data-holiday-cap="1" stroke-width="1.6">
+                <path
+                  d="M11.5 5.2 C13.5 1.2, 18.8 1.5, 20.8 5.6 L19.2 8.2 Z"
+                  fill="#dc2626"
+                  stroke="#dc2626"
+                  stroke-linejoin="round"
+                />
+                <path
+                  d="M10.8 5.4 L19.8 8.6"
+                  stroke="#f8fafc"
+                  stroke-linecap="round"
+                />
+                <circle cx="21.2" cy="6.2" r="1.5" fill="#f8fafc" stroke="none" />
+              </g>
+            )}
           </svg>
           <div>
             <h1
@@ -109,6 +165,11 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
                 'Sign in to open the control panel',
               )}
             </p>
+            {holiday.active && (
+              <p class="ty-login-holiday-greeting" data-holiday-greeting="1">
+                {getLoginHolidayGreeting()}
+              </p>
+            )}
           </div>
         </div>
 

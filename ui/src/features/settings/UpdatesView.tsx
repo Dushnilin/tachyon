@@ -459,22 +459,48 @@ export default function UpdatesView(_props: ScreenProps) {
         // Keep local draft value updated if offline.
       }
     }
-    void checkUpdates(false);
+    void checkUpdates(true);
   };
 
   const runAction = async (
     comp: ComponentInfo,
-    action: 'update' | 'check_update' | 'reinstall' | 'rollback',
+    action: 'install' | 'update' | 'check_update' | 'reinstall' | 'rollback',
     opts?: { waitForCompletion?: boolean },
   ): Promise<boolean> => {
-    if (action === 'reinstall') {
+    if (action === 'install') {
       const confirmed = await confirmDialog({
-        title: tr(`Переустановить ${comp.title}?`, `Reinstall ${comp.title}?`),
+        title: tr('Установить {title}?', 'Install {title}?').replace('{title}', comp.title),
+        message: tr(
+          'Пакет будет загружен и установлен на устройство.',
+          'The package will be downloaded and installed on the device.',
+        ),
+        confirmLabel: tr('Установить', 'Install'),
+      });
+      if (!confirmed) return false;
+    } else if (action === 'reinstall') {
+      const confirmed = await confirmDialog({
+        title: tr('Переустановить {title}?', 'Reinstall {title}?').replace('{title}', comp.title),
         message: tr(
           'Пакет будет загружен и установлен повторно поверх текущей версии.',
           'The package will be downloaded and reinstalled over the current version.',
         ),
         confirmLabel: tr('Переустановить', 'Reinstall'),
+      });
+      if (!confirmed) return false;
+    } else if (action === 'rollback') {
+      const confirmed = await confirmDialog({
+        title: tr('Откатить {title}?', 'Rollback {title}?').replace('{title}', comp.title),
+        message: comp.backupVersion
+          ? tr(
+              'Восстановить резервную версию {ver}? Служба будет перезапущена.',
+              'Restore backup version {ver}? The service will restart.',
+            ).replace('{ver}', comp.backupVersion)
+          : tr(
+              'Восстановить предыдущую версию компонента?',
+              'Restore the previous component version?',
+            ),
+        confirmLabel: tr('Откатить', 'Rollback'),
+        danger: true,
       });
       if (!confirmed) return false;
     }
@@ -536,18 +562,18 @@ export default function UpdatesView(_props: ScreenProps) {
         jobId: typeof resp.job_id === 'string' ? resp.job_id : undefined,
         useComponentJobStatus: action === 'check_update' ? true : undefined,
         currentVersion: comp.installed ? comp.currentVersion : undefined,
-        targetVersion: action === 'update' ? comp.latestVersion || undefined : undefined,
+        targetVersion: action === 'update' || action === 'install' ? comp.latestVersion || undefined : undefined,
         currentSha: comp.currentSha || undefined,
-        targetSha: action === 'update' ? comp.latestSha || undefined : undefined,
-        expectedVersion: action === 'update' && comp.id === 'tachyon' ? comp.latestVersion || undefined : undefined,
-        expectedSha: action === 'update' && comp.id === 'tachyon' ? comp.latestSha || undefined : undefined,
+        targetSha: action === 'update' || action === 'install' ? comp.latestSha || undefined : undefined,
+        expectedVersion: (action === 'update' || action === 'install') && comp.id === 'tachyon' ? comp.latestVersion || undefined : undefined,
+        expectedSha: (action === 'update' || action === 'install') && comp.id === 'tachyon' ? comp.latestSha || undefined : undefined,
         releaseUrl: comp.releaseUrl || undefined,
         reloadOnComplete: comp.id === 'tachyon' && action !== 'check_update',
         result: unwrappedResult,
         initialMessage,
         onInstall:
           action === 'check_update'
-            ? () => void runAction(comp, 'update')
+            ? () => void runAction(comp, comp.installed ? 'update' : 'install')
             : undefined,
         onComplete: (ok) => {
           void loadCachedUpdates();
@@ -985,7 +1011,7 @@ export default function UpdatesView(_props: ScreenProps) {
                       class="btn btn-sm btn-primary tachyon_updates-row__btn"
                       data-install-btn={comp.id}
                       disabled={busyComp === comp.id}
-                      onClick={() => void runAction(comp, 'update')}
+                      onClick={() => void runAction(comp, comp.installed ? 'update' : 'install')}
                     >
                       {!comp.installed ? tr('Установить', 'Install') : tr('Обновить', 'Update')}
                     </button>
@@ -1003,7 +1029,7 @@ export default function UpdatesView(_props: ScreenProps) {
                         channel,
                         onChannelChange: (nextCh) => {
                           draftStore.setField('settings', 'component_update_channel', nextCh);
-                          void checkUpdates(false);
+                          void checkUpdates(true);
                         },
                         onInstall: (tag, url) => void handleInstallVersion(comp, tag, url),
                       })
@@ -1048,20 +1074,22 @@ export default function UpdatesView(_props: ScreenProps) {
                             {tr('Проверить обновление', 'Check update')}
                           </button>
                         )}
-                        <button
-                          type="button"
-                          class="tachyon_updates-menu__item"
-                          onClick={() => void runAction(comp, 'reinstall')}
-                        >
-                          {tr('Переустановить', 'Reinstall')}
-                        </button>
+                        {comp.installed && (
+                          <button
+                            type="button"
+                            class="tachyon_updates-menu__item"
+                            onClick={() => void runAction(comp, 'reinstall')}
+                          >
+                            {tr('Переустановить', 'Reinstall')}
+                          </button>
+                        )}
                         {comp.canRollback && (
                           <button
                             type="button"
                             class="tachyon_updates-menu__item"
                             onClick={() => void runAction(comp, 'rollback')}
                           >
-                            {tr(`Откатить (${comp.backupVersion})`, `Rollback (${comp.backupVersion})`)}
+                            {tr('Откатить ({ver})', 'Rollback ({ver})').replace('{ver}', comp.backupVersion)}
                           </button>
                         )}
                         <div class="tachyon_updates-menu__divider" role="separator" />
@@ -1069,7 +1097,11 @@ export default function UpdatesView(_props: ScreenProps) {
                           type="button"
                           class="tachyon_updates-menu__item"
                           onClick={() =>
-                            void copyToClipboard(comp.currentVersion, 'Версия скопирована', 'Version copied')
+                            void copyToClipboard(
+                              `${comp.title} ${comp.currentVersion}`.trim(),
+                              'Версия скопирована',
+                              'Version copied',
+                            )
                           }
                         >
                           {tr('Скопировать версию', 'Copy version')}

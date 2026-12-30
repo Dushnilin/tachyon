@@ -1457,8 +1457,15 @@ pub fn enforce_section_server_cascade(data: &mut RouterStoreData) {
     }
 }
 
-/// Capture current working `RouterStoreData` into the Last Known Good (`tachyon.known_good.json`) snapshot.
+/// Capture current working `RouterStoreData` into the Last Known Good (`tachyon.known_good.yaml` / `.json`) snapshot.
 pub fn promote_to_known_good(lkg_path: &Path, data: &RouterStoreData) -> anyhow::Result<bool> {
+    if !crate::store::store_has_user_entities(data)
+        && lkg_path.is_file()
+        && load_known_good_boxed(lkg_path)
+            .is_ok_and(|existing| crate::store::store_has_user_entities(&existing))
+    {
+        return Ok(false);
+    }
     crate::store::write_store_json_if_changed(lkg_path, data)
 }
 

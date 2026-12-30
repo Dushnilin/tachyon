@@ -66,6 +66,12 @@ export default function SchedulesView(_props: ScreenProps) {
     return map;
   }, [entities.profiles]);
 
+  const sectionNameMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const s of entities.sections) map.set(entityId(s), entityLabel(s));
+    return map;
+  }, [entities.sections]);
+
   const { ordered: orderedSchedules, moveBy, moveTo } = useSavedOrder(
     'tachyon_schedules_order_v1',
     entities.schedules,
@@ -140,6 +146,7 @@ export default function SchedulesView(_props: ScreenProps) {
     const target = asString(rule.target, 'domains');
     const profRefs = parseStringList(rule.profile_refs ?? rule.profile);
     const devIps = parseStringList(rule.device_ips ?? rule.device_ip);
+    const secIds = parseStringList(rule.section_ids ?? rule.sections);
     const start = asString(rule.start_time, '');
     const end = asString(rule.end_time, '');
     const is24h = !start && !end;
@@ -209,13 +216,31 @@ export default function SchedulesView(_props: ScreenProps) {
                     : tr('Активно (ограничение)', 'Active (Restricting)')
                   : tr('Ожидание', 'Pending')}
             </span>
-            <span class="tachyon-studio-chip tachyon-studio-chip--cond">
-              {target === 'all'
-                ? tr('Весь интернет', 'All internet')
-                : target === 'sections'
-                  ? tr('Секции', 'Sections')
-                  : `${tr('Домены', 'Domains')} (${domains.length})`}
-            </span>
+            {target === 'all' ? (
+              <span class="tachyon-studio-chip tachyon-studio-chip--cond">
+                {tr('Весь интернет', 'All internet')}
+              </span>
+            ) : target === 'sections' || secIds.length > 0 ? (
+              secIds.length === 0 ? (
+                <span class="tachyon-studio-chip tachyon-studio-chip--cond">
+                  {tr('Секции не выбраны', 'No sections selected')}
+                </span>
+              ) : (
+                secIds.map((sid) => (
+                  <span
+                    key={sid}
+                    class="tachyon-studio-chip tachyon-studio-chip--source"
+                    data-schedule-section-badge={sid}
+                  >
+                    {sectionNameMap.get(sid) ?? sid}
+                  </span>
+                ))
+              )
+            ) : (
+              <span class="tachyon-studio-chip tachyon-studio-chip--cond">
+                {`${tr('Домены', 'Domains')} (${domains.length})`}
+              </span>
+            )}
             {quota > 0 && (
               <span class="tachyon-studio-chip tachyon-studio-chip--cond tabnum">
                 {quota} {tr('мин/день', 'min/day')}

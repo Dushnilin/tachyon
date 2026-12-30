@@ -127,35 +127,33 @@ export function UiQuickControlsWidget() {
         </div>
       </div>
 
-      {sidebarPos === 'left' && (
-        <div class="tachyon-ui-quick-card">
-          <div class="tachyon-ui-quick-card__title">
-            {tr('Верхняя панель инструментов', 'Top toolbar')}
-          </div>
-          <div class="tachyon-ui-quick-card__desc">
-            {tr(
-              'Развёрнутая панель со всеми кнопками или компактный режим.',
-              'Expanded toolbar with all quick actions or compact collapsed view.',
-            )}
-          </div>
-          <div class="tachyon-mode-switcher" style={{ marginTop: 'auto', flexWrap: 'wrap' }}>
-            <button
-              type="button"
-              class={`tachyon-mode-switcher__btn${!topbarCollapsed ? ' is-active' : ''}`}
-              onClick={() => void persist({ topbar_collapsed: false })}
-            >
-              {tr('Развёрнута', 'Expanded')}
-            </button>
-            <button
-              type="button"
-              class={`tachyon-mode-switcher__btn${topbarCollapsed ? ' is-active' : ''}`}
-              onClick={() => void persist({ topbar_collapsed: true })}
-            >
-              {tr('Компактная', 'Compact')}
-            </button>
-          </div>
+      <div class="tachyon-ui-quick-card">
+        <div class="tachyon-ui-quick-card__title">
+          {tr('Верхняя панель инструментов', 'Top toolbar')}
         </div>
-      )}
+        <div class="tachyon-ui-quick-card__desc">
+          {tr(
+            'Развёрнутая панель со всеми кнопками или компактный режим.',
+            'Expanded toolbar with all quick actions or compact collapsed view.',
+          )}
+        </div>
+        <div class="tachyon-mode-switcher" style={{ marginTop: 'auto', flexWrap: 'wrap' }}>
+          <button
+            type="button"
+            class={`tachyon-mode-switcher__btn${!topbarCollapsed ? ' is-active' : ''}`}
+            onClick={() => void persist({ topbar_collapsed: false })}
+          >
+            {tr('Развёрнута', 'Expanded')}
+          </button>
+          <button
+            type="button"
+            class={`tachyon-mode-switcher__btn${topbarCollapsed ? ' is-active' : ''}`}
+            onClick={() => void persist({ topbar_collapsed: true })}
+          >
+            {tr('Компактная', 'Compact')}
+          </button>
+        </div>
+      </div>
 
       <div class="tachyon-ui-quick-card">
         <div class="tachyon-ui-quick-card__title">

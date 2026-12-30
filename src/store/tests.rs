@@ -7235,3 +7235,177 @@ fn test_effective_auto_flag_explicit_off_overrides_legacy_true() {
     assert!(effective_auto_flag(false, "auto", true));
     assert!(!effective_auto_flag(false, "auto", false));
 }
+
+fn build_populated_yaml_test_store() -> RouterStoreData {
+    let mut store = RouterStoreData::factory_defaults();
+    store.sections = vec![RoutingSection {
+        id: "VPN-Test".to_string(),
+        enabled: true,
+        label: "VPN Test Section".to_string(),
+        action: "connection".to_string(),
+        connection_type: "proxy".to_string(),
+        condition_refs: vec!["Cond-Test".to_string()],
+        outbound_source_refs: vec!["Sub-Test".to_string()],
+        ..Default::default()
+    }];
+    store.conditions = vec![TrafficCondition {
+        id: "Cond-Test".to_string(),
+        enabled: true,
+        name: "Test Condition".to_string(),
+        condition_type: "atomic".to_string(),
+        domains: vec!["example.org".to_string()],
+        ..Default::default()
+    }];
+    store.outbound_sources = vec![OutboundSource {
+        id: "Sub-Test".to_string(),
+        enabled: true,
+        name: "Test Subscription".to_string(),
+        source_type: "subscription".to_string(),
+        subscription_urls: vec!["https://example.org/sub".to_string()],
+        ..Default::default()
+    }];
+    store
+}
+
+#[tokio::test]
+async fn test_empty_or_whitespace_yaml_store_recovers_from_known_good() {
+    let dir = std::env::temp_dir().join(format!(
+        "tachyon_empty_yaml_lkg_{}_{}",
+        std::process::id(),
+        crate::crypto_gen::generate_hex(4)
+    ));
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let yaml_path = dir.join("tachyon.yaml");
+    let lkg_path = dir.join("tachyon.known_good.yaml");
+
+    let populated = build_populated_yaml_test_store();
+    write_store_json_if_changed(&yaml_path, &populated).expect("write yaml");
+    write_store_json_if_changed(&lkg_path, &populated).expect("write lkg");
+
+    for empty_payload in ["", "   \n# truncated after sudden reboot\n  \n"] {
+        std::fs::write(&yaml_path, empty_payload.as_bytes()).expect("truncate yaml");
+        let state = AppState::load_or_create(&yaml_path).expect("recover from LKG");
+        let guard = state.data.read().await;
+        assert_eq!(guard.sections.len(), 1);
+        assert_eq!(guard.sections[0].id, "VPN-Test");
+        assert_eq!(guard.conditions.len(), 1);
+        assert_eq!(guard.conditions[0].id, "Cond-Test");
+        assert_eq!(guard.outbound_sources.len(), 1);
+        assert_eq!(guard.outbound_sources[0].id, "Sub-Test");
+        drop(guard);
+        assert!(
+            state
+                .live
+                .read()
+                .await
+                .last_store_recovery_warning
+                .is_some(),
+            "recovery warning expected for payload {empty_payload:?}"
+        );
+        let restored_raw = std::fs::read_to_string(&yaml_path).expect("read restored yaml");
+        assert!(restored_raw.contains("VPN-Test"));
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn test_truncated_data_plane_only_yaml_recovers_control_plane_from_known_good() {
+    let dir = std::env::temp_dir().join(format!(
+        "tachyon_dp_only_yaml_lkg_{}_{}",
+        std::process::id(),
+        crate::crypto_gen::generate_hex(4)
+    ));
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let yaml_path = dir.join("tachyon.yaml");
+    let lkg_path = dir.join("tachyon.known_good.yaml");
+
+    let populated = build_populated_yaml_test_store();
+    write_store_json_if_changed(&yaml_path, &populated).expect("write yaml");
+    write_store_json_if_changed(&lkg_path, &populated).expect("write lkg");
+
+    let dp_only = "schema: tachyon/v1\nupstreams:\n  - id: direct\n    type: direct\n";
+    std::fs::write(&yaml_path, dp_only.as_bytes()).expect("write dp-only yaml");
+
+    let state = AppState::load_or_create(&yaml_path).expect("recover control plane from LKG");
+    {
+        let guard = state.data.read().await;
+        assert_eq!(guard.sections.len(), 1);
+        assert_eq!(guard.sections[0].id, "VPN-Test");
+        assert_eq!(guard.conditions[0].id, "Cond-Test");
+        assert_eq!(guard.outbound_sources[0].id, "Sub-Test");
+    }
+
+    // External loss of `router:` on disk while AppState is running must be rejected by reload_from_disk
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    std::fs::write(&yaml_path, dp_only.as_bytes()).expect("overwrite live yaml with dp-only");
+    assert!(
+        state.reload_from_disk().await.is_err(),
+        "reload_from_disk must reject sudden loss of router control plane when in-memory store is populated"
+    );
+    assert_eq!(state.data.read().await.sections[0].id, "VPN-Test");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_write_core_runtime_config_never_strips_control_plane_from_store_yaml() {
+    let dir = std::env::temp_dir().join(format!(
+        "tachyon_core_write_cp_{}_{}",
+        std::process::id(),
+        crate::crypto_gen::generate_hex(4)
+    ));
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let yaml_path = dir.join("tachyon.yaml");
+    let lkg_path = dir.join("tachyon.known_good.yaml");
+
+    let populated = build_populated_yaml_test_store();
+    write_store_json_if_changed(&yaml_path, &populated).expect("write yaml");
+    write_store_json_if_changed(&lkg_path, &populated).expect("write lkg");
+
+    let dp_cfg = serde_json::json!({
+        "log": { "level": "warn" },
+        "outbounds": [{ "type": "direct", "tag": "direct" }],
+        "route": { "final": "direct" }
+    });
+
+    // Even if tachyon.yaml was momentarily emptied on disk, LKG control-plane must be preserved
+    std::fs::write(&yaml_path, b"").expect("empty yaml");
+    crate::core_mgr::CoreManager::write_core_runtime_config_if_changed(&yaml_path, &dp_cfg)
+        .expect("write runtime config preserving LKG control plane");
+    let after_raw = std::fs::read_to_string(&yaml_path).expect("read yaml");
+    let (reloaded, _) = parse_store_from_str_tolerant(&after_raw).expect("parse unified yaml");
+    assert_eq!(reloaded.sections.len(), 1);
+    assert_eq!(reloaded.sections[0].id, "VPN-Test");
+    assert_eq!(reloaded.conditions[0].id, "Cond-Test");
+    assert_eq!(reloaded.outbound_sources[0].id, "Sub-Test");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_promote_to_known_good_refuses_to_clobber_populated_lkg_with_empty_store() {
+    let dir = std::env::temp_dir().join(format!(
+        "tachyon_lkg_guard_{}_{}",
+        std::process::id(),
+        crate::crypto_gen::generate_hex(4)
+    ));
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let lkg_path = dir.join("tachyon.known_good.yaml");
+
+    let populated = build_populated_yaml_test_store();
+    write_store_json_if_changed(&lkg_path, &populated).expect("seed lkg");
+
+    let empty = RouterStoreData::empty_base();
+    let written =
+        crate::transaction::promote_to_known_good(&lkg_path, &empty).expect("promote guard");
+    assert!(!written, "empty store must not clobber populated LKG");
+
+    let preserved = crate::transaction::load_known_good(&lkg_path).expect("load lkg");
+    assert_eq!(preserved.sections.len(), 1);
+    assert_eq!(preserved.sections[0].id, "VPN-Test");
+    assert_eq!(preserved.conditions[0].id, "Cond-Test");
+    assert_eq!(preserved.outbound_sources[0].id, "Sub-Test");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

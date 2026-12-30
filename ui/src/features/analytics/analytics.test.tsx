@@ -3526,4 +3526,139 @@ describe('v2.0.5-beta.8 parity fixes for Diagnostic & Monitoring modals', () => 
     expect(previewDlg.textContent).toContain('Фильтры: Хост=example.com');
     closeAllModals();
   });
+
+  it('TDD parity: MonitoringView removes Router chip & disables close buttons when core stopped, OperationsDock disables service-dependent tools during transition, HealthChecksPanel Expand all / Collapse healthy', async () => {
+    const { OperationsDock } = await import('./diagnostic/OperationsDock');
+
+    // 1. MonitoringView: no Router chip, close buttons disabled when !coreRunning
+    FakeWebSocket.instances = [];
+    FakeWebSocket.shouldFail = false;
+    vi.stubGlobal('WebSocket', FakeWebSocket as unknown as typeof WebSocket);
+    appStore.setState({ status: { ok: true, running: false, core_running: false } });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        jsonResponse({
+          ok: true,
+          connections: [
+            {
+              id: 'c-stopped-1',
+              source: 'core',
+              network: 'tcp',
+              src_ip: '192.168.1.50',
+              dst_ip: '1.1.1.1',
+              dst_port: 443,
+              host: 'example.com',
+              outbound: 'direct',
+              download: 100,
+              upload: 50,
+            },
+          ],
+          clash: { connections: [] },
+        }),
+      ),
+    );
+
+    const monHost = mount(<MonitoringView navKey="monitoring" />);
+    await flushPromises(6);
+    const connWs = FakeWebSocket.instances.find((ws) => ws.url.includes('/api/core/ws/connections'));
+    expect(connWs).toBeDefined();
+    act(() => {
+      connWs!.emitOpen();
+      connWs!.emitJson({
+        connections: [
+          {
+            id: 'c-stopped-1',
+            source: 'core',
+            network: 'tcp',
+            src_ip: '192.168.1.50',
+            dst_ip: '1.1.1.1',
+            dst_port: 443,
+            host: 'example.com',
+            outbound: 'direct',
+            download: 100,
+            upload: 50,
+          },
+        ],
+      });
+    });
+    await flushPromises(4);
+    expect(monHost.querySelector('.tachyon_monitoring-page__router-chip')).toBeNull();
+    const closeAllBtn = monHost.querySelector('#monitoring-close-all') as HTMLButtonElement;
+    expect(closeAllBtn.disabled).toBe(true);
+    const rowCloseBtn = monHost.querySelector('[data-close-conn="c-stopped-1"]') as HTMLButtonElement;
+    expect(rowCloseBtn).not.toBeNull();
+    expect(rowCloseBtn.disabled).toBe(true);
+
+    // 2. OperationsDock: disables service-dependent utility buttons while start/stop/restart transition is in progress
+    let resolveRestart!: (v: JsonRecord) => void;
+    vi.spyOn(endpoints.core, 'restart').mockImplementation(
+      () =>
+        new Promise((res) => {
+          resolveRestart = res as (v: JsonRecord) => void;
+        }),
+    );
+    appStore.setState({ status: { ok: true, running: true, core_running: true } });
+    const dockHost = mount(
+      <OperationsDock
+        onOpenLeakCheck={vi.fn()}
+        onOpenMtuScan={vi.fn()}
+        onOpenSpeedtest={vi.fn()}
+        onOpenStability={vi.fn()}
+        onOpenTlsProbe={vi.fn()}
+        onOpenRouteExplain={vi.fn()}
+        onOpenServiceCheck={vi.fn()}
+        onOpenAddresses={vi.fn()}
+        onOpenDoctorReport={vi.fn()}
+        onOpenViewLogs={vi.fn()}
+        onOpenCoreConfig={vi.fn()}
+        onOpenGlobalCheck={vi.fn()}
+        onOpenSupportBundle={vi.fn()}
+        onOpenPrometheusMetrics={vi.fn()}
+      />,
+    );
+    const restartBtn = clickButton(dockHost, /Перезапустить Tachyon/i);
+    expect(restartBtn.disabled).toBe(true);
+    const leakBtn = Array.from(dockHost.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Проверка утечек IP и DNS'),
+    ) as HTMLButtonElement;
+    expect(leakBtn.disabled).toBe(true);
+    const doctorBtn = Array.from(dockHost.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Запустить восстановление'),
+    ) as HTMLButtonElement;
+    expect(doctorBtn.disabled).toBe(true);
+    await act(async () => {
+      resolveRestart({ ok: true });
+    });
+    await flushPromises(4);
+    expect(leakBtn.disabled).toBe(false);
+
+    // 3. HealthChecksPanel: Expand all / Collapse healthy buttons
+    vi.stubGlobal('fetch', buildDiagnosticsFetchMock({ fakeipOk: false }));
+    const hcHost = mount(
+      <>
+        <HealthChecksPanel />
+        <ModalHost />
+        <ToastHost />
+      </>,
+    );
+    await act(async () => {
+      clickButton(hcHost, /Запустить диагностику/i);
+    });
+    await flushPromises(12);
+    closeAllModals();
+
+    const expandAllBtn = hcHost.querySelector('[data-checks-expand-all]') as HTMLButtonElement;
+    const collapseHealthyBtn = hcHost.querySelector('[data-checks-collapse-healthy]') as HTMLButtonElement;
+    expect(expandAllBtn).not.toBeNull();
+    expect(collapseHealthyBtn).not.toBeNull();
+
+    act(() => expandAllBtn.click());
+    expect(hcHost.querySelectorAll('.tachyon_diagnostic_alert--expanded').length).toBeGreaterThanOrEqual(4);
+
+    act(() => collapseHealthyBtn.click());
+    const expandedAlerts = Array.from(hcHost.querySelectorAll('.tachyon_diagnostic_alert--expanded'));
+    expect(expandedAlerts.some((el) => el.classList.contains('tachyon_diagnostic_alert--success'))).toBe(false);
+    expect(expandedAlerts.some((el) => el.classList.contains('tachyon_diagnostic_alert--error'))).toBe(true);
+  });
 });

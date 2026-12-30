@@ -16,6 +16,7 @@ const PAGE_STEP = 250;
 export interface ConnectionsTableProps {
   connections: NormalizedConnection[];
   closingId: string | null;
+  coreRunning?: boolean;
   deviceNames?: Record<string, string>;
   desyncDomains?: Set<string>;
   onCloseConnection: (id: string) => void;
@@ -24,6 +25,7 @@ export interface ConnectionsTableProps {
 export function ConnectionsTable({
   connections,
   closingId,
+  coreRunning = true,
   deviceNames,
   desyncDomains,
   onCloseConnection,
@@ -177,7 +179,7 @@ export function ConnectionsTable({
                         type="button"
                         class="btn tachyon_monitoring-page__row-action"
                         data-close-conn={conn.id}
-                        disabled={closingId === conn.id}
+                        disabled={!coreRunning || closingId === conn.id}
                         aria-label={tr(`Закрыть соединение ${hostVal}`, `Close connection ${hostVal}`)}
                         onClick={() => onCloseConnection(conn.id)}
                       >

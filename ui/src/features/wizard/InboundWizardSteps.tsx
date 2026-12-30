@@ -321,6 +321,7 @@ export function InboundWizardSteps({
     const portNum = rangeMatch ? Number(rangeMatch[1]) : NaN;
     const portEnd = rangeMatch?.[2] ? Number(rangeMatch[2]) : portNum;
     const needsPort = resolvedApiProto !== 'tailscale' && resolvedApiProto !== 'json_inbound';
+    const hasPort = trimmedPort.length > 0;
     const validPort =
       Number.isInteger(portNum) &&
       portNum >= 1 &&
@@ -328,10 +329,11 @@ export function InboundWizardSteps({
       Number.isInteger(portEnd) &&
       portEnd >= portNum &&
       portEnd <= 65535;
-    if (needsPort && !validPort) {
+    if ((needsPort || (resolvedApiProto === 'json_inbound' && hasPort)) && !validPort) {
       setError(tr('Укажите порт от 1 до 65535.', 'Enter a port between 1 and 65535.'));
       return;
     }
+    const effectivePort = validPort ? portNum : 0;
     setSaving(true);
     setError('');
     try {
@@ -351,10 +353,10 @@ export function InboundWizardSteps({
         label: finalLabel,
         protocol: resolvedApiProto,
         listen: asString(autoDefaults.listen, '0.0.0.0'),
-        listen_port: needsPort ? portNum : 0,
+        listen_port: effectivePort,
         public_host: publicHost.trim() || asString(autoDefaults.public_host),
-        public_port: needsPort ? portNum : 0,
-        ...(needsPort && trimmedPort.includes('-') ? { port_range: trimmedPort } : {}),
+        public_port: effectivePort,
+        ...(effectivePort > 0 && trimmedPort.includes('-') ? { port_range: trimmedPort } : {}),
         security: selectedProto.security || asString(autoDefaults.security, 'none'),
         country: country.trim().toUpperCase(),
         open_firewall_port: openFirewall,
@@ -542,7 +544,7 @@ export function InboundWizardSteps({
                 onInput={(e) => setLabel((e.currentTarget as HTMLInputElement).value)}
               />
             </label>
-            {resolvedApiProto !== 'tailscale' && resolvedApiProto !== 'json_inbound' && (
+            {resolvedApiProto !== 'tailscale' && (
               <label class="ty-wizard__field">
                 <span class="ty-wizard__label">{tr('Порт', 'Port')}</span>
                 <input
@@ -618,6 +620,7 @@ export function InboundWizardSteps({
                 <input
                   type="text"
                   class="ty-input"
+                  data-inbound-sni
                   value={sni}
                   onInput={(e) => setSni((e.currentTarget as HTMLInputElement).value)}
                 />

@@ -11,6 +11,16 @@ import {
   THEMES,
 } from '../theme/catalog';
 import { applyThemeConfig, loadThemeConfig, saveThemeConfig } from '../theme/engine';
+import {
+  HOLIDAY_MODE_STORAGE_KEY,
+  getHolidayMode,
+  isHolidayActive,
+  isHolidayDateWindow,
+  nextHolidayGreeting,
+  setHolidayMode,
+  subscribeHoliday,
+  toggleHolidayTurbo,
+} from '../theme/holiday';
 import { appStore } from './appStore';
 import { draftStore, isSensitiveFieldName } from './draftStore';
 import { modalStore } from './modalStore';
@@ -304,12 +314,60 @@ describe('theme catalog and engine', () => {
     vi.restoreAllMocks();
   });
 
-  it('exports all 18 themes, 5 sans fonts, 4 mono fonts, and 3 density presets', () => {
-    expect(THEMES).toHaveLength(18);
+  it('exports all 19 themes (including seasonal winter-frost), 5 sans fonts, 4 mono fonts, and 3 density presets', () => {
+    expect(THEMES).toHaveLength(19);
+    const winter = THEMES.find((theme) => theme.id === 'winter-frost');
+    expect(winter).toMatchObject({
+      id: 'winter-frost',
+      name: 'Winter Frost',
+      scheme: 'dark',
+      builtin: true,
+      seasonal: true,
+      colors: {
+        bg: '#0b111b',
+        accent: '#7dd3fc',
+      },
+    });
     expect(FONT_SANS_PRESETS).toHaveLength(5);
     expect(FONT_MONO_PRESETS).toHaveLength(4);
     expect(FONT_SIZE_PRESETS).toHaveLength(3);
     expect(DENSITY_PRESETS).toHaveLength(3);
+  });
+
+  it('evaluates holiday date window, mode persistence, turbo toggle, and neutral greetings', () => {
+    expect(isHolidayDateWindow(new Date(2026, 11, 19, 23, 59))).toBe(false);
+    expect(isHolidayDateWindow(new Date(2026, 11, 20, 0, 0))).toBe(true);
+    expect(isHolidayDateWindow(new Date(2026, 11, 31, 12, 0))).toBe(true);
+    expect(isHolidayDateWindow(new Date(2027, 0, 1, 0, 0))).toBe(true);
+    expect(isHolidayDateWindow(new Date(2027, 0, 10, 23, 59))).toBe(true);
+    expect(isHolidayDateWindow(new Date(2027, 0, 11, 0, 0))).toBe(false);
+
+    expect(getHolidayMode()).toBe('auto');
+    expect(isHolidayActive('on', new Date(2026, 6, 15))).toBe(true);
+    expect(isHolidayActive('off', new Date(2026, 11, 31))).toBe(false);
+    expect(isHolidayActive('auto', new Date(2026, 11, 31))).toBe(true);
+    expect(isHolidayActive('auto', new Date(2026, 6, 15))).toBe(false);
+
+    const listener = vi.fn();
+    const unsub = subscribeHoliday(listener);
+    setHolidayMode('on');
+    expect(localStorage.getItem(HOLIDAY_MODE_STORAGE_KEY)).toBe('on');
+    expect(getHolidayMode()).toBe('on');
+    expect(listener).toHaveBeenCalled();
+
+    const firstTurbo = toggleHolidayTurbo();
+    expect(firstTurbo).toBe(true);
+    expect(document.documentElement.dataset.holidayTurbo).toBe('1');
+    const secondTurbo = toggleHolidayTurbo();
+    expect(secondTurbo).toBe(false);
+    expect(document.documentElement.dataset.holidayTurbo).toBeUndefined();
+    unsub();
+
+    const g1 = nextHolidayGreeting();
+    const g2 = nextHolidayGreeting();
+    const g3 = nextHolidayGreeting();
+    expect(g1).not.toBe(g2);
+    expect([g1, g2, g3].every((g) => g.length > 10)).toBe(true);
   });
 
   it('applies apple-light and default-dark css vars and persists accent_theme', async () => {

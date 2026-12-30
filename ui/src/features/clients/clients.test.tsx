@@ -1009,7 +1009,7 @@ describe('GuestModeView allowed_ports validation', () => {
     expect(root.querySelector('[data-server-status-dot]')).not.toBeNull();
     expect(root.querySelector('[data-server-telemetry]')).not.toBeNull();
 
-    // Switch to Pipeline mode & open Quick Templates
+    // Switch to Pipeline mode & open Quick Templates via Add server button
     const pipeBtn = Array.from(root.querySelectorAll('button')).find((b) =>
       b.textContent?.includes('Конвейер'),
     ) as HTMLButtonElement;
@@ -1017,7 +1017,7 @@ describe('GuestModeView allowed_ports validation', () => {
     expect(root.querySelector('[data-screen="servers"]')?.getAttribute('data-view-mode')).toBe(
       'pipeline',
     );
-    act(() => (root.querySelector('[data-quick-server-toggle]') as HTMLButtonElement).click());
+    clickButtonByText(root, /Добавить сервер/i);
     expect(await waitForEl(document, '[data-quick-create="server"]')).not.toBeNull();
     expect(document.querySelectorAll('[data-quick-template]').length).toBe(24);
     expect(document.querySelector('[data-quick-create-search]')).not.toBeNull();
@@ -1211,7 +1211,8 @@ describe('GuestModeView allowed_ports validation', () => {
     await flushPromises();
     expect(srvRoot.querySelector('.tachyon-inbounds-strip')).not.toBeNull();
     expect(srvRoot.querySelector('[data-servers-wizard-btn]')).not.toBeNull();
-    expect(srvRoot.querySelector('[data-servers-telegram-enroll]')).not.toBeNull();
+    expect(srvRoot.querySelector('[data-servers-telegram-enroll]')).toBeNull();
+    expect(srvRoot.querySelector('[data-quick-server-toggle]')).toBeNull();
     const filterBtn = srvRoot.querySelector('.tachyon-studio-filter-trigger') as HTMLButtonElement;
     expect(filterBtn.textContent).toContain('Все протоколы');
     act(() => filterBtn.click());
@@ -1550,5 +1551,254 @@ describe('GuestModeView allowed_ports validation', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('parity A: ServersView toolbar removes Sub-WAN/Templates/Telegram, moves Sub-WAN to ServerSubscriptionModal details, gates Clients & Share/QR, and renders dynamic AWG version badge', async () => {
+    const baseStore = (appStore.getState().store ?? {}) as Record<string, unknown>;
+    const servers = [
+      ...(baseStore.servers as Array<Record<string, unknown>>),
+      { id: 'srv_awg_31', enabled: true, label: 'AWG 31', protocol: 'awg', listen_port: 51821, awg_version: '3.1' },
+      { id: 'srv_mtproto', enabled: true, label: 'TG MTProto', protocol: 'mtproto', listen_port: 443 },
+      { id: 'srv_shadowtls', enabled: true, label: 'ShadowTLS', protocol: 'shadowtls', listen_port: 8443 },
+      { id: 'srv_ts', enabled: true, label: 'Tailscale', protocol: 'tailscale' },
+      { id: 'srv_json', enabled: true, label: 'Raw JSON', protocol: 'json_inbound' },
+    ];
+    appStore.setState({ store: { ...baseStore, servers } });
+
+    vi.spyOn(endpoints.servers, 'subWanStatus').mockResolvedValue({
+      ok: true,
+      sub_wan: { ready: true, enabled: false, domain: 'sub.example.com', port: 8449, cert_path: '', key_path: '', issues: [] },
+    });
+    const subWanApplySpy = vi.spyOn(endpoints.servers, 'subWanApply').mockResolvedValue({
+      ok: true,
+      sub_wan: { enabled: true, wan_url: 'https://sub.example.com:8449/sub/tok' },
+    });
+    vi.spyOn(endpoints.core, 'connections').mockResolvedValue({ connections: [] });
+    vi.spyOn(endpoints.runtime, 'sectionState').mockResolvedValue({ ok: true, errors: {} });
+
+    const root = mount(
+      <>
+        <ServersView navKey="server" />
+        <ModalHost />
+        <ToastHost />
+      </>,
+    );
+    await flushPromises();
+
+    // Toolbar must not have Sub-WAN HTTPS, duplicate Шаблоны, or Connect via Telegram
+    expect(root.textContent).not.toContain('Sub-WAN HTTPS');
+    expect(root.querySelector('[data-quick-server-toggle]')).toBeNull();
+    expect(root.querySelector('[data-servers-telegram-enroll]')).toBeNull();
+    expect(root.querySelector('[data-sub-wan-panel]')).toBeNull();
+
+    // Dynamic AWG version badge
+    expect(root.querySelector('[data-server-id="srv_awg_1"]')?.textContent).toContain('AWG 2.0');
+    expect(root.querySelector('[data-server-id="srv_awg_31"]')?.textContent).toContain('AWG 3.1');
+
+    // Clients button gated to MULTI_USER_SERVER_PROTOCOLS
+    const vlessCard = root.querySelector('[data-server-id="srv_vless_1"]') as HTMLElement;
+    const mtprotoCard = root.querySelector('[data-server-id="srv_mtproto"]') as HTMLElement;
+    const shadowtlsCard = root.querySelector('[data-server-id="srv_shadowtls"]') as HTMLElement;
+    const tsCard = root.querySelector('[data-server-id="srv_ts"]') as HTMLElement;
+    const jsonCard = root.querySelector('[data-server-id="srv_json"]') as HTMLElement;
+
+    expect(vlessCard.textContent).toContain('Клиенты');
+    expect(mtprotoCard.textContent).not.toContain('Клиенты');
+    expect(shadowtlsCard.textContent).not.toContain('Клиенты');
+    expect(tsCard.textContent).not.toContain('Клиенты');
+    expect(jsonCard.textContent).not.toContain('Клиенты');
+
+    // Share / QR hidden on tailscale & json_inbound, visible on vless & mtproto
+    expect(vlessCard.textContent).toContain('QR');
+    expect(mtprotoCard.textContent).toContain('QR');
+    expect(tsCard.textContent).not.toContain('QR');
+    expect(jsonCard.textContent).not.toContain('QR');
+
+    // Sub-WAN lives inside <details> in ServerSubscriptionModal
+    clickButtonByText(root, /Настроить подписку/i);
+    await flushPromises();
+    const dialog = root.querySelector('[role="dialog"]') as HTMLElement;
+    const details = dialog.querySelector('details[data-sub-wan-details="true"]') as HTMLDetailsElement;
+    expect(details).not.toBeNull();
+    details.open = true;
+    const applySubWanBtn = Array.from(details.querySelectorAll('button')).find((b) =>
+      /Sub-WAN|Применить/i.test(b.textContent || ''),
+    ) as HTMLButtonElement;
+    expect(applySubWanBtn).not.toBeNull();
+    act(() => applySubWanBtn.click());
+    await flushPromises();
+    expect(subWanApplySpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('parity B: ServerModal enforces port-range gating, json_inbound firewall default, reverse-proxy auto-fill, vless_flow gating, reality port, openconnect cleanup, tailscale/mtproto defaults, and AWG 3.1 gating', async () => {
+    const saveSpy = vi.spyOn(endpoints.servers, 'save').mockResolvedValue({ ok: true });
+    const root = mount(
+      <>
+        <ServerModal initial={null} sections={[]} onClose={() => undefined} onSaved={() => undefined} />
+        <ToastHost />
+      </>,
+    );
+    await flushPromises();
+
+    // 1. listen_port_range hidden on VLESS, shown on Hysteria2
+    expect(root.querySelector('#ty-srv-port-range')).toBeNull();
+
+    // 4. vless_flow shown for VLESS + TCP + Reality, hidden when transport != tcp or security === none
+    expect(root.querySelector('[data-server-vless-flow="true"]')).not.toBeNull();
+    const transSelect = root.querySelector('#ty-srv-trans') as HTMLSelectElement;
+    act(() => {
+      transSelect.value = 'ws';
+      transSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await flushPromises();
+    expect(root.querySelector('[data-server-vless-flow="true"]')).toBeNull();
+    act(() => {
+      transSelect.value = 'tcp';
+      transSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await flushPromises();
+    const secSelect = root.querySelector('#ty-srv-sec-mode') as HTMLSelectElement;
+    act(() => {
+      secSelect.value = 'none';
+      secSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await flushPromises();
+    expect(root.querySelector('[data-server-vless-flow="true"]')).toBeNull();
+
+    // 5. reality_handshake_server_port (default 443) shown when security === reality
+    act(() => {
+      secSelect.value = 'reality';
+      secSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await flushPromises();
+    const realityPortInput = root.querySelector('[data-server-reality-port="true"]') as HTMLInputElement;
+    expect(realityPortInput).not.toBeNull();
+    expect(realityPortInput.value).toBe('443');
+
+    // 3. behind_reverse_proxy toggled true auto-fills listen='127.0.0.1' and open_firewall_port=false
+    const rproxyToggle = root.querySelector('[data-server-reverse-proxy="true"]') as HTMLElement;
+    const fwToggle = root.querySelector('#ty-srv-fw') as HTMLElement;
+    const listenInput = root.querySelector('#ty-srv-listen') as HTMLInputElement;
+    expect(listenInput.value).toBe('0.0.0.0');
+    act(() => rproxyToggle.click());
+    await flushPromises();
+    expect(listenInput.value).toBe('127.0.0.1');
+    expect(fwToggle.getAttribute('aria-checked')).toBe('false');
+
+    // 1b. hysteria2 shows listen_port_range
+    const protoSelect = root.querySelector('#ty-srv-proto') as HTMLSelectElement;
+    act(() => {
+      protoSelect.value = 'hysteria2';
+      protoSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await flushPromises();
+    expect(root.querySelector('#ty-srv-port-range')).not.toBeNull();
+
+    // 6. openconnect removes server_username / password
+    act(() => {
+      protoSelect.value = 'openconnect';
+      protoSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await flushPromises();
+    expect(root.querySelector('#ty-srv-password')).toBeNull();
+    expect(root.textContent).not.toContain('Логин');
+
+    // 2. json_inbound defaults open_firewall_port to false
+    act(() => {
+      protoSelect.value = 'json_inbound';
+      protoSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await flushPromises();
+    expect((root.querySelector('#ty-srv-fw') as HTMLElement).getAttribute('aria-checked')).toBe('false');
+
+    // 7. tailscale_control_url default & mtproto_tolerate_time_skewness boolean
+    act(() => {
+      protoSelect.value = 'tailscale';
+      protoSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await flushPromises();
+    const tsCtrl = root.querySelector('[data-server-ts-control-url="true"]') as HTMLInputElement;
+    expect(tsCtrl.value).toBe('https://controlplane.tailscale.com');
+
+    const mtRoot = mount(
+      <ServerModal
+        initial={{ id: 'srv_mt_new', label: 'MT', protocol: 'mtproto', listen_port: 443 }}
+        sections={[]}
+        onClose={() => undefined}
+        onSaved={() => undefined}
+      />,
+    );
+    await flushPromises();
+    clickButtonByText(mtRoot, /Сохранить/i);
+    await flushPromises();
+    expect(saveSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        protocol: 'mtproto',
+        mtproto_tolerate_time_skewness: expect.any(Boolean),
+      }),
+    );
+
+    // 8. AWG 3.1-only fields (awg_random_trailers, awg_disable_cookies, awg_s3, awg_s4) gated on awg_version === '3.1'
+    const awgRoot = mount(
+      <ServerModal
+        initial={{ id: 'srv_awg_gate', label: 'AWG', protocol: 'awg', listen_port: 51820, awg_version: '3.0' }}
+        sections={[]}
+        onClose={() => undefined}
+        onSaved={() => undefined}
+      />,
+    );
+    await flushPromises();
+    expect(awgRoot.textContent).not.toContain('AWG S3');
+    expect(awgRoot.textContent).not.toContain('AWG S4');
+    expect(awgRoot.textContent).not.toContain('Случайные трейлеры');
+    const awgVerSel = Array.from(awgRoot.querySelectorAll('.ty-form-row'))
+      .find((r) => r.textContent?.includes('Версия AWG'))
+      ?.querySelector('select') as HTMLSelectElement;
+    act(() => {
+      awgVerSel.value = '3.1';
+      awgVerSel.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await flushPromises();
+    expect(awgRoot.textContent).toContain('AWG S3');
+    expect(awgRoot.textContent).toContain('AWG S4');
+    expect(awgRoot.textContent).toContain('Случайные трейлеры');
+  });
+
+  it('parity C: SchedulesView renders individual section badges and GuestModeView defaults notify=true and clamps daily_time_limit <= 1440', async () => {
+    const baseStore = (appStore.getState().store ?? {}) as Record<string, unknown>;
+    const schedules = [
+      ...(baseStore.schedules as Array<Record<string, unknown>>),
+      {
+        id: 'sched_secs',
+        enabled: true,
+        label: 'По секциям',
+        target: 'sections',
+        sections: ['sec_main', 'sec_unknown'],
+        action: 'block',
+        days: [],
+      },
+    ];
+    const guestClean = { enabled: false, mode: 'selected' };
+    appStore.setState({ store: { ...baseStore, schedules, guest_mode: guestClean } });
+    draftStore.initBaseline({ ...baseStore, schedules, guest_mode: guestClean });
+
+    const schedRoot = mount(<SchedulesView navKey="schedule" />);
+    await flushPromises();
+    const secCard = schedRoot.querySelector('[data-schedule-id="sched_secs"]') as HTMLElement;
+    expect(secCard).not.toBeNull();
+    expect(secCard.querySelector('[data-schedule-section-badge="sec_main"]')?.textContent).toContain('Основной маршрут');
+    expect(secCard.querySelector('[data-schedule-section-badge="sec_unknown"]')?.textContent).toContain('sec_unknown');
+
+    const guestRoot = mount(<GuestModeView navKey="guest_mode" />);
+    await flushPromises();
+    const notifyRow = guestRoot.querySelector('[data-field-key="notify"]') as HTMLElement;
+    const notifyToggle = notifyRow.querySelector('input[type="checkbox"], button[role="switch"]') as HTMLElement;
+    expect(notifyToggle.getAttribute('aria-checked')).toBe('true');
+
+    const timeLimitRow = guestRoot.querySelector('[data-field-key="daily_time_limit"]') as HTMLElement;
+    const timeLimitInput = timeLimitRow.querySelector('input[type="number"]') as HTMLInputElement;
+    setInputValue(timeLimitInput, '2000');
+    await flushPromises();
+    expect(draftStore.getField('guest_mode', 'daily_time_limit')).toBeLessThanOrEqual(1440);
   });
 });

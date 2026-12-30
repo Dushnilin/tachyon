@@ -1744,7 +1744,7 @@ export function buildDashboardSections(
   for (const s of rawSources) {
     const src = asRecord(s);
     const sid = asString(src.id).trim();
-    const sName = decodeSubHeaderValue(asString(src.sub_title || src.name || sid));
+    const sName = decodeSubHeaderValue(asString(src.sub_profile_title || src.sub_title || src.name || sid));
     const isSub = asString(src.source_type).trim().toLowerCase() === 'subscription';
     if (sid) sourcesById.set(sid, src);
     const srcProtos = new Set<string>();
@@ -1869,6 +1869,13 @@ export function buildDashboardSections(
     if (bid) balancersById.set(bid, bal);
   }
 
+  const sectionsById = new Map<string, JsonRecord>();
+  for (const s of rawSections) {
+    const sec = asRecord(s);
+    const sid = asString(sec.id ?? sec['.name']).trim();
+    if (sid) sectionsById.set(sid, sec);
+  }
+
   const sectionCache = asRecord(runtimeState?.section_cache);
   const priorityMap = asRecord(runtimeState?.priority);
 
@@ -1903,7 +1910,6 @@ export function buildDashboardSections(
       const metaCountries = asRecord(meta.countries);
       const metaTransports = asRecord(meta.transports);
       const metaSources = asRecord(meta.sources);
-      const metaSourceIds = asRecord(meta.source_ids);
       const metaSourceNames = asRecord(meta.source_names);
       const metaPrefixes = asRecord(meta.prefixes);
       const hiddenTagsSet = new Set<string>([
@@ -1916,11 +1922,6 @@ export function buildDashboardSections(
         }
       }
       const metaNamesKeys = Object.keys(metaNames).filter((k) => k.trim());
-      const metaCoveredSourceIds = new Set<string>(
-        Object.values(metaSourceIds)
-          .map((v) => asString(v).trim())
-          .filter(Boolean),
-      );
       const urltestGroups = asRecord(cache.urltestGroups);
       const priorityGroups = asRecord(cache.priorityGroups);
       const prio = asRecord(priorityMap[id]);
@@ -1975,24 +1976,42 @@ export function buildDashboardSections(
       const levelByTag = new Map<string, { level: number; levelName: string; levelIndex: number }>();
 
       // Collect refs from real RoutingSection schema
-      const sourceRefs = toStringList(raw.outbound_source_refs);
       const groupRefs = Array.from(
         new Set([...toStringList(raw.outbound_group_ref), ...toStringList(raw.outbound_group_refs)]),
       );
       const balancerRefs = toStringList(raw.balancer_refs);
       const conditionRefs = toStringList(raw.condition_refs);
 
+      const visitedSourceIds = new Set<string>();
+      const referencedSourceIds = new Set<string>();
+      const isProxyOrSubSource = (src: JsonRecord): boolean => {
+        if (src.enabled !== undefined && !asBool(src.enabled, true)) return false;
+        const st = asString(src.source_type).trim().toLowerCase();
+        return (
+          st !== 'desync' &&
+          st !== 'direct' &&
+          st !== 'block' &&
+          st !== 'reject' &&
+          st !== 'dns' &&
+          st !== 'hosts'
+        );
+      };
+
       const addSourceNodes = (sid: string) => {
-        const src = sourcesById.get(sid);
+        const cleanSid = sid.trim();
+        if (!cleanSid || visitedSourceIds.has(cleanSid)) return;
+        visitedSourceIds.add(cleanSid);
+        const src = sourcesById.get(cleanSid);
         if (!src) return;
-        const sm = sourceMetaById.get(sid);
+        referencedSourceIds.add(cleanSid);
+        const sm = sourceMetaById.get(cleanSid);
         if (sm) {
           for (const p of sm.protocols) protocols.add(p);
           for (const t of sm.transports) transports.add(t);
         }
-        // When section_cache outboundMetadata already provides authoritative (e.g. prefixed)
-        // tags for this source, skip raw unprefixed cached_nodes tags to avoid duplicates.
-        if (metaCoveredSourceIds.has(sid)) return;
+        for (const mergedSid of toStringList(src.merged_subscription_ids)) {
+          addSourceNodes(mergedSid);
+        }
         const nodePrefix = asString(src.node_prefix).trim();
         const cachedNodes = Array.isArray(src.cached_nodes) ? src.cached_nodes : [];
         for (const cn of cachedNodes) {
@@ -2004,24 +2023,123 @@ export function buildDashboardSections(
               (nodePrefix
                 ? metaNamesKeys.some((mk) => mk.startsWith(nodePrefix) && mk.endsWith(tag))
                 : metaNamesKeys.some((mk) => mk !== tag && mk.endsWith(` ${tag}`))));
-          if (alreadyPrefixed) continue;
+          if (alreadyPrefixed || memberTags.has(tag)) continue;
           memberTags.add(tag);
         }
       };
 
-      for (const sid of sourceRefs) addSourceNodes(sid);
-      for (const gid of groupRefs) {
-        const grp = groupsById.get(gid);
-        if (!grp) continue;
-        for (const sid of toStringList(grp.source_refs)) addSourceNodes(sid);
+      const addSourceRef = (ref: string) => {
+        if (ref === '*') {
+          for (const s of rawSources) {
+            const src = asRecord(s);
+            const sid = asString(src.id).trim();
+            if (sid && isProxyOrSubSource(src)) addSourceNodes(sid);
+          }
+        } else {
+          addSourceNodes(ref);
+        }
+      };
+
+      const visitedGroupIds = new Set<string>();
+      const expandGroupRefs = (gid: string) => {
+        const cleanGid = gid.trim();
+        if (!cleanGid || visitedGroupIds.has(cleanGid)) return;
+        visitedGroupIds.add(cleanGid);
+        const grp = groupsById.get(cleanGid);
+        if (!grp) return;
+        for (const ref of toStringList(grp.source_refs)) addSourceRef(ref);
         for (const ref of toStringList(grp.primary_refs)) {
-          if (sourcesById.has(ref)) addSourceNodes(ref);
+          if (ref === '*' || sourcesById.has(ref)) addSourceRef(ref);
           else memberTags.add(ref);
         }
         for (const ref of toStringList(grp.backup_refs)) {
-          if (sourcesById.has(ref)) addSourceNodes(ref);
+          if (ref === '*' || sourcesById.has(ref)) addSourceRef(ref);
           else memberTags.add(ref);
         }
+      };
+
+      const visitedBalancerIds = new Set<string>();
+      const expandBalancerRefs = (bid: string) => {
+        const cleanBid = bid.trim();
+        if (!cleanBid || visitedBalancerIds.has(cleanBid)) return;
+        visitedBalancerIds.add(cleanBid);
+        const bal = balancersById.get(cleanBid);
+        if (!bal) return;
+        for (const ref of toStringList(bal.source_refs)) addSourceRef(ref);
+        for (const gid of [
+          ...toStringList(bal.outbound_group_ref),
+          ...toStringList(bal.outbound_group_refs),
+        ]) {
+          expandGroupRefs(gid);
+        }
+      };
+
+      const visitedSectionIds = new Set<string>();
+      const expandSectionRefs = (secRec: JsonRecord, secId: string) => {
+        if (!secId || visitedSectionIds.has(secId)) return;
+        visitedSectionIds.add(secId);
+        for (const sid of toStringList(secRec.outbound_source_refs)) addSourceRef(sid);
+        for (const gid of [
+          ...toStringList(secRec.outbound_group_ref),
+          ...toStringList(secRec.outbound_group_refs),
+        ]) {
+          expandGroupRefs(gid);
+        }
+        for (const bid of toStringList(secRec.balancer_refs)) expandBalancerRefs(bid);
+        for (const childSecId of toStringList(secRec.section_refs)) {
+          const childRec = sectionsById.get(childSecId);
+          if (childRec) expandSectionRefs(childRec, childSecId);
+        }
+      };
+
+      expandSectionRefs(raw, id);
+
+      let nextFallbackSubIdx =
+        subscriptionMeta.reduce((mx, item) => Math.max(mx, item.sourceIndex), 0) + 1;
+      for (const sid of referencedSourceIds) {
+        if (subSourceIndexById.has(sid)) continue;
+        const src = sourcesById.get(sid);
+        if (!src) continue;
+        if (asString(src.source_type).trim().toLowerCase() !== 'subscription') continue;
+        const cachedNodes = Array.isArray(src.cached_nodes) ? src.cached_nodes : [];
+        const sIdx = nextFallbackSubIdx++;
+        const upload = asNumber(src.sub_traffic_upload ?? src.sub_upload_bytes, 0);
+        const download = asNumber(src.sub_traffic_download ?? src.sub_download_bytes, 0);
+        const total = asNumber(src.sub_traffic_total ?? src.sub_total_bytes, 0);
+        const used = asNumber(src.sub_traffic_used, upload + download);
+        const lastError = asString(src.sub_last_error).trim();
+        const guardStatus =
+          asString(src.sub_guard_status).trim() || (lastError ? 'error' : undefined);
+        subscriptionMeta.push({
+          sourceId: sid,
+          sourceIndex: sIdx,
+          sourceKey: `sub:${sIdx}`,
+          title: decodeSubHeaderValue(
+            asString(src.sub_profile_title || src.sub_title || src.name || src.id || sid),
+          ),
+          nodeCount: cachedNodes.length,
+          hiddenCount: 0,
+          totalCount: cachedNodes.length,
+          updatedAt: asNumber(src.updated_unix ?? src.sub_updated_unix, 0) || undefined,
+          expire: asNumber(src.sub_expire_unix, 0) || undefined,
+          refillAt: asNumber(src.sub_refill_unix, 0) || undefined,
+          traffic: {
+            upload,
+            download,
+            used,
+            total,
+            remaining: Math.max(0, total - used),
+            isUnlimited: total === 0,
+          },
+          webPageUrl: asString(src.sub_web_page_url).trim() || undefined,
+          supportUrl: asString(src.sub_support_url).trim() || undefined,
+          infoUrl: asString(src.sub_info_url).trim() || undefined,
+          announce: decodeSubHeaderValue(asString(src.sub_announce)) || undefined,
+          guardStatus,
+          guardReason: lastError || undefined,
+          hidden: asBool(src.hidden, false),
+        });
+        subSourceIndexById.set(sid, sIdx);
       }
 
       // Collect tags, levels & auto-selection group info from runtime section_cache

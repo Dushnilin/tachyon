@@ -58,6 +58,7 @@ export function OperationsDock(props: OperationsDockProps) {
   /* @tachyon-full-only:end */
 
   const coreRunning = asBool(status?.running ?? status?.core_running, false);
+  const serviceBusy = busyAction === 'start' || busyAction === 'stop' || busyAction === 'restart';
   const autostartEnabled = autostartOverride ?? asBool(system?.autostart_enabled ?? status?.autostart_enabled, true);
 
   let automationMeta = 'DOCTOR';
@@ -172,35 +173,35 @@ export function OperationsDock(props: OperationsDockProps) {
             <span class="tachyon_diagnostic-action-group__subtitle">{tr('ПРОБЫ · ТРАССА', 'PROBES · TRACE')}</span>
           </header>
           <div class="tachyon_diagnostic-action-group__grid">
-            <button type="button" class="btn tachyon-diag-btn--action" onClick={props.onOpenServiceCheck}>
+            <button type="button" class="btn tachyon-diag-btn--action" disabled={serviceBusy} onClick={props.onOpenServiceCheck}>
               <IconList size={13} />
               {tr('Проверить сервисы', 'Check Services')}
             </button>
-            <button type="button" class="btn tachyon-diag-btn--action" onClick={props.onOpenLeakCheck}>
+            <button type="button" class="btn tachyon-diag-btn--action" disabled={serviceBusy} onClick={props.onOpenLeakCheck}>
               <IconCheck size={13} />
               {tr('Проверка утечек IP и DNS', 'IP & DNS Leak Test')}
             </button>
-            <button type="button" class="btn tachyon-diag-btn--action" onClick={props.onOpenRouteExplain}>
+            <button type="button" class="btn tachyon-diag-btn--action" disabled={serviceBusy} onClick={props.onOpenRouteExplain}>
               <IconList size={13} />
               {tr('Анализатор решений маршрутизации', 'Route Decision Explainer')}
             </button>
-            <button type="button" class="btn tachyon-diag-btn--action" onClick={props.onOpenAddresses}>
+            <button type="button" class="btn tachyon-diag-btn--action" disabled={serviceBusy} onClick={props.onOpenAddresses}>
               <IconGlobe size={13} />
               {tr('Адреса (здоровье узлов)', 'Addresses (Address Health)')}
             </button>
-            <button type="button" class="btn tachyon-diag-btn--action" onClick={props.onOpenStability}>
+            <button type="button" class="btn tachyon-diag-btn--action" disabled={serviceBusy} onClick={props.onOpenStability}>
               <IconCheck size={13} />
               {tr('Отчёт о стабильности', 'Stability & Fleet Report')}
             </button>
-            <button type="button" class="btn tachyon-diag-btn--action" onClick={props.onOpenSpeedtest}>
+            <button type="button" class="btn tachyon-diag-btn--action" disabled={serviceBusy} onClick={props.onOpenSpeedtest}>
               <IconZap size={13} />
               {tr('Тест скорости (10–100 МБ)', 'Speedtest (10–100 MB)')}
             </button>
-            <button type="button" class="btn tachyon-diag-btn--action" onClick={props.onOpenMtuScan}>
+            <button type="button" class="btn tachyon-diag-btn--action" disabled={serviceBusy} onClick={props.onOpenMtuScan}>
               <IconGlobe size={13} />
               {tr('Автоподбор MTU (1460..1280)', 'MtuAutoScan (1460..1280)')}
             </button>
-            <button type="button" class="btn tachyon-diag-btn--action" onClick={props.onOpenTlsProbe}>
+            <button type="button" class="btn tachyon-diag-btn--action" disabled={serviceBusy} onClick={props.onOpenTlsProbe}>
               <IconGlobe size={13} />
               {tr('TLS / донор-проба (probe-tls)', 'TLS / Donor Probe (probe-tls)')}
             </button>
@@ -218,25 +219,25 @@ export function OperationsDock(props: OperationsDockProps) {
           <div class="tachyon_diagnostic-action-group__grid">
             {/* @tachyon-full-only:start */}
             {canAiDoctor && props.onOpenAiDoctor && (
-              <button type="button" class="btn tachyon-diag-btn--action" onClick={props.onOpenAiDoctor}>
+              <button type="button" class="btn tachyon-diag-btn--action" disabled={serviceBusy} onClick={props.onOpenAiDoctor}>
                 <IconRefresh size={13} />
                 {tr('Запустить ИИ-доктора', 'Run AI Doctor')}
               </button>
             )}
             {canAiDoctor && props.onOpenAiChat && (
-              <button type="button" class="btn tachyon-diag-btn--action" onClick={props.onOpenAiChat}>
+              <button type="button" class="btn tachyon-diag-btn--action" disabled={serviceBusy} onClick={props.onOpenAiChat}>
                 <IconCheck size={13} />
                 {tr('ИИ Чат-ассистент', 'AI Chat Assistant')}
               </button>
             )}
             {/* @tachyon-full-only:end */}
-            <button type="button" class="btn tachyon-diag-btn--neutral" onClick={props.onOpenDoctorReport}>
+            <button type="button" class="btn tachyon-diag-btn--neutral" disabled={serviceBusy} onClick={props.onOpenDoctorReport}>
               <IconRefresh size={13} />
               {tr('Запустить восстановление', 'Run doctor repair')}
             </button>
             {/* @tachyon-full-only:start */}
             {canFuzzer && props.onOpenFuzzer && (
-              <button type="button" class="btn tachyon-diag-btn--action" onClick={props.onOpenFuzzer}>
+              <button type="button" class="btn tachyon-diag-btn--action" disabled={serviceBusy} onClick={props.onOpenFuzzer}>
                 <IconCirclePlay size={13} />
                 {tr('Подбор профилей десинхронизации', 'Desync Strategy Fuzzer')}
               </button>
@@ -254,15 +255,15 @@ export function OperationsDock(props: OperationsDockProps) {
             <span class="tachyon_diagnostic-action-group__subtitle">{tr('КОНФИГ · ЭКСПОРТ', 'CONFIG · EXPORT')}</span>
           </header>
           <div class="tachyon_diagnostic-action-group__grid">
-            <button type="button" class="btn tachyon-diag-btn--neutral" onClick={props.onOpenViewLogs}>
+            <button type="button" class="btn tachyon-diag-btn--neutral" disabled={serviceBusy} onClick={props.onOpenViewLogs}>
               <IconList size={13} />
               {tr('Посмотреть логи', 'View logs')}
             </button>
-            <button type="button" class="btn tachyon-diag-btn--neutral" onClick={props.onOpenCoreConfig}>
+            <button type="button" class="btn tachyon-diag-btn--neutral" disabled={serviceBusy} onClick={props.onOpenCoreConfig}>
               <IconSettings size={13} />
               {tr('Показать Tachyon Core конфигурацию', 'Show Tachyon Core config')}
             </button>
-            <button type="button" class="btn tachyon-diag-btn--neutral" onClick={props.onOpenGlobalCheck}>
+            <button type="button" class="btn tachyon-diag-btn--neutral" disabled={serviceBusy} onClick={props.onOpenGlobalCheck}>
               <IconCheck size={13} />
               {tr('Получить глобальную проверку', 'Get global check')}
             </button>
@@ -276,7 +277,7 @@ export function OperationsDock(props: OperationsDockProps) {
                 {tr('Пакет поддержки', 'Support Bundle')}
               </button>
             )}
-            <button type="button" class="btn tachyon-diag-btn--neutral" onClick={props.onOpenPrometheusMetrics}>
+            <button type="button" class="btn tachyon-diag-btn--neutral" disabled={serviceBusy} onClick={props.onOpenPrometheusMetrics}>
               <IconFileText size={14} />
               {tr('Метрики Prometheus (/metrics)', 'Prometheus Metrics (/metrics)')}
             </button>

@@ -55,6 +55,7 @@ export interface TachyonThemeDefinition {
   name: string;
   scheme: ThemeScheme;
   builtin?: boolean;
+  seasonal?: boolean;
   colors: TachyonThemeColors;
 }
 
@@ -164,21 +165,44 @@ export const DENSITY_PRESETS = FONT_SIZE_PRESETS;
 const BUILTIN_THEMES_PACKED =
   'default-dark,Default Dark,d,0b0b0c,141416,1c1c1f,26262b,0a84ff,409cff,f5f5f7,a1a1a6,7f7f84,30d158,ff9f0a,ff453a;default-light,Default Light,l,f5f7fb,ffffff,f1f5f9,e2e8f0,0a84ff,005bb5,0f172a,334155,475569,137337,ac5009,b91c1c;legacy-dark,Legacy Dark,d,0d1117,161b22,1f2630,28313d,58a6ff,79c0ff,e6edf3,919aa3,7c8590,3fb950,d29922,f85850;catppuccin,Catppuccin,d,1e1e2e,242436,313244,3b3d52,89b4fa,b4befe,cdd6f4,a6adc8,888da3,a6e3a1,f9e2af,f38ba8;dracula,Dracula,d,282a36,2f3241,383b4d,44475a,bd93f9,d1b3ff,f8f8f2,b6bbd2,909bbe,50fa7b,ffb86c,ff9090;everforest,Everforest,d,272e33,2e383c,374145,414b50,a7c080,b8d194,d3c6aa,b3bdb6,9ba399,a2d0ad,dbbc7f,eda2a3;gruvbox-material,Gruvbox Material,d,1d2021,282828,32302f,3c3836,d8a657,e78a4e,d4be98,afa28e,9b8e82,a9b665,e78a4e,ee827c;monokai,Monokai,d,272822,2e2f29,383a32,46483e,a6e22e,c4f35c,f8f8f2,c2c2b4,9c9783,a6e22e,e6db74,fc83ae;nord,Nord,d,2e3440,343b49,3b4252,434c5e,88c0d0,8fbcbb,eceff4,d8dee9,9ba7b7,bbcfaa,ebcb8b,f4abb2;one-dark-pro,One Dark Pro,d,21252b,282c34,323842,3e4451,61afef,82c4ff,abb2bf,adb3bd,8d95a2,9bc47c,e5c07b,e78d94;tokyo-night,Tokyo Night,d,1a1b26,202330,292e42,343b58,7aa2f7,9ab7ff,c0caf5,9ca7cf,818ab0,9ece6a,e0af68,f7768e;solarized-dark,Solarized Dark,d,002b36,073642,0d414f,144e5e,268bd2,30b9ae,eee8d5,afbaba,8a9da4,adc700,d5a200,ec918f;vesper,Vesper,d,101010,161616,1f1f1f,282828,ffc799,ffd8b8,ffffff,a0a0a0,818181,99ffe4,ffc799,ff8080;material-dark,Material Dark,d,121316,1b1d22,24272e,2e323b,82aaff,a5c2ff,eeffff,b2ccd6,7e84a6,c3e88d,ffcb6b,f07178;everforest-light,Everforest Light,l,edf2ec,f8fbf7,e2ebe0,d4e2d2,237a54,1a6142,1f2d27,465c52,62766d,276a3e,98580c,bb3939;material-light,Material Light,l,f5efe9,fffcf9,ede4db,e2d6ca,bf4b28,963619,221c18,554941,6c5f56,146637,8f4f00,b41f28;apple-light,Apple Light,l,f5f5f7,ffffff,ebebf0,e2e2e8,0071e3,005bb5,1d1d1f,515154,6e6e73,1d6d30,ae4e00,d30015;gruvbox-light,Gruvbox Light,l,f2e5bc,fbf1c7,ebdbb2,dfcfa0,076678,39694b,282828,504945,776a60,5c580b,88580f,9d0006';
 
-export const BUILTIN_THEMES: readonly TachyonThemeDefinition[] = BUILTIN_THEMES_PACKED.split(';').map((row) => {
-  const [id, name, sc, bg, surface, hover, elevated, accent, accentHover, text, text2, text3, success, warn, danger] = row.split(',');
-  const h = (v: string) => `#${v}`;
-  return {
-    id,
-    name,
-    scheme: sc === 'l' ? 'light' : 'dark',
+export const BUILTIN_THEMES: readonly TachyonThemeDefinition[] = [
+  ...BUILTIN_THEMES_PACKED.split(';').map((row) => {
+    const [id, name, sc, bg, surface, hover, elevated, accent, accentHover, text, text2, text3, success, warn, danger] = row.split(',');
+    const h = (v: string) => `#${v}`;
+    return {
+      id,
+      name,
+      scheme: (sc === 'l' ? 'light' : 'dark') as ThemeScheme,
+      builtin: true,
+      colors: {
+        bg: h(bg), surface: h(surface), hover: h(hover), elevated: h(elevated),
+        accent: h(accent), accentHover: h(accentHover), text: h(text), text2: h(text2),
+        text3: h(text3), success: h(success), warn: h(warn), danger: h(danger),
+      },
+    };
+  }),
+  {
+    id: 'winter-frost',
+    name: 'Winter Frost',
+    scheme: 'dark',
     builtin: true,
+    seasonal: true,
     colors: {
-      bg: h(bg), surface: h(surface), hover: h(hover), elevated: h(elevated),
-      accent: h(accent), accentHover: h(accentHover), text: h(text), text2: h(text2),
-      text3: h(text3), success: h(success), warn: h(warn), danger: h(danger),
+      bg: '#0b111b',
+      surface: '#111a27',
+      hover: '#182436',
+      elevated: '#162233',
+      accent: '#7dd3fc',
+      accentHover: '#bae6fd',
+      text: '#f1f5f9',
+      text2: '#94a3b8',
+      text3: '#64748b',
+      success: '#34d399',
+      warn: '#fbbf24',
+      danger: '#f87171',
     },
-  };
-});
+  },
+];
 
 export const THEMES = BUILTIN_THEMES;
 

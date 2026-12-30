@@ -90,6 +90,8 @@ export default defineConfig(({ mode }) => {
               norm.includes('/src/store/') ||
               norm.includes('/src/theme/') ||
               (norm.includes('/src/features/dashboard/') &&
+                !norm.includes('DashboardModals') &&
+                !norm.includes('DashboardModals') &&
                 !norm.includes('SectionAccordion') &&
                 !norm.includes('DashboardCustomizeModal') &&
                 !norm.includes('PinSitesModal') &&
@@ -109,6 +111,7 @@ export default defineConfig(({ mode }) => {
               norm.includes('SearchableMultiSelect') ||
               norm.includes('DynamicList') ||
               norm.includes('FormRow') ||
+              norm.includes('DashboardModals') ||
               norm.includes('SectionAccordion') ||
               norm.includes('DashboardCustomizeModal') ||
               norm.includes('PinSitesModal') ||

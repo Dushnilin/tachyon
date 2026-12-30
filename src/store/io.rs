@@ -275,6 +275,28 @@ pub fn is_yaml_store_path(path: &Path) -> bool {
         .is_some_and(|ext| ext.eq_ignore_ascii_case("yaml") || ext.eq_ignore_ascii_case("yml"))
 }
 
+pub fn store_has_user_entities(data: &RouterStoreData) -> bool {
+    !data.sections.is_empty()
+        || !data.conditions.is_empty()
+        || !data.outbound_sources.is_empty()
+        || !data.balancers.is_empty()
+        || !data.outbound_groups.is_empty()
+        || !data.servers.is_empty()
+        || !data.profiles.is_empty()
+        || !data.schedules.is_empty()
+}
+
+pub(super) fn raw_store_lacks_control_plane(raw: &str) -> bool {
+    let trimmed = raw.trim_start_matches('\u{FEFF}').trim_start();
+    if trimmed.is_empty() || trimmed.starts_with('{') {
+        return false;
+    }
+    crate::yaml_codec::parse_yaml(raw)
+        .ok()
+        .and_then(|v| v.as_object().cloned())
+        .is_some_and(|m| !m.contains_key("router") && !m.contains_key("settings"))
+}
+
 pub(super) fn sub_cache_path_for(store_path: &Path) -> PathBuf {
     #[cfg(test)]
     {
@@ -687,7 +709,28 @@ pub(super) fn recover_or_load_existing_store(
     lkg_path: &Path,
 ) -> anyhow::Result<(String, RouterStoreData, bool, Option<String>)> {
     match try_load_store_raw_and_parsed(path) {
-        Ok((raw, parsed, normalized)) => Ok((raw, parsed, normalized > 0, None)),
+        Ok((raw, parsed, normalized)) => {
+            if raw_store_lacks_control_plane(&raw)
+                && !store_has_user_entities(&parsed)
+                && lkg_path.exists()
+                && let Ok((lkg_raw, lkg_parsed, _)) = try_load_store_raw_and_parsed(lkg_path)
+                && store_has_user_entities(&lkg_parsed)
+            {
+                let rejected_path = save_rejected_store_backup(path, raw.as_bytes());
+                let saved_hint = rejected_path
+                    .as_ref()
+                    .map(|p| format!("; отвергнутый файл сохранён в {}", p.display()))
+                    .unwrap_or_default();
+                let warn_msg = format!(
+                    "Хранилище {} утратило секцию router; выполнен откат на {}{saved_hint}",
+                    path.display(),
+                    lkg_path.display()
+                );
+                eprintln!("[tachyon] {warn_msg}");
+                return Ok((lkg_raw, lkg_parsed, true, Some(warn_msg)));
+            }
+            Ok((raw, parsed, normalized > 0, None))
+        }
         Err(primary_err) => {
             let rejected_path = std::fs::read(path)
                 .ok()
@@ -1160,6 +1203,13 @@ impl AppState {
             return Ok(false);
         }
         let raw = std::fs::read_to_string(&self.path)?;
+        if raw_store_lacks_control_plane(&raw) && store_has_user_entities(&current) {
+            let _ = save_rejected_store_backup(&self.path, raw.as_bytes());
+            anyhow::bail!(
+                "Refusing to reload {}: missing router control plane while active store has entities",
+                self.path.display()
+            );
+        }
         let (mut parsed, normalized) = match parse_store_from_str_tolerant(&raw) {
             Ok(res) => res,
             Err(e) => {

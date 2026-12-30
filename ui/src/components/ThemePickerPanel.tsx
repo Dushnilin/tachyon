@@ -22,6 +22,11 @@ import {
   openThemeBuilderLazy,
   subscribeActiveTheme,
 } from '../theme/activeTheme';
+import {
+  setHolidayMode,
+  useHolidayState,
+  type HolidayMode,
+} from '../theme/holiday';
 
 export interface ThemePickerPanelProps {
   inline?: boolean;
@@ -32,6 +37,7 @@ export function ThemePickerPanel({ inline = false }: ThemePickerPanelProps) {
   const [customThemes, setCustomThemes] = useState<TachyonThemeDefinition[]>(
     () => loadCustomThemes(),
   );
+  const holiday = useHolidayState();
 
   const refreshCustom = () => setCustomThemes(loadCustomThemes());
 
@@ -307,6 +313,32 @@ export function ThemePickerPanel({ inline = false }: ThemePickerPanelProps) {
             ))}
           </div>
         </div>
+
+        <div class="tachyon-theme-auto-modes">
+          <div class="tachyon-theme-meta-lbl">
+            {tr('Праздничная атмосфера', 'Holiday atmosphere')}
+          </div>
+          <div class="tachyon-theme-scheme-tabs">
+            {(
+              [
+                ['auto', 'Авто', 'Auto'],
+                ['on', 'Вкл', 'On'],
+                ['off', 'Выкл', 'Off'],
+              ] as const
+            ).map(([id, ru, en]) => (
+              <button
+                key={id}
+                type="button"
+                class={`tachyon-theme-scheme-btn${holiday.mode === id ? ' is-active' : ''}`}
+                aria-pressed={holiday.mode === id}
+                data-holiday-mode-btn={id}
+                onClick={() => setHolidayMode(id as HolidayMode)}
+              >
+                {tr(ru, en)}
+              </button>
+            ))}
+          </div>
+        </div>
       </div>
 
       <div class="tachyon-theme-cards-grid">
@@ -318,10 +350,21 @@ export function ThemePickerPanel({ inline = false }: ThemePickerPanelProps) {
           if (cfg.mode !== 'manual' && theme.id === cfg.darkThemeId) tags.push(tr('Ночь', 'Night'));
           if (isCurrent) tags.push(tr('Активна', 'Active'));
           const statusText = tags.join(' · ');
+          const displayName =
+            theme.id === 'winter-frost'
+              ? tr('Зимняя ночь', 'Winter Frost')
+              : theme.name;
           const footer = (
             <div class="tachyon-theme-card__footer">
               <div class="tachyon-theme-card__name-wrap">
-                <span class="tachyon-theme-card__name">{theme.name}</span>
+                <span class="tachyon-theme-card__name">
+                  {displayName}
+                  {theme.seasonal && (
+                    <span class="tachyon-theme-card__seasonal-badge">
+                      {tr('Сезонная', 'Seasonal')}
+                    </span>
+                  )}
+                </span>
                 <span class="tachyon-theme-card__scheme">
                   {theme.scheme === 'light' ? tr('Светлая', 'Light') : tr('Тёмная', 'Dark')}
                 </span>

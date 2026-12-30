@@ -2021,15 +2021,19 @@ pub(super) fn apply_config_batch_boxed<'a>(
     })
 }
 
-fn read_json_dir_map(dir: &std::path::Path, out: &mut serde_json::Map<String, Value>) {
+fn read_json_dir_map(
+    dir: &std::path::Path,
+    out: &mut serde_json::Map<String, Value>,
+    mtimes: &mut std::collections::HashMap<String, std::time::SystemTime>,
+) {
     let Ok(rd) = std::fs::read_dir(dir) else {
         return;
     };
     for entry in rd.flatten() {
-        let Ok(ft) = entry.file_type() else {
+        let Ok(meta) = entry.metadata() else {
             continue;
         };
-        if !ft.is_file() {
+        if !meta.is_file() {
             continue;
         }
         let path = entry.path();
@@ -2042,9 +2046,16 @@ fn read_json_dir_map(dir: &std::path::Path, out: &mut serde_json::Map<String, Va
         if stem.is_empty() || stem.contains("..") || stem.contains('/') || stem.contains('\\') {
             continue;
         }
+        let mtime = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
+        if let Some(prev) = mtimes.get(stem)
+            && mtime < *prev
+        {
+            continue;
+        }
         if let Ok(raw) = std::fs::read_to_string(&path)
             && let Ok(parsed) = serde_json::from_str::<Value>(&raw)
         {
+            mtimes.insert(stem.to_string(), mtime);
             out.insert(stem.to_string(), parsed);
         }
     }
@@ -2052,25 +2063,38 @@ fn read_json_dir_map(dir: &std::path::Path, out: &mut serde_json::Map<String, Va
 
 pub(super) fn read_runtime_section_state_in(roots: &[std::path::PathBuf]) -> Value {
     let mut priority = serde_json::Map::new();
+    let mut priority_mtimes = std::collections::HashMap::new();
     let mut section_cache = serde_json::Map::new();
+    let mut cache_mtimes = std::collections::HashMap::new();
     let mut errors = serde_json::Map::new();
+    let mut error_mtimes = std::collections::HashMap::new();
 
     for root in roots {
-        read_json_dir_map(&root.join("priority"), &mut priority);
-        read_json_dir_map(&root.join("section-cache"), &mut section_cache);
+        read_json_dir_map(&root.join("priority"), &mut priority, &mut priority_mtimes);
+        read_json_dir_map(
+            &root.join("section-cache"),
+            &mut section_cache,
+            &mut cache_mtimes,
+        );
 
         let err_file = root.join("section-errors.json");
-        if std::fs::symlink_metadata(&err_file)
-            .map(|m| m.file_type().is_file())
-            .unwrap_or(false)
+        if let Ok(meta) = std::fs::symlink_metadata(&err_file)
+            && meta.file_type().is_file()
             && let Ok(raw) = std::fs::read_to_string(&err_file)
             && let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&raw)
         {
+            let mtime = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
             for (k, v) in map {
+                if let Some(prev) = error_mtimes.get(&k)
+                    && mtime < *prev
+                {
+                    continue;
+                }
                 let msg = match v {
                     Value::String(s) => s,
                     other => other.to_string(),
                 };
+                error_mtimes.insert(k.clone(), mtime);
                 errors.insert(k, Value::String(msg));
             }
         }
@@ -2078,10 +2102,10 @@ pub(super) fn read_runtime_section_state_in(roots: &[std::path::PathBuf]) -> Val
         let err_dir = root.join("section-errors");
         if let Ok(rd) = std::fs::read_dir(&err_dir) {
             for entry in rd.flatten() {
-                let Ok(ft) = entry.file_type() else {
+                let Ok(meta) = entry.metadata() else {
                     continue;
                 };
-                if !ft.is_file() {
+                if !meta.is_file() {
                     continue;
                 }
                 let path = entry.path();
@@ -2095,9 +2119,16 @@ pub(super) fn read_runtime_section_state_in(roots: &[std::path::PathBuf]) -> Val
                 {
                     continue;
                 }
+                let mtime = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
+                if let Some(prev) = error_mtimes.get(stem)
+                    && mtime < *prev
+                {
+                    continue;
+                }
                 if let Ok(raw) = std::fs::read_to_string(&path) {
                     let trimmed = raw.trim();
                     if !trimmed.is_empty() {
+                        error_mtimes.insert(stem.to_string(), mtime);
                         errors.insert(stem.to_string(), Value::String(trimmed.to_string()));
                     }
                 }
@@ -2324,4 +2355,44 @@ pub(super) fn read_ruleset_preview_from_file(
         "items": items,
         "total": total,
     }))
+}
+
+#[cfg(test)]
+mod runtime_section_state_tests {
+    use super::*;
+
+    #[test]
+    fn test_read_runtime_section_state_prefers_newer_mtime_across_roots() {
+        let base = std::env::temp_dir().join(format!(
+            "tachyon_rt_sec_mtime_{}_{}",
+            std::process::id(),
+            crate::crypto_gen::generate_hex(4)
+        ));
+        let root_older = base.join("older");
+        let root_newer = base.join("newer");
+        std::fs::create_dir_all(root_older.join("section-cache")).expect("mkdir older");
+        std::fs::create_dir_all(root_newer.join("section-cache")).expect("mkdir newer");
+
+        std::fs::write(
+            root_older.join("section-cache/Main.json"),
+            r#"{"revision":"stale"}"#,
+        )
+        .expect("write older");
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        std::fs::write(
+            root_newer.join("section-cache/Main.json"),
+            r#"{"revision":"fresh"}"#,
+        )
+        .expect("write newer");
+
+        let res = read_runtime_section_state_in(&[root_newer, root_older]);
+        let _ = std::fs::remove_dir_all(&base);
+
+        assert_eq!(
+            res.pointer("/section_cache/Main/revision")
+                .and_then(Value::as_str),
+            Some("fresh"),
+            "stale secondary root must not overwrite newer primary section-cache"
+        );
+    }
 }

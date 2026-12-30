@@ -292,10 +292,10 @@ describe('Task 7: Маршруты (StudioDeck, SectionModal, AmneziaPremium, Ru
 
     const modal = root.querySelector('[role="dialog"]');
     expect(modal).toBeTruthy();
-    expect(modal?.textContent).toContain('Настройки');
-    expect(modal?.textContent).toContain('Условия');
-    expect(modal?.textContent).toContain('Серверы');
-    expect(modal?.textContent).toContain('Ручная настройка');
+    expect(Array.from(modal?.querySelectorAll('[role="tab"]') ?? []).map((b) => b.textContent?.trim())).toEqual([
+      'Настройки',
+      'Условия',
+    ]);
     expect(modal?.textContent).toContain('#1 [0..52]');
 
     // Update split_pos live and confirm preview updates
@@ -835,7 +835,7 @@ describe('Task 7: Маршруты (StudioDeck, SectionModal, AmneziaPremium, Ru
     act(() => condTab.click());
     expect(condTab.getAttribute('aria-selected')).toBe('true');
 
-    // Switch back to proxy to verify all 4 tabs appear
+    // Switch back to proxy to verify 3 tabs appear (no awg_manual)
     const setTab = Array.from(modal.querySelectorAll('[role="tab"]')).find((b) =>
       b.textContent?.includes('Настройки'),
     ) as HTMLButtonElement;
@@ -844,7 +844,12 @@ describe('Task 7: Маршруты (StudioDeck, SectionModal, AmneziaPremium, Ru
       actionSelect.value = 'proxy';
       actionSelect.dispatchEvent(new Event('change', { bubbles: true }));
     });
-    for (const label of ['Условия', 'Серверы', 'Ручная настройка']) {
+    expect(Array.from(modal.querySelectorAll('[role="tab"]')).map((b) => b.textContent?.trim())).toEqual([
+      'Настройки',
+      'Условия',
+      'Серверы',
+    ]);
+    for (const label of ['Условия', 'Серверы']) {
       const tabBtn = Array.from(modal.querySelectorAll('[role="tab"]')).find((b) =>
         b.textContent?.includes(label),
       ) as HTMLButtonElement;
@@ -865,12 +870,21 @@ describe('Task 7: Маршруты (StudioDeck, SectionModal, AmneziaPremium, Ru
     );
     await flushPromises();
 
+    const editFast = root.querySelector('[data-edit-balancer="bal_fast"]') as HTMLButtonElement;
+    act(() => editFast.click());
+    await flushPromises();
+    expect(root.querySelector('[role="dialog"] [data-field="testing_urls"]')).toBeTruthy();
+    expect(root.querySelector('[role="dialog"] [data-field="health_urls"]')).toBeNull();
+    closeAllModals();
+    await flushPromises();
+
     const editPrio = root.querySelector('[data-edit-balancer="bal_prio"]') as HTMLButtonElement;
     act(() => editPrio.click());
     await flushPromises();
 
     const modal = root.querySelector('[role="dialog"]')!;
-    expect(modal.querySelector('[data-field="testing_urls"]')).toBeTruthy();
+    expect(modal.querySelector('[data-field="testing_urls"]')).toBeNull();
+    expect(modal.querySelector('[data-field="health_urls"]')).toBeTruthy();
     expect(modal.querySelector('[data-field="priority_levels"]')).toBeTruthy();
     const recInput = modal.querySelector('[data-field="recovery_check_interval"]') as HTMLInputElement;
     expect(recInput).toBeTruthy();
@@ -1029,13 +1043,13 @@ describe('Task 7: Маршруты (StudioDeck, SectionModal, AmneziaPremium, Ru
     const modal = root.querySelector('[role="dialog"]') as HTMLElement;
     expect(modal.textContent).toContain('Использовать DNS провайдера с порта WAN');
 
-    // Conditions tab exposes domains and ports lists
+    // Conditions tab exposes domains and rule_set_urls, and hides ports for dns
     const condTab = Array.from(modal.querySelectorAll('[role="tab"]')).find((b) =>
       b.textContent?.includes('Условия'),
     ) as HTMLButtonElement;
     act(() => condTab.click());
     expect(modal.textContent).toContain('Домены');
-    expect(modal.textContent).toContain('Порты');
+    expect(modal.textContent).not.toContain('Порты');
   });
 
   it('matches v2.0.5-beta.8 studio helpers: balancer badges, base64 sub headers, pluralRu, and URL Prober placement', async () => {
@@ -1329,41 +1343,19 @@ describe('Task 7: Маршруты (StudioDeck, SectionModal, AmneziaPremium, Ru
         onSaved={() => undefined}
       />,
     );
-    expect(secRoot.querySelector('[data-section-fail-policy-tuning]')).not.toBeNull();
+    expect(secRoot.querySelector('[data-section-fail-policy-tuning]')).toBeNull();
     expect(secRoot.querySelector('[data-field="desync_opts"]')).not.toBeNull();
     expect(secRoot.querySelector('[data-section-open-fuzzer]')).not.toBeNull();
-    const awgTabBtn = Array.from(secRoot.querySelectorAll('[role="tab"]')).find((el) =>
-      el.textContent?.includes('Ручная настройка'),
-    ) as HTMLButtonElement;
-    act(() => awgTabBtn.click());
-    expect(secRoot.querySelector('[data-section-awg-info]')).not.toBeNull();
-    expect(secRoot.querySelector('[data-section-awg-manual]')).toBeNull();
+    expect(Array.from(secRoot.querySelectorAll('[role="tab"]')).map((el) => el.textContent?.trim())).toEqual([
+      'Настройки',
+      'Условия',
+    ]);
     expect(secRoot.textContent).not.toContain('awg_private_key');
     expect(secRoot.textContent).not.toContain('fail_policy_timeout');
     expect(secRoot.textContent).not.toContain('sort_by_latency');
     expect(secRoot.textContent).not.toContain('packet_encoding');
     expect(secRoot.textContent).not.toContain('resolve_real_ip_for_routing');
-    // Switch to settings tab and verify translated fail_policy labels & responsive grid
-    const settingsTabBtn = Array.from(secRoot.querySelectorAll('[role="tab"]')).find((el) =>
-      el.textContent?.includes('Настройки'),
-    ) as HTMLButtonElement;
-    act(() => settingsTabBtn.click());
-    expect(secRoot.textContent).toContain('Таймаут (мс)');
-    expect(secRoot.textContent).toContain('Порог восстановления');
-    expect(secRoot.textContent).toContain('UDP over TCP (инкапсуляция UDP)');
-    expect(secRoot.textContent).toContain('Сортировать по задержке');
-    expect(secRoot.textContent).toContain('Разрешать реальный IP для маршрутизации');
-    expect(secRoot.textContent).toContain('Проверять прямое соединение WAN');
-    const tuningBlock = secRoot.querySelector('[data-section-fail-policy-tuning]') as HTMLElement;
-    expect(tuningBlock.querySelectorAll('.ty-form-row').length).toBeGreaterThan(0);
-    expect(tuningBlock.querySelector('div[style*="grid-template-columns"]')).toBeNull();
-    // Switch to servers tab and verify dead override_priority_levels control is removed
-    const serversTabBtn = Array.from(secRoot.querySelectorAll('[role="tab"]')).find((el) =>
-      el.textContent?.includes('Серверы'),
-    ) as HTMLButtonElement;
-    act(() => serversTabBtn.click());
-    expect(secRoot.textContent).not.toContain('override_priority_levels');
-    act(() => awgTabBtn.click());
+
     const saveSecBtn = Array.from(secRoot.querySelectorAll('button.btn-primary')).pop() as HTMLButtonElement;
     await act(async () => saveSecBtn.click());
     await flushPromises();
@@ -1380,6 +1372,36 @@ describe('Task 7: Маршруты (StudioDeck, SectionModal, AmneziaPremium, Ru
     expect('dns_server' in secPayload).toBe(false);
     expect('mode_overrides_json' in secPayload).toBe(false);
     expect(Object.keys(secPayload).some((k) => k.startsWith('awg_'))).toBe(false);
+
+    // Tunnel proxy section shows fail_policy tuning, packet_encoding, sort_by_latency, resolve_real_ip_for_routing, and 3 tabs (no awg_manual)
+    const proxySecRoot = mount(
+      <SectionModal
+        initial={{ id: 'sec_proxy_t', label: 'ProxyT', action: 'proxy', fail_policy: 'direct' }}
+        allSections={[]}
+        conditions={[]}
+        sources={[]}
+        balancers={[]}
+        groups={[]}
+        onClose={() => undefined}
+        onSaved={() => undefined}
+      />,
+    );
+    expect(proxySecRoot.querySelector('[data-section-fail-policy-tuning]')).not.toBeNull();
+    expect(proxySecRoot.textContent).toContain('Таймаут (мс)');
+    expect(proxySecRoot.textContent).toContain('Порог восстановления');
+    expect(proxySecRoot.textContent).toContain('UDP over TCP (инкапсуляция UDP)');
+    expect(proxySecRoot.textContent).toContain('Сортировать по задержке');
+    expect(proxySecRoot.textContent).toContain('Разрешать реальный IP для маршрутизации');
+    expect(proxySecRoot.textContent).toContain('Проверять прямое соединение WAN');
+    const tuningBlock = proxySecRoot.querySelector('[data-section-fail-policy-tuning]') as HTMLElement;
+    expect(tuningBlock.querySelectorAll('.ty-form-row').length).toBeGreaterThan(0);
+    expect(tuningBlock.querySelector('div[style*="grid-template-columns"]')).toBeNull();
+    const serversTabBtn = Array.from(proxySecRoot.querySelectorAll('[role="tab"]')).find((el) =>
+      el.textContent?.includes('Серверы'),
+    ) as HTMLButtonElement;
+    expect(serversTabBtn).toBeTruthy();
+    act(() => serversTabBtn.click());
+    expect(proxySecRoot.textContent).not.toContain('override_priority_levels');
 
     // Default fail_policy is 'keep' and hides fail-policy tuning block
     const keepSecRoot = mount(
@@ -1975,5 +1997,526 @@ describe('Task 7: Маршруты (StudioDeck, SectionModal, AmneziaPremium, Ru
     expect(
       helpers.matchGroupNodes({ filter_mode: 'disabled', exclude_protocols: ['shadowsocks'] }, sampleSrcs).map((n) => n.tag),
     ).toEqual(['nl-vless', 'de-ss']);
+  });
+
+  it('SectionModal parity: removes awg_manual, gates tabs/fields per action, supports live Desync profile selection and clean action switching', async () => {
+    const saveSpy = vi.spyOn(endpoints.sections, 'save').mockResolvedValue({ ok: true });
+    const allSections = [
+      { id: 'sec_tunnel', label: 'TunnelProxy', action: 'proxy' },
+      { id: 'sec_blk', label: 'BlockSec', action: 'block' },
+      { id: 'sec_dns', label: 'DnsSec', action: 'dns' },
+      { id: 'sec_desync_other', label: 'DesyncOther', action: 'connection', connection_type: 'desync' },
+    ];
+    const sources = [
+      { id: 'src_sub', name: 'SubSource', source_type: 'subscription' },
+      { id: 'src_awg', name: 'AwgSource', source_type: 'awg' },
+      { id: 'src_desync', name: 'DesyncProfile1', source_type: 'desync' },
+    ];
+
+    // 1. Live router schema: action='connection', connection_type='desync' is treated as Desync
+    const desyncRoot = mount(
+      <SectionModal
+        initial={{
+          id: 'sec_desync_live',
+          label: 'LiveDesync',
+          action: 'connection',
+          connection_type: 'desync',
+          outbound_source_refs: ['src_desync'],
+          nfqws2_opt: '--dpi-desync=fake',
+          description: 'My desc',
+        }}
+        allSections={allSections}
+        conditions={[]}
+        sources={sources}
+        balancers={[]}
+        groups={[]}
+        onClose={() => undefined}
+        onSaved={() => undefined}
+      />,
+    );
+    expect(Array.from(desyncRoot.querySelectorAll('[role="tab"]')).map((b) => b.textContent?.trim())).toEqual([
+      'Настройки',
+      'Условия',
+    ]);
+    expect(desyncRoot.querySelector('[data-field="nfqws2_opt"]')).not.toBeNull();
+    expect(desyncRoot.querySelector('[data-field="description"]')).not.toBeNull();
+    expect(desyncRoot.querySelector('[data-field="bind_interface"]')).toBeNull();
+    expect(desyncRoot.querySelector('[data-field="mixed_proxy_enabled"]')).toBeNull();
+    expect(desyncRoot.querySelector('[data-field="fail_policy"]')).toBeNull();
+    expect(desyncRoot.querySelector('[data-field="packet_encoding"]')).toBeNull();
+
+    const desyncProfileSel = desyncRoot.querySelector('[data-field="desync_profile"] select') as HTMLSelectElement | null;
+    expect(desyncProfileSel).not.toBeNull();
+    const profOpts = Array.from(desyncProfileSel!.options).map((o) => o.value);
+    expect(profOpts).toEqual(['', 'src_desync']);
+    expect(desyncProfileSel!.value).toBe('src_desync');
+
+    // Switch to inline '' -> sets outbound_source_refs=[], action='desync', connection_type='desync'
+    act(() => {
+      desyncProfileSel!.value = '';
+      desyncProfileSel!.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await act(async () => (desyncRoot.querySelector('button.btn-primary') as HTMLButtonElement).click());
+    await flushPromises();
+    expect(saveSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        action: 'desync',
+        connection_type: 'desync',
+        outbound_source_refs: [],
+      }),
+    );
+
+    // Select DesyncProfile1 -> sets outbound_source_refs=['src_desync'], action='connection', connection_type='desync'
+    act(() => {
+      desyncProfileSel!.value = 'src_desync';
+      desyncProfileSel!.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await act(async () => (desyncRoot.querySelector('button.btn-primary') as HTMLButtonElement).click());
+    await flushPromises();
+    expect(saveSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        action: 'connection',
+        connection_type: 'desync',
+        outbound_source_refs: ['src_desync'],
+      }),
+    );
+
+    // Conditions tab on desync hides server_domain_rules and routed_dns_enabled
+    const desyncCondTab = Array.from(desyncRoot.querySelectorAll('[role="tab"]'))[1] as HTMLButtonElement;
+    act(() => desyncCondTab.click());
+    expect(desyncRoot.querySelector('[data-field="server_domain_rules"]')).toBeNull();
+    expect(desyncRoot.querySelector('[data-field="routed_dns_enabled"]')).toBeNull();
+
+    // 2. Proxy section: on servers tab, auto-resets to settings when switching action to desync, filters detour & sources
+    const proxyRoot = mount(
+      <SectionModal
+        initial={{
+          id: 'sec_p',
+          label: 'Proxy',
+          action: 'proxy',
+          outbound_source_refs: ['src_sub'],
+          balancer_refs: ['bal_fast'],
+          outbound_group_refs: ['grp_eu'],
+          mixed_proxy_enabled: true,
+        }}
+        allSections={allSections}
+        conditions={[]}
+        sources={sources}
+        balancers={[{ id: 'bal_fast', name: 'FastBal' }]}
+        groups={[{ id: 'grp_eu', name: 'EUGroups' }]}
+        onClose={() => undefined}
+        onSaved={() => undefined}
+      />,
+    );
+    expect(proxyRoot.querySelector('[data-field="bind_interface"]')).not.toBeNull();
+    expect(proxyRoot.querySelector('[data-field="mixed_proxy_port"]')).not.toBeNull();
+    expect(proxyRoot.querySelector('[data-field="nfqws2_opt"]')).toBeNull();
+    const actionOpts = Array.from(
+      (proxyRoot.querySelectorAll('select')[0] as HTMLSelectElement).options,
+    ).map((o) => o.value);
+    expect(actionOpts).not.toContain('awg');
+    expect(actionOpts).not.toContain('warp');
+
+    // Servers tab excludes desync source and filters detour sections
+    const srvTab = Array.from(proxyRoot.querySelectorAll('[role="tab"]'))[2] as HTMLButtonElement;
+    act(() => srvTab.click());
+    expect(srvTab.getAttribute('aria-selected')).toBe('true');
+    const srcBtns = proxyRoot.querySelectorAll('[data-field="outbound_source_refs"] button');
+    const srcDropBtn = srcBtns[srcBtns.length - 1] as HTMLButtonElement;
+    act(() => srcDropBtn.click());
+    expect(proxyRoot.querySelector('[data-field="outbound_source_refs"]')?.textContent).toContain('SubSource');
+    expect(proxyRoot.querySelector('[data-field="outbound_source_refs"]')?.textContent).not.toContain('DesyncProfile1');
+
+    const detourChk = proxyRoot.querySelector('[data-field="outbound_detour_enabled"] input[type="checkbox"]') as HTMLInputElement;
+    act(() => {
+      detourChk.checked = true;
+      detourChk.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    const detourSel = proxyRoot.querySelector('[data-field="outbound_detour_section"] select') as HTMLSelectElement;
+    const detourOpts = Array.from(detourSel.options).map((o) => o.value);
+    expect(detourOpts).toContain('sec_tunnel');
+    expect(detourOpts).not.toContain('sec_blk');
+    expect(detourOpts).not.toContain('sec_dns');
+    expect(detourOpts).not.toContain('sec_desync_other');
+
+    // Switch action back on settings -> wait: test auto-reset when action changes externally or via settings
+    act(() => (Array.from(proxyRoot.querySelectorAll('[role="tab"]'))[0] as HTMLButtonElement).click());
+    const actSel = proxyRoot.querySelectorAll('select')[0] as HTMLSelectElement;
+    act(() => {
+      actSel.value = 'desync';
+      actSel.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    expect(Array.from(proxyRoot.querySelectorAll('[role="tab"]')).map((b) => b.textContent?.trim())).toEqual([
+      'Настройки',
+      'Условия',
+    ]);
+    await act(async () => (proxyRoot.querySelector('button.btn-primary') as HTMLButtonElement).click());
+    await flushPromises();
+    expect(saveSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        connection_type: 'desync',
+        outbound_source_refs: [],
+        balancer_refs: [],
+        outbound_group_refs: [],
+      }),
+    );
+
+    // 3. DNS & Block conditions gating
+    const dnsRoot = mount(
+      <SectionModal
+        initial={{ id: 'sec_d', label: 'DNS', action: 'dns' }}
+        allSections={allSections}
+        conditions={[]}
+        sources={sources}
+        balancers={[]}
+        groups={[]}
+        onClose={() => undefined}
+        onSaved={() => undefined}
+      />,
+    );
+    expect(dnsRoot.querySelector('[data-field="ipv6_support"]')).toBeNull();
+    act(() => (Array.from(dnsRoot.querySelectorAll('[role="tab"]'))[1] as HTMLButtonElement).click());
+    expect(dnsRoot.querySelector('[data-field="domains"]')).not.toBeNull();
+    expect(dnsRoot.querySelector('[data-field="rule_set_urls"]')).not.toBeNull();
+    expect(dnsRoot.querySelector('[data-field="domain_ip_lists"]')).not.toBeNull();
+    expect(dnsRoot.querySelector('[data-field="source_ip_cidr"]')).not.toBeNull();
+    expect(dnsRoot.querySelector('[data-field="fully_routed_ips"]')).not.toBeNull();
+    expect(dnsRoot.querySelector('[data-field="geoip_codes"]')).toBeNull();
+    expect(dnsRoot.querySelector('[data-field="user_subnets"]')).toBeNull();
+    expect(dnsRoot.querySelector('[data-field="ports"]')).toBeNull();
+    expect(dnsRoot.querySelector('[data-field="mode_overrides"]')).toBeNull();
+
+    const blkRoot = mount(
+      <SectionModal
+        initial={{ id: 'sec_b', label: 'Block', action: 'block' }}
+        allSections={allSections}
+        conditions={[]}
+        sources={sources}
+        balancers={[]}
+        groups={[]}
+        onClose={() => undefined}
+        onSaved={() => undefined}
+      />,
+    );
+    expect(blkRoot.querySelector('[data-field="ipv6_support"]')).toBeNull();
+    act(() => (Array.from(blkRoot.querySelectorAll('[role="tab"]'))[1] as HTMLButtonElement).click());
+    expect(blkRoot.querySelector('[data-field="geoip_codes"]')).toBeNull();
+  });
+
+  it('OutboundModal parity: hides advanced tab & _target_groups, fixes benchmark payload & gating, filters sections, and gates per-protocol fields', async () => {
+    const benchSpy = vi.spyOn(endpoints.sources, 'benchmark').mockResolvedValue({ ok: true, results: [] });
+    const warpSpy = vi.spyOn(endpoints.sources, 'warpRegister').mockResolvedValue({
+      ok: true,
+      private_key: 'wg-priv-1',
+      peer_public_key: 'wg-pub-1',
+      local_address: '172.16.0.2/32',
+      server: '162.159.192.1',
+      server_port: 2408,
+      awg_jc: 5,
+    });
+    appStore.setState({
+      store: {
+        sections: [
+          { id: 'sec_tun', label: 'TunnelEnabled', action: 'proxy', enabled: true },
+          { id: 'sec_tun_off', label: 'TunnelDisabled', action: 'proxy', enabled: false },
+          { id: 'sec_desync', label: 'DesyncSec', action: 'connection', connection_type: 'desync', enabled: true },
+          { id: 'sec_blk', label: 'BlockSec', action: 'block', enabled: true },
+        ],
+        outbound_groups: [{ id: 'grp_1', name: 'Grp1' }],
+      },
+    });
+
+    // 1. Subscription: Tab 2 title includes subscription, benchmark uses { id }, sectionOpts excludes disabled/non-tunnel
+    const subRoot = mount(
+      <OutboundModal
+        initial={{
+          id: 'src_sub_p',
+          name: 'SubP',
+          source_type: 'subscription',
+          download_via_proxy_enabled: true,
+        }}
+        onClose={() => undefined}
+        onSaved={() => undefined}
+      />,
+    );
+    const advTab = subRoot.querySelector('[data-outbound-tab="advanced"]') as HTMLButtonElement;
+    expect(advTab.textContent).toContain('параметры подписки');
+    act(() => advTab.click());
+    const dlSel = subRoot.querySelector('[data-field="download_via_proxy_section"] select') as HTMLSelectElement;
+    const dlVals = Array.from(dlSel.options).map((o) => o.value);
+    expect(dlVals).toContain('sec_tun');
+    expect(dlVals).not.toContain('sec_tun_off');
+    expect(dlVals).not.toContain('sec_desync');
+    expect(dlVals).not.toContain('sec_blk');
+    const benchBtn = subRoot.querySelector('[data-outbound-benchmark-btn]') as HTMLButtonElement;
+    expect(benchBtn).not.toBeNull();
+    act(() => benchBtn.click());
+    await flushPromises();
+    expect(benchSpy).toHaveBeenCalledWith({ id: 'src_sub_p' });
+
+    // Switching to desync while on advanced auto-resets to general and hides advanced tab & _target_groups
+    act(() => (subRoot.querySelector('[data-outbound-tab="general"]') as HTMLButtonElement).click());
+    act(() => advTab.click());
+    act(() => (subRoot.querySelector('[data-outbound-tab="general"]') as HTMLButtonElement).click());
+    const typeSelect = subRoot.querySelector('select[data-field="source_type"]') as HTMLSelectElement;
+    act(() => {
+      typeSelect.value = 'desync';
+      typeSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    expect(subRoot.querySelector('[data-outbound-tab="advanced"]')).toBeNull();
+    expect(subRoot.querySelector('[data-field="_target_groups"]')).toBeNull();
+    act(() => (subRoot.querySelector('[data-field="_target_sections"] button') as HTMLButtonElement).click());
+    const secText = subRoot.querySelector('[data-field="_target_sections"]')?.textContent ?? '';
+    expect(secText).toContain('DesyncSec');
+    expect(secText).not.toContain('TunnelEnabled');
+
+    // 2. AWG vs WireGuard: Generate WARP only on awg, AWG 3.1 fields gated on 3.1
+    const wgRoot = mount(
+      <OutboundModal
+        initial={{ id: 'src_wg', name: 'WG', source_type: 'wireguard' }}
+        onClose={() => undefined}
+        onSaved={() => undefined}
+      />,
+    );
+    expect(wgRoot.textContent).not.toContain('Сгенерировать WARP');
+    expect(wgRoot.querySelector('[data-outbound-tab="advanced"]')?.textContent).toBe('Дополнительные настройки');
+    act(() => (wgRoot.querySelector('[data-outbound-tab="advanced"]') as HTMLButtonElement).click());
+    expect(wgRoot.querySelector('[data-outbound-benchmark-btn]')).toBeNull();
+
+    const awgRoot = mount(
+      <OutboundModal
+        initial={{ id: 'src_awg2', name: 'AWG2', source_type: 'awg', awg_version: '2.0' }}
+        onClose={() => undefined}
+        onSaved={() => undefined}
+      />,
+    );
+    expect(awgRoot.querySelector('[data-field="awg_random_trailers"]')).toBeNull();
+    expect(awgRoot.querySelector('[data-field="awg_s3"]')).toBeNull();
+    const genWarpBtn = Array.from(awgRoot.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Сгенерировать WARP'),
+    ) as HTMLButtonElement;
+    expect(genWarpBtn).toBeTruthy();
+    act(() => genWarpBtn.click());
+    await flushPromises();
+    expect(warpSpy).toHaveBeenCalledTimes(1);
+    expect((awgRoot.querySelector('[data-field="wg_private_key"]') as HTMLInputElement).value).toBe('wg-priv-1');
+    expect((awgRoot.querySelector('[data-field="wg_peer_public_key"]') as HTMLInputElement).value).toBe('wg-pub-1');
+    expect((awgRoot.querySelector('[data-field="wg_local_address"]') as HTMLInputElement).value).toBe('172.16.0.2/32');
+
+    // 3. Direct protocols, WDTT, MTProto, WARP Auto
+    const vlessRoot = mount(
+      <OutboundModal
+        initial={{ id: 'src_vl', name: 'VL', source_type: 'vless', transport: 'tcp' }}
+        onClose={() => undefined}
+        onSaved={() => undefined}
+      />,
+    );
+    expect(vlessRoot.textContent).toContain('UUID');
+    expect(vlessRoot.textContent).not.toContain('UUID / Пароль');
+    expect(vlessRoot.querySelector('[data-field="transport_path"]')).toBeNull();
+    expect(vlessRoot.querySelector('[data-field="transport_host"]')).toBeNull();
+
+    const snellRoot = mount(
+      <OutboundModal
+        initial={{ id: 'src_sn', name: 'SN', source_type: 'snell', snell_obfs: '' }}
+        onClose={() => undefined}
+        onSaved={() => undefined}
+      />,
+    );
+    expect(snellRoot.querySelector('[data-field="snell_obfs_host"]')).toBeNull();
+
+    const stlsRoot = mount(
+      <OutboundModal
+        initial={{ id: 'src_st', name: 'ST', source_type: 'shadowtls' }}
+        onClose={() => undefined}
+        onSaved={() => undefined}
+      />,
+    );
+    const stlsOpts = Array.from(
+      (stlsRoot.querySelector('[data-field="shadowtls_version"] select') as HTMLSelectElement).options,
+    ).map((o) => o.value);
+    expect(stlsOpts).toEqual(['3', '2']);
+
+    const wdttRoot = mount(
+      <OutboundModal
+        initial={{ id: 'src_wd', name: 'WD', source_type: 'wdtt' }}
+        onClose={() => undefined}
+        onSaved={() => undefined}
+      />,
+    );
+    expect(wdttRoot.querySelector('[data-field="csqtt_server"]')).toBeNull();
+    expect(wdttRoot.querySelector('[data-field="csqtt_server_port"]')).toBeNull();
+    expect(wdttRoot.querySelector('[data-field="csqtt_password"]')).toBeNull();
+    expect(wdttRoot.querySelector('[data-field="csqtt_mode"]')).toBeNull();
+
+    const mtRoot = mount(
+      <OutboundModal
+        initial={{ id: 'src_mt', name: 'MT', source_type: 'mtproto', mtproto_telegram_ws: false }}
+        onClose={() => undefined}
+        onSaved={() => undefined}
+      />,
+    );
+    expect(mtRoot.querySelector('[data-field="password"]')).not.toBeNull();
+    expect(mtRoot.querySelector('[data-field="mtproto_transport"]')).not.toBeNull();
+    expect(mtRoot.querySelector('[data-field="mtproto_ws_path"]')).toBeNull();
+
+    const warpAutoRoot = mount(
+      <OutboundModal
+        initial={{ id: 'src_wa', name: 'WA', source_type: 'warp_auto', warp_auto_protocol: 'masque' }}
+        onClose={() => undefined}
+        onSaved={() => undefined}
+      />,
+    );
+    act(() => (warpAutoRoot.querySelector('[data-outbound-tab="advanced"]') as HTMLButtonElement).click());
+    expect(warpAutoRoot.querySelector('[data-warp-auto-awg-overrides]')).toBeNull();
+  });
+
+  it('BalancerModal & OutboundGroupsPanel parity: filters desync/non-tunnel targets, gates URLs, and adds missing exclude/prefix filters', () => {
+    appStore.setState({
+      store: {
+        sections: [
+          { id: 'sec_tun', label: 'TunnelSec', action: 'proxy' },
+          { id: 'sec_des', label: 'DesyncSec', action: 'connection', connection_type: 'desync' },
+          { id: 'sec_blk', label: 'BlockSec', action: 'block' },
+        ],
+        outbound_sources: [
+          { id: 'src_sub', name: 'SubSrc', source_type: 'subscription' },
+          { id: 'src_des', name: 'DesyncSrc', source_type: 'desync' },
+        ],
+        outbound_groups: [{ id: 'g1', name: 'G1' }],
+      },
+    });
+    const balRoot = mount(
+      <BalancerModal
+        initial={{ id: 'b_mix', name: 'MixBal', balancer_type: 'urltest', filter_mode: 'mixed' }}
+        onClose={() => undefined}
+        onSaved={() => undefined}
+      />,
+    );
+    act(() => (balRoot.querySelector('[data-field="_target_sections"] button') as HTMLButtonElement).click());
+    const balSecTxt = balRoot.querySelector('[data-field="_target_sections"]')?.textContent ?? '';
+    expect(balSecTxt).toContain('TunnelSec');
+    expect(balSecTxt).not.toContain('DesyncSec');
+    expect(balSecTxt).not.toContain('BlockSec');
+    act(() => (balRoot.querySelector('[data-field="balancer_pool"] button') as HTMLButtonElement).click());
+    const balPoolTxt = balRoot.querySelector('[data-field="balancer_pool"]')?.textContent ?? '';
+    expect(balPoolTxt).toContain('SubSrc');
+    expect(balPoolTxt).not.toContain('DesyncSrc');
+    for (const f of ['exclude_protocols', 'exclude_transports', 'exclude_security_types', 'exclude_ports', 'include_prefixes', 'exclude_prefixes']) {
+      expect(balRoot.querySelector(`[data-field="${f}"]`)).not.toBeNull();
+    }
+
+    const grpRoot = mount(
+      <>
+        <OutboundGroupsPanel
+          groups={[{ id: 'g1', name: 'G1' }]}
+          sources={[
+            { id: 'src_sub', name: 'SubSrc', source_type: 'subscription' },
+            { id: 'src_des', name: 'DesyncSrc', source_type: 'desync' },
+          ]}
+          sections={[
+            { id: 'sec_tun', label: 'TunnelSec', action: 'proxy' },
+            { id: 'sec_des', label: 'DesyncSec', action: 'desync' },
+          ]}
+          onChanged={() => undefined}
+        />
+        <ModalHost />
+      </>,
+    );
+    act(() => (grpRoot.querySelector('[data-add-group]') as HTMLButtonElement).click());
+    act(() => (grpRoot.querySelector('[data-field="_target_sections"] button') as HTMLButtonElement).click());
+    const grpSecTxt = grpRoot.querySelector('[data-field="_target_sections"]')?.textContent ?? '';
+    expect(grpSecTxt).toContain('TunnelSec');
+    expect(grpSecTxt).not.toContain('DesyncSec');
+    act(() => (grpRoot.querySelector('[data-field="source_refs"] button') as HTMLButtonElement).click());
+    const grpSrcTxt = grpRoot.querySelector('[data-field="source_refs"]')?.textContent ?? '';
+    expect(grpSrcTxt).toContain('SubSrc');
+    expect(grpSrcTxt).not.toContain('DesyncSrc');
+  });
+
+  it('Views parity: DnD and up/down reordering across Outbounds/Conditions/Balancers, OutboundsView benchmark gating & refresh-all busy state, Telegram connect button', async () => {
+    let resolveRefresh!: (v: Record<string, unknown>) => void;
+    const refreshSpy = vi.spyOn(endpoints.sources, 'refresh').mockImplementation(
+      () => new Promise((res) => { resolveRefresh = res; }),
+    );
+    appStore.setState({
+      activeNav: 'section:sections',
+      store: {
+        sections: [{ id: 's1', label: 'S1', enabled: true, action: 'proxy' }],
+        outbound_sources: [
+          { id: 'src_1', name: 'Sub1', enabled: true, source_type: 'subscription' },
+          { id: 'src_2', name: 'Desync2', enabled: true, source_type: 'desync' },
+        ],
+        conditions: [
+          { id: 'c_1', name: 'Cond1', enabled: true },
+          { id: 'c_2', name: 'Cond2', enabled: true },
+        ],
+        balancers: [
+          { id: 'b_1', name: 'Bal1', enabled: true, balancer_type: 'urltest' },
+          { id: 'b_2', name: 'Bal2', enabled: true, balancer_type: 'priority' },
+        ],
+      },
+    });
+
+    // 1. OutboundsView: benchmark only on subscription/proxy_links, refresh-all busy='__all__', move down + Telegram button
+    const outRoot = mount(<OutboundsView navKey="section:outbounds" />);
+    await flushPromises();
+    expect(outRoot.querySelector('[data-benchmark-source="src_1"]')).not.toBeNull();
+    expect(outRoot.querySelector('[data-benchmark-source="src_2"]')).toBeNull();
+    expect(outRoot.querySelector('[data-move-down="src_1"]')).not.toBeNull();
+    expect((outRoot.querySelector('[data-source-card="src_1"]') as HTMLElement).draggable).toBe(true);
+
+    const refreshAllBtn = Array.from(outRoot.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Обновить все подписки'),
+    ) as HTMLButtonElement;
+    act(() => refreshAllBtn.click());
+    expect(refreshAllBtn.disabled).toBe(true);
+    const cardRefreshBtn = outRoot.querySelector('[data-source-card="src_1"] .tachyon-studio-action-btn') as HTMLButtonElement;
+    expect(cardRefreshBtn.disabled).toBe(false);
+    await act(async () => {
+      resolveRefresh({ ok: true });
+      await Promise.resolve();
+    });
+    expect(refreshSpy).toHaveBeenCalledWith({ id: '' });
+
+    act(() => (outRoot.querySelector('[data-move-down="src_1"]') as HTMLButtonElement).click());
+    expect((appStore.getState().store?.outbound_sources as Array<{ id: string }>).map((x) => x.id)).toEqual(['src_2', 'src_1']);
+
+    // HTML5 Drag & Drop back src_1 before src_2
+    const card1 = outRoot.querySelector('[data-source-card="src_1"]') as HTMLElement;
+    const card2 = outRoot.querySelector('[data-source-card="src_2"]') as HTMLElement;
+    act(() => {
+      card1.dispatchEvent(new Event('dragstart', { bubbles: true }));
+      card2.dispatchEvent(new Event('dragover', { bubbles: true, cancelable: true }));
+    });
+    expect(card2.classList.contains('is-drag-over')).toBe(true);
+    act(() => {
+      card2.dispatchEvent(new Event('drop', { bubbles: true, cancelable: true }));
+    });
+    expect((appStore.getState().store?.outbound_sources as Array<{ id: string }>).map((x) => x.id)).toEqual(['src_1', 'src_2']);
+
+    const tgBtnOut = outRoot.querySelector('[data-connect-telegram-btn]') as HTMLButtonElement;
+    expect(tgBtnOut).not.toBeNull();
+    act(() => tgBtnOut.click());
+    expect(appStore.getState().activeNav).toBe('telegram');
+
+    // 2. ConditionsView: up/down & DnD reorder
+    const condRoot = mount(<ConditionsView navKey="section:conditions" />);
+    await flushPromises();
+    expect(condRoot.querySelector('[data-move-down="c_1"]')).not.toBeNull();
+    act(() => (condRoot.querySelector('[data-move-down="c_1"]') as HTMLButtonElement).click());
+    expect((appStore.getState().store?.conditions as Array<{ id: string }>).map((x) => x.id)).toEqual(['c_2', 'c_1']);
+
+    // 3. BalancersView: up/down & DnD reorder
+    const balRoot = mount(<BalancersView navKey="section:balancers" />);
+    await flushPromises();
+    expect(balRoot.querySelector('[data-move-down="b_1"]')).not.toBeNull();
+    act(() => (balRoot.querySelector('[data-move-down="b_1"]') as HTMLButtonElement).click());
+    expect((appStore.getState().store?.balancers as Array<{ id: string }>).map((x) => x.id)).toEqual(['b_2', 'b_1']);
+
+    // 4. SectionsView: Telegram connect button
+    const secRoot = mount(<SectionsView navKey="section:sections" />);
+    await flushPromises();
+    expect(secRoot.querySelector('[data-connect-telegram-btn]')).not.toBeNull();
   });
 });

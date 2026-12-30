@@ -761,6 +761,7 @@ export function ConnectionWizardContent({
                   setInboundSubStep(s.num as 2 | 3);
                 }
               } else {
+                if (draft.step === 2 && s.num > 2 && !validateStep2()) return;
                 setStep(s.num as WizardStep);
               }
             }}
@@ -1089,67 +1090,75 @@ export function ConnectionWizardContent({
                     </select>
                     <input type="text" class="ty-input" data-wizard-fake-sni-input value={draft.desyncFakeSni} placeholder="ya.ru, max.ru, padencap, rndsni..." onInput={(e) => patchDraft({ desyncFakeSni: (e.currentTarget as HTMLInputElement).value })} />
                   </Field>
-                  <Field label={tr('Метод заголовков', 'Header method')}>
-                    <Select value={draft.desyncFooling} options={getDesyncFoolingOptions()} onChange={(val) => patchDraft({ desyncFooling: val })} />
-                  </Field>
-                  <Field label="TTL">
-                    <input type="number" class="ty-input tabnum" value={String(draft.desyncTtl ?? '')} placeholder="auto" onInput={(e) => patchDraft({ desyncTtl: Number((e.currentTarget as HTMLInputElement).value) || undefined })} />
-                  </Field>
-                  <Field label={tr('Повторы (repeats)', 'Repeats')}>
-                    <input type="number" class="ty-input tabnum" value={String(draft.desyncRepeats ?? '')} placeholder="1" onInput={(e) => patchDraft({ desyncRepeats: Number((e.currentTarget as HTMLInputElement).value) || undefined })} />
-                  </Field>
-                  <Field label={tr('Позиция разбиения (Split Pos)', 'Split Position')}>
-                    {(() => {
-                      const rawPos = (draft.desyncSplitPos ?? '').trim() || '1,midsld';
-                      const isCurated = DESYNC_SPLIT_POS_VALUE_SET.has(rawPos);
-                      const selectVal = customSplitPos || !isCurated ? '__custom__' : rawPos;
-                      return (
-                        <div class="ty-stack" style={{ gap: '6px' }}>
-                          <Select
-                            value={selectVal}
-                            options={[
-                              ...DESYNC_SPLIT_POS_OPTIONS.map((o) => ({
-                                value: o.value,
-                                label: tr(o.ru, o.en),
-                              })),
-                              {
-                                value: '__custom__',
-                                label: tr('Другое значение (вручную)', 'Custom value'),
-                              },
-                            ]}
-                            onChange={(val) => {
-                              if (val === '__custom__') {
-                                setCustomSplitPos(true);
-                              } else {
-                                setCustomSplitPos(false);
-                                patchDraft({ desyncSplitPos: val });
-                              }
-                            }}
-                          />
-                          {(customSplitPos || !isCurated) && (
-                            <input
-                              type="text"
-                              class="ty-input mono"
-                              data-wizard-split-pos-input
-                              value={draft.desyncSplitPos ?? ''}
-                              placeholder="1,midsld"
-                              onInput={(e) =>
-                                patchDraft({ desyncSplitPos: (e.currentTarget as HTMLInputElement).value })
-                              }
-                            />
-                          )}
-                        </div>
-                      );
-                    })()}
-                  </Field>
-                  <Field label="SeqOvl">
-                    <input type="number" class="ty-input tabnum" value={String(draft.desyncSeqovl ?? '')} placeholder="0" onInput={(e) => patchDraft({ desyncSeqovl: Number((e.currentTarget as HTMLInputElement).value) || undefined })} />
-                  </Field>
+                  {draft.desyncPreset === 'custom' && (
+                    <>
+                      <Field label={tr('Метод заголовков', 'Header method')}>
+                        <Select value={draft.desyncFooling} options={getDesyncFoolingOptions()} onChange={(val) => patchDraft({ desyncFooling: val })} />
+                      </Field>
+                      <Field label="TTL">
+                        <input type="number" class="ty-input tabnum" value={String(draft.desyncTtl ?? '')} placeholder="auto" onInput={(e) => patchDraft({ desyncTtl: Number((e.currentTarget as HTMLInputElement).value) || undefined })} />
+                      </Field>
+                      <Field label={tr('Повторы (repeats)', 'Repeats')}>
+                        <input type="number" class="ty-input tabnum" value={String(draft.desyncRepeats ?? '')} placeholder="1" onInput={(e) => patchDraft({ desyncRepeats: Number((e.currentTarget as HTMLInputElement).value) || undefined })} />
+                      </Field>
+                      <Field label={tr('Позиция разбиения (Split Pos)', 'Split Position')}>
+                        {(() => {
+                          const rawPos = (draft.desyncSplitPos ?? '').trim() || '1,midsld';
+                          const isCurated = DESYNC_SPLIT_POS_VALUE_SET.has(rawPos);
+                          const selectVal = customSplitPos || !isCurated ? '__custom__' : rawPos;
+                          return (
+                            <div class="ty-stack" style={{ gap: '6px' }}>
+                              <Select
+                                value={selectVal}
+                                options={[
+                                  ...DESYNC_SPLIT_POS_OPTIONS.map((o) => ({
+                                    value: o.value,
+                                    label: tr(o.ru, o.en),
+                                  })),
+                                  {
+                                    value: '__custom__',
+                                    label: tr('Другое значение (вручную)', 'Custom value'),
+                                  },
+                                ]}
+                                onChange={(val) => {
+                                  if (val === '__custom__') {
+                                    setCustomSplitPos(true);
+                                  } else {
+                                    setCustomSplitPos(false);
+                                    patchDraft({ desyncSplitPos: val });
+                                  }
+                                }}
+                              />
+                              {(customSplitPos || !isCurated) && (
+                                <input
+                                  type="text"
+                                  class="ty-input mono"
+                                  data-wizard-split-pos-input
+                                  value={draft.desyncSplitPos ?? ''}
+                                  placeholder="1,midsld"
+                                  onInput={(e) =>
+                                    patchDraft({ desyncSplitPos: (e.currentTarget as HTMLInputElement).value })
+                                  }
+                                />
+                              )}
+                            </div>
+                          );
+                        })()}
+                      </Field>
+                      <Field label="SeqOvl">
+                        <input type="number" class="ty-input tabnum" value={String(draft.desyncSeqovl ?? '')} placeholder="0" onInput={(e) => patchDraft({ desyncSeqovl: Number((e.currentTarget as HTMLInputElement).value) || undefined })} />
+                      </Field>
+                    </>
+                  )}
                 </div>
-                <Field label={tr('Дополнительная CLI-строка (desync_opts)', 'Extra CLI Strategy String (desync_opts)')}>
-                  <input type="text" class="ty-input mono" data-wizard-desync-opts value={draft.desyncOpts ?? ''} placeholder="mode=fake_disorder split_pos=midsld" onInput={(e) => patchDraft({ desyncOpts: (e.currentTarget as HTMLInputElement).value })} />
-                </Field>
-                <Switch checked={Boolean(draft.desyncTlsrecFirst)} onChange={(next) => patchDraft({ desyncTlsrecFirst: next })} label={tr('TLS Record Split (tlsrec_first)', 'tlsrec_first')} />
+                {draft.desyncPreset === 'custom' && (
+                  <>
+                    <Field label={tr('Дополнительная CLI-строка (desync_opts)', 'Extra CLI Strategy String (desync_opts)')}>
+                      <input type="text" class="ty-input mono" data-wizard-desync-opts value={draft.desyncOpts ?? ''} placeholder="mode=fake_disorder split_pos=midsld" onInput={(e) => patchDraft({ desyncOpts: (e.currentTarget as HTMLInputElement).value })} />
+                    </Field>
+                    <Switch checked={Boolean(draft.desyncTlsrecFirst)} onChange={(next) => patchDraft({ desyncTlsrecFirst: next })} label={tr('TLS Record Split (tlsrec_first)', 'tlsrec_first')} />
+                  </>
+                )}
                 <ClientHelloPreview sampleHost={draft.desyncFakeSni || 'www.google.com'} mode={draft.desyncMode} splitPos={draft.desyncSplitPos || '1,midsld'} seqovl={draft.desyncSeqovl ?? 0} tlsrecFirst={Boolean(draft.desyncTlsrecFirst)} />
                 <div class="ty-wizard__bar">
                   <Switch checked={draft.desyncQuicFake} onChange={(next) => patchDraft({ desyncQuicFake: next })} label={tr('QUIC Initial (UDP 443)', 'QUIC Initial')} />
@@ -1323,29 +1332,33 @@ export function ConnectionWizardContent({
               <Switch checked={draft.enableAutoUrlTest} onChange={(next) => patchDraft({ enableAutoUrlTest: next })} label={tr('Автовыбор узла (URLTest)', 'Auto URLTest')} />
             )}
 
-            <div class="ty-wizard__preview-box">
-              <div class="ty-wizard__bar">
-                <span class="ty-wizard__section-title">{tr('Предпросмотр подключения', 'Connection preview')}</span>
-                <button type="button" class="btn btn-sm btn-primary" disabled={previewBusy} onClick={() => void handlePreview()}>
-                  {previewBusy ? tr('Проверка...', 'Checking...') : tr('Предпросмотр', 'Preview')}
-                </button>
-              </div>
-              {previewError && <div class="badge badge-danger" style={{ whiteSpace: 'normal', padding: '6px 8px' }}>{previewError}</div>}
-              {previewResult && (
-                <div class="ty-stack" style={{ gap: '6px', fontSize: '12px' }}>
-                  <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
-                    <span class={`badge ${previewResult.ok ? 'badge-ok' : 'badge-warn'}`}>{tr(`Принято: ${previewResult.accepted}`, `Accepted: ${previewResult.accepted}`)}</span>
-                    <span class="badge badge-off">{tr(`Пропущено: ${previewResult.skipped}`, `Skipped: ${previewResult.skipped}`)}</span>
-                    {previewResult.title && <strong>{previewResult.title}</strong>}
-                  </div>
-                  {previewResult.countries.length > 0 && <div class="ty-wizard__chip-grid">{previewResult.countries.map((c) => <span key={c.code} class="badge badge-proto">{c.code}: {c.count}</span>)}</div>}
-                  {previewResult.protocols.length > 0 && <div class="ty-wizard__chip-grid">{previewResult.protocols.map((p) => <span key={p.proto} class="badge badge-proto">{p.proto}: {p.count}</span>)}</div>}
+            {(draft.method === 'subscription' ||
+              draft.method === 'proxy_links' ||
+              draft.method === 'amnezia_config') && (
+              <div class="ty-wizard__preview-box">
+                <div class="ty-wizard__bar">
+                  <span class="ty-wizard__section-title">{tr('Предпросмотр подключения', 'Connection preview')}</span>
+                  <button type="button" class="btn btn-sm btn-primary" disabled={previewBusy} onClick={() => void handlePreview()}>
+                    {previewBusy ? tr('Проверка...', 'Checking...') : tr('Предпросмотр', 'Preview')}
+                  </button>
                 </div>
-              )}
-              {!previewResult && !previewError && (
-                <span class="ty-muted" style={{ fontSize: '12px' }}>{tr('Проверка подписки или ссылок.', 'Preview links.')}</span>
-              )}
-            </div>
+                {previewError && <div class="badge badge-danger" style={{ whiteSpace: 'normal', padding: '6px 8px' }}>{previewError}</div>}
+                {previewResult && (
+                  <div class="ty-stack" style={{ gap: '6px', fontSize: '12px' }}>
+                    <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
+                      <span class={`badge ${previewResult.ok ? 'badge-ok' : 'badge-warn'}`}>{tr('Принято: {n}', 'Accepted: {n}').replace('{n}', String(previewResult.accepted))}</span>
+                      <span class="badge badge-off">{tr('Пропущено: {n}', 'Skipped: {n}').replace('{n}', String(previewResult.skipped))}</span>
+                      {previewResult.title && <strong>{previewResult.title}</strong>}
+                    </div>
+                    {previewResult.countries.length > 0 && <div class="ty-wizard__chip-grid">{previewResult.countries.map((c) => <span key={c.code} class="badge badge-proto">{c.code}: {c.count}</span>)}</div>}
+                    {previewResult.protocols.length > 0 && <div class="ty-wizard__chip-grid">{previewResult.protocols.map((p) => <span key={p.proto} class="badge badge-proto">{p.proto}: {p.count}</span>)}</div>}
+                  </div>
+                )}
+                {!previewResult && !previewError && (
+                  <span class="ty-muted" style={{ fontSize: '12px' }}>{tr('Проверка подписки или ссылок.', 'Preview links.')}</span>
+                )}
+              </div>
+            )}
           </div>
         </div>
       )}

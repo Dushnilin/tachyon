@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'preact/hooks';
+import { useEffect, useMemo, useState } from 'preact/hooks';
 import { endpoints } from '../../api/endpoints';
 import type { JsonRecord } from '../../api/types';
 import { DynamicList } from '../../components/DynamicList';
@@ -27,6 +27,7 @@ import {
   entityLabel,
   getSourceTypeChoices,
   getUtlsFingerprintOptions,
+  isEnabled,
   makeId,
   mapPairs,
   normalizeKeepSocket,
@@ -34,6 +35,7 @@ import {
   parseLineList,
   parseStringList,
   readStoreEntities,
+  sectionActionValue,
   useNetworkInterfaces,
 } from './types';
 
@@ -115,6 +117,12 @@ export interface OutboundModalProps {
 }
 
 const DIRECT_PROTOCOLS = new Set('vless trojan vmess shadowsocks hysteria2 tuic anytls naive mieru snell shadowtls trusttunnel tewfai'.split(' '));
+const HIDE_ADVANCED_TAB_TYPES = new Set(['desync', 'interface', 'tor', 'tailscale', 'outbound_json']);
+const NON_TUNNEL_SECTION_RE = /^(block|bypass|direct|dns|desync|hosts)$/;
+const isDesyncSection = (s: JsonRecord) =>
+  asString(s.action).toLowerCase() === 'desync' || asString(s.connection_type).toLowerCase() === 'desync';
+const isTunnelSection = (s: JsonRecord) =>
+  !isDesyncSection(s) && !NON_TUNNEL_SECTION_RE.test(sectionActionValue(s));
 const DROPPED_KEYS = 'awg_server_address awg_server_port awg_local_address awg_private_key awg_peer_public_key awg_preshared_key awg_mtu awg_reserved openvpn_server openvpn_server_port openvpn_username openvpn_password warp_flow_uri tewfai_pqc_enabled tewfai_handover_enabled tewfai_fec_enabled desync_fake_ttl desync_udp_fake bypass_method preferred_server csqtt_vk_endpoint'.split(' ');
 const CLAMP_16_KEYS = 'server_port wg_mtu warp_mtu warp_server_port openvpn_mtu tor_socks_port masque_mtu csqtt_server_port csqtt_raw_port csqtt_wg_port csqtt_local_port csqtt_workers csqtt_mtu desync_seqovl desync_wsize desync_udplen'.split(' ');
 
@@ -148,7 +156,8 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
     const out: JsonRecord = { ...base };
     for (const k of 'name subscription_update_interval user_agent hwid node_prefix amnezia_conf_text amnezia_premium_key amnezia_premium_endpoint amnezia_premium_public_key amnezia_premium_protocol wg_endpoint wg_local_address wg_private_key wg_peer_public_key wg_preshared_key awg_keepalive awg_version awg_h1 awg_h2 awg_h3 awg_h4 awg_i1 awg_i2 awg_i3 awg_i4 awg_i5 awg_j1 awg_j2 awg_j3 awg_header_protection_key warp_reserved warp_fake_packets warp_fake_packets_size warp_fake_packets_delay warp_fake_packets_mode node_prefix_bg node_prefix_color subscription_update_jitter download_via_proxy_section device_os ver_os device_model device_locale app_version accept_language urltest_idle_timeout tls_fingerprint tls_fragment_mode tcp_fragment_length tcp_fragment_delay outbound_detour_section bind_interface domain_resolver_dns_type domain_resolver_dns_server desync_fake_payload desync_udp_fake_payload desync_udp_out_range desync_opts openvpn_proto openvpn_cipher openvpn_auth openvpn_ca openvpn_cert openvpn_key openvpn_tls_auth openvpn_tls_crypt openvpn_key_direction openvpn_config warp_device_id warp_private_key warp_peer_public_key warp_server warp_local_address fptn_access_token fptn_sni fptn_preferred_server server username password uuid method flow transport transport_path transport_host sni reality_public_key reality_short_id openconnect_protocol openconnect_authgroup openconnect_servercert masque_uri masque_sni csqtt_server csqtt_password csqtt_mode csqtt_obfs csqtt_uri csqtt_turn_transport csqtt_turn_username csqtt_turn_password csqtt_vk_auth_mode csqtt_vk_cookie csqtt_device_id csqtt_wg_private_key csqtt_wg_peer_public_key csqtt_wg_address tailscale_auth_key tailscale_control_url tailscale_hostname tailscale_use_exit_node mtproto_ws_path mtproto_ws_fallback mtproto_ws_dc_ips mtproto_transport desync_preset desync_mode desync_fooling desync_split_pos desync_fake_sni interface_name custom_json'.split(' ')) out[k] = asString(base[k], '');
     for (const k of 'awg_jc awg_jmin awg_jmax awg_s1 awg_s2 awg_s3 awg_s4 awg_itime desync_repeats desync_split_delay_ms desync_seqovl desync_wsize desync_udplen desync_udp_repeats desync_udp_fake_ttl openvpn_mtu warp_server_port masque_mtu csqtt_server_port csqtt_workers csqtt_mtu'.split(' ')) out[k] = asNumber(base[k], 0);
-    for (const k of 'subscription_insecure prefix_nodes awg_random_trailers awg_disable_cookies download_via_proxy_enabled custom_device_headers include_urltest_groups hide_urltest_group_outbounds hide_detour_outbounds tls_insecure outbound_detour_enabled hidden vpn_disable_default_resolvers domain_resolver_enabled desync_tlsrec_first desync_host_fake desync_syndata desync_ipfrag insecure openconnect_no_dtls openconnect_hip_report csqtt_chunk1 mtproto_telegram_ws'.split(' ')) out[k] = asBool(base[k], false);
+    for (const k of 'subscription_insecure prefix_nodes awg_random_trailers awg_disable_cookies download_via_proxy_enabled custom_device_headers include_urltest_groups hide_urltest_group_outbounds hide_detour_outbounds tls_insecure outbound_detour_enabled hidden vpn_disable_default_resolvers domain_resolver_enabled desync_tlsrec_first desync_host_fake desync_syndata desync_ipfrag insecure openconnect_no_dtls openconnect_hip_report csqtt_chunk1'.split(' ')) out[k] = asBool(base[k], false);
+    out.mtproto_telegram_ws = base.mtproto_telegram_ws === undefined ? true : asBool(base.mtproto_telegram_ws, true);
     for (const k of 'subscription_urls proxy_links merged_subscription_ids subscription_filter_include_keywords subscription_filter_exclude_keywords include_protocols exclude_protocols vpn_dns_domains outbound_jsons server_interfaces csqtt_turn_urls csqtt_vk_client_ids tor_bridges desync_sni_pool'.split(' ')) out[k] = parseStringList(base[k]);
     const quicFakeRaw = base.desync_quic_fake ?? base.desync_udp_fake;
     return {
@@ -243,7 +252,14 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
   const sourceType = normalizeSourceType(draft.source_type);
   const isSub = sourceType === 'subscription';
   const showTlsOpts = isSub || sourceType === 'proxy_links';
+  const showAdvancedTab = !HIDE_ADVANCED_TAB_TYPES.has(sourceType);
   const awgVersion = asString(draft.awg_version, '2.0');
+
+  useEffect(() => {
+    if (!showAdvancedTab && modalTab === 'advanced') {
+      setModalTab('general');
+    }
+  }, [showAdvancedTab, modalTab]);
   const selfId = entityId(draft);
   const storeSnap = appStore.getState().store;
   const { sources: storeSources, sections: rawStoreSections, groups: rawStoreGroups } = useMemo(
@@ -285,25 +301,32 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
   const [targetSections, setTargetSections] = useState<string[]>(initialTargetSections);
   const [targetGroups, setTargetGroups] = useState<string[]>(initialTargetGroups);
   const targetSectionChoices = useMemo(
-    () => allStoreSections.map((s) => ({ value: entityId(s), label: entityLabel(s) })),
-    [allStoreSections],
+    () =>
+      allStoreSections
+        .filter((s) => (sourceType === 'desync' ? isDesyncSection(s) : isTunnelSection(s)))
+        .map((s) => ({ value: entityId(s), label: entityLabel(s) })),
+    [allStoreSections, sourceType],
   );
   const targetGroupChoices = useMemo(
     () => allStoreGroups.map((g) => ({ value: entityId(g), label: entityLabel(g) })),
     [allStoreGroups],
   );
-  const sectionOpts = useMemo(
-    () => [{ value: '', label: '—' }, ...allStoreSections.map((s) => ({ value: entityId(s), label: entityLabel(s) }))],
+  const enabledTunnelSections = useMemo(
+    () => allStoreSections.filter((s) => isEnabled(s) && isTunnelSection(s)),
     [allStoreSections],
+  );
+  const sectionOpts = useMemo(
+    () => [{ value: '', label: '—' }, ...enabledTunnelSections.map((s) => ({ value: entityId(s), label: entityLabel(s) }))],
+    [enabledTunnelSections],
   );
   const detourSectionOpts = useMemo(
     () => [
       { value: '', label: '—' },
-      ...allStoreSections
+      ...enabledTunnelSections
         .filter((s) => !parseStringList(s.outbound_source_refs).includes(selfId))
         .map((s) => ({ value: entityId(s), label: entityLabel(s) })),
     ],
-    [allStoreSections, selfId],
+    [enabledTunnelSections, selfId],
   );
   const netIfaces = useNetworkInterfaces();
   const ifaceOptsFor = (cur: string) => {
@@ -317,7 +340,7 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
       <input
         type={type}
         class={`ty-input${cls ? ` ${cls}` : ''}`}
-        data-field={df}
+        data-field={df ?? k}
         autoComplete="off"
         placeholder={ph}
         value={asString(draft[k])}
@@ -332,7 +355,7 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
         min={0}
         max={max}
         class="ty-input ty-tabnum"
-        data-field={df}
+        data-field={df ?? k}
         value={asNumber(draft[k], 0) || ''}
         onInput={(e) => {
           const v = Math.max(0, Math.floor(Number((e.currentTarget as HTMLInputElement).value) || 0));
@@ -351,6 +374,7 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
       <textarea
         class="ty-input mono"
         rows={rows}
+        data-field={k}
         placeholder={ph}
         value={asString(draft[k])}
         onInput={(e) => patch({ [k]: (e.currentTarget as HTMLTextAreaElement).value })}
@@ -358,10 +382,12 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
     </FormRow>
   );
   const rowSw = (k: string, lbl: string, def = false) => (
-    <SwitchRow key={k} label={lbl} desc={getFieldDesc(k)} checked={asBool(draft[k], def)} onChange={(n) => patch({ [k]: n })} />
+    <div key={k} data-field={k}>
+      <SwitchRow label={lbl} desc={getFieldDesc(k)} checked={asBool(draft[k], def)} onChange={(n) => patch({ [k]: n })} />
+    </div>
   );
   const rowSel = (k: string, lbl: string, options: Array<{ value: string; label: string }>, def = '') => (
-    <FormRow key={k} label={lbl} desc={getFieldDesc(k)}>
+    <FormRow key={k} label={lbl} desc={getFieldDesc(k)} dataField={k}>
       <Select value={asString(draft[k], def)} onChange={(v) => patch({ [k]: v })} options={options} />
     </FormRow>
   );
@@ -391,14 +417,41 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
         setError(asString(resp.error, tr('Ошибка регистрации WARP', 'WARP registration failed')));
         return;
       }
-      patch({
+      const priv = asString(resp.private_key || resp.warp_private_key || resp.wg_private_key);
+      const pub = asString(resp.peer_public_key || resp.warp_peer_public_key || resp.wg_peer_public_key);
+      const localAddr = asString(resp.local_address || resp.warp_local_address || resp.wg_local_address);
+      const srv = asString(resp.server || resp.warp_server);
+      const port = asNumber(resp.server_port || resp.warp_server_port, 2408);
+      const endpoint = asString(resp.endpoint || resp.wg_endpoint) || (srv && port ? `${srv}:${port}` : '');
+      const nextPatch: JsonRecord = {
         warp_device_id: asString(resp.device_id || resp.warp_device_id || draft.warp_device_id),
-        warp_private_key: asString(resp.private_key || resp.warp_private_key || draft.warp_private_key),
-        warp_peer_public_key: asString(resp.peer_public_key || resp.warp_peer_public_key || draft.warp_peer_public_key),
-        warp_local_address: asString(resp.local_address || resp.warp_local_address || draft.warp_local_address),
-        warp_server: asString(resp.server || resp.warp_server || draft.warp_server),
-        warp_server_port: asNumber(resp.server_port || resp.warp_server_port, 2408),
-      });
+        warp_private_key: priv || draft.warp_private_key,
+        warp_peer_public_key: pub || draft.warp_peer_public_key,
+        warp_local_address: localAddr || draft.warp_local_address,
+        warp_server: srv || draft.warp_server,
+        warp_server_port: port,
+      };
+      if (sourceType === 'awg') {
+        if (priv) nextPatch.wg_private_key = priv;
+        if (pub) nextPatch.wg_peer_public_key = pub;
+        if (localAddr) nextPatch.wg_local_address = localAddr;
+        if (srv) nextPatch.server = srv;
+        if (port) nextPatch.server_port = port;
+        if (endpoint) nextPatch.wg_endpoint = endpoint;
+        const resv = asString(resp.reserved || resp.wg_reserved);
+        if (resv) nextPatch.wg_reserved = resv;
+        if (resp.mtu || resp.wg_mtu) nextPatch.wg_mtu = asNumber(resp.mtu || resp.wg_mtu, 1280);
+        if (resp.awg_version) nextPatch.awg_version = asString(resp.awg_version);
+        for (const f of 'jc jmin jmax s1 s2 s3 s4 itime'.split(' ')) {
+          const val = resp[`awg_${f}`] ?? resp[f];
+          if (val !== undefined && val !== '') nextPatch[`awg_${f}`] = Number(val) || 0;
+        }
+        for (const f of 'h1 h2 h3 h4 i1 i2 i3 i4 i5 j1 j2 j3 header_protection_key'.split(' ')) {
+          const val = resp[`awg_${f}`] ?? resp[f];
+          if (val !== undefined && val !== '') nextPatch[`awg_${f}`] = asString(val);
+        }
+      }
+      patch(nextPatch);
       showToast(tr('Аккаунт WARP зарегистрирован', 'WARP account registered'), 'success');
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -534,16 +587,20 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
         >
           {tr('Настройки источника', 'Source Settings')}
         </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={modalTab === 'advanced'}
-          class={`ty-tab${modalTab === 'advanced' ? ' is-active' : ''}`}
-          data-outbound-tab="advanced"
-          onClick={() => setModalTab('advanced')}
-        >
-          {tr('Дополнительные настройки и параметры подписки', 'Advanced & Subscription Settings')}
-        </button>
+        {showAdvancedTab && (
+          <button
+            type="button"
+            role="tab"
+            aria-selected={modalTab === 'advanced'}
+            class={`ty-tab${modalTab === 'advanced' ? ' is-active' : ''}`}
+            data-outbound-tab="advanced"
+            onClick={() => setModalTab('advanced')}
+          >
+            {isSub
+              ? tr('Дополнительные настройки и параметры подписки', 'Advanced & subscription settings')
+              : tr('Дополнительные настройки', 'Advanced settings')}
+          </button>
+        )}
       </div>
 
       {error && (
@@ -552,7 +609,7 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
         </div>
       )}
 
-      {modalTab === 'advanced' && (
+      {showAdvancedTab && modalTab === 'advanced' && (
         <div class="ty-schema-form" data-outbound-advanced-tab>
           {isSub && (
             <>
@@ -658,89 +715,93 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
           {rowSw('outbound_detour_enabled', tr('Каскадное подключение', 'Cascade connection'))}
           {asBool(draft.outbound_detour_enabled, false) &&
             rowSel('outbound_detour_section', tr('Подключаться через', 'Connect via'), detourSectionOpts)}
-          <FormRow label={tr('Проверка узлов', 'Node benchmark')}>
-            <div class="ty-stack" style={{ gap: '6px' }}>
-              <button
-                type="button"
-                class="btn btn-sm"
-                style={{ alignSelf: 'flex-start' }}
-                disabled={benchBusy}
-                onClick={() => {
-                  setBenchBusy(true);
-                  setBenchError('');
-                  void endpoints.sources
-                    .benchmark({ source_id: entityId(draft) })
-                    .then((resp) => {
-                      const nested = resp.data && typeof resp.data === 'object' ? (resp.data as JsonRecord) : null;
-                      const rawList = Array.isArray(resp.results)
-                        ? resp.results
-                        : Array.isArray(resp.nodes)
-                          ? resp.nodes
-                          : Array.isArray(nested?.entries)
-                            ? (nested.entries as unknown[])
-                            : [];
-                      const parsed = rawList
-                        .filter((r): r is JsonRecord => Boolean(r) && typeof r === 'object')
-                        .slice(0, 20)
-                        .map((r) => {
-                          const rawLat = r.delay_ms ?? r.rtt_ms ?? r.latency_ms;
-                          return {
-                            tag: asString(r.tag || r.name, '—'),
-                            protocol: asString(r.type || r.protocol, '—'),
-                            latencyMs: typeof rawLat === 'number' ? Math.round(rawLat) : null,
-                            ok: r.ok !== false && !r.error,
-                            error: asString(r.error),
-                          };
-                        });
-                      setBenchRows(parsed);
-                      if (parsed.length === 0) {
-                        showToast(tr('Замер запущен', 'Benchmark started'), 'success');
-                      }
-                    })
-                    .catch((err) => {
-                      setBenchError(err instanceof Error ? err.message : tr('Ошибка замера', 'Benchmark failed'));
-                      showToast(tr('Ошибка замера', 'Benchmark failed'), 'error');
-                    })
-                    .finally(() => setBenchBusy(false));
-                }}
-              >
-                {benchBusy ? tr('Замер…', 'Benchmarking…') : tr('Замерить узлы', 'Benchmark nodes')}
-              </button>
-              {benchError && <span class="badge badge-danger">{benchError}</span>}
-              {benchRows.length > 0 && (
-                <div style={{ maxHeight: '200px', overflowY: 'auto' }}>
-                  <table class="tachyon-studio-server-table ty-tabnum">
-                    <thead>
-                      <tr>
-                        <th>{tr('Узел', 'Node')}</th>
-                        <th>{tr('Протокол', 'Type')}</th>
-                        <th>{tr('Задержка', 'Latency')}</th>
-                        <th>{tr('Статус', 'Status')}</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {benchRows.map((row, idx) => (
-                        <tr key={`${row.tag}-${idx}`}>
-                          <td>{row.tag}</td>
-                          <td class="mono">{row.protocol}</td>
-                          <td>{row.latencyMs !== null ? `${row.latencyMs} ms` : '—'}</td>
-                          <td>{row.ok ? 'OK' : row.error || 'FAIL'}</td>
+          {showTlsOpts && (
+            <FormRow label={tr('Проверка узлов', 'Node benchmark')}>
+              <div class="ty-stack" style={{ gap: '6px' }}>
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  data-outbound-benchmark-btn
+                  style={{ alignSelf: 'flex-start' }}
+                  disabled={benchBusy}
+                  onClick={() => {
+                    setBenchBusy(true);
+                    setBenchError('');
+                    void endpoints.sources
+                      .benchmark({ id: entityId(draft) })
+                      .then((resp) => {
+                        const nested = resp.data && typeof resp.data === 'object' ? (resp.data as JsonRecord) : null;
+                        const rawList = Array.isArray(resp.results)
+                          ? resp.results
+                          : Array.isArray(resp.nodes)
+                            ? resp.nodes
+                            : Array.isArray(nested?.entries)
+                              ? (nested.entries as unknown[])
+                              : [];
+                        const parsed = rawList
+                          .filter((r): r is JsonRecord => Boolean(r) && typeof r === 'object')
+                          .slice(0, 20)
+                          .map((r) => {
+                            const rawLat = r.delay_ms ?? r.rtt_ms ?? r.latency_ms;
+                            return {
+                              tag: asString(r.tag || r.name, '—'),
+                              protocol: asString(r.type || r.protocol, '—'),
+                              latencyMs: typeof rawLat === 'number' ? Math.round(rawLat) : null,
+                              ok: r.ok !== false && !r.error,
+                              error: asString(r.error),
+                            };
+                          });
+                        setBenchRows(parsed);
+                        if (parsed.length === 0) {
+                          showToast(tr('Замер запущен', 'Benchmark started'), 'success');
+                        }
+                      })
+                      .catch((err) => {
+                        setBenchError(err instanceof Error ? err.message : tr('Ошибка замера', 'Benchmark failed'));
+                        showToast(tr('Ошибка замера', 'Benchmark failed'), 'error');
+                      })
+                      .finally(() => setBenchBusy(false));
+                  }}
+                >
+                  {benchBusy ? tr('Замер…', 'Benchmarking…') : tr('Замерить узлы', 'Benchmark nodes')}
+                </button>
+                {benchError && <span class="badge badge-danger">{benchError}</span>}
+                {benchRows.length > 0 && (
+                  <div style={{ maxHeight: '200px', overflowY: 'auto' }}>
+                    <table class="tachyon-studio-server-table ty-tabnum">
+                      <thead>
+                        <tr>
+                          <th>{tr('Узел', 'Node')}</th>
+                          <th>{tr('Протокол', 'Type')}</th>
+                          <th>{tr('Задержка', 'Latency')}</th>
+                          <th>{tr('Статус', 'Status')}</th>
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </div>
-          </FormRow>
+                      </thead>
+                      <tbody>
+                        {benchRows.map((row, idx) => (
+                          <tr key={`${row.tag}-${idx}`}>
+                            <td>{row.tag}</td>
+                            <td class="mono">{row.protocol}</td>
+                            <td>{row.latencyMs !== null ? `${row.latencyMs} ms` : '—'}</td>
+                            <td>{row.ok ? 'OK' : row.error || 'FAIL'}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            </FormRow>
+          )}
           {/* @tachyon-full-only:start */}
           {sourceType === 'warp_auto' && (
             <>
               {rowLst('warp_auto_custom_targets', tr('Свои IP / CIDR / host:port', 'Custom Endpoint IPs / CIDRs'), '188.114.96.0/24:2408')}
-              <details
-                data-warp-auto-awg-overrides
-                style={{ border: '1px solid var(--border)', borderRadius: 'var(--r-btn)', padding: '6px 10px' }}
-              >
+              {!['masque', 'masque-h2', 'wg'].includes(asString(draft.warp_auto_protocol, 'auto').toLowerCase()) && (
+                <details
+                  data-warp-auto-awg-overrides
+                  style={{ border: '1px solid var(--border)', borderRadius: 'var(--r-btn)', padding: '6px 10px' }}
+                >
                 <summary style={{ cursor: 'pointer', fontSize: '12.5px', fontWeight: 500 }}>
                   {tr('Переопределения AmneziaWG (WARP Auto)', 'AmneziaWG Overrides (WARP Auto)')}
                 </summary>
@@ -786,6 +847,7 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
                   ] as const).map(([k, lbl, ph]) => rowTxt(k, lbl, ph, 'mono'))}
                 </div>
               </details>
+              )}
             </>
           )}
           {/* @tachyon-full-only:end */}
@@ -820,7 +882,7 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
               />
             </FormRow>
           )}
-          {targetGroupChoices.length > 0 && (
+          {!HIDE_ADVANCED_TAB_TYPES.has(sourceType) && targetGroupChoices.length > 0 && (
             <FormRow label={tr('Входит в группы серверов', 'Used in outbound groups')} dataField="_target_groups">
               <SearchableMultiSelect
                 values={targetGroups}
@@ -944,9 +1006,11 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
               <FormRow label={tr('Импорт / генерация', 'Import / generate')}>
                 <div class="ty-row" style={{ gap: '6px', flexWrap: 'wrap' }}>
                   {filePick(tr('Загрузить .conf', 'Load .conf'), '.conf,.wg,.txt', (t) => patch(parseWgConfToFields(t)))}
-                  <button type="button" class="btn btn-sm" disabled={warpBusy} onClick={() => void handleWarpRegister()}>
-                    {tr('Сгенерировать WARP', 'Generate WARP')}
-                  </button>
+                  {sourceType === 'awg' && (
+                    <button type="button" class="btn btn-sm" disabled={warpBusy} onClick={() => void handleWarpRegister()}>
+                      {tr('Сгенерировать WARP', 'Generate WARP')}
+                    </button>
+                  )}
                 </div>
               </FormRow>
               {([
@@ -962,9 +1026,15 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
               {sourceType === 'awg' && (
                 <>
                   {rowSel('awg_version', tr('Версия протокола AmneziaWG', 'AmneziaWG protocol version'), ['2.0', '3.0', '3.1'].map((v) => ({ value: v, label: `AmneziaWG ${v}` })), '2.0')}
-                  {rowSw('awg_random_trailers', tr('Случайные завершающие байты', 'Random packet trailers'))}
-                  {rowSw('awg_disable_cookies', tr('Отключить обработку Cookie-пакетов', 'Disable cookie replies'))}
-                  {'jc jmin jmax s1 s2 s3 s4'.split(' ').map((f) => rowNum(`awg_${f}`, `AmneziaWG ${f.toUpperCase()}`))}
+                  {awgVersion === '3.1' && (
+                    <>
+                      {rowSw('awg_random_trailers', tr('Случайные завершающие байты', 'Random packet trailers'))}
+                      {rowSw('awg_disable_cookies', tr('Отключить обработку Cookie-пакетов', 'Disable cookie replies'))}
+                    </>
+                  )}
+                  {(awgVersion === '3.1' ? 'jc jmin jmax s1 s2 s3 s4' : 'jc jmin jmax s1 s2')
+                    .split(' ')
+                    .map((f) => rowNum(`awg_${f}`, `AmneziaWG ${f.toUpperCase()}`))}
                   {'h1 h2 h3 h4 i1 i2 i3 i4 i5'.split(' ').map((f) => rowTxt(`awg_${f}`, `AmneziaWG ${f.toUpperCase()}`, undefined, 'mono'))}
                   {(awgVersion === '3.0' || awgVersion === '3.1') && (
                     <>
@@ -1118,18 +1188,21 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
             </>
           )}
 
-          {DIRECT_PROTOCOLS.has(sourceType) && (
+          {DIRECT_PROTOCOLS.has(sourceType) && (() => {
+            const isUuidProto = sourceType === 'vless' || sourceType === 'vmess' || sourceType === 'tuic';
+            return (
             <>
               {rowTxt('server', tr('Сервер', 'Server'), 'example.com', '', 'text', 'server')}
               {rowNum('server_port', tr('Порт', 'Port'), 65535, 'server_port')}
-              <FormRow label={tr('UUID / Пароль', 'UUID / Password')}>
+              <FormRow label={isUuidProto ? tr('UUID', 'UUID') : tr('Пароль', 'Password')}>
                 <input
                   type="text"
                   class="ty-input"
+                  data-field={isUuidProto ? 'uuid' : 'password'}
                   value={asString(draft.uuid || draft.password)}
                   onInput={(e) =>
                     patch(
-                      sourceType === 'vless' || sourceType === 'vmess' || sourceType === 'tuic'
+                      isUuidProto
                         ? { uuid: (e.currentTarget as HTMLInputElement).value }
                         : { password: (e.currentTarget as HTMLInputElement).value },
                     )
@@ -1146,8 +1219,12 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
               {['vless', 'vmess', 'trojan', 'shadowsocks'].includes(sourceType) && (
                 <>
                   {rowSel('transport', tr('Транспорт', 'Transport'), mapPairs('tcp:TCP;ws:WebSocket;grpc:gRPC;httpupgrade:HTTPUpgrade;xhttp:XHTTP'), 'tcp')}
-                  {rowTxt('transport_path', tr('Путь транспорта', 'Transport path'), undefined, '', 'text', 'transport_path')}
-                  {rowTxt('transport_host', tr('Заголовок Host', 'Host header'), undefined, '', 'text', 'transport_host')}
+                  {asString(draft.transport, 'tcp') !== 'tcp' && (
+                    <>
+                      {rowTxt('transport_path', tr('Путь транспорта', 'Transport path'), undefined, '', 'text', 'transport_path')}
+                      {rowTxt('transport_host', tr('Заголовок Host', 'Host header'), undefined, '', 'text', 'transport_host')}
+                    </>
+                  )}
                 </>
               )}
               {sourceType === 'vless' && (
@@ -1170,7 +1247,8 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
                 <>
                   {rowSel('snell_version', tr('Версия', 'Version'), mapPairs('4;5;6'), '4')}
                   {rowSel('snell_obfs', tr('Обфускация', 'Obfuscation'), [{ value: '', label: tr('Отключено', 'Disabled') }, ...mapPairs('http:HTTP;tls:TLS')])}
-                  {rowTxt('snell_obfs_host', 'Host', undefined, 'mono')}
+                  {Boolean(asString(draft.snell_obfs) && asString(draft.snell_obfs) !== 'none') &&
+                    rowTxt('snell_obfs_host', 'Host', undefined, 'mono')}
                   {rowSw('snell_uot', 'UDP over TCP (UoT)')}
                 </>
               )}
@@ -1190,7 +1268,7 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
                   {rowNum('naive_insecure_concurrency', tr('Потоки', 'Concurrency'), undefined, 'naive_insecure_concurrency')}
                 </>
               )}
-              {sourceType === 'shadowtls' && rowSel('shadowtls_version', tr('Версия', 'Version'), mapPairs('3;2;1'), '3')}
+              {sourceType === 'shadowtls' && rowSel('shadowtls_version', tr('Версия', 'Version'), mapPairs('3;2'), '3')}
               {sourceType === 'trusttunnel' && (
                 <>
                   {rowSw('trusttunnel_quic', 'QUIC')}
@@ -1208,7 +1286,8 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
                 </>
               )}
             </>
-          )}
+            );
+          })()}
 
           {sourceType === 'openconnect' && (
             <>
@@ -1226,10 +1305,14 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
 
           {(sourceType === 'csqtt' || sourceType === 'wdtt') && (
             <>
-              {rowTxt('csqtt_server', tr('Сервер', 'Server'), undefined, '', 'text', 'csqtt_server')}
-              {rowNum('csqtt_server_port', tr('Порт', 'Port'), 65535)}
-              {rowTxt('csqtt_password', tr('Пароль', 'Password'), undefined, '', 'password')}
-              {rowSel('csqtt_mode', tr('Режим', 'Mode'), mapPairs('csqtt;csqtt_v1;wg;raw'), 'csqtt')}
+              {sourceType === 'csqtt' && (
+                <>
+                  {rowTxt('csqtt_server', tr('Сервер', 'Server'), undefined, '', 'text', 'csqtt_server')}
+                  {rowNum('csqtt_server_port', tr('Порт', 'Port'), 65535)}
+                  {rowTxt('csqtt_password', tr('Пароль', 'Password'), undefined, '', 'password')}
+                  {rowSel('csqtt_mode', tr('Режим', 'Mode'), mapPairs('csqtt;csqtt_v1;wg;raw'), 'csqtt')}
+                </>
+              )}
               {rowSel('csqtt_obfs', tr('Обфускация', 'Obfuscation'), mapPairs('audio;video;unified'), 'audio')}
               {rowTxt('csqtt_uri', 'URI')}
               {rowNum('csqtt_workers', tr('Потоки', 'Workers'))}
@@ -1262,15 +1345,22 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
             <>
               {rowTxt('server', tr('Сервер', 'Server'), undefined, '', 'text', 'server')}
               {rowNum('server_port', tr('Порт', 'Port'), 65535)}
-              {rowTxt('password', tr('Секретный ключ', 'Secret'))}
-              {rowSel('mtproto_transport', tr('Транспорт MTProto', 'MTProto transport'), mapPairs('intermediate;padded_intermediate;abridged;full'), 'intermediate')}
-              {rowTxt('mtproto_ws_path', tr('Путь WebSocket', 'WebSocket path'), undefined, 'mono', 'text', 'mtproto_ws_path')}
-              {rowSel('mtproto_ws_fallback', tr('Резервный адрес WebSocket', 'WebSocket fallback'), [
-                { value: 'direct', label: tr('Прямой TCP (direct)', 'Direct TCP (direct)') },
-                { value: 'reject', label: tr('Отклонять (reject)', 'Reject (reject)') },
-              ], 'direct')}
-              {rowTxt('mtproto_ws_dc_ips', tr('IP-адреса дата-центров', 'Datacenter IPs'))}
-              {rowSw('mtproto_telegram_ws', tr('Режим Telegram WebSocket Proxy', 'Telegram WebSocket Proxy mode'))}
+              {rowSw('mtproto_telegram_ws', tr('Режим Telegram WebSocket Proxy', 'Telegram WebSocket Proxy mode'), true)}
+              {!asBool(draft.mtproto_telegram_ws, true) ? (
+                <>
+                  {rowTxt('password', tr('Секретный ключ', 'Secret'))}
+                  {rowSel('mtproto_transport', tr('Транспорт MTProto', 'MTProto transport'), mapPairs('intermediate;padded_intermediate;abridged;full'), 'intermediate')}
+                </>
+              ) : (
+                <>
+                  {rowTxt('mtproto_ws_path', tr('Путь WebSocket', 'WebSocket path'), undefined, 'mono', 'text', 'mtproto_ws_path')}
+                  {rowSel('mtproto_ws_fallback', tr('Резервный адрес WebSocket', 'WebSocket fallback'), [
+                    { value: 'direct', label: tr('Прямой TCP (direct)', 'Direct TCP (direct)') },
+                    { value: 'reject', label: tr('Отклонять (reject)', 'Reject (reject)') },
+                  ], 'direct')}
+                  {rowTxt('mtproto_ws_dc_ips', tr('IP-адреса дата-центров', 'Datacenter IPs'))}
+                </>
+              )}
             </>
           )}
 

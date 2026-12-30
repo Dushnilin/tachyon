@@ -1,15 +1,16 @@
-import { useMemo, useState } from 'preact/hooks';
+import { useMemo, useRef, useState } from 'preact/hooks';
 import { endpoints } from '../../api/endpoints';
 import type { JsonRecord } from '../../api/types';
 import {
   IconActivity,
+  IconLink,
   IconRefresh,
   IconWarning,
 } from '../../components/Icons';
 import { Switch } from '../../components/Switch';
 import { tr } from '../../i18n';
 import type { ScreenProps } from '../../shell/screenRegistry';
-import { useAppSelector } from '../../store/appStore';
+import { appStore, useAppSelector } from '../../store/appStore';
 import { closeModal, openModal } from '../../store/modalStore';
 import { showToast } from '../../store/toastStore';
 import { asBool, asNumber, asRecord, asString } from '../dashboard/helpers';
@@ -72,6 +73,9 @@ export default function OutboundsView(_props: ScreenProps) {
   const [sortBySource, setSortBySource] = useState<Record<string, { col: 'idx' | 'tag' | 'proto'; asc: boolean }>>({});
   const [copiedKey, setCopiedKey] = useState('');
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [dragId, setDragId] = useState<string | null>(null);
+  const [dragOverId, setDragOverId] = useState<string | null>(null);
+  const dragIdRef = useRef<string | null>(null);
   const [benchmarkBySource, setBenchmarkBySource] = useState<
     Record<string, Array<{ label: string; latencyMs: number; ok: boolean; error?: string }>>
   >({});
@@ -170,12 +174,39 @@ export default function OutboundsView(_props: ScreenProps) {
     cloneRouteEntity(src, 'src', endpoints.sources.save, tr('Клонировано', 'Cloned'));
 
   const handleRefresh = async (id: string) => {
-    setBusyId(id);
+    setBusyId(id || '__all__');
     try {
       await execRouteSave(endpoints.sources.refresh({ id }), tr('Обновлено', 'Updated'));
     } finally {
       setBusyId(null);
     }
+  };
+
+  const handleMove = (id: string, dir: number, toIndex?: number) => {
+    const prevStore = appStore.getState().store;
+    const storeKey = Array.isArray(prevStore?.outbound_sources)
+      ? 'outbound_sources'
+      : Array.isArray(prevStore?.sources)
+        ? 'sources'
+        : 'outbound_sources';
+    const prevList = Array.isArray((prevStore as JsonRecord | null)?.[storeKey])
+      ? [...((prevStore as JsonRecord)[storeKey] as JsonRecord[])]
+      : [];
+    const fromIdx = prevList.findIndex((s) => entityId(s) === id);
+    if (fromIdx < 0) return;
+
+    let targetIdx = toIndex;
+    if (targetIdx === undefined && dir) {
+      const peers = filtered.filter((s) => isEnabled(s) === isEnabled(prevList[fromIdx]));
+      const peer = peers[peers.findIndex((s) => entityId(s) === id) + dir];
+      if (peer) targetIdx = prevList.findIndex((s) => entityId(s) === entityId(peer));
+    }
+    const finalIdx = Math.max(0, Math.min(prevList.length - 1, targetIdx ?? fromIdx + dir));
+    if (finalIdx === fromIdx) return;
+
+    const nextList = [...prevList];
+    nextList.splice(finalIdx, 0, nextList.splice(fromIdx, 1)[0]);
+    if (prevStore) appStore.setState({ store: { ...prevStore, [storeKey]: nextList } });
   };
 
   const pickRows = (resp: JsonRecord): JsonRecord[] =>
@@ -334,16 +365,61 @@ export default function OutboundsView(_props: ScreenProps) {
     };
 
     const toggleExpanded = () => setExpandedIds((p) => ({ ...p, [sid]: !p[sid] }));
+    const globalIdx = entities.sources.findIndex((item) => entityId(item) === sid);
+    const visiblePeers = filtered.filter((s) => isEnabled(s) === enabled);
+    const visIdx = visiblePeers.findIndex((s) => entityId(s) === sid);
+    const useVisibleBounds = visiblePeers.length > 1 && visIdx >= 0;
+    const orderIdx = useVisibleBounds ? visIdx : Math.max(0, idx);
+    const orderTotal = useVisibleBounds ? visiblePeers.length : listLen;
 
     return (
       <article
         key={sid}
-        class={`tachyon-studio-card tachyon-studio-card--source tachyon-studio-card--source-compact${enabled ? '' : ' is-disabled'}${expanded ? ' is-expanded' : ''}`}
+        draggable
+        onDragStart={(e: DragEvent) => {
+          if ((e.target as HTMLElement | null)?.closest('input, textarea, select, button')) {
+            e.preventDefault();
+            return;
+          }
+          dragIdRef.current = sid;
+          if (e.dataTransfer) {
+            e.dataTransfer.effectAllowed = 'move';
+            e.dataTransfer.setData('text/plain', sid);
+          }
+          window.requestAnimationFrame(() => setDragId(sid));
+        }}
+        onDragOver={(e: DragEvent) => {
+          e.preventDefault();
+          if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+          if (dragOverId !== sid) setDragOverId(sid);
+        }}
+        onDragLeave={(e: DragEvent) => {
+          const rel = e.relatedTarget as Node | null;
+          if (rel && (e.currentTarget as HTMLElement).contains(rel)) return;
+          if (dragOverId === sid) setDragOverId(null);
+        }}
+        onDragEnd={() => {
+          dragIdRef.current = null;
+          setDragId(null);
+          setDragOverId(null);
+        }}
+        onDrop={(e: DragEvent) => {
+          e.preventDefault();
+          const fromId =
+            dragIdRef.current || e.dataTransfer?.getData('text/plain') || dragId;
+          dragIdRef.current = null;
+          setDragOverId(null);
+          setDragId(null);
+          if (fromId && fromId !== sid && globalIdx >= 0) {
+            handleMove(fromId, 0, globalIdx);
+          }
+        }}
+        class={`tachyon-studio-card tachyon-studio-card--source tachyon-studio-card--source-compact${enabled ? '' : ' is-disabled'}${expanded ? ' is-expanded' : ''}${dragOverId === sid ? ' is-drag-over' : ''}`}
         data-source-card={sid}
       >
         <div class="tachyon-studio-card__head">
           <div class="tachyon-studio-card__identity ty-ptr" onClick={toggleExpanded}>
-            <StudioOrderControls id={sid} index={idx} total={listLen} />
+            <StudioOrderControls id={sid} index={orderIdx} total={orderTotal} onMove={(dir) => handleMove(sid, dir)} />
             <span class="tachyon-studio-card__icon">{renderActionGlyph(st === 'desync' ? 'desync' : 'proxy', st, 16)}</span>
             <div class="tachyon-studio-card__title-wrap">
               <div class="tachyon-studio-card__title-row">
@@ -392,7 +468,9 @@ export default function OutboundsView(_props: ScreenProps) {
                   <span>{tr('Синк', 'Sync')}</span>
                 </button>
               )}
-              <button type="button" class="tachyon-studio-action-btn" data-benchmark-source={sid} disabled={busyId === sid} onClick={() => void handleBenchmark(sid)}><IconActivity size={12} /></button>
+              {(st === 'subscription' || st === 'proxy_links') && (
+                <button type="button" class="tachyon-studio-action-btn" data-benchmark-source={sid} disabled={busyId === sid} onClick={() => void handleBenchmark(sid)}><IconActivity size={12} /></button>
+              )}
               <StudioCardActions
                 editAttr={{ 'data-edit-source': sid }}
                 onClone={() => void handleClone(src)}
@@ -517,6 +595,17 @@ export default function OutboundsView(_props: ScreenProps) {
               <span>{tr('Обновить все подписки', 'Refresh all subscriptions')}</span>
             </button>
             <StudioRouteActions />
+            {/* @tachyon-full-only:start */}
+            <button
+              type="button"
+              class="tachyon-studio-btn tachyon-studio-btn--ghost"
+              data-connect-telegram-btn
+              onClick={() => appStore.setState({ activeNav: 'telegram' })}
+            >
+              <IconLink size={14} />
+              <span>{tr('Подключить через Telegram', 'Connect via Telegram')}</span>
+            </button>
+            {/* @tachyon-full-only:end */}
           </>
         }
       >

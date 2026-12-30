@@ -200,9 +200,9 @@ export const AI_SCHEMA: readonly SettingsFieldSpec[] = [
     dynamicDesc: (ctx) => {
       if (ctx.failClosedSections && ctx.failClosedSections.length > 0) {
         return tr(
-          `Сейчас выключено: отказоустойчивый режим (Fail-Closed) задан в секциях: ${ctx.failClosedSections.join(', ')}.`,
-          `Off now: Fail-Closed is set in sections: ${ctx.failClosedSections.join(', ')}.`,
-        );
+          'Сейчас выключено: отказоустойчивый режим (Fail-Closed) задан в секциях: {sections}.',
+          'Off now: Fail-Closed is set in sections: {sections}.',
+        ).replace('{sections}', ctx.failClosedSections.join(', '));
       }
       return tr(
         'Прямой выход через WAN при исчерпании попыток (отключено при Fail-Closed).',

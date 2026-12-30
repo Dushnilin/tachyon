@@ -1495,7 +1495,9 @@ export function SectionAccordion({
             data-accordion-tab="nodes"
             onClick={() => setActiveTab('nodes')}
           >
-            {tr('Узлы и балансировщики', 'Nodes & Balancers')}
+            {isServiceSection
+              ? tr('Статус секции', 'Section status')
+              : tr('Узлы и балансировщики', 'Nodes & Balancers')}
           </button>
           <button
             type="button"

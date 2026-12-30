@@ -985,11 +985,11 @@ describe('ConnectionWizard (native 4-step)', () => {
     expect((root.querySelector('[data-wizard-fptn-mode]') as HTMLSelectElement).options.length).toBe(5);
     expect(root.querySelector('[data-wizard-fptn-server]')).not.toBeNull();
 
-    // Desync 20 SNI + desync_opts + Fuzzer onApplyStrategy
+    // Desync 20 SNI + Fuzzer onApplyStrategy unlocks custom desync_opts
     const fuzzerSpy = vi.spyOn(await import('../analytics/diagnostic/StrategyFuzzerModal'), 'openStrategyFuzzerModal').mockImplementation(() => {});
     act(() => (root.querySelector('[data-wizard-method="desync"]') as HTMLButtonElement).click());
     expect((root.querySelector('[data-wizard-fake-sni-select]') as HTMLSelectElement).options.length).toBe(20);
-    expect(root.querySelector('[data-wizard-desync-opts]')).not.toBeNull();
+    expect(root.querySelector('[data-wizard-desync-opts]')).toBeNull();
     act(() => (root.querySelector('[data-wizard-open-fuzzer]') as HTMLButtonElement).click());
     await flushPromises();
     expect(fuzzerSpy).toHaveBeenCalledTimes(1);
@@ -1108,6 +1108,13 @@ describe('ConnectionWizard (native 4-step)', () => {
     // 2. ConnectionWizardModal: desync split pos select (15 curated + custom), tailscale hint, Step 3 catalog toggle, Step 4 ru_only_inside subsumed by ru_whitelist
     const root = mount(<ConnectionWizardContent modalId="wiz-beta8-parity" initialDirection="outbound" />);
     act(() => (root.querySelector('[data-wizard-method="desync"]') as HTMLButtonElement).click());
+    const dPresetSel = Array.from(root.querySelectorAll('select')).find((s) =>
+      Array.from(s.options).some((o) => o.value === 'custom'),
+    ) as HTMLSelectElement;
+    act(() => {
+      dPresetSel.value = 'custom';
+      dPresetSel.dispatchEvent(new Event('change', { bubbles: true }));
+    });
     const splitSelect = Array.from(root.querySelectorAll('select')).find((s) =>
       Array.from(s.options).some((o) => o.value === 'midsld'),
     ) as HTMLSelectElement;
@@ -1156,5 +1163,77 @@ describe('ConnectionWizard (native 4-step)', () => {
     await flushPromises();
     expect(wRoot.querySelector('[data-warp-auto-match-mode]')).not.toBeNull();
     expect(wRoot.querySelector('[data-warp-slot-health="1"]')?.textContent).toBe('healthy');
+  });
+
+  it('TDD parity: desync custom gating, Step 2 validation for amnezia, Step 3 preview gating, InboundWizardSteps json_inbound port & SNI gating', async () => {
+    const { InboundWizardSteps } = await import('./InboundWizardSteps');
+
+    const root = mount(
+      <>
+        <ConnectionWizardContent modalId="wiz-tdd-parity" initialDirection="outbound" />
+        <ToastHost />
+      </>,
+    );
+
+    // 1. Desync gates manual low-level params on desyncPreset === 'custom'
+    act(() => (root.querySelector('[data-wizard-method="desync"]') as HTMLButtonElement).click());
+    expect(root.querySelector('[data-wizard-desync-opts]')).toBeNull();
+    expect(root.textContent).not.toContain('Позиция разбиения (Split Pos)');
+    expect(root.textContent).not.toContain('Метод заголовков');
+
+    const presetSel = Array.from(root.querySelectorAll('select')).find((s) =>
+      Array.from(s.options).some((o) => o.value === 'custom'),
+    ) as HTMLSelectElement;
+    act(() => {
+      presetSel.value = 'custom';
+      presetSel.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    expect(root.querySelector('[data-wizard-desync-opts]')).not.toBeNull();
+    expect(root.textContent).toContain('Позиция разбиения (Split Pos)');
+    expect(root.textContent).toContain('Метод заголовков');
+
+    // 2. Step 2 validation blocks advancing with empty amnezia_config or amnezia_premium
+    act(() => (root.querySelector('[data-wizard-method="amnezia_config"]') as HTMLButtonElement).click());
+    clickButtonByText(root, 'Далее');
+    expect(root.querySelector('[data-wizard-step="2"]')?.classList.contains('is-active')).toBe(true);
+    expect(root.textContent).toContain('Вставьте .conf или vpn://');
+
+    act(() => (root.querySelector('[data-wizard-method="amnezia_premium"]') as HTMLButtonElement).click());
+    clickButtonByText(root, 'Далее');
+    expect(root.querySelector('[data-wizard-step="2"]')?.classList.contains('is-active')).toBe(true);
+    expect(root.textContent).toContain('Введите ключ vpn://');
+
+    // 3. Step 3 preview box shown only for subscription, proxy_links, amnezia_config
+    act(() => (root.querySelector('[data-wizard-method="warp"]') as HTMLButtonElement).click());
+    clickButtonByText(root, 'Далее');
+    expect(root.querySelector('[data-wizard-step="3"]')?.classList.contains('is-active')).toBe(true);
+    expect(root.querySelector('.ty-wizard__preview-box')).toBeNull();
+
+    act(() => (root.querySelector('[data-wizard-step="2"]') as HTMLButtonElement).click());
+    act(() => (root.querySelector('[data-wizard-method="proxy_links"]') as HTMLButtonElement).click());
+    setInputValue(root.querySelector('[data-wizard-proxy-links]') as HTMLTextAreaElement, 'vless://u@h:443#A');
+    clickButtonByText(root, 'Далее');
+    expect(root.querySelector('.ty-wizard__preview-box')).not.toBeNull();
+
+    // 4. InboundWizardSteps: json_inbound shows port input; SNI hidden for shadowsocks/awg/socks/mtproto and shown for vless/hysteria2
+    const inb = mount(<InboundWizardSteps onBackToOutbound={() => {}} onClose={() => {}} onApplied={() => {}} />);
+    act(() => (inb.querySelector('[data-inbound-proto="json_inbound"]') as HTMLButtonElement).click());
+    act(() => (inb.querySelector('[data-inbound-next]') as HTMLButtonElement).click());
+    expect(inb.querySelector('[data-inbound-port]')).not.toBeNull();
+    expect(inb.querySelector('[data-inbound-sni]')).toBeNull();
+
+    for (const nonTls of ['shadowsocks', 'awg', 'socks', 'mtproto']) {
+      act(() => (inb.querySelector('[data-inbound-step="2"]') as HTMLButtonElement).click());
+      act(() => (inb.querySelector(`[data-inbound-proto="${nonTls}"]`) as HTMLButtonElement).click());
+      act(() => (inb.querySelector('[data-inbound-next]') as HTMLButtonElement).click());
+      expect(inb.querySelector('[data-inbound-sni]')).toBeNull();
+    }
+
+    for (const tlsProto of ['vless', 'hysteria2']) {
+      act(() => (inb.querySelector('[data-inbound-step="2"]') as HTMLButtonElement).click());
+      act(() => (inb.querySelector(`[data-inbound-proto="${tlsProto}"]`) as HTMLButtonElement).click());
+      act(() => (inb.querySelector('[data-inbound-next]') as HTMLButtonElement).click());
+      expect(inb.querySelector('[data-inbound-sni]')).not.toBeNull();
+    }
   });
 });

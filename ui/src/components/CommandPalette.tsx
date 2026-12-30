@@ -6,6 +6,12 @@ import type { NavItemDef, NavKey } from '../shell/navConfig';
 import { BUILTIN_THEMES, loadCustomThemes } from '../theme/catalog';
 import { IconSearch } from './Icons';
 import { applyAndBroadcastTheme, useActiveTheme } from '../theme/activeTheme';
+import {
+  isHolidayActive,
+  setHolidayMode,
+  triggerHolidayBlizzard,
+  triggerHolidayFireworks,
+} from '../theme/holiday';
 
 export interface CommandPaletteItem {
   id: string;
@@ -166,8 +172,8 @@ export function CommandPalette({
         group: quickGroup,
         title: tr('Оформление, шрифты и темы', 'Appearance, Fonts & Themes'),
         subtitle: tr(
-          'Выбор из 18 цветовых тем, шрифтов и размера интерфейса',
-          'Choose among 18 color themes, fonts and interface scale',
+          'Выбор из 19 цветовых тем, шрифтов и размера интерфейса',
+          'Choose among 19 color themes, fonts and interface scale',
         ),
         badge: tr('Тема', 'Theme'),
         keywords: 'theme palette color font тема цвет шрифт',
@@ -386,11 +392,67 @@ export function CommandPalette({
     }
 
     const q = query.trim().toLowerCase();
-    if (!q) return out;
-    return out.filter((item) => {
-      const hay = `${item.title} ${item.subtitle} ${item.group} ${item.keywords}`.toLowerCase();
-      return hay.includes(q);
-    });
+    const filtered = !q
+      ? out
+      : out.filter((item) => {
+          const hay = `${item.title} ${item.subtitle} ${item.group} ${item.keywords}`.toLowerCase();
+          return hay.includes(q);
+        });
+
+    if (q.length > 0) {
+      const holidayGroup = tr('Праздничные эффекты', 'Holiday Effects');
+      if (/snow|снег|метель|blizzard/i.test(q)) {
+        filtered.push({
+          id: 'holiday:blizzard',
+          group: holidayGroup,
+          title: tr('Вызвать зимнюю метель (10 сек)', 'Trigger winter blizzard (10s)'),
+          subtitle: tr('Усиленный снегопад на 10 секунд', 'Boosted snowfall for 10 seconds'),
+          badge: tr('Эффект', 'Effect'),
+          keywords: 'snow снег метель blizzard',
+          run: () => {
+            if (!isHolidayActive()) setHolidayMode('on');
+            triggerHolidayBlizzard(10000);
+          },
+        });
+      }
+      if (/fireworks|салют|фейерверк/i.test(q)) {
+        filtered.push({
+          id: 'holiday:fireworks',
+          group: holidayGroup,
+          title: tr('Запустить тахионный салют', 'Launch Tachyon fireworks'),
+          subtitle: tr('Праздничный залп на экране', 'Holiday burst on screen'),
+          badge: tr('Салют', 'Burst'),
+          keywords: 'fireworks салют фейерверк',
+          run: () => {
+            if (!isHolidayActive()) setHolidayMode('on');
+            triggerHolidayFireworks(3500);
+          },
+        });
+      }
+      if (/newyear|holiday|новый год|праздник|frost/i.test(q)) {
+        filtered.push({
+          id: 'holiday:winter-frost',
+          group: holidayGroup,
+          title: tr(
+            'Переключить праздничную атмосферу и тему Winter Frost',
+            'Toggle holiday atmosphere & Winter Frost theme',
+          ),
+          subtitle: tr(
+            'Активирует сезонную тему и праздничные эффекты',
+            'Activates the seasonal theme and holiday effects',
+          ),
+          badge: tr('Сезонная', 'Seasonal'),
+          keywords: 'newyear holiday новый год праздник frost',
+          run: () => {
+            void applyAndBroadcastTheme({ mode: 'manual', themeId: 'winter-frost' });
+            setHolidayMode('on');
+            triggerHolidayFireworks(3500);
+          },
+        });
+      }
+    }
+
+    return filtered;
   }, [
     query,
     navItems,

@@ -12,10 +12,13 @@ import { ConfigHistoryModalContent } from '../components/ConfigHistoryModal';
 import { LoginScreen } from '../components/LoginScreen';
 import { ModalHost } from '../components/Modal';
 import { ThemeModalContent, applyAndBroadcastTheme } from '../components/ThemeModal';
+import { ThemePickerPanel } from '../components/ThemePickerPanel';
 import { ToastHost } from '../components/ToastHost';
 import { saveThemeConfig } from '../theme/engine';
+import { HOLIDAY_MODE_STORAGE_KEY, setHolidayMode } from '../theme/holiday';
 import { AppShell } from './AppShell';
 import { NAV_GROUPS, NAV_ITEMS, isNavItemAllowed } from './navConfig';
+import { lazyScreen } from './screenRegistry';
 
 const mountedRoots: HTMLElement[] = [];
 
@@ -321,7 +324,7 @@ describe('native AppShell & chrome', () => {
     }
   });
 
-  it('opens CommandPalette on Ctrl+K, inline topbar theme dropdown, and ThemeModal with all 18 themes', async () => {
+  it('opens CommandPalette on Ctrl+K, inline topbar theme dropdown, and ThemeModal with all 19 themes', async () => {
     const root = mount(
       <>
         <AppShell />
@@ -371,7 +374,7 @@ describe('native AppShell & chrome', () => {
     act(() => {
       settingsBtn.click();
     });
-    for (let i = 0; i < 40 && document.querySelectorAll('[data-theme-card-id]').length < 18; i++) {
+    for (let i = 0; i < 40 && document.querySelectorAll('[data-theme-card-id]').length < 19; i++) {
       await act(async () => {
         await new Promise((r) => setTimeout(r, 15));
       });
@@ -380,7 +383,7 @@ describe('native AppShell & chrome', () => {
 
     const themeCards = document.querySelectorAll('[data-theme-card-id]');
     expect(themeCards.length).toBe(BUILTIN_THEMES.length);
-    expect(themeCards.length).toBe(18);
+    expect(themeCards.length).toBe(19);
   });
 
   it('hides profile, schedule, guest_mode, server, and telegram in light edition', () => {
@@ -773,16 +776,11 @@ describe('native AppShell & chrome', () => {
     expect(document.title).toContain('Office-GW');
     expect(document.title).toContain('— Tachyon');
 
-    // Subitem dot + Save & Apply icon + simple-mode hint button
+    // Subitem dot + Save & Apply icon + no simple-mode promotional hint
     expect(root.querySelector('.tachyon-sidebar__subitem-dot')).not.toBeNull();
     const saveBtn = root.querySelector('.tachyon-pane-quickbar__save-btn') as HTMLButtonElement;
     expect(saveBtn?.querySelector('svg')).not.toBeNull();
-    const modeHint = root.querySelector('.tachyon-pane-quickbar__mode-hint') as HTMLButtonElement;
-    expect(modeHint).not.toBeNull();
-    act(() => {
-      modeHint.click();
-    });
-    expect(appStore.getState().uiMode).toBe('advanced');
+    expect(root.querySelector('.tachyon-pane-quickbar__mode-hint')).toBeNull();
 
     // Update banner classes + id@latest dismiss key
     expect(root.querySelector('.tachyon-update-banner__action')).not.toBeNull();
@@ -793,5 +791,250 @@ describe('native AppShell & chrome', () => {
     });
     expect(localStorage.getItem('tachyon_dismissed_update_sig_v1')).toBe('tachyon@2.0.5-beta.9');
     expect(root.querySelector('.tachyon-update-banner')).toBeNull();
+  });
+
+  it('strictly follows isSaveBarNavKey for showSaveBar even when dirtyCount > 0 on dashboard', () => {
+    appStore.setState({ activeNav: 'dashboard', uiMode: 'simple' });
+    const root = mount(
+      <>
+        <AppShell />
+        <ModalHost />
+      </>,
+    );
+
+    expect(root.querySelector('.tachyon-pane-quickbar__save-btn')).toBeNull();
+    act(() => {
+      draftStore.setField('settings', 'log_level', 'debug');
+    });
+    expect(root.querySelector('.tachyon-pane-quickbar__save-btn')).toBeNull();
+    expect(root.querySelector('.tachyon-pane-quickbar__mode-hint')).toBeNull();
+  });
+
+  it('reloads once on chunk load error and renders Retry / Reload buttons when reload already ran within 15s', async () => {
+    sessionStorage.clear();
+    const reloadSpy = vi.fn();
+    const origLoc = window.location;
+    Object.defineProperty(window, 'location', {
+      configurable: true,
+      value: { ...origLoc, reload: reloadSpy },
+    });
+
+    try {
+      const failingLoader = vi
+        .fn()
+        .mockRejectedValueOnce(new Error('Failed to fetch dynamically imported module /assets/x.js'));
+      const ScreenA = lazyScreen(failingLoader);
+      mount(<ScreenA navKey="dashboard" />);
+      await flushPromises();
+      expect(reloadSpy).toHaveBeenCalledTimes(1);
+      expect(sessionStorage.getItem('tachyon_chunk_reload_ts')).not.toBeNull();
+
+      let calls = 0;
+      const retryLoader = vi.fn(() => {
+        calls++;
+        if (calls === 1) {
+          return Promise.reject(new Error('Failed to fetch dynamically imported module /assets/y.js'));
+        }
+        return Promise.resolve({
+          default: () => <div data-recovered-screen="1">Recovered</div>,
+        });
+      });
+      const ScreenB = lazyScreen(retryLoader);
+      const root = mount(<ScreenB navKey="monitoring" />);
+      await flushPromises();
+      expect(reloadSpy).toHaveBeenCalledTimes(1);
+      const alertEl = root.querySelector('[role="alert"]');
+      expect(alertEl).not.toBeNull();
+      const buttons = Array.from(alertEl?.querySelectorAll('button') ?? []);
+      const retryBtn = buttons.find((b) => b.textContent?.includes('Повторить')) as HTMLButtonElement;
+      const reloadBtn = buttons.find((b) => b.textContent?.includes('Обновить страницу')) as HTMLButtonElement;
+      expect(retryBtn).toBeDefined();
+      expect(reloadBtn).toBeDefined();
+
+      await act(async () => {
+        retryBtn.click();
+      });
+      await flushPromises();
+      expect(root.querySelector('[data-recovered-screen="1"]')).not.toBeNull();
+    } finally {
+      Object.defineProperty(window, 'location', {
+        configurable: true,
+        value: origLoc,
+      });
+    }
+  });
+
+  it('omits holiday effects off-season and enables garland, santa cap, lazy canvas, 5-click toast, Konami turbo, and midnight fireworks in holiday window', async () => {
+    vi.useFakeTimers();
+    try {
+      setHolidayMode('auto');
+      vi.setSystemTime(new Date(2026, 6, 15, 12, 0, 0));
+      const offRoot = mount(
+        <>
+          <AppShell />
+          <LoginScreen />
+          <ToastHost />
+        </>,
+      );
+      await flushPromises();
+      expect(offRoot.querySelector('[data-holiday-cap="1"]')).toBeNull();
+      expect(offRoot.querySelector('.ty-holiday-garland')).toBeNull();
+      expect(offRoot.querySelector('.ty-holiday-canvas')).toBeNull();
+      expect(offRoot.querySelector('[data-holiday-greeting="1"]')).toBeNull();
+
+      act(() => {
+        render(null, offRoot);
+      });
+
+      vi.setSystemTime(new Date(2026, 11, 31, 23, 59, 57));
+      const onRoot = mount(
+        <>
+          <AppShell />
+          <ToastHost />
+        </>,
+      );
+      for (let i = 0; i < 30 && !onRoot.querySelector('.ty-holiday-canvas'); i++) {
+        await act(async () => {
+          vi.advanceTimersByTime(10);
+          await Promise.resolve();
+        });
+      }
+      await flushPromises();
+
+      expect(onRoot.querySelector('.tachyon-bg-layer svg')?.getAttribute('viewBox')).toBe('0 0 1600 900');
+      const cap = onRoot.querySelector('[data-holiday-cap="1"]');
+      expect(cap).not.toBeNull();
+      expect(cap?.getAttribute('stroke-width')).toBe('1.6');
+      const garland = onRoot.querySelector('.ty-holiday-garland');
+      expect(garland).not.toBeNull();
+      expect(garland?.querySelectorAll('.ty-holiday-garland__led').length).toBe(12);
+      expect(onRoot.querySelector('.ty-holiday-canvas')).not.toBeNull();
+
+      // 5 rapid clicks on brand mark
+      const logoWrap = onRoot.querySelector('.tachyon-sidebar__logo-wrap') as HTMLElement;
+      expect(logoWrap).not.toBeNull();
+      for (let i = 0; i < 5; i++) {
+        act(() => {
+          logoWrap.click();
+        });
+      }
+      expect(getToasts().some((t) => t.message.includes('Нов') || t.message.includes('Празд'))).toBe(true);
+
+      // Konami code inside input is ignored
+      const tempInput = document.createElement('input');
+      document.body.appendChild(tempInput);
+      const konami = [
+        'ArrowUp', 'ArrowUp', 'ArrowDown', 'ArrowDown',
+        'ArrowLeft', 'ArrowRight', 'ArrowLeft', 'ArrowRight',
+        'b', 'a',
+      ];
+      for (const key of konami) {
+        act(() => {
+          tempInput.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }));
+        });
+      }
+      expect(document.documentElement.dataset.holidayTurbo).toBeUndefined();
+      tempInput.remove();
+
+      // Konami code on window toggles turbo mode
+      for (const key of konami) {
+        act(() => {
+          window.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }));
+        });
+      }
+      expect(document.documentElement.dataset.holidayTurbo).toBe('1');
+      expect(getToasts().some((t) => t.message.includes('Турбо-поток Тахиона активирован'))).toBe(true);
+
+      // Midnight transition 23:59:57 -> 00:00:02
+      await act(async () => {
+        vi.advanceTimersByTime(5000);
+        await Promise.resolve();
+      });
+      expect(localStorage.getItem('tachyon_ny_celebrated_2027')).toBe('1');
+      expect(getToasts().some((t) => t.message.includes('00:00 — С Новым годом!'))).toBe(true);
+    } finally {
+      delete document.documentElement.dataset.holidayTurbo;
+      setHolidayMode('auto');
+      vi.useRealTimers();
+    }
+  });
+
+  it('renders LoginScreen holiday greeting for Dec 31 and Jan 2, ThemePickerPanel holiday toggle + seasonal badge, and hidden Ctrl+K commands', async () => {
+    vi.useFakeTimers();
+    try {
+      setHolidayMode('auto');
+      vi.setSystemTime(new Date(2026, 11, 31, 18, 0, 0));
+      const decLogin = mount(<LoginScreen />);
+      await flushPromises();
+      expect(decLogin.querySelector('[data-holiday-cap="1"]')).not.toBeNull();
+      expect(decLogin.querySelector('[data-holiday-greeting="1"]')?.textContent).toBe('С наступающим 2027 годом');
+
+      vi.setSystemTime(new Date(2027, 0, 2, 10, 0, 0));
+      const janLogin = mount(<LoginScreen />);
+      await flushPromises();
+      expect(janLogin.querySelector('[data-holiday-greeting="1"]')?.textContent).toBe('С Новым 2027 годом');
+
+      // ThemePickerPanel shows Winter Frost seasonal badge and holiday mode segmented control
+      const pickerRoot = mount(<ThemePickerPanel />);
+      const winterCard = pickerRoot.querySelector('[data-theme-card-id="winter-frost"]');
+      expect(winterCard).not.toBeNull();
+      expect(winterCard?.textContent).toContain('Сезонная');
+      const offBtn = pickerRoot.querySelector('[data-holiday-mode-btn="off"]') as HTMLButtonElement;
+      expect(offBtn).not.toBeNull();
+      act(() => {
+        offBtn.click();
+      });
+      expect(localStorage.getItem(HOLIDAY_MODE_STORAGE_KEY)).toBe('off');
+
+      // CommandPalette hides holiday commands when query is empty, shows on matching query
+      const shellRoot = mount(
+        <>
+          <AppShell />
+          <ToastHost />
+        </>,
+      );
+      act(() => {
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true }));
+      });
+      expect(shellRoot.textContent).not.toContain('Запустить тахионный салют');
+      const cmdkInput = document.querySelector('.tachyon-cmdk-input') as HTMLInputElement;
+      expect(cmdkInput.textContent).toBe('');
+      expect(document.body.textContent).not.toContain('Запустить тахионный салют');
+
+      act(() => {
+        cmdkInput.value = 'снег';
+        cmdkInput.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      const snowItem = Array.from(document.querySelectorAll('.tachyon-cmdk-item')).find((el) =>
+        el.textContent?.includes('Вызвать зимнюю метель'),
+      ) as HTMLButtonElement;
+      expect(snowItem).toBeDefined();
+      act(() => {
+        snowItem.click();
+      });
+      expect(localStorage.getItem(HOLIDAY_MODE_STORAGE_KEY)).toBe('on');
+
+      // Re-open Ctrl+K and test Winter Frost holiday command
+      act(() => {
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true }));
+      });
+      const cmdkInput2 = document.querySelector('.tachyon-cmdk-input') as HTMLInputElement;
+      act(() => {
+        cmdkInput2.value = 'новый год';
+        cmdkInput2.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      const nyItem = Array.from(document.querySelectorAll('.tachyon-cmdk-item')).find((el) =>
+        el.textContent?.includes('Winter Frost'),
+      ) as HTMLButtonElement;
+      expect(nyItem).toBeDefined();
+      act(() => {
+        nyItem.click();
+      });
+      await flushPromises();
+      expect(document.documentElement.getAttribute('data-tachyon-theme')).toBe('winter-frost');
+    } finally {
+      setHolidayMode('auto');
+      vi.useRealTimers();
+    }
   });
 });

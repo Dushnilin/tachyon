@@ -215,7 +215,7 @@ export function RoutingSectionsCard({
   const visibleSections = sections.filter(
     (s) => Boolean(typeFilter[s.category]) && (showHidden || !s.hidden),
   );
-  const hasTestableSections = sections.some((s) => s.category === 'proxy' || s.members.length > 0);
+  const hasTestableSections = sections.some((s) => s.category === 'proxy' && s.members.length > 0);
 
   const findTempOverride = (sec: DashboardSectionItem): TempOverrideEntry | null =>
     tempOverrides?.find(
@@ -228,6 +228,8 @@ export function RoutingSectionsCard({
   const handleRowActivate = (sec: DashboardSectionItem) => {
     if (onToggleExpand) {
       onToggleExpand(sec.id);
+    } else if (onOpenInModal) {
+      onOpenInModal(sec);
     } else if (sec.strategyType === 'urltest' || sec.strategyType === 'priority') {
       onOpenStrategyModal(sec);
     } else {
@@ -407,6 +409,10 @@ export function RoutingSectionsCard({
           ev.stopPropagation();
           if (!isServiceNode && onTestSectionLatency) {
             onTestSectionLatency(section);
+          } else if (onToggleExpand) {
+            onToggleExpand(section.id);
+          } else if (onOpenInModal) {
+            onOpenInModal(section);
           } else {
             onOpenRoutes();
           }
@@ -564,10 +570,12 @@ export function RoutingSectionsCard({
                     {renderEngineBadges(section)}
                     {renderStrategy(section)}
                   </div>
-                  <div class="tachyon-section-card__foot tabnum">
-                    <span>↓ {prettyBytes(section.download)} / ↑ {prettyBytes(section.upload)}</span>
-                    <span>{section.connections} {tr('соед.', 'conns')}</span>
-                  </div>
+                  {!section.hideTrafficAndConns && (
+                    <div class="tachyon-section-card__foot tabnum">
+                      <span>↓ {prettyBytes(section.download)} / ↑ {prettyBytes(section.upload)}</span>
+                      <span>{section.connections} {tr('соед.', 'conns')}</span>
+                    </div>
+                  )}
                 </div>
                 {renderAccordion(section)}
               </div>

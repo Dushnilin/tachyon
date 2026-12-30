@@ -36,9 +36,19 @@ import {
   entityLabel,
   isEnabled,
   makeId,
+  normalizeSourceType,
   parseStringList,
   readStoreEntities,
+  sectionActionValue,
 } from './types';
+
+const NON_TUNNEL_SECTION_RE = /^(block|bypass|direct|dns|desync|hosts)$/;
+const isPoolCapableSection = (s: JsonRecord) => {
+  const act = asString(s.action).toLowerCase();
+  const ct = asString(s.connection_type).toLowerCase();
+  if (act === 'desync' || ct === 'desync') return false;
+  return !NON_TUNNEL_SECTION_RE.test(sectionActionValue(s));
+};
 
 function GroupEditorModal({
   modalId,
@@ -89,16 +99,20 @@ function GroupEditorModal({
         .map((s) => entityId(s))
     : [];
   const [targetSections, setTargetSections] = useState<string[]>(initialTargetSections);
-  const sectionChoices = validSections.map((s) => ({
-    value: entityId(s),
-    label: entityLabel(s),
-  }));
+  const sectionChoices = validSections
+    .filter(isPoolCapableSection)
+    .map((s) => ({
+      value: entityId(s),
+      label: entityLabel(s),
+    }));
 
-  const srcChoices = sources.map((s) => ({
-    value: entityId(s),
-    label: entityLabel(s),
-    badge: asString(s.source_type),
-  }));
+  const srcChoices = sources
+    .filter((s) => Boolean(entityId(s)) && normalizeSourceType(s.source_type) !== 'desync')
+    .map((s) => ({
+      value: entityId(s),
+      label: entityLabel(s),
+      badge: asString(s.source_type),
+    }));
   const selectedSrcRefs = new Set([
     ...parseStringList(draft.source_refs),
     ...parseStringList(draft.primary_refs),

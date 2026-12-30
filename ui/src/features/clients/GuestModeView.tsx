@@ -79,9 +79,10 @@ export default function GuestModeView(_props: ScreenProps) {
     start_time: '',
     end_time: '',
     days: [],
-    notify: false,
+    notify: true,
     ...storeGuest,
     ...scopeValues,
+    ...(storeGuest.notify === undefined && scopeValues.notify === undefined ? { notify: true } : {}),
   };
 
   const formValues: JsonRecord = {
@@ -149,7 +150,22 @@ export default function GuestModeView(_props: ScreenProps) {
         ),
       },
       { key: 'allow_proxy', label: tr('Разрешить прокси-маршрутизацию', 'Allow Proxied Routing'), type: 'switch' },
-      { key: 'daily_time_limit', label: tr('Дневной лимит времени (минут)', 'Daily Time Limit (minutes)'), type: 'number', min: 0, max: 1440, placeholder: '0' },
+      {
+        key: 'daily_time_limit',
+        label: tr('Дневной лимит времени (минут)', 'Daily Time Limit (minutes)'),
+        type: 'number',
+        min: 0,
+        max: 1440,
+        placeholder: '0',
+        validate: (val) => {
+          if (val === '' || val === null || val === undefined) return true;
+          const n = Number(val);
+          if (!Number.isInteger(n) || n < 0 || n > 1440) {
+            return tr('Введите целое число минут от 0 до 1440', 'Enter a whole number of minutes between 0 and 1440');
+          }
+          return true;
+        },
+      },
       { key: 'daily_traffic_limit', label: tr('Дневной лимит трафика (МБ)', 'Daily Traffic Limit (MB)'), type: 'number', min: 0, placeholder: '0' },
       { key: 'bandwidth_limit_mbps', label: tr('Ограничение скорости (Мбит/с)', 'Bandwidth Limit (Mbps)'), type: 'number', min: 0, placeholder: '0' },
       {
@@ -204,7 +220,12 @@ export default function GuestModeView(_props: ScreenProps) {
       draftStore.setField('guest_mode', key, parsePorts(val));
       return;
     }
-    if (key === 'daily_time_limit' || key === 'daily_traffic_limit' || key === 'bandwidth_limit_mbps') {
+    if (key === 'daily_time_limit') {
+      const clamped = val === '' ? 0 : Math.min(1440, Math.max(0, Math.floor(Number(val) || 0)));
+      draftStore.setField('guest_mode', key, clamped);
+      return;
+    }
+    if (key === 'daily_traffic_limit' || key === 'bandwidth_limit_mbps') {
       draftStore.setField('guest_mode', key, val === '' ? 0 : Math.max(0, Number(val) || 0));
       return;
     }

@@ -1529,22 +1529,62 @@ impl CoreManager {
         if crate::store::is_yaml_store_path(path) {
             let v1 = crate::yaml_codec::migrate_legacy_json_to_tachyon_v1(ir_cfg);
             let dp_map = v1.as_object().cloned().unwrap_or_default();
-            let yaml = if let Ok(existing) = std::fs::read_to_string(path)
-                && !existing.trim().is_empty()
-                && let Ok(parsed_existing) = crate::yaml_codec::parse_yaml(&existing)
-                && parsed_existing
-                    .as_object()
-                    .is_some_and(|m| m.keys().any(|k| crate::yaml_codec::is_control_plane_key(k)))
+            let removals: Vec<&str> = crate::yaml_codec::DATA_PLANE_TOP_KEYS
+                .iter()
+                .copied()
+                .filter(|k| !dp_map.contains_key(*k))
+                .collect();
+            let existing_raw = std::fs::read_to_string(path).ok();
+            let parsed_existing = existing_raw
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .and_then(|s| crate::yaml_codec::parse_yaml(s).ok());
+            let has_cp_in_existing = parsed_existing
+                .as_ref()
+                .and_then(Value::as_object)
+                .is_some_and(|m| m.keys().any(|k| crate::yaml_codec::is_control_plane_key(k)));
+
+            let yaml = if let (Some(existing), Some(Value::Object(existing_map))) =
+                (existing_raw.as_deref(), parsed_existing.as_ref())
+                && has_cp_in_existing
             {
-                let removals: Vec<&str> = crate::yaml_codec::DATA_PLANE_TOP_KEYS
-                    .iter()
-                    .copied()
-                    .filter(|k| !dp_map.contains_key(*k))
-                    .collect();
-                crate::yaml_codec::patch_yaml_sections(&existing, &dp_map, &removals)
-                    .unwrap_or_else(|_| crate::yaml_codec::to_yaml_string(&v1))
+                crate::yaml_codec::patch_yaml_sections(existing, &dp_map, &removals).unwrap_or_else(
+                    |_| {
+                        let mut merged = existing_map.clone();
+                        for rem in &removals {
+                            merged.remove(*rem);
+                        }
+                        for (k, v) in &dp_map {
+                            merged.insert(k.clone(), v.clone());
+                        }
+                        crate::yaml_codec::to_yaml_string(&Value::Object(merged))
+                    },
+                )
             } else {
-                crate::yaml_codec::to_yaml_string(&v1)
+                let lkg_cp = if path.file_name().and_then(|s| s.to_str()) == Some("tachyon.yaml") {
+                    let lkg_path = path.with_file_name("tachyon.known_good.yaml");
+                    std::fs::read_to_string(&lkg_path)
+                        .ok()
+                        .and_then(|s| crate::yaml_codec::parse_yaml(&s).ok())
+                        .and_then(|v| v.as_object().cloned())
+                } else {
+                    None
+                };
+                if let Some(lkg_map) = lkg_cp
+                    && lkg_map
+                        .keys()
+                        .any(|k| crate::yaml_codec::is_control_plane_key(k))
+                {
+                    let mut merged = dp_map;
+                    for (k, v) in lkg_map {
+                        if crate::yaml_codec::is_control_plane_key(&k) {
+                            merged.insert(k, v);
+                        }
+                    }
+                    crate::yaml_codec::to_yaml_string(&Value::Object(merged))
+                } else {
+                    crate::yaml_codec::to_yaml_string(&v1)
+                }
             };
             let written =
                 crypto_gen::write_bytes_with_mode_if_changed(path, yaml.as_bytes(), 0o600)?;

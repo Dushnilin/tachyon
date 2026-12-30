@@ -1,6 +1,7 @@
-import { useMemo, useState } from 'preact/hooks';
+import { useEffect, useMemo, useState } from 'preact/hooks';
 import { endpoints } from '../../api/endpoints';
 import type { JsonRecord } from '../../api/types';
+import { FormRow, SwitchRow } from '../../components/FormRow';
 import { IconCopy, IconQrCode, IconRefresh } from '../../components/Icons';
 import { ModalActions } from '../../components/Modal';
 import { Select } from '../../components/Select';
@@ -8,7 +9,7 @@ import { Switch } from '../../components/Switch';
 import { qrSvgDataUri } from '../../helpers/qr';
 import { tr } from '../../i18n';
 import { showToast } from '../../store/toastStore';
-import { asBool, asNumber, asString } from '../dashboard/helpers';
+import { asBool, asNumber, asRecord, asString } from '../dashboard/helpers';
 import { entityId, entityLabel, parseStringList } from '../routes/types';
 import { copyToClipboard, isRedactedValue } from './types';
 
@@ -91,6 +92,84 @@ export function ServerSubscriptionModal({
   const [qrVisible, setQrVisible] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+
+  const [subWanEnabled, setSubWanEnabled] = useState(() =>
+    asBool(settings.server_sub_wan_enabled, false),
+  );
+  const [subWanDomain, setSubWanDomain] = useState(() =>
+    asString(settings.server_sub_wan_domain) || defaultHost,
+  );
+  const [subWanPort, setSubWanPort] = useState(() =>
+    String(asNumber(settings.server_sub_wan_port, 8449) || 8449),
+  );
+  const [subWanCert, setSubWanCert] = useState(() =>
+    asString(settings.server_sub_wan_cert, ''),
+  );
+  const [subWanKey, setSubWanKey] = useState(() =>
+    asString(settings.server_sub_wan_key, ''),
+  );
+  const [subWanStatusText, setSubWanStatusText] = useState('');
+  const [subWanBusy, setSubWanBusy] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    endpoints.servers
+      .subWanStatus?.()
+      ?.then((res) => {
+        if (!active || !res) return;
+        const sw = asRecord(res.sub_wan);
+        setSubWanEnabled(asBool(sw.enabled, false));
+        if (asString(sw.domain)) setSubWanDomain(asString(sw.domain));
+        if (asNumber(sw.port, 0)) setSubWanPort(String(asNumber(sw.port, 8449)));
+        if (asString(sw.cert_path)) setSubWanCert(asString(sw.cert_path));
+        if (asString(sw.key_path)) setSubWanKey(asString(sw.key_path));
+        const issues = Array.isArray(sw.issues) ? sw.issues.map(String) : [];
+        if (issues.length > 0) {
+          setSubWanStatusText(
+            tr('Проверка: {issues}', 'Preflight: {issues}').replace('{issues}', issues.join('; ')),
+          );
+        } else if (asBool(sw.enabled, false)) {
+          setSubWanStatusText(
+            tr('Активно: {url}', 'Active: {url}').replace('{url}', asString(sw.wan_url)),
+          );
+        } else {
+          setSubWanStatusText(tr('Готово (сейчас отключено)', 'Preflight OK (currently disabled)'));
+        }
+      })
+      .catch(() => null);
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleApplySubWan = async () => {
+    setSubWanBusy(true);
+    try {
+      const res = await endpoints.servers.subWanApply({
+        enabled: subWanEnabled,
+        domain: subWanDomain.trim(),
+        port: Number(subWanPort) || 8449,
+        cert_path: subWanCert.trim(),
+        key_path: subWanKey.trim(),
+      });
+      const sw = asRecord(res.sub_wan);
+      setSubWanStatusText(
+        subWanEnabled
+          ? tr('Публикация применена: {url}', 'Isolated WAN HTTPS listener applied: {url}').replace(
+              '{url}',
+              asString(sw.wan_url),
+            )
+          : tr('Публикация подписок отключена', 'WAN HTTPS subscription listener disabled.'),
+      );
+      showToast(tr('Настройки Sub-WAN сохранены', 'Sub-WAN settings applied'), 'success');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : tr('Ошибка Sub-WAN', 'Sub-WAN error');
+      setSubWanStatusText(msg);
+      showToast(msg, 'error');
+    } finally {
+      setSubWanBusy(false);
+    }
+  };
 
   const UNSUPPORTED_SUB_PROTOS = new Set(['json_inbound', 'tailscale']);
 
@@ -403,6 +482,106 @@ export function ServerSubscriptionModal({
           </div>
         </div>
       )}
+
+      <details class="ty-device-card" data-sub-wan-details="true" style={{ gap: '8px' }}>
+        <summary style={{ cursor: 'pointer', fontWeight: 600 }}>
+          {tr(
+            'Публикация подписок по HTTPS из WAN (изолированный uHTTPd + fw4)',
+            'OpenWrt WAN HTTPS Publication (isolated uHTTPd + fw4)',
+          )}
+        </summary>
+        <p class="ty-muted" style={{ margin: '6px 0 0', fontSize: '12px' }}>
+          {tr(
+            'Публикует ТОЛЬКО /sub/<token> по HTTPS на отдельном изолированном слушателе и точечном правиле fw4. Панель, API и ubus остаются закрытыми из WAN.',
+            'Publishes ONLY /sub/<token> over HTTPS on a separate isolated listener and targeted fw4 port rule. Panel, API, and ubus remain blocked from WAN.',
+          )}
+        </p>
+        <SwitchRow
+          id="ty-sub-wan-enabled"
+          label={tr('Включить изолированную публикацию HTTPS', 'Enable isolated WAN HTTPS publication')}
+          checked={subWanEnabled}
+          onChange={setSubWanEnabled}
+        />
+        <div class="ty-row ty-g8 ty-fw">
+          <FormRow
+            htmlFor="ty-sub-wan-domain"
+            label={tr('Внешний домен', 'External domain')}
+            desc={tr('Доменное имя или DDNS, для которого выпущен TLS-сертификат.', 'Domain name or DDNS matching the TLS certificate.')}
+            className="ty-flex-2"
+          >
+            <input
+              id="ty-sub-wan-domain"
+              type="text"
+              class="ty-input mono"
+              style={{ minWidth: '160px' }}
+              placeholder="sub.example.com"
+              value={subWanDomain}
+              onInput={(ev) => setSubWanDomain((ev.currentTarget as HTMLInputElement).value)}
+            />
+          </FormRow>
+          <FormRow
+            htmlFor="ty-sub-wan-port"
+            label={tr('HTTPS-порт', 'HTTPS port')}
+            desc={tr('Порт изолированного HTTPS-слушателя (по умолчанию 8449).', 'Port for the isolated HTTPS subscription listener (default 8449).')}
+          >
+            <input
+              id="ty-sub-wan-port"
+              type="number"
+              min={443}
+              max={65535}
+              class="ty-input ty-tabnum"
+              style={{ maxWidth: '110px' }}
+              value={subWanPort}
+              onInput={(ev) => setSubWanPort((ev.currentTarget as HTMLInputElement).value)}
+            />
+          </FormRow>
+        </div>
+        <div class="ty-row ty-g8 ty-fw">
+          <FormRow
+            htmlFor="ty-sub-wan-cert"
+            label={tr('TLS-сертификат (PEM)', 'TLS certificate path (PEM)')}
+            desc={tr('Путь на роутере к цепочке сертификатов (fullchain.cer / .crt).', 'Path on the router to the certificate chain (fullchain.cer / .crt).')}
+            className="ty-flex-1"
+          >
+            <input
+              id="ty-sub-wan-cert"
+              type="text"
+              class="ty-input mono"
+              style={{ minWidth: '180px' }}
+              placeholder="/etc/acme/example.com/fullchain.cer"
+              value={subWanCert}
+              onInput={(ev) => setSubWanCert((ev.currentTarget as HTMLInputElement).value)}
+            />
+          </FormRow>
+          <FormRow
+            htmlFor="ty-sub-wan-key"
+            label={tr('Приватный ключ TLS (PEM)', 'TLS private key path (PEM)')}
+            desc={tr('Путь на роутере к приватному ключу сертификата (.key).', 'Path on the router to the TLS private key (.key).')}
+            className="ty-flex-1"
+          >
+            <input
+              id="ty-sub-wan-key"
+              type="text"
+              class="ty-input mono"
+              style={{ minWidth: '180px' }}
+              placeholder="/etc/acme/example.com/example.com.key"
+              value={subWanKey}
+              onInput={(ev) => setSubWanKey((ev.currentTarget as HTMLInputElement).value)}
+            />
+          </FormRow>
+        </div>
+        <div class="ty-row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
+          <span class="ty-muted ty-f12">{subWanStatusText}</span>
+          <button
+            type="button"
+            class="btn btn-sm btn-primary"
+            disabled={subWanBusy}
+            onClick={() => void handleApplySubWan()}
+          >
+            {tr('Применить Sub-WAN', 'Apply WAN HTTPS listener')}
+          </button>
+        </div>
+      </details>
 
       <ModalActions>
         <button type="button" class="btn" onClick={onClose}>

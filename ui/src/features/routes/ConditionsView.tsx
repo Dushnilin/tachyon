@@ -1,10 +1,10 @@
-import { useMemo, useState } from 'preact/hooks';
+import { useMemo, useRef, useState } from 'preact/hooks';
 import { endpoints } from '../../api/endpoints';
 import type { JsonRecord } from '../../api/types';
 import { Switch } from '../../components/Switch';
 import { tr } from '../../i18n';
 import type { ScreenProps } from '../../shell/screenRegistry';
-import { useAppSelector } from '../../store/appStore';
+import { appStore, useAppSelector } from '../../store/appStore';
 import { closeModal, openModal } from '../../store/modalStore';
 import { asBool, asString } from '../dashboard/helpers';
 import '../../styles/routes.css';
@@ -54,6 +54,9 @@ export default function ConditionsView(_props: ScreenProps) {
   );
   const [search, setSearch] = useState('');
   const [selectedFilters, setSelectedFilters] = useState<string[]>([]);
+  const [dragId, setDragId] = useState<string | null>(null);
+  const [dragOverId, setDragOverId] = useState<string | null>(null);
+  const dragIdRef = useRef<string | null>(null);
 
   const entities = useMemo(() => readStoreEntities(store), [store]);
 
@@ -127,6 +130,26 @@ export default function ConditionsView(_props: ScreenProps) {
   const handleDelete = (cond: JsonRecord) =>
     deleteRouteEntity(tr('Удалить условие?', 'Delete condition?'), entityLabel(cond), () => endpoints.conditions.delete(entityId(cond)), tr('Удалено', 'Deleted'));
 
+  const handleMove = (id: string, dir: number, toIndex?: number) => {
+    const prevStore = appStore.getState().store;
+    const prevList = Array.isArray(prevStore?.conditions) ? [...(prevStore.conditions as JsonRecord[])] : [];
+    const fromIdx = prevList.findIndex((c) => entityId(c) === id);
+    if (fromIdx < 0) return;
+
+    let targetIdx = toIndex;
+    if (targetIdx === undefined && dir) {
+      const peers = filtered.filter((c) => isEnabled(c) === isEnabled(prevList[fromIdx]));
+      const peer = peers[peers.findIndex((c) => entityId(c) === id) + dir];
+      if (peer) targetIdx = prevList.findIndex((c) => entityId(c) === entityId(peer));
+    }
+    const finalIdx = Math.max(0, Math.min(prevList.length - 1, targetIdx ?? fromIdx + dir));
+    if (finalIdx === fromIdx) return;
+
+    const nextList = [...prevList];
+    nextList.splice(finalIdx, 0, nextList.splice(fromIdx, 1)[0]);
+    if (prevStore) appStore.setState({ store: { ...prevStore, conditions: nextList } });
+  };
+
   const renderConditionCard = (cond: JsonRecord, idx: number, listLen: number) => {
     const cid = entityId(cond);
     const enabled = isEnabled(cond);
@@ -149,16 +172,61 @@ export default function ConditionsView(_props: ScreenProps) {
     const inbounds = parseStringList(cond.source_inbounds ?? cond.inbound_refs ?? cond.inbound);
     const dupes = countDuplicates(rawDomains) + countDuplicates(rawSubnets);
     const usedIn = usageByCondition.get(cid) ?? [];
+    const globalIdx = entities.conditions.findIndex((item) => entityId(item) === cid);
+    const visiblePeers = filtered.filter((c) => isEnabled(c) === enabled);
+    const visIdx = visiblePeers.findIndex((c) => entityId(c) === cid);
+    const useVisibleBounds = visiblePeers.length > 1 && visIdx >= 0;
+    const orderIdx = useVisibleBounds ? visIdx : Math.max(0, idx);
+    const orderTotal = useVisibleBounds ? visiblePeers.length : listLen;
 
     return (
       <article
         key={cid}
-        class={`tachyon-studio-card${enabled ? '' : ' is-disabled'}`}
+        draggable
+        onDragStart={(e: DragEvent) => {
+          if ((e.target as HTMLElement | null)?.closest('input, textarea, select, button')) {
+            e.preventDefault();
+            return;
+          }
+          dragIdRef.current = cid;
+          if (e.dataTransfer) {
+            e.dataTransfer.effectAllowed = 'move';
+            e.dataTransfer.setData('text/plain', cid);
+          }
+          window.requestAnimationFrame(() => setDragId(cid));
+        }}
+        onDragOver={(e: DragEvent) => {
+          e.preventDefault();
+          if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+          if (dragOverId !== cid) setDragOverId(cid);
+        }}
+        onDragLeave={(e: DragEvent) => {
+          const rel = e.relatedTarget as Node | null;
+          if (rel && (e.currentTarget as HTMLElement).contains(rel)) return;
+          if (dragOverId === cid) setDragOverId(null);
+        }}
+        onDragEnd={() => {
+          dragIdRef.current = null;
+          setDragId(null);
+          setDragOverId(null);
+        }}
+        onDrop={(e: DragEvent) => {
+          e.preventDefault();
+          const fromId =
+            dragIdRef.current || e.dataTransfer?.getData('text/plain') || dragId;
+          dragIdRef.current = null;
+          setDragOverId(null);
+          setDragId(null);
+          if (fromId && fromId !== cid && globalIdx >= 0) {
+            handleMove(fromId, 0, globalIdx);
+          }
+        }}
+        class={`tachyon-studio-card${enabled ? '' : ' is-disabled'}${dragOverId === cid ? ' is-drag-over' : ''}`}
         data-condition-card={cid}
       >
         <div class="tachyon-studio-card__head">
           <div class="tachyon-studio-card__identity">
-            <StudioOrderControls id={cid} index={idx} total={listLen} />
+            <StudioOrderControls id={cid} index={orderIdx} total={orderTotal} onMove={(dir) => handleMove(cid, dir)} />
             <span class="tachyon-studio-card__icon">
               {renderActionGlyph('dns', lists[0] || entityLabel(cond), 16)}
             </span>

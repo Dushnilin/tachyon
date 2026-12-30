@@ -24,9 +24,19 @@ import {
   entityLabel,
   getBalancerModes,
   makeId,
+  normalizeSourceType,
   parseStringList,
   readStoreEntities,
+  sectionActionValue,
 } from './types';
+
+const NON_TUNNEL_SECTION_RE = /^(block|bypass|direct|dns|desync|hosts)$/;
+const isPoolCapableSection = (s: JsonRecord) => {
+  const act = asString(s.action).toLowerCase();
+  const ct = asString(s.connection_type).toLowerCase();
+  if (act === 'desync' || ct === 'desync') return false;
+  return !NON_TUNNEL_SECTION_RE.test(sectionActionValue(s));
+};
 
 export interface BalancerModalProps {
   initial?: JsonRecord | null;
@@ -161,7 +171,7 @@ export function BalancerModal({ initial, allSections, onClose, onSaved }: Balanc
   );
   const [targetSections, setTargetSections] = useState<string[]>(initialTargetSections);
   const sectionChoices = useMemo(
-    () => effectiveSections.map((sec) => ({ value: entityId(sec), label: entityLabel(sec) })),
+    () => effectiveSections.filter(isPoolCapableSection).map((sec) => ({ value: entityId(sec), label: entityLabel(sec) })),
     [effectiveSections],
   );
 
@@ -173,7 +183,7 @@ export function BalancerModal({ initial, allSections, onClose, onSaved }: Balanc
       .filter((g) => Boolean(entityId(g)))
       .map((g) => ({ value: `group:${entityId(g)}`, label: `${tr('Группа', 'Group')}: ${entityLabel(g)}`, badge: tr('группа', 'group') }));
     const src = sources
-      .filter((s) => Boolean(entityId(s)))
+      .filter((s) => Boolean(entityId(s)) && normalizeSourceType(s.source_type) !== 'desync')
       .map((s) => ({ value: entityId(s), label: entityLabel(s), badge: asString(s.source_type) }));
     const urltestBals = balancers
       .filter((b) => Boolean(entityId(b)) && entityId(b) !== currentId && asString(b.balancer_type, 'urltest').toLowerCase() !== 'priority')
@@ -246,10 +256,14 @@ export function BalancerModal({ initial, allSections, onClose, onSaved }: Balanc
   const filterPickers: Array<[string, string, Array<{ value: string; label: string }>, boolean]> = [
     ['include_country_flags', tr('Включить страны', 'Include countries'), COMMON_COUNTRY_CHOICES, true],
     ['exclude_country_flags', tr('Исключить страны', 'Exclude countries'), COMMON_COUNTRY_CHOICES, true],
-    ['include_protocols', tr('Протоколы', 'Protocols'), PROTOCOL_FILTER_CHOICES, false],
-    ['include_transports', tr('Транспорты', 'Transports'), TRANSPORT_FILTER_CHOICES, false],
-    ['include_security_types', tr('Типы защиты', 'Security types'), SECURITY_FILTER_CHOICES, false],
-    ['include_ports', tr('Порты', 'Ports'), PORT_FILTER_CHOICES, true],
+    ['include_protocols', tr('Включить протоколы', 'Include protocols'), PROTOCOL_FILTER_CHOICES, false],
+    ['exclude_protocols', tr('Исключить протоколы', 'Exclude protocols'), PROTOCOL_FILTER_CHOICES, false],
+    ['include_transports', tr('Включить транспорты', 'Include transports'), TRANSPORT_FILTER_CHOICES, false],
+    ['exclude_transports', tr('Исключить транспорты', 'Exclude transports'), TRANSPORT_FILTER_CHOICES, false],
+    ['include_security_types', tr('Включить типы защиты', 'Include security types'), SECURITY_FILTER_CHOICES, false],
+    ['exclude_security_types', tr('Исключить типы защиты', 'Exclude security types'), SECURITY_FILTER_CHOICES, false],
+    ['include_ports', tr('Включить порты', 'Include ports'), PORT_FILTER_CHOICES, true],
+    ['exclude_ports', tr('Исключить порты', 'Exclude ports'), PORT_FILTER_CHOICES, true],
   ];
 
   const moveTier = (idx: number, dir: -1 | 1) => {
@@ -350,26 +364,31 @@ export function BalancerModal({ initial, allSections, onClose, onSaved }: Balanc
           </FormRow>
         )}
 
-        <FormRow label={tr('URL проверки доступности', 'Availability check URL')} desc={getFieldDesc('testing_url')}>
-          <input
-            type="text"
-            class="ty-input"
-            list="ty-bal-health-urls"
-            value={asString(draft.testing_url)}
-            onInput={(e) => patch({ testing_url: (e.currentTarget as HTMLInputElement).value })}
-          />
-          <datalist id="ty-bal-health-urls">{HEALTH_URL_PRESETS.map((u) => <option key={u} value={u} />)}</datalist>
-        </FormRow>
-        <FormRow label={tr('Дополнительные URL проверки доступности (Multi-URL)', 'Additional check URLs (Multi-URL)')} desc={getFieldDesc('testing_urls')}>
-          <div data-field="testing_urls">
-            <DynamicList
-              values={parseStringList(draft.testing_urls)}
-              choices={HEALTH_URL_MAP}
-              placeholder="https://cp.cloudflare.com/generate_204"
-              onChange={(next) => patch({ testing_urls: next })}
-            />
-          </div>
-        </FormRow>
+        {!isPriority && (
+          <>
+            <FormRow label={tr('URL проверки доступности', 'Availability check URL')} desc={getFieldDesc('testing_url')}>
+              <input
+                type="text"
+                class="ty-input"
+                list="ty-bal-health-urls"
+                data-field="testing_url"
+                value={asString(draft.testing_url)}
+                onInput={(e) => patch({ testing_url: (e.currentTarget as HTMLInputElement).value })}
+              />
+              <datalist id="ty-bal-health-urls">{HEALTH_URL_PRESETS.map((u) => <option key={u} value={u} />)}</datalist>
+            </FormRow>
+            <FormRow label={tr('Дополнительные URL проверки доступности (Multi-URL)', 'Additional check URLs (Multi-URL)')} desc={getFieldDesc('testing_urls')}>
+              <div data-field="testing_urls">
+                <DynamicList
+                  values={parseStringList(draft.testing_urls)}
+                  choices={HEALTH_URL_MAP}
+                  placeholder="https://cp.cloudflare.com/generate_204"
+                  onChange={(next) => patch({ testing_urls: next })}
+                />
+              </div>
+            </FormRow>
+          </>
+        )}
         <FormRow label={tr('Стратегия оценки Multi-URL', 'Multi-URL evaluation strategy')} desc={getFieldDesc('multi_url_strategy')}>
           <div data-field="multi_url_strategy">
             <Select
@@ -391,16 +410,18 @@ export function BalancerModal({ initial, allSections, onClose, onSaved }: Balanc
             />
           </div>
         </FormRow>
-        <FormRow label={tr('Дополнительные URL проверки здоровья', 'Additional health check URLs')} desc={getFieldDesc('health_urls')}>
-          <div data-field="health_urls">
-            <DynamicList
-              values={parseStringList(draft.health_urls)}
-              choices={HEALTH_URL_MAP}
-              placeholder="https://www.gstatic.com/generate_204"
-              onChange={(next) => patch({ health_urls: next })}
-            />
-          </div>
-        </FormRow>
+        {isPriority && (
+          <FormRow label={tr('Дополнительные URL проверки здоровья', 'Additional health check URLs')} desc={getFieldDesc('health_urls')}>
+            <div data-field="health_urls">
+              <DynamicList
+                values={parseStringList(draft.health_urls)}
+                choices={HEALTH_URL_MAP}
+                placeholder="https://www.gstatic.com/generate_204"
+                onChange={(next) => patch({ health_urls: next })}
+              />
+            </div>
+          </FormRow>
+        )}
         <FormRow label={tr('Ожидаемые HTTP-коды ответа по URL', 'Expected HTTP status codes by URL')} desc={getFieldDesc('expected_status_by_url')}>
           <textarea
             class="ty-textarea mono"
@@ -736,7 +757,7 @@ export function BalancerModal({ initial, allSections, onClose, onSaved }: Balanc
               {filterPickers
                 .filter(([key]) => (key.startsWith('include_') ? showInc : showExc))
                 .map(([key, label, choices, allowCustom]) => (
-                  <FormRow key={key} label={label} desc={getFieldDesc(key)}>
+                  <FormRow key={key} label={label} desc={getFieldDesc(key)} dataField={key}>
                     <SearchableMultiSelect
                       values={parseStringList(draft[key])}
                       choices={choices}
@@ -747,24 +768,34 @@ export function BalancerModal({ initial, allSections, onClose, onSaved }: Balanc
                   </FormRow>
                 ))}
               {showInc && (
-                <FormRow label={tr('Включить по Regex', 'Include by Regex')} desc={getFieldDesc('include_name_regex')}>
-                  <input
-                    type="text"
-                    class="ty-input mono"
-                    value={asString(draft.include_name_regex)}
-                    onInput={(e) => patch({ include_name_regex: (e.currentTarget as HTMLInputElement).value })}
-                  />
-                </FormRow>
+                <>
+                  <FormRow label={tr('Включить префиксы подписок', 'Include subscription prefixes')} desc={getFieldDesc('include_prefixes')} dataField="include_prefixes">
+                    <DynamicList values={parseStringList(draft.include_prefixes)} placeholder="VIP" onChange={(next) => patch({ include_prefixes: next })} />
+                  </FormRow>
+                  <FormRow label={tr('Включить по Regex', 'Include by Regex')} desc={getFieldDesc('include_name_regex')}>
+                    <input
+                      type="text"
+                      class="ty-input mono"
+                      value={asString(draft.include_name_regex)}
+                      onInput={(e) => patch({ include_name_regex: (e.currentTarget as HTMLInputElement).value })}
+                    />
+                  </FormRow>
+                </>
               )}
               {showExc && (
-                <FormRow label={tr('Исключить по Regex', 'Exclude by Regex')} desc={getFieldDesc('exclude_name_regex')}>
-                  <input
-                    type="text"
-                    class="ty-input mono"
-                    value={asString(draft.exclude_name_regex)}
-                    onInput={(e) => patch({ exclude_name_regex: (e.currentTarget as HTMLInputElement).value })}
-                  />
-                </FormRow>
+                <>
+                  <FormRow label={tr('Исключить префиксы подписок', 'Exclude subscription prefixes')} desc={getFieldDesc('exclude_prefixes')} dataField="exclude_prefixes">
+                    <DynamicList values={parseStringList(draft.exclude_prefixes)} placeholder="TEST" onChange={(next) => patch({ exclude_prefixes: next })} />
+                  </FormRow>
+                  <FormRow label={tr('Исключить по Regex', 'Exclude by Regex')} desc={getFieldDesc('exclude_name_regex')}>
+                    <input
+                      type="text"
+                      class="ty-input mono"
+                      value={asString(draft.exclude_name_regex)}
+                      onInput={(e) => patch({ exclude_name_regex: (e.currentTarget as HTMLInputElement).value })}
+                    />
+                  </FormRow>
+                </>
               )}
             </>
           );

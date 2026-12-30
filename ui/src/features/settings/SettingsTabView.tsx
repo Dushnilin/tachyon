@@ -350,7 +350,7 @@ export default function SettingsTabView({ navKey }: ScreenProps) {
         id: String(s.id),
         label: String(s.label ?? s.id),
         action: s.action ? String(s.action) : undefined,
-        failPolicy: s.fail_policy ? String(s.fail_policy).toLowerCase() : '',
+        failPolicy: s.fail_policy ? String(s.fail_policy).trim().toLowerCase() : '',
         enabled: s.enabled !== false && s.enabled !== '0',
       }));
   }, [rawSections]);
@@ -363,7 +363,14 @@ export default function SettingsTabView({ navKey }: ScreenProps) {
   const failClosedSections = useMemo(
     () =>
       sections
-        .filter((s) => s.enabled && s.failPolicy === 'fail_closed')
+        .filter((s) => {
+          if (!s.enabled) return false;
+          const act = (s.action ?? '').trim().toLowerCase();
+          if (act === 'bypass' || act === 'block' || act === 'dns' || act === 'hosts') {
+            return false;
+          }
+          return s.failPolicy === 'block' || s.failPolicy === 'fail_closed';
+        })
         .map((s) => s.label || s.id),
     [sections],
   );
@@ -374,6 +381,13 @@ export default function SettingsTabView({ navKey }: ScreenProps) {
   const uiMode = useAppSelector((s) => s.uiMode);
 
   const values = normalizeSettingsValues(draftStore.getScopeValues('settings'));
+  const displayValues = useMemo(
+    () =>
+      failClosedSections.length > 0
+        ? { ...values, emergency_direct_bypass: false }
+        : values,
+    [values, failClosedSections],
+  );
   const clashUiUrl = resolveClashUiUrl(
     typeof clashApiAddr === 'string' ? clashApiAddr : undefined,
   );
@@ -430,9 +444,11 @@ export default function SettingsTabView({ navKey }: ScreenProps) {
         void confirmDialog({
           title: tr('Активна политика Fail-Closed', 'Fail-Closed policy is active'),
           message: tr(
-            `Секции с политикой fail-closed (${failClosedSections.join(', ')}) требуют строгой защиты от утечек. Изменить параметр «${key}»?`,
-            `Fail-closed sections (${failClosedSections.join(', ')}) rely on strict leak protection. Change "${key}" anyway?`,
-          ),
+            'Секции с политикой fail-closed ({sections}) требуют строгой защиты от утечек. Изменить параметр «{key}»?',
+            'Fail-closed sections ({sections}) rely on strict leak protection. Change "{key}" anyway?',
+          )
+            .replace('{sections}', failClosedSections.join(', '))
+            .replace('{key}', key),
           confirmLabel: tr('Подтвердить изменение', 'Proceed'),
           danger: true,
         }).then((ok) => {
@@ -592,7 +608,11 @@ export default function SettingsTabView({ navKey }: ScreenProps) {
 
   const showFailClosedBanner =
     failClosedSections.length > 0 &&
-    (subTab === 'dns' || subTab === 'services' || subTab === 'advanced' || subTab === 'ai');
+    (subTab === 'dns' ||
+      subTab === 'network' ||
+      subTab === 'services' ||
+      subTab === 'advanced' ||
+      subTab === 'ai');
 
   return (
     <section class="card ty-stack" data-settings-tab={subTab}>
@@ -610,9 +630,9 @@ export default function SettingsTabView({ navKey }: ScreenProps) {
       {showFailClosedBanner && (
         <div class="tachyon-ipv6-warning-banner" role="status" data-fail-closed-note>
           {tr(
-            `Fail-Closed активен для секций: ${failClosedSections.join(', ')}. Отключение защиты от утечек потребует подтверждения.`,
-            `Fail-Closed is active on sections: ${failClosedSections.join(', ')}. Disabling leak protection requires confirmation.`,
-          )}
+            'Fail-Closed активен для секций: {sections}. Отключение защиты от утечек потребует подтверждения.',
+            'Fail-Closed is active on sections: {sections}. Disabling leak protection requires confirmation.',
+          ).replace('{sections}', failClosedSections.join(', '))}
         </div>
       )}
 
@@ -628,7 +648,7 @@ export default function SettingsTabView({ navKey }: ScreenProps) {
       {subTab === 'dns' ? (
         <DnsSpeedBindings
           subTab={subTab}
-          values={values}
+          values={displayValues}
           sections={enabledSections}
           interfaces={interfaces}
           clashUiUrl={clashUiUrl}
@@ -644,7 +664,7 @@ export default function SettingsTabView({ navKey }: ScreenProps) {
       ) : (
         <SchemaForm
           fields={nonDnsFields}
-          values={values}
+          values={displayValues}
           onChange={onChange}
           renderCustomWidget={(field, vals) => renderCustomWidget(field, vals)}
         />

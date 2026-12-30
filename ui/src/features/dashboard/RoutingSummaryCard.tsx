@@ -364,7 +364,7 @@ export function RoutingSummaryCard(props: RoutingSummaryCardProps) {
       </div>
 
       <div class="tachyon-summary-rows">
-        {summaryItems.slice(0, cpuText ? 9 : 8).map((it) => (
+        {summaryItems.map((it) => (
           <div key={it.key} class="tachyon-summary-row">
             <span class="tachyon-summary-row__key">{it.key}:</span>
             {it.value}

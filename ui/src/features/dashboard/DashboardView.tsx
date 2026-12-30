@@ -11,20 +11,11 @@ import { ActiveClientsDrawer } from './ActiveClientsDrawer';
 /* @tachyon-full-only:start */
 import { AdguardCard } from './AdguardCard';
 /* @tachyon-full-only:end */
-import {
-  openPolicyReorderConflictModal,
-  openPriorityDetailsModal,
-  openSectionTypesModal,
-  openUrlTestDetailsModal,
-  type PolicyReorderRegressionItem,
-  type PolicyReorderWarningItem,
+import type {
+  PolicyReorderRegressionItem,
+  PolicyReorderWarningItem,
 } from './DashboardModals';
 /* @tachyon-full-only:start */
-import {
-  openAdguardJournalModal,
-  openInboundClientsModal,
-  openServerShareQrModal,
-} from './DashboardModals';
 import { InboundServersStrip } from './InboundServersStrip';
 /* @tachyon-full-only:end */
 import {
@@ -70,6 +61,15 @@ import { RoutingSectionsCard } from './RoutingSectionsCard';
 import { RoutingSummaryCard } from './RoutingSummaryCard';
 import { ServicesBar } from './ServicesBar';
 import { TrafficChart } from './TrafficChart';
+
+let dashboardModalsPromise: Promise<typeof import('./DashboardModals')> | null = null;
+
+function loadDashboardModals(): Promise<typeof import('./DashboardModals')> {
+  if (!dashboardModalsPromise) {
+    dashboardModalsPromise = import('./DashboardModals');
+  }
+  return dashboardModalsPromise;
+}
 
 function pushBounded(list: number[], val: number, max = 20): number[] {
   const next = list.length >= max ? list.slice(list.length - max + 1) : [...list];
@@ -154,6 +154,7 @@ export default function DashboardView(_props: ScreenProps) {
   const lastFullRefreshRef = useRef(0);
   const bootstrapLiveRef = useRef(asRecord(bootstrap?.live));
   bootstrapLiveRef.current = asRecord(bootstrap?.live);
+  const lastStoreGenRef = useRef(asNumber(asRecord(bootstrap?.live).store_generation, 0));
   /* @tachyon-full-only:start */
   const adblockAllowed = isAdguardEnabled(capabilities);
   /* @tachyon-full-only:end */
@@ -337,6 +338,27 @@ export default function DashboardView(_props: ScreenProps) {
       }
 
       const liveObj = asRecord(nextTelemetry?.live ?? bootstrapLiveRef.current);
+      const nextStoreGen = asNumber(
+        asRecord(nextTelemetry).store_generation || liveObj.store_generation,
+        0,
+      );
+      if (nextStoreGen > lastStoreGenRef.current) {
+        lastStoreGenRef.current = nextStoreGen;
+        const [freshStoreRes, freshRtRes] = await Promise.allSettled([
+          endpoints.store.get(),
+          endpoints.runtime.sectionState(),
+        ]);
+        if (!mountedRef.current) return;
+        if (freshStoreRes.status === 'fulfilled' && freshStoreRes.value) {
+          storeRef.current = freshStoreRes.value;
+          appStore.setState({ store: freshStoreRes.value });
+        }
+        if (freshRtRes.status === 'fulfilled' && freshRtRes.value) {
+          nextRt = freshRtRes.value;
+          runtimeStateRef.current = nextRt;
+          setRuntimeState(nextRt);
+        }
+      }
       const failoverGroups =
         asRecord(nextSnapshot?.failover).groups ?? asRecord(nextTelemetry?.failover).groups;
       const parsedNow = parseConnectionsSnapshot(nextConnsRaw, storeRef.current, liveObj);
@@ -673,18 +695,20 @@ export default function DashboardView(_props: ScreenProps) {
     setTestingAll(true);
     try {
       await Promise.allSettled(
-        sections.map(async (sec) => {
-          const target = sec.activeTag || sec.members[0]?.tag;
-          if (!target) return;
-          const delay = await probeNodeDelay(target);
-          if (delay > 0 && mountedRef.current) {
-            setLatencyOverrides((prev) => {
-              const next = new Map(prev);
-              next.set(sec.id, delay);
-              return next;
-            });
-          }
-        }),
+        sections
+          .filter((sec) => sec.category === 'proxy' && sec.members.length > 0)
+          .map(async (sec) => {
+            const target = sec.activeTag || sec.members[0]?.tag;
+            if (!target) return;
+            const delay = await probeNodeDelay(target);
+            if (delay > 0 && mountedRef.current) {
+              setLatencyOverrides((prev) => {
+                const next = new Map(prev);
+                next.set(sec.id, delay);
+                return next;
+              });
+            }
+          }),
       );
     } finally {
       if (mountedRef.current) setTestingAll(false);
@@ -754,9 +778,18 @@ export default function DashboardView(_props: ScreenProps) {
     setSubRefreshingId(sourceId ?? sectionId);
     try {
       await endpoints.sources.refresh({ id: sourceId ?? sectionId });
-      const freshStore = await endpoints.store.get();
+      const [freshStoreRes, freshRtRes] = await Promise.allSettled([
+        endpoints.store.get(),
+        endpoints.runtime.sectionState(),
+      ]);
       if (!mountedRef.current) return;
-      appStore.setState({ store: freshStore });
+      if (freshStoreRes.status === 'rejected') throw freshStoreRes.reason;
+      storeRef.current = freshStoreRes.value;
+      appStore.setState({ store: freshStoreRes.value });
+      if (freshRtRes.status === 'fulfilled' && freshRtRes.value) {
+        runtimeStateRef.current = freshRtRes.value;
+        setRuntimeState(freshRtRes.value);
+      }
       showToast(tr('Подписки обновлены', 'Subscriptions refreshed'), 'success');
     } catch (err) {
       showToast(err instanceof Error ? err.message : tr('Ошибка обновления подписок', 'Failed to refresh subscriptions'), 'error');
@@ -917,8 +950,10 @@ export default function DashboardView(_props: ScreenProps) {
           ? plan.route_regressions.map(normalizeRegression).filter((x): x is PolicyReorderRegressionItem => x !== null)
           : [];
         if (warnings.length > 0 || regressions.length > 0) {
-          openPolicyReorderConflictModal(warnings, regressions, () => {
-            void executePolicyReorder(warning);
+          void loadDashboardModals().then((mod) => {
+            mod.openPolicyReorderConflictModal(warnings, regressions, () => {
+              void executePolicyReorder(warning);
+            });
           });
           return;
         }
@@ -933,23 +968,25 @@ export default function DashboardView(_props: ScreenProps) {
   const handleOpenStrategyModal = useCallback(
     (section: DashboardSectionItem, autoGroup?: AutoGroupInfo, onReturnToInspector?: () => void) => {
       const kind = autoGroup?.kind ?? section.strategyType;
-      if (kind === 'priority') {
-        openPriorityDetailsModal(
-          section,
-          handleSelectSectionNode,
-          probeNodeDelay,
-          autoGroup,
-          onReturnToInspector,
-        );
-      } else {
-        openUrlTestDetailsModal(
-          section,
-          handleSelectSectionNode,
-          probeNodeDelay,
-          autoGroup,
-          onReturnToInspector,
-        );
-      }
+      void loadDashboardModals().then((mod) => {
+        if (kind === 'priority') {
+          mod.openPriorityDetailsModal(
+            section,
+            handleSelectSectionNode,
+            probeNodeDelay,
+            autoGroup,
+            onReturnToInspector,
+          );
+        } else {
+          mod.openUrlTestDetailsModal(
+            section,
+            handleSelectSectionNode,
+            probeNodeDelay,
+            autoGroup,
+            onReturnToInspector,
+          );
+        }
+      });
     },
     [handleSelectSectionNode, probeNodeDelay],
   );
@@ -1064,12 +1101,6 @@ export default function DashboardView(_props: ScreenProps) {
     });
   }, []);
 
-  const openCustomizeModal = useCallback(() => {
-    void import('./DashboardCustomizeModal').then((mod) => {
-      mod.openDashboardCustomizeModal(undefined, setTypeFilter);
-    });
-  }, []);
-
   const settings = asRecord(store?.settings);
   const system = asRecord(telemetry?.system ?? bootstrap?.system);
   const showInbounds = isServerInboundsEnabled(edition, capabilities);
@@ -1130,9 +1161,17 @@ export default function DashboardView(_props: ScreenProps) {
         viewMode={placementOf('inbounds')?.view}
         onOpenSubscription={openServerSubModal}
         onOpenServers={() => navigateTo('server')}
-        onShowServerQr={(srv) => openServerShareQrModal(srv)}
+        onShowServerQr={(srv) => {
+          void loadDashboardModals().then((mod) => {
+            mod.openServerShareQrModal(srv);
+          });
+        }}
         onOpenServerSettings={openServerSettingsModal}
-        onOpenServerClients={(srv) => openInboundClientsModal(srv, servicesInfo.tachyonRunning)}
+        onOpenServerClients={(srv) => {
+          void loadDashboardModals().then((mod) => {
+            mod.openInboundClientsModal(srv, servicesInfo.tachyonRunning);
+          });
+        }}
       />
     );
   }
@@ -1230,7 +1269,11 @@ export default function DashboardView(_props: ScreenProps) {
             subRefreshingId={subRefreshingId}
             onToggleExpand={toggleExpand}
             onMovePolicySectionsAbove={(w) => void handleMovePolicySectionsAbove(w)}
-            onOpenSectionTypes={() => openSectionTypesModal(typeFilter, setTypeFilter)}
+            onOpenSectionTypes={() => {
+              void loadDashboardModals().then((mod) => {
+                mod.openSectionTypesModal(typeFilter, setTypeFilter);
+              });
+            }}
             onToggleShowHidden={() => {
               const next = !showHidden;
               setShowHidden(next);
@@ -1270,11 +1313,13 @@ export default function DashboardView(_props: ScreenProps) {
             viewMode={view}
             onSelectPeriod={(p) => setAdblockPeriod(p)}
             onRefresh={() => void loadAdblock(adblockPeriod)}
-            onOpenJournal={() =>
-              openAdguardJournalModal(adblockStats, adblockPeriod, () => {
-                void loadAdblock(adblockPeriod);
-              })
-            }
+            onOpenJournal={() => {
+              void loadDashboardModals().then((mod) => {
+                mod.openAdguardJournalModal(adblockStats, adblockPeriod, () => {
+                  void loadAdblock(adblockPeriod);
+                });
+              });
+            }}
           />
         );
       /* @tachyon-full-only:end */
@@ -1363,19 +1408,6 @@ export default function DashboardView(_props: ScreenProps) {
               </div>
             </div>
           )}
-        </div>
-      )}
-
-      {servicesInfo.tachyonRunning && (
-        <div class="ty-row" style={{ justifyContent: 'flex-end', marginTop: '8px' }}>
-          <button
-            type="button"
-            class="btn btn-sm"
-            data-dashboard-customize-trigger
-            onClick={openCustomizeModal}
-          >
-            {tr('Виджеты и виды', 'Widgets & Views')}
-          </button>
         </div>
       )}
     </div>

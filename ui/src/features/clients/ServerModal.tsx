@@ -178,6 +178,14 @@ function serverFieldDesc(key: string): string | undefined {
       return tr('Таймаут keepalive в AmneziaWG 3.1 (сек).', 'AmneziaWG 3.1 keepalive timeout (seconds).');
     case 'awg_max_handshake_attempts':
       return tr('Максимальное число попыток рукопожатия в AmneziaWG 3.1.', 'AmneziaWG 3.1 max handshake attempts.');
+    case 'tailscale_control_url':
+      return (
+        getFieldDesc(key) ??
+        tr(
+          'URL сервера координации (по умолчанию https://controlplane.tailscale.com или адрес вашего Headscale).',
+          'Coordination server URL (default https://controlplane.tailscale.com or your Headscale URL).',
+        )
+      );
     default:
       return getFieldDesc(key);
   }
@@ -242,9 +250,14 @@ export function ServerModal({ initial, sections, onClose, onSaved }: ServerModal
       (isNew && initProto === 'vless' && initSec === 'reality' ? randomHexBytes(4) : '');
     const initFlowRaw = asString(
       base.vless_flow,
-      initTransport === 'tcp' ? 'xtls-rprx-vision' : '',
+      initTransport === 'tcp' && initSec !== 'none' ? 'xtls-rprx-vision' : '',
     );
-    const initFlow = initTransport !== 'tcp' ? '' : initFlowRaw === 'none' ? '' : initFlowRaw;
+    const initFlow =
+      initTransport !== 'tcp' || initSec === 'none'
+        ? ''
+        : initFlowRaw === 'none'
+          ? ''
+          : initFlowRaw;
     const rawPortStr = typeof base.listen_port === 'string' ? base.listen_port.trim() : '';
     const rangeMatch = rawPortStr.match(/^(\d+)\s*-\s*(\d+)$/);
     const parsedListenPort = rangeMatch ? Number(rangeMatch[1]) : asNumber(base.listen_port, 443);
@@ -263,7 +276,10 @@ export function ServerModal({ initial, sections, onClose, onSaved }: ServerModal
       listen_port_range: parsedPortRange,
       public_host: asString(base.public_host, ''),
       public_port: asNumber(base.public_port, 0),
-      open_firewall_port: base.open_firewall_port === undefined ? true : asBool(base.open_firewall_port, true),
+      open_firewall_port:
+        base.open_firewall_port === undefined
+          ? initProto !== 'json_inbound' && initProto !== 'tailscale'
+          : asBool(base.open_firewall_port, true),
       behind_reverse_proxy: asBool(base.behind_reverse_proxy, false),
       routing_mode: asString(base.routing_mode, 'rules'),
       routing_section: asString(base.routing_section, ''),
@@ -282,7 +298,18 @@ export function ServerModal({ initial, sections, onClose, onSaved }: ServerModal
       awg_client_address: asString(base.awg_client_address, '10.8.0.2/32'),
       awg_dns: asString(base.awg_dns, '1.1.1.1'),
       awg_keepalive: asNumber(base.awg_keepalive, 25),
+      mtproto_faketls: asString(base.mtproto_faketls, 'google.com'),
+      mtproto_telegram_ws:
+        base.mtproto_telegram_ws === undefined ? true : asBool(base.mtproto_telegram_ws, true),
+      mtproto_padding:
+        base.mtproto_padding === undefined ? true : asBool(base.mtproto_padding, true),
+      mtproto_domain_fronting_port: asNumber(base.mtproto_domain_fronting_port, 443),
+      mtproto_prefer_ip: asString(base.mtproto_prefer_ip, 'prefer-ipv4'),
+      mtproto_idle_timeout: asString(base.mtproto_idle_timeout, '5m'),
+      mtproto_handshake_timeout: asString(base.mtproto_handshake_timeout, '10s'),
+      mtproto_tolerate_time_skewness: asBool(base.mtproto_tolerate_time_skewness, false),
       tewfai_shaper_enabled: base.tewfai_shaper_enabled === undefined ? true : asBool(base.tewfai_shaper_enabled, true),
+      tailscale_control_url: asString(base.tailscale_control_url, 'https://controlplane.tailscale.com'),
       tailscale_accept_dns: base.tailscale_accept_dns === undefined ? true : asBool(base.tailscale_accept_dns, true),
       tailscale_accept_default_resolvers:
         base.tailscale_accept_default_resolvers === undefined
@@ -695,6 +722,17 @@ export function ServerModal({ initial, sections, onClose, onSaved }: ServerModal
           onChange={(next) => {
             const norm = next.toLowerCase();
             const update: JsonRecord = { protocol: next };
+            if (norm === 'json_inbound' || norm === 'tailscale') {
+              update.open_firewall_port = false;
+            } else if (
+              (proto === 'json_inbound' || proto === 'tailscale') &&
+              !asBool(draft.behind_reverse_proxy, false)
+            ) {
+              update.open_firewall_port = true;
+            }
+            if (norm === 'tailscale' && !asString(draft.tailscale_control_url).trim()) {
+              update.tailscale_control_url = 'https://controlplane.tailscale.com';
+            }
             if (!initial && (norm === 'http' || norm === 'mixed' || norm === 'socks')) {
               update.security = 'none';
             } else if (
@@ -752,7 +790,8 @@ export function ServerModal({ initial, sections, onClose, onSaved }: ServerModal
           ) : (
             <>
               {sNum('listen_port', tr('Порт', 'Port'), { min: 1, max: 65535, def: 443, id: 'ty-srv-port' })}
-              {sTxt('listen_port_range', tr('Диапазон портов', 'Port range'), { ph: '20000:20050', id: 'ty-srv-port-range' })}
+              {(proto === 'hysteria2' || proto === 'awg' || proto === 'wireguard') &&
+                sTxt('listen_port_range', tr('Диапазон портов', 'Port range'), { ph: '20000:20050', id: 'ty-srv-port-range' })}
             </>
           )}
           <FormRow label={tr('Публичный хост / домен', 'Public host / domain')} desc={serverFieldDesc('public_host')} htmlFor="ty-srv-pub-host">
@@ -793,8 +832,41 @@ export function ServerModal({ initial, sections, onClose, onSaved }: ServerModal
           <Select id="ty-srv-sec" value={asString(draft.routing_section)} options={sectionOptions} onChange={(next) => patch({ routing_section: next })} />
         </FormRow>
       )}
-      {proto !== 'tailscale' && sSw('open_firewall_port', tr('Открыть порт в межсетевом экране', 'Open firewall port'), true, 'ty-srv-fw')}
-      {isPortProtocol && sSw('behind_reverse_proxy', tr('За обратным прокси (reverse proxy)', 'Behind reverse proxy'), false, 'ty-srv-rproxy', 'data-server-reverse-proxy')}
+      {proto !== 'tailscale' && sSw('open_firewall_port', tr('Открыть порт в межсетевом экране', 'Open firewall port'), proto !== 'json_inbound', 'ty-srv-fw')}
+      {isPortProtocol && (
+        <div class="ty-form-row ty-form-row--switch">
+          <div>
+            <label class="ty-form-row__label" for="ty-srv-rproxy">
+              {tr('За обратным прокси (reverse proxy)', 'Behind reverse proxy')}
+            </label>
+            {serverFieldDesc('behind_reverse_proxy') && (
+              <div class="ty-form-row__desc">{serverFieldDesc('behind_reverse_proxy')}</div>
+            )}
+          </div>
+          <div class="ty-form-row__control">
+            <Switch
+              id="ty-srv-rproxy"
+              checked={asBool(draft.behind_reverse_proxy, false)}
+              data-server-reverse-proxy="true"
+              onChange={(next) => {
+                if (next) {
+                  const curListen = asString(draft.listen, '0.0.0.0').trim();
+                  patch({
+                    behind_reverse_proxy: true,
+                    open_firewall_port: false,
+                    ...(!curListen || curListen === '0.0.0.0' || curListen === '::'
+                      ? { listen: '127.0.0.1' }
+                      : {}),
+                    ...(!asNumber(draft.public_port, 0) ? { public_port: 443 } : {}),
+                  });
+                } else {
+                  patch({ behind_reverse_proxy: false });
+                }
+              }}
+            />
+          </div>
+        </div>
+      )}
 
       <div class="ty-device-card" data-server-isolation-block="true">
         <SwitchRow
@@ -833,7 +905,9 @@ export function ServerModal({ initial, sections, onClose, onSaved }: ServerModal
               }
               onChange={(next) => {
                 const update: JsonRecord = { security: next };
-                if (next === 'reality' && !asString(draft.reality_short_id).trim()) {
+                if (next === 'none') {
+                  update.vless_flow = '';
+                } else if (next === 'reality' && !asString(draft.reality_short_id).trim()) {
                   update.reality_short_id = randomHexBytes(4);
                 }
                 patch(update);
@@ -860,13 +934,17 @@ export function ServerModal({ initial, sections, onClose, onSaved }: ServerModal
           {proto === 'vmess' && sNum('vmess_alter_id', tr('Идентификатор Alter ID', 'Alter ID'), { attr: 'data-server-vmess-alter-id' })}
           {proto === 'vless' && (
             <>
-              <FormRow label={tr('Управление потоком (Flow)', 'Flow')} desc={serverFieldDesc('vless_flow')}>
-                <Select
-                  value={transport !== 'tcp' ? '' : asString(draft.vless_flow) === 'none' ? '' : asString(draft.vless_flow, 'xtls-rprx-vision')}
-                  options={[{ value: '', label: tr('Нет', 'None') }, { value: 'xtls-rprx-vision', label: 'xtls-rprx-vision' }]}
-                  onChange={(next) => patch({ vless_flow: next })}
-                />
-              </FormRow>
+              {transport === 'tcp' && asString(draft.security, 'reality') !== 'none' && (
+                <FormRow label={tr('Управление потоком (Flow)', 'Flow')} desc={serverFieldDesc('vless_flow')}>
+                  <div data-server-vless-flow="true">
+                    <Select
+                      value={asString(draft.vless_flow) === 'none' ? '' : asString(draft.vless_flow, 'xtls-rprx-vision')}
+                      options={[{ value: '', label: tr('Нет', 'None') }, { value: 'xtls-rprx-vision', label: 'xtls-rprx-vision' }]}
+                      onChange={(next) => patch({ vless_flow: next })}
+                    />
+                  </div>
+                </FormRow>
+              )}
               {asString(draft.security) === 'reality' &&
                 sSel('client_fingerprint', tr('Отпечаток TLS (Fingerprint)', 'Fingerprint'), getUtlsFingerprintOptions(), 'chrome')}
             </>
@@ -941,6 +1019,7 @@ export function ServerModal({ initial, sections, onClose, onSaved }: ServerModal
                 <SearchableMultiSelect values={parseStringList(draft.tls_alpn)} choices={TLS_ALPN_CHOICES} allowCustom showChips onChange={(next) => patch({ tls_alpn: next })} />
               </FormRow>
               {sTxt('reality_handshake_server', tr('Сервер маскировки (SNI)', 'SNI (handshake server)'), { def: 'www.microsoft.com' })}
+              {sNum('reality_handshake_server_port', tr('Порт сервера маскировки', 'Reality fake site port'), { min: 1, max: 65535, def: 443, attr: 'data-server-reality-port' })}
               <FormRow label={tr('Приватный ключ', 'Private key')}>{renderSecretInput('reality_private_key')}</FormRow>
               {sTxt('reality_public_key', tr('Публичный ключ', 'Public key'))}
               {sTxt('reality_short_id', tr('Короткий ID Reality', 'Short ID'))}
@@ -1139,8 +1218,6 @@ export function ServerModal({ initial, sections, onClose, onSaved }: ServerModal
             {sTxt('openconnect_user_agent', 'User-Agent')}
             {sTxt('openconnect_local_hostname', tr('Имя хоста', 'Hostname'))}
             {sNum('openconnect_mtu', 'MTU')}
-            {sTxt('server_username', tr('Логин', 'Username'))}
-            <FormRow label={tr('Пароль', 'Password')}>{renderSecretInput('password')}</FormRow>
             <FormRow label="Cookie">{renderSecretInput('openconnect_cookie')}</FormRow>
             {sSw('openconnect_ip', 'IP')}
             {sSw('openconnect_esp', 'ESP')}
@@ -1250,7 +1327,7 @@ export function ServerModal({ initial, sections, onClose, onSaved }: ServerModal
                   {sTxt('awg_content_padding_addition', tr('Добавление заполнения (ContentPaddingAddition)', 'Content Padding Addition'), { ph: '38-104' })}
                 </>
               )}
-              {asString(draft.awg_version) === '3.1' && (
+              {String(draft.awg_version || '') === '3.1' && (
                 <>
                   {sTxt('awg_rekey_after_time', tr('Rekey After Time (сек)', 'Rekey After Time'), { ph: '120' })}
                   {sTxt('awg_rekey_timeout', tr('Rekey Timeout (сек)', 'Rekey Timeout'), { ph: '5' })}
@@ -1270,7 +1347,9 @@ export function ServerModal({ initial, sections, onClose, onSaved }: ServerModal
           <FormRow label={tr('Общий ключ (PSK)', 'Preshared Key')}>{renderSecretInput('awg_preshared_key')}</FormRow>
           {proto === 'awg' && (
             <>
-              {(['awg_jc', 'awg_jmin', 'awg_jmax', 'awg_s1', 'awg_s2', 'awg_s3', 'awg_s4'] as const).map((k) => sNum(k, `AWG ${k.slice(4).toUpperCase()}`))}
+              {(['awg_jc', 'awg_jmin', 'awg_jmax', 'awg_s1', 'awg_s2'] as const).map((k) => sNum(k, `AWG ${k.slice(4).toUpperCase()}`))}
+              {String(draft.awg_version || '') === '3.1' &&
+                (['awg_s3', 'awg_s4'] as const).map((k) => sNum(k, `AWG ${k.slice(4).toUpperCase()}`))}
               {(['awg_h1', 'awg_h2', 'awg_h3', 'awg_h4'] as const).map((k) => sTxt(k, `AWG ${k.slice(4).toUpperCase()}`))}
               {(['awg_i1', 'awg_i2', 'awg_i3', 'awg_i4', 'awg_i5'] as const).map((k) => sTxt(k, `AWG ${k.slice(4).toUpperCase()}`, { ph: k === 'awg_i1' ? '<r 32><t>' : '' }))}
             </>

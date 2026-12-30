@@ -695,6 +695,41 @@ export function HealthChecksPanel({
           </div>
         )}
 
+        {displayedChecks.some((c) => c.status !== 'idle' && c.items.length > 0) && (
+          <div class="ty-row" style={{ gap: '6px', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+            <button
+              type="button"
+              class="btn btn-sm"
+              data-checks-expand-all
+              onClick={() => {
+                const next: Record<string, boolean> = {};
+                for (const c of displayedChecks) {
+                  if (c.status !== 'idle' && c.items.length > 0) next[c.id] = true;
+                }
+                setExpanded(next);
+              }}
+            >
+              {tr('Развернуть все', 'Expand all')}
+            </button>
+            <button
+              type="button"
+              class="btn btn-sm"
+              data-checks-collapse-healthy
+              onClick={() => {
+                setExpanded((prev) => {
+                  const next = { ...prev };
+                  for (const c of displayedChecks) {
+                    if (c.status === 'ok') next[c.id] = false;
+                  }
+                  return next;
+                });
+              }}
+            >
+              {tr('Свернуть исправные', 'Collapse healthy')}
+            </button>
+          </div>
+        )}
+
         <div class="tachyon_diagnostic-page__checks-grid">
           {displayedChecks.map((item) => (
             <DiagnosticCheckCard

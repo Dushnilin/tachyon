@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'preact/hooks';
+import { useMemo, useRef, useState } from 'preact/hooks';
 import { endpoints } from '../../api/endpoints';
 import type { JsonRecord } from '../../api/types';
 /* @tachyon-full-only:start */
@@ -7,7 +7,7 @@ import { IconClock } from '../../components/Icons';
 import { Switch } from '../../components/Switch';
 import { tr } from '../../i18n';
 import type { ScreenProps } from '../../shell/screenRegistry';
-import { useAppSelector } from '../../store/appStore';
+import { appStore, useAppSelector } from '../../store/appStore';
 import { closeModal, openModal } from '../../store/modalStore';
 import { asBool, asNumber, asRecord, asString } from '../dashboard/helpers';
 import '../../styles/routes.css';
@@ -47,6 +47,9 @@ export default function BalancersView(_props: ScreenProps) {
   );
   const [search, setSearch] = useState('');
   const [selectedFilters, setSelectedFilters] = useState<string[]>([]);
+  const [dragId, setDragId] = useState<string | null>(null);
+  const [dragOverId, setDragOverId] = useState<string | null>(null);
+  const dragIdRef = useRef<string | null>(null);
 
   const entities = useMemo(() => readStoreEntities(store), [store]);
 
@@ -123,6 +126,26 @@ export default function BalancersView(_props: ScreenProps) {
   const handleDelete = (bal: JsonRecord) =>
     deleteRouteEntity(tr('Удалить балансировщик?', 'Delete balancer?'), entityLabel(bal), () => endpoints.balancers.delete(entityId(bal)), tr('Удалено', 'Deleted'));
 
+  const handleMove = (id: string, dir: number, toIndex?: number) => {
+    const prevStore = appStore.getState().store;
+    const prevList = Array.isArray(prevStore?.balancers) ? [...(prevStore.balancers as JsonRecord[])] : [];
+    const fromIdx = prevList.findIndex((b) => entityId(b) === id);
+    if (fromIdx < 0) return;
+
+    let targetIdx = toIndex;
+    if (targetIdx === undefined && dir) {
+      const peers = filtered.filter((b) => isEnabled(b) === isEnabled(prevList[fromIdx]));
+      const peer = peers[peers.findIndex((b) => entityId(b) === id) + dir];
+      if (peer) targetIdx = prevList.findIndex((b) => entityId(b) === entityId(peer));
+    }
+    const finalIdx = Math.max(0, Math.min(prevList.length - 1, targetIdx ?? fromIdx + dir));
+    if (finalIdx === fromIdx) return;
+
+    const nextList = [...prevList];
+    nextList.splice(finalIdx, 0, nextList.splice(fromIdx, 1)[0]);
+    if (prevStore) appStore.setState({ store: { ...prevStore, balancers: nextList } });
+  };
+
   const renderBalancerCard = (bal: JsonRecord, idx: number, listLen: number) => {
     const bid = entityId(bal);
     const enabled = isEnabled(bal);
@@ -150,16 +173,61 @@ export default function BalancersView(_props: ScreenProps) {
     const filterServers = parseStringList(bal.include_prefixes ?? bal.filter_keywords);
     const testingUrl = asString(bal.testing_url || parseStringList(bal.testing_urls)[0], 'https://www.gstatic.com/generate_204');
     const usedIn = usageByBalancer.get(bid) ?? [];
+    const globalIdx = entities.balancers.findIndex((item) => entityId(item) === bid);
+    const visiblePeers = filtered.filter((b) => isEnabled(b) === enabled);
+    const visIdx = visiblePeers.findIndex((b) => entityId(b) === bid);
+    const useVisibleBounds = visiblePeers.length > 1 && visIdx >= 0;
+    const orderIdx = useVisibleBounds ? visIdx : Math.max(0, idx);
+    const orderTotal = useVisibleBounds ? visiblePeers.length : listLen;
 
     return (
       <article
         key={bid}
-        class={`tachyon-studio-card${enabled ? '' : ' is-disabled'}`}
+        draggable
+        onDragStart={(e: DragEvent) => {
+          if ((e.target as HTMLElement | null)?.closest('input, textarea, select, button')) {
+            e.preventDefault();
+            return;
+          }
+          dragIdRef.current = bid;
+          if (e.dataTransfer) {
+            e.dataTransfer.effectAllowed = 'move';
+            e.dataTransfer.setData('text/plain', bid);
+          }
+          window.requestAnimationFrame(() => setDragId(bid));
+        }}
+        onDragOver={(e: DragEvent) => {
+          e.preventDefault();
+          if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+          if (dragOverId !== bid) setDragOverId(bid);
+        }}
+        onDragLeave={(e: DragEvent) => {
+          const rel = e.relatedTarget as Node | null;
+          if (rel && (e.currentTarget as HTMLElement).contains(rel)) return;
+          if (dragOverId === bid) setDragOverId(null);
+        }}
+        onDragEnd={() => {
+          dragIdRef.current = null;
+          setDragId(null);
+          setDragOverId(null);
+        }}
+        onDrop={(e: DragEvent) => {
+          e.preventDefault();
+          const fromId =
+            dragIdRef.current || e.dataTransfer?.getData('text/plain') || dragId;
+          dragIdRef.current = null;
+          setDragOverId(null);
+          setDragId(null);
+          if (fromId && fromId !== bid && globalIdx >= 0) {
+            handleMove(fromId, 0, globalIdx);
+          }
+        }}
+        class={`tachyon-studio-card${enabled ? '' : ' is-disabled'}${dragOverId === bid ? ' is-drag-over' : ''}`}
         data-balancer-card={bid}
       >
         <div class="tachyon-studio-card__head">
           <div class="tachyon-studio-card__identity">
-            <StudioOrderControls id={bid} index={idx} total={listLen} />
+            <StudioOrderControls id={bid} index={orderIdx} total={orderTotal} onMove={(dir) => handleMove(bid, dir)} />
             <span class="tachyon-studio-card__icon">
               {renderActionGlyph(isPriority ? 'priority' : 'urltest', '', 16)}
             </span>

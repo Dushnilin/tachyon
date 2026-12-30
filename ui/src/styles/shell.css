@@ -2026,3 +2026,107 @@
 .tachyon-footer__link { display: inline-flex; align-items: center; gap: 5px; padding: 2px 4px; border: none; background: transparent; color: var(--text2); font: inherit; text-decoration: none; cursor: pointer; border-radius: var(--r-xs); }
 .tachyon-footer__link:hover { color: var(--text); background: var(--hover); }
 .tachyon-footer__sep { opacity: .45; }
+
+/* Holiday Atmosphere & Garland */
+.ty-holiday-canvas {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 950;
+}
+
+.ty-holiday-garland {
+  position: absolute;
+  top: 0;
+  left: 14px;
+  right: 14px;
+  height: 7px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.ty-holiday-garland::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 2px;
+  height: 1px;
+  background: var(--border-strong);
+  opacity: 0.45;
+}
+
+.ty-holiday-garland__led {
+  position: relative;
+  width: 4px;
+  height: 4px;
+  border-radius: 999px;
+  opacity: 0.85;
+  animation: ty-garland-pulse 2.4s ease-in-out infinite alternate;
+}
+
+@keyframes ty-garland-pulse {
+  from {
+    opacity: 0.4;
+  }
+  to {
+    opacity: 0.95;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ty-holiday-garland__led {
+    animation: none;
+    opacity: 0.85;
+  }
+}
+
+[data-tachyon-bg-animation='false'] .ty-holiday-garland__led {
+  animation: none;
+}
+
+[data-holiday-turbo='1'] .tachyon-stream {
+  animation-duration: 1.4s;
+}
+
+[data-holiday-turbo='1'] .tachyon-stream.s2 {
+  animation-duration: 1.05s;
+}
+
+[data-holiday-turbo='1'] .tachyon-stream.s3 {
+  animation-duration: 1.7s;
+}
+
+[data-holiday-turbo='1'] .tachyon-stream.s4 {
+  animation-duration: 0.85s;
+}
+
+[data-holiday-turbo='1'] .tachyon-stream.s5 {
+  animation-duration: 1.2s;
+}
+
+.tachyon-theme-card__seasonal-badge {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--accent-ring);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-size: 10px;
+  font-weight: 600;
+  vertical-align: middle;
+}
+
+.ty-login-holiday-greeting {
+  margin: 4px 0 0;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--accent-text);
+}
