@@ -12,6 +12,7 @@ import {
 import { tr } from '../../../i18n';
 import { showToast } from '../../../store/toastStore';
 import { asArray, asBool, asNumber, asRecord, asString, extractErrorMessage } from '../helpers';
+import { resolveSplitOffsets } from '../../routes/ClientHelloPreview';
 import {
   DEFAULT_DESYNC_PATTERNS,
   type FuzzerPatternsConfig,
@@ -519,27 +520,6 @@ export function FuzzerHistoryTab() {
       </div>
     </div>
   );
-}
-
-function resolveSplitOffsets(spec: string, sniStart: number, sniEnd: number): number[] {
-  const sniLen = Math.max(1, sniEnd - sniStart);
-  const midsld = sniStart + Math.floor(sniLen / 2);
-  const offsets: number[] = [];
-  for (const tok of (spec || 'midsld').split(',').map((t) => t.trim().toLowerCase()).filter(Boolean)) {
-    if (tok === 'sni') offsets.push(sniStart);
-    else if (tok === 'sniext+1') offsets.push(Math.max(6, sniStart - 2));
-    else if (tok === 'host+1') offsets.push(sniStart + 1);
-    else if (tok === 'midsld-2') offsets.push(Math.max(sniStart, midsld - 2));
-    else if (tok === 'midsld+2') offsets.push(Math.min(sniEnd, midsld + 2));
-    else if (tok === 'midsld') offsets.push(midsld);
-    else if (tok === 'endhost-1') offsets.push(Math.max(sniStart + 1, sniEnd - 1));
-    else if (tok === 'extlen') offsets.push(Math.max(8, sniStart - 6));
-    else {
-      const n = Number.parseInt(tok, 10);
-      if (Number.isFinite(n) && n > 0) offsets.push(n);
-    }
-  }
-  return Array.from(new Set(offsets)).sort((a, b) => a - b);
 }
 
 function ClientHelloSliceVisualizer({

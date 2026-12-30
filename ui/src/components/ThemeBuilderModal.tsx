@@ -19,6 +19,7 @@ import {
 import { applyThemeConfig, resolveActiveTheme } from '../theme/engine';
 import { ModalActions } from './Modal';
 import { applyAndBroadcastTheme } from '../theme/activeTheme';
+import { downloadBlobFile } from '../features/analytics/helpers';
 
 export interface ThemeBuilderProps {
   editingTheme?: TachyonThemeDefinition | null;
@@ -116,13 +117,11 @@ export function ThemeBuilderModalContent({
       scheme,
       colors,
     });
-    const blob = new Blob([text], { type: 'application/json;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${(name.trim() || 'custom-theme').toLowerCase().replace(/[^a-z0-9_-]+/g, '-')}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
+    downloadBlobFile(
+      text,
+      `${(name.trim() || 'custom-theme').toLowerCase().replace(/[^a-z0-9_-]+/g, '-')}.json`,
+      'application/json;charset=utf-8',
+    );
   };
 
   const handleSave = () => {

@@ -194,32 +194,27 @@ function TachyonMark({ size = 20 }: { size?: number }) {
   );
 }
 
+const BG_PATHS: Array<[string, string, string, string]> = [
+  ['M-100 140 C 420 40, 1080 280, 1700 90', '', 'var(--accent, #0a84ff)', '0.55'],
+  ['M-100 290 C 480 190, 1020 420, 1700 240', ' s2', 'var(--text, #f5f5f7)', '0.32'],
+  ['M-100 450 C 520 370, 1080 550, 1700 420', ' s3', 'var(--accent, #0a84ff)', '0.62'],
+  ['M-100 620 C 460 520, 1120 710, 1700 580', ' s4', 'var(--accent-hover, #409cff)', '0.45'],
+  ['M-100 780 C 540 680, 1060 840, 1700 740', ' s5', 'var(--text, #f5f5f7)', '0.28'],
+  ['M 180 -60 C 420 320, 880 580, 1480 960', ' s2', 'var(--accent, #0a84ff)', '0.4'],
+  ['M 640 -60 C 820 300, 1180 560, 1680 880', ' s4', 'var(--accent, #0a84ff)', '0.35'],
+];
+
 function BackgroundLayer() {
   return (
     <div class="tachyon-bg-layer" aria-hidden="true">
-      <svg
-        viewBox="0 0 1600 900"
-        preserveAspectRatio="xMidYMid slice"
-        fill="none"
-        xmlns="http://www.w3.org/2000/svg"
-      >
+      <svg viewBox="0 0 1600 900" preserveAspectRatio="xMidYMid slice" fill="none">
         <g stroke="var(--bg-grid-stroke, rgba(255,255,255,0.028))" stroke-width="1">
-          <path d="M-100 140 C 420 40, 1080 280, 1700 90" />
-          <path d="M-100 290 C 480 190, 1020 420, 1700 240" />
-          <path d="M-100 450 C 520 370, 1080 550, 1700 420" />
-          <path d="M-100 620 C 460 520, 1120 710, 1700 580" />
-          <path d="M-100 780 C 540 680, 1060 840, 1700 740" />
-          <path d="M 180 -60 C 420 320, 880 580, 1480 960" />
-          <path d="M 640 -60 C 820 300, 1180 560, 1680 880" />
+          <path d={BG_PATHS.map((p) => p[0]).join(' ')} />
         </g>
         <g stroke-width="1.5" stroke-linecap="round">
-          <path class="tachyon-stream" stroke="var(--accent, #0a84ff)" stroke-opacity="0.55" d="M-100 140 C 420 40, 1080 280, 1700 90" />
-          <path class="tachyon-stream s2" stroke="var(--text, #f5f5f7)" stroke-opacity="0.32" d="M-100 290 C 480 190, 1020 420, 1700 240" />
-          <path class="tachyon-stream s3" stroke="var(--accent, #0a84ff)" stroke-opacity="0.62" d="M-100 450 C 520 370, 1080 550, 1700 420" />
-          <path class="tachyon-stream s4" stroke="var(--accent-hover, #409cff)" stroke-opacity="0.45" d="M-100 620 C 460 520, 1120 710, 1700 580" />
-          <path class="tachyon-stream s5" stroke="var(--text, #f5f5f7)" stroke-opacity="0.28" d="M-100 780 C 540 680, 1060 840, 1700 740" />
-          <path class="tachyon-stream s2" stroke="var(--accent, #0a84ff)" stroke-opacity="0.4" d="M 180 -60 C 420 320, 880 580, 1480 960" />
-          <path class="tachyon-stream s4" stroke="var(--accent, #0a84ff)" stroke-opacity="0.35" d="M 640 -60 C 820 300, 1180 560, 1680 880" />
+          {BG_PATHS.map(([d, cls, stroke, op], i) => (
+            <path key={i} class={`tachyon-stream${cls}`} stroke={stroke} stroke-opacity={op} d={d} />
+          ))}
         </g>
       </svg>
     </div>
@@ -228,68 +223,29 @@ function BackgroundLayer() {
 
 function HistoryClockIcon() {
   return (
-    <svg
-      viewBox="0 0 24 24"
-      width={14}
-      height={14}
-      fill="none"
-      stroke="currentColor"
-      stroke-width="2"
-      stroke-linecap="round"
-      stroke-linejoin="round"
-      aria-hidden="true"
-    >
+    <svg viewBox="0 0 24 24" width={14} height={14} fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
       <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
-      <path d="M3 3v5h5" />
-      <path d="M12 7v5l3 2" />
+      <path d="M3 3v5h5M12 7v5l3 2" />
     </svg>
   );
 }
 
 function SidebarPosIcon({ isTop, compact }: { isTop: boolean; compact: boolean }) {
   return (
-    <svg
-      viewBox="0 0 24 24"
-      width={14}
-      height={14}
-      fill="none"
-      stroke="currentColor"
-      stroke-width="1.75"
-      stroke-linecap="round"
-      stroke-linejoin="round"
-      aria-hidden="true"
-      style={{ flexShrink: 0, marginRight: compact ? undefined : '2px' }}
-    >
+    <svg viewBox="0 0 24 24" width={14} height={14} fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style={{ flexShrink: 0, marginRight: compact ? undefined : '2px' }}>
       <rect x="3" y="3" width="18" height="18" rx="2" />
-      {isTop ? (
-        <line x1="9" y1="3" x2="9" y2="21" />
-      ) : (
-        <line x1="3" y1="9" x2="21" y2="9" />
-      )}
+      {isTop ? <line x1="9" y1="3" x2="9" y2="21" /> : <line x1="3" y1="9" x2="21" y2="9" />}
     </svg>
   );
 }
 
 function BgWavesIcon({ enabled, compact }: { enabled: boolean; compact: boolean }) {
   return (
-    <svg
-      viewBox="0 0 24 24"
-      width={14}
-      height={14}
-      fill="none"
-      stroke="currentColor"
-      stroke-width="1.8"
-      stroke-linecap="round"
-      stroke-linejoin="round"
-      aria-hidden="true"
-      style={{ flexShrink: 0, marginRight: compact ? undefined : '2px' }}
-    >
+    <svg viewBox="0 0 24 24" width={14} height={14} fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style={{ flexShrink: 0, marginRight: compact ? undefined : '2px' }}>
       <path d="M2 6c3-2 6-2 9 0s6 2 9 0" opacity={enabled ? undefined : '0.35'} />
       <path d="M2 12c3-2 6-2 9 0s6 2 9 0" opacity={enabled ? undefined : '0.35'} />
       <path d="M2 18c3-2 6-2 9 0s6 2 9 0" opacity={enabled ? undefined : '0.35'} />
-      {!enabled && (
-        <line x1="3" y1="21" x2="21" y2="3" stroke="#ff453a" stroke-width="2.2" />
-      )}
+      {!enabled && <line x1="3" y1="21" x2="21" y2="3" stroke="#ff453a" stroke-width="2.2" />}
     </svg>
   );
 }

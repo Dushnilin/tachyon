@@ -2144,6 +2144,12 @@
   background: var(--warn-soft);
 }
 
+.tachyon_diag-telemetry__flight-btns {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
 .tachyon_diag-telemetry__flight-row {
   display: grid;
   grid-template-columns: 32px 34px minmax(0, 1fr) auto auto;
@@ -2156,6 +2162,18 @@
   font-family: var(--mono);
   font-size: 10.5px;
   font-variant-numeric: tabular-nums;
+  text-align: left;
+  width: 100%;
+  color: inherit;
+}
+
+.tachyon_diag-telemetry__flight-row.is-clickable {
+  cursor: pointer;
+}
+
+.tachyon_diag-telemetry__flight-row.is-clickable:hover {
+  border-color: var(--accent);
+  background: var(--elevated);
 }
 
 .tachyon_diag-telemetry__flight-pill {
@@ -2174,6 +2192,11 @@
 .tachyon_diag-telemetry__flight-pill.is-warn {
   color: var(--warn);
   background: var(--warn-soft);
+}
+
+.tachyon_diag-telemetry__flight-pill.is-block {
+  color: var(--text2);
+  background: var(--elevated);
 }
 
 .tachyon_diag-telemetry__flight-pill.is-danger {
@@ -2744,12 +2767,35 @@
 }
 /* @tachyon-full-only:end */
 
+.ty-fl, .ty-fl__list, .ty-fl__detail, .ty-fl__kv { display: flex; flex-direction: column; gap: 8px; }
+.ty-fl__bar, .ty-fl__row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.ty-fl__bar { justify-content: space-between; }
+.ty-fl__grid { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(290px, 0.85fr); gap: 10px; min-height: 320px; }
+.ty-fl__pane { border: 1px solid var(--border); border-radius: 6px; background: var(--bg); padding: 8px; min-width: 0; max-height: 54vh; overflow-y: auto; }
+.ty-fl__list { gap: 5px; }
+.ty-fl__item { display: flex; flex-direction: column; gap: 3px; width: 100%; padding: 6px 8px; border-radius: 5px; border: 1px solid var(--border); background: var(--surface, var(--card)); color: inherit; text-align: left; cursor: pointer; font-variant-numeric: tabular-nums; }
+.ty-fl__item:hover { border-color: var(--border-strong, var(--accent)); }
+.ty-fl__item.is-selected { border-color: var(--accent); background: var(--accent-soft); }
+.ty-fl__line { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.ty-fl__sub { justify-content: space-between; font-size: 10.5px; color: var(--text3); }
+.ty-fl__host, .ty-fl__ell { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ty-fl__host { font-family: var(--mono); font-size: 11.5px; font-weight: 600; color: var(--text); }
+.ty-fl__dim { flex-shrink: 0; font-family: var(--mono); font-size: 10.5px; color: var(--text3); }
+.ty-fl__title { font-family: var(--mono); font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
+.ty-fl__err { display: flex; flex-direction: column; gap: 2px; padding: 7px 9px; border-radius: 5px; border: 1px solid var(--danger-border); background: var(--danger-soft); color: var(--danger); font-size: 11.5px; overflow-wrap: anywhere; }
+.ty-fl__err.is-block { border-color: var(--border); background: var(--elevated); color: var(--text2); }
+.ty-fl__metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(74px, 1fr)); gap: 6px; font-variant-numeric: tabular-nums; }
+.ty-fl__metrics > div { display: flex; flex-direction: column; gap: 2px; padding: 6px 8px; border-radius: 5px; border: 1px solid var(--border); background: var(--surface, var(--card)); }
+.ty-fl__metrics span { font-size: 10px; color: var(--text3); }
+.ty-fl__metrics strong { font-family: var(--mono); font-size: 11.5px; }
+.ty-fl__kv { gap: 5px; font-size: 11px; }
+.ty-fl__kvr { display: grid; grid-template-columns: 92px minmax(0, 1fr); gap: 8px; align-items: start; }
+.ty-fl__rule { margin: 0; padding: 7px 8px; border-radius: 5px; border: 1px solid var(--border); background: var(--surface, var(--card)); font-family: var(--mono); font-size: 10.5px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 110px; overflow-y: auto; }
+.ty-fl__empty { padding: 20px 10px; text-align: center; font-size: 12px; color: var(--text3); }
+
 @media (max-width: 820px) {
-  .tachyon_diagnostic-modal__checks-grid {
-    grid-template-columns: 1fr;
-  }
-  .tachyon_diagnostic-summary-banner {
-    flex-direction: column;
-    align-items: stretch;
-  }
+  .tachyon_diagnostic-modal__checks-grid, .ty-fl__grid { grid-template-columns: 1fr; }
+  .ty-fl__pane { max-height: 36vh; }
+  .ty-fl__kvr { grid-template-columns: 1fr; gap: 2px; }
+  .tachyon_diagnostic-summary-banner { flex-direction: column; align-items: stretch; }
 }

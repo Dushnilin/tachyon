@@ -5,7 +5,7 @@ import { ModalActions } from '../../../components/Modal';
 import { tr } from '../../../i18n';
 import { draftStore } from '../../../store/draftStore';
 import { closeModal, openModal } from '../../../store/modalStore';
-import { showToast } from '../../../store/toastStore';
+import { openDnsBenchmarkModal } from '../../analytics/modals/DnsBenchmarkModal';
 
 export const DEFAULT_DNS_SPEED_DOMAINS: readonly string[] = [
   'google.com',
@@ -600,39 +600,24 @@ export function DnsSpeedTestToolbar({
 }
 
 export function DnsBenchmarkButton() {
-  const [opening, setOpening] = useState(false);
-
-  const handleOpen = async () => {
-    setOpening(true);
-    try {
-      const mod = await import('../../analytics/modals/DnsBenchmarkModal');
-      mod.openDnsBenchmarkModal({
-        onApplied: (rec) => {
-          if (!rec) return;
-          draftStore.setField('settings', 'dns_type', rec.dns_type);
-          if (rec.dns_server.length > 0) {
-            draftStore.setField('settings', 'dns_servers', rec.dns_server);
-          }
-        },
-      });
-    } catch (err) {
-      showToast(
-        err instanceof Error
-          ? err.message
-          : tr('Не удалось открыть бенчмарк DNS', 'Failed to open DNS benchmark'),
-        'error',
-      );
-    } finally {
-      setOpening(false);
-    }
-  };
-
   return (
     <div>
-      <button type="button" class="btn btn-primary btn-sm" disabled={opening} onClick={() => void handleOpen()}>
-        {opening
-          ? tr('Загрузка…', 'Loading…')
-          : tr('Запустить бенчмарк DNS', 'Run DNS Benchmark')}
+      <button
+        type="button"
+        class="btn btn-primary btn-sm"
+        onClick={() =>
+          openDnsBenchmarkModal({
+            onApplied: (rec) => {
+              if (!rec) return;
+              draftStore.setField('settings', 'dns_type', rec.dns_type);
+              if (rec.dns_server.length > 0) {
+                draftStore.setField('settings', 'dns_servers', rec.dns_server);
+              }
+            },
+          })
+        }
+      >
+        {tr('Запустить бенчмарк DNS', 'Run DNS Benchmark')}
       </button>
     </div>
   );

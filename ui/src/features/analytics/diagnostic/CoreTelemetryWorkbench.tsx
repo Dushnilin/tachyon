@@ -15,6 +15,7 @@ import {
   humanizeRouteTag,
   prettyBytes,
 } from '../helpers';
+import { classifyFlightRecord, openFlightRecorderModal } from '../modals/FlightRecorderModal';
 
 function formatRate(bps: number): string {
   return `${prettyBytes(bps)}/s`;
@@ -720,24 +721,47 @@ export function CoreTelemetryWorkbench({
             <span class="tachyon_diag-telemetry__section-caption">
               {`${tr('Бортовой самописец (Flight Recorder)', 'Flight Recorder')} · ${flightCount}`}
             </span>
-            <button type="button" class="tachyon_diag-telemetry__mini-btn" onClick={() => void handleClearFlight()}>
-              {tr('Очистить', 'Clear')}
-            </button>
+            <div class="tachyon_diag-telemetry__flight-btns">
+              <button
+                type="button"
+                class="tachyon_diag-telemetry__mini-btn"
+                onClick={() =>
+                  openFlightRecorderModal({
+                    initialEntries: flightEntries,
+                    initialMeta: flightObj,
+                    onCleared: () => void loadSnapshot(),
+                  })
+                }
+              >
+                {tr('Подробнее', 'Details')}
+              </button>
+              <button type="button" class="tachyon_diag-telemetry__mini-btn" onClick={() => void handleClearFlight()}>
+                {tr('Очистить', 'Clear')}
+              </button>
+            </div>
           </div>
           {flightEntries.length > 0 ? (
             <div class="tachyon_diag-telemetry__flight-list">
               {flightEntries.slice(0, 8).map((fl, idx) => {
-                const st = asString(fl.status, 'ok').toLowerCase();
-                const isZero = st === 'zero_transfer';
-                const isOk = ['ok', 'completed', 'closed', 'done', 'success', 'finished'].includes(st);
-                const isErr = !isOk && !isZero;
-                const badgeText = isErr ? 'ERR' : isZero ? '0 B' : 'OK';
-                const badgeTone = isErr ? 'is-danger' : isZero ? 'is-warn' : 'is-ok';
+                const badge = classifyFlightRecord(fl);
                 const target = asString(fl.host || fl.destination, '—');
                 const bytes = asNumber(fl.download, 0) + asNumber(fl.upload, 0);
+                const recKey = asString(fl.id) || `${asNumber(fl.timestamp_ms ?? fl.ts, 0)}-${idx}`;
                 return (
-                  <div key={asString(fl.id, String(idx))} class="tachyon_diag-telemetry__flight-row">
-                    <span class={`tachyon_diag-telemetry__flight-pill ${badgeTone}`}>{badgeText}</span>
+                  <button
+                    key={recKey}
+                    type="button"
+                    class="tachyon_diag-telemetry__flight-row is-clickable"
+                    onClick={() =>
+                      openFlightRecorderModal({
+                        initialEntries: flightEntries,
+                        initialMeta: flightObj,
+                        initialSelectedKey: recKey,
+                        onCleared: () => void loadSnapshot(),
+                      })
+                    }
+                  >
+                    <span class={`tachyon_diag-telemetry__flight-pill ${badge.tone}`}>{badge.text}</span>
                     <span class="tachyon_diag-telemetry__flight-net">{asString(fl.network, 'tcp').toUpperCase()}</span>
                     <span class="tachyon_diag-telemetry__flight-host" title={target}>{target}</span>
                     <span class="tachyon_diag-telemetry__flight-out" title={asString(fl.outbound, 'direct')}>
@@ -746,7 +770,7 @@ export function CoreTelemetryWorkbench({
                     <span class="tachyon_diag-telemetry__flight-dur">
                       {`${asNumber(fl.duration_ms, 0)} ms · ${prettyBytes(bytes)}`}
                     </span>
-                  </div>
+                  </button>
                 );
               })}
             </div>

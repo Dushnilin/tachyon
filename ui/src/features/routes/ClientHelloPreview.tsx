@@ -8,7 +8,7 @@ export interface ClientHelloPreviewProps {
   sampleHost?: string;
 }
 
-function resolveSplitOffsets(
+export function resolveSplitOffsets(
   splitSpec: string,
   sniStart: number,
   sniEnd: number,

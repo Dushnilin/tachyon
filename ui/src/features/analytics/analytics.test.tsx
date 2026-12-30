@@ -3025,4 +3025,120 @@ describe('Phase 4 Doctor, AI Doctor, AI Chat and Markdown', () => {
       tone: 'warn',
     });
   });
+
+  it('FlightRecorderModal classifies statuses, filters records, displays full telemetry and clears ring', async () => {
+    let cleared = false;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = (init?.method || 'GET').toUpperCase();
+        if (url.startsWith('/api/diagnostics/flight/clear') && method === 'POST') {
+          cleared = true;
+          return jsonResponse({ ok: true });
+        }
+        if (url.startsWith('/api/diagnostics/flight')) {
+          return jsonResponse({
+            count: 3,
+            total_in_ring: 128,
+            blocked_ring_total: 40,
+            entries: [
+              {
+                id: 1704,
+                timestamp_ms: 1798621050755,
+                status: 'error',
+                stage: 'relay',
+                network: 'tcp',
+                host: 'discord.com',
+                destination: '162.159.135.232:443',
+                source: '192.168.1.143:18245',
+                inbound: 'ebpf/ebpf-in',
+                outbound: 'desync-discord_desync',
+                leaf_outbound: 'desync-discord_desync',
+                desync_strategy: '#19 FakeSplit/DataNoAck (verified_32k)',
+                dns_upstream: 'https://1.1.1.1/dns-query',
+                resolved_ips: ['162.159.135.232'],
+                rule: 'rule_set=trs-discord => route(desync-discord_desync)',
+                dial_ms: 25,
+                ttfb_ms: 29,
+                duration_ms: 3750,
+                download: 234,
+                upload: 600,
+                error_kind: 'connect_timeout',
+                error_detail: 'desync: upstream stalled in cap window',
+              },
+              {
+                id: 1705,
+                timestamp_ms: 1798621060000,
+                status: 'dial_failed',
+                stage: 'dial',
+                network: 'tcp',
+                host: 'o278969.ingest.sentry.io',
+                destination: 'o278969.ingest.sentry.io:443',
+                source: '192.168.1.143:37181',
+                inbound: 'ebpf/ebpf-in',
+                outbound: 'block',
+                leaf_outbound: 'block',
+                rule: 'rule_set=[trs-ads_hagezi_pro] => route(block)',
+                error_kind: 'io_other',
+                error_detail: 'blocked by outbound',
+              },
+              {
+                id: 1706,
+                timestamp_ms: 1798621070000,
+                status: 'closed_by_api',
+                stage: 'completed',
+                network: 'udp',
+                host: 'ru.p2psy2.mijia.tech',
+                destination: '169.197.116.186:32100',
+                source: '192.168.1.195:27925',
+                inbound: 'ebpf/ebpf-in',
+                outbound: 'sel-Main',
+                leaf_outbound: 'Estonia Edge',
+                duration_ms: 180021,
+                download: 20,
+                upload: 284,
+              },
+            ],
+          });
+        }
+        return jsonResponse({ ok: true });
+      }),
+    );
+
+    const { openFlightRecorderModal, classifyFlightRecord } = await import('./modals/FlightRecorderModal');
+    expect(classifyFlightRecord({ status: 'dial_failed', outbound: 'block', error_detail: 'blocked by outbound' }).text).toBe('BLK');
+    expect(classifyFlightRecord({ status: 'closed_by_api', stage: 'completed' }).text).toBe('OK');
+    expect(classifyFlightRecord({ status: 'error', error_kind: 'connect_timeout' }).text).toBe('ERR');
+
+    const host = mount(
+      <div>
+        <ModalHost />
+        <ToastHost />
+      </div>,
+    );
+    act(() => openFlightRecorderModal());
+    const dlg = await waitForDialog(host);
+    await flushPromises(8);
+
+    // Full telemetry of selected first entry is rendered
+    expect(dlg.textContent).toContain('#19 FakeSplit/DataNoAck (verified_32k)');
+    expect(dlg.textContent).toContain('desync: upstream stalled in cap window');
+    expect(dlg.textContent).toContain('162.159.135.232:443');
+    expect(dlg.textContent).toContain('192.168.1.143:18245');
+    expect(dlg.textContent).toContain('https://1.1.1.1/dns-query');
+    expect(dlg.textContent).toContain('rule_set=trs-discord => route(desync-discord_desync)');
+
+    // Protocol filter UDP narrows list to the UDP entry and shows leaf node
+    clickButton(dlg, /^UDP$/);
+    await flushPromises(4);
+    expect(dlg.textContent).toContain('Estonia Edge');
+    expect(dlg.textContent).not.toContain('o278969.ingest.sentry.io');
+
+    // Clear button hits POST /api/diagnostics/flight/clear
+    clickButton(dlg, /Очистить/i);
+    await flushPromises(6);
+    expect(cleared).toBe(true);
+    closeAllModals();
+  });
 });

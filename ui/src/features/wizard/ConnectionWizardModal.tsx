@@ -14,6 +14,11 @@ import { showToast } from '../../store/toastStore';
 import { asBool, asNumber, asRecord, asString } from '../dashboard/helpers';
 import { AmneziaPremiumPanel } from '../routes/AmneziaPremiumPanel';
 import { ClientHelloPreview } from '../routes/ClientHelloPreview';
+/* @tachyon-full-only:start */
+import { openStrategyFuzzerModal } from '../analytics/diagnostic/StrategyFuzzerModal';
+import { InboundWizardSteps } from './InboundWizardSteps';
+import { WarpAutoWizardPanel } from './WarpAutoWizardPanel';
+/* @tachyon-full-only:end */
 import { getDesyncFoolingOptions, getDesyncModes, getDesyncPresets } from '../routes/types';
 import './wizard.css';
 import {
@@ -55,58 +60,15 @@ import {
 } from './wizardSteps';
 
 /* @tachyon-full-only:start */
-type WarpAutoPanelComponent = typeof import('./WarpAutoWizardPanel').WarpAutoWizardPanel;
-
-function LazyWarpAutoPanel(props: {
-  sourceId: string;
-  draft: WizardDraft;
-  onPatch: (patch: Partial<WizardDraft>) => void;
-}) {
-  const [Comp, setComp] = useState<WarpAutoPanelComponent | null>(null);
-  const [failed, setFailed] = useState(false);
-
-  useEffect(() => {
-    let active = true;
-    import('./WarpAutoWizardPanel')
-      .then((mod) => {
-        if (active) setComp(() => mod.WarpAutoWizardPanel);
-      })
-      .catch(() => {
-        if (active) setFailed(true);
-      });
-    return () => {
-      active = false;
-    };
-  }, []);
-
-  if (failed) {
-    return (
-      <div class="badge badge-danger" style={{ whiteSpace: 'normal', padding: '8px 10px' }}>
-        {tr('Не удалось загрузить панель WARP Auto', 'Failed to load WARP Auto panel')}
-      </div>
-    );
-  }
-  if (!Comp) {
-    return <div class="ty-muted" style={{ fontSize: '12px' }}>{tr('Загрузка WARP Auto...', 'Loading...')}</div>;
-  }
-  return <Comp {...props} />;
-}
+const LazyWarpAutoPanel = WarpAutoWizardPanel;
 
 function openFuzzerLazily(onApply: (args: string) => void): void {
-  void import('../analytics/diagnostic/StrategyFuzzerModal')
-    .then((mod) => {
-      mod.openStrategyFuzzerModal({
-        onApplyStrategy: (_engine, args) => {
-          onApply(args);
-        },
-      });
-    })
-    .catch(() => {
-      showToast(tr('Не удалось открыть подбор стратегии', 'Failed to open strategy fuzzer'), 'error');
-    });
+  openStrategyFuzzerModal({
+    onApplyStrategy: (_engine, args) => {
+      onApply(args);
+    },
+  });
 }
-
-type InboundWizardComp = typeof import('./InboundWizardSteps').InboundWizardSteps;
 
 function LazyInboundWizardSteps(props: {
   subStep: 2 | 3;
@@ -115,32 +77,7 @@ function LazyInboundWizardSteps(props: {
   onClose: () => void;
   onApplied: () => void;
 }) {
-  const [Comp, setComp] = useState<InboundWizardComp | null>(null);
-  const [failed, setFailed] = useState(false);
-
-  useEffect(() => {
-    let active = true;
-    import('./InboundWizardSteps')
-      .then((mod) => {
-        if (active) setComp(() => mod.InboundWizardSteps);
-      })
-      .catch(() => {
-        if (active) setFailed(true);
-      });
-    return () => {
-      active = false;
-    };
-  }, []);
-
-  if (failed) {
-    return (
-      <div class="badge badge-danger" style={{ padding: '10px' }}>
-        {tr('Не удалось загрузить мастер входящих серверов', 'Failed to load inbound server wizard')}
-      </div>
-    );
-  }
-  if (!Comp) return <div class="ty-skeleton" style={{ height: '140px' }} />;
-  return <Comp {...props} hideStepPills />;
+  return <InboundWizardSteps {...props} hideStepPills />;
 }
 /* @tachyon-full-only:end */
 

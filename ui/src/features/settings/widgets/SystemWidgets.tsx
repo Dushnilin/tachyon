@@ -8,6 +8,7 @@ import { refreshBootstrap } from '../../../store/appStore';
 import { draftStore } from '../../../store/draftStore';
 import { closeModal, openModal } from '../../../store/modalStore';
 import { showToast } from '../../../store/toastStore';
+import { downloadBlobFile } from '../../analytics/helpers';
 
 export function WatchdogWidget() {
   const [status, setStatus] = useState<Record<string, unknown> | null>(null);
@@ -285,13 +286,11 @@ export function SnapshotsWidget() {
     setBusy(true);
     try {
       const resp = await endpoints.snapshots.exportSnapshot({ file: fileKey });
-      const blob = new Blob([JSON.stringify(resp, null, 2)], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `tachyon-snapshot-${fileKey.replace(/[^a-z0-9._-]+/gi, '_')}.json`;
-      a.click();
-      URL.revokeObjectURL(url);
+      downloadBlobFile(
+        JSON.stringify(resp, null, 2),
+        `tachyon-snapshot-${fileKey.replace(/[^a-z0-9._-]+/gi, '_')}.json`,
+        'application/json',
+      );
     } catch (err) {
       showToast(err instanceof Error ? err.message : tr('Ошибка выгрузки снимка', 'Export failed'), 'error');
     } finally {
@@ -505,13 +504,11 @@ export function RecoveryBundleWidget() {
     try {
       const resp = await endpoints.diagnostics.recoveryBundle(includeSecrets);
       const bundle = resp.bundle ?? resp;
-      const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `tachyon-recovery-${Date.now()}.json`;
-      a.click();
-      URL.revokeObjectURL(url);
+      downloadBlobFile(
+        JSON.stringify(bundle, null, 2),
+        `tachyon-recovery-${Date.now()}.json`,
+        'application/json',
+      );
       const meta = (bundle as Record<string, unknown>);
       const filesCount = Array.isArray(meta.files) ? meta.files.length : 0;
       const sha = String(meta.manifest_sha256 ?? '').slice(0, 12);

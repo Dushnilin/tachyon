@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'preact/hooks';
+import { useState } from 'preact/hooks';
 import { endpoints } from '../../api/endpoints';
 import type { JsonRecord } from '../../api/types';
 import { DynamicList } from '../../components/DynamicList';
@@ -11,6 +11,10 @@ import { showToast } from '../../store/toastStore';
 import { asBool, asNumber, asString } from '../dashboard/helpers';
 import { AmneziaPremiumPanel } from './AmneziaPremiumPanel';
 import { ClientHelloPreview } from './ClientHelloPreview';
+/* @tachyon-full-only:start */
+import { openStrategyFuzzerModal } from '../analytics/diagnostic/StrategyFuzzerModal';
+import { WarpAutoWizardPanel } from '../wizard/WarpAutoWizardPanel';
+/* @tachyon-full-only:end */
 import {
   entityId,
   getDesyncFoolingOptions,
@@ -88,24 +92,9 @@ const CLAMP_16_KEYS = [
 ] as const;
 
 /* @tachyon-full-only:start */
-type WarpAutoPanelComp = typeof import('../wizard/WarpAutoWizardPanel').WarpAutoWizardPanel;
-
 function LazyWarpAutoSlotsPanel(props: { sourceId: string }) {
-  const [Comp, setComp] = useState<WarpAutoPanelComp | null>(null);
-  useEffect(() => {
-    let alive = true;
-    import('../wizard/WarpAutoWizardPanel')
-      .then((m) => {
-        if (alive) setComp(() => m.WarpAutoWizardPanel);
-      })
-      .catch(() => undefined);
-    return () => {
-      alive = false;
-    };
-  }, []);
-  if (!Comp) return null;
   return (
-    <Comp
+    <WarpAutoWizardPanel
       sourceId={props.sourceId}
       draft={{
         step: 2,
@@ -1221,7 +1210,7 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
                   <button
                     type="button"
                     class="btn btn-sm"
-                    onClick={() => void import('../analytics/diagnostic/StrategyFuzzerModal').then((m) => m.openStrategyFuzzerModal())}
+                    onClick={() => openStrategyFuzzerModal()}
                   >
                     {tr('Открыть Strategy Fuzzer', 'Open Strategy Fuzzer')}
                   </button>

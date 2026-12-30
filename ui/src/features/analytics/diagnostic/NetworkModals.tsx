@@ -8,24 +8,11 @@ import { draftStore } from '../../../store/draftStore';
 import { closeModal, openModal } from '../../../store/modalStore';
 import { showToast } from '../../../store/toastStore';
 import { asArray, asBool, asNumber, asRecord, asString, extractErrorMessage } from '../helpers';
-import { onModalOpenErr } from './RoutingModals';
 
-/* Lazy openers for full beta.8 modals */
-export function openDnsBenchmarkModal(): void {
-  void import('../modals/DnsBenchmarkModal').then((m) => m.openDnsBenchmarkModal()).catch(onModalOpenErr);
-}
-
-export function openLeakCheckModal(): void {
-  void import('../modals/LeakCheckModal').then((m) => m.openLeakCheckModal()).catch(onModalOpenErr);
-}
-
-export function openStabilityModal(): void {
-  void import('../modals/StabilityModal').then((m) => m.openStabilityModal()).catch(onModalOpenErr);
-}
-
-export function openTlsProbeModal(): void {
-  void import('../modals/TlsProbeModal').then((m) => m.openTlsProbeModal()).catch(onModalOpenErr);
-}
+export { openDnsBenchmarkModal } from '../modals/DnsBenchmarkModal';
+export { openLeakCheckModal } from '../modals/LeakCheckModal';
+export { openStabilityModal } from '../modals/StabilityModal';
+export { openTlsProbeModal } from '../modals/TlsProbeModal';
 
 /* MTU Scan (syncs store after apply) */
 function MtuScanModalContent({ modalId }: { modalId: string }) {

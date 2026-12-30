@@ -17,7 +17,7 @@ import { tr } from '../../../i18n';
 import { appStore } from '../../../store/appStore';
 import { closeModal, openModal } from '../../../store/modalStore';
 import { showToast } from '../../../store/toastStore';
-import { asArray, asRecord, asString, copyText, extractErrorMessage } from '../helpers';
+import { asArray, asRecord, asString, copyText, downloadBlobFile, extractErrorMessage } from '../helpers';
 import { DiagnosticCheckCard } from '../diagnostic/DiagnosticCheckCard';
 import {
   getDiagnosticsModalOptions,
@@ -25,16 +25,6 @@ import {
   subscribeDiagnosticsModal,
   type DiagnosticsModalOptions,
 } from '../diagnostic/diagnosticsModalState';
-
-function downloadText(filename: string, text: string): void {
-  const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  a.click();
-  URL.revokeObjectURL(url);
-}
 
 const copyWithToast = (text: string, okMsg: string) =>
   void copyText(text).then((ok) =>
@@ -44,7 +34,7 @@ const copyWithToast = (text: string, okMsg: string) =>
 function CopyDownloadActions({ filename, text, copiedMsg, modalId }: { filename: string; text: string; copiedMsg: string; modalId: string }) {
   return (
     <ModalActions>
-      <button type="button" class="btn btn-sm" disabled={!text} onClick={() => downloadText(filename, text)}>
+      <button type="button" class="btn btn-sm" disabled={!text} onClick={() => downloadBlobFile(text, filename, 'text/plain;charset=utf-8')}>
         <IconDownload size={12} />
         {tr('Скачать', 'Download')}
       </button>

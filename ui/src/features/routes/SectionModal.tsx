@@ -13,6 +13,9 @@ import { asBool, asNumber, asString } from '../dashboard/helpers';
 import { DNS_SERVER_CHOICES_BY_PROTOCOL, nextDnsServersForProtocol } from '../settings/schemas/dns';
 import { validateDnsServer } from '../settings/schemas/types';
 import { ClientHelloPreview } from './ClientHelloPreview';
+/* @tachyon-full-only:start */
+import { openStrategyFuzzerModal } from '../analytics/diagnostic/StrategyFuzzerModal';
+/* @tachyon-full-only:end */
 import {
   FAKE_SNI_SUGGESTIONS,
   entityId,
@@ -831,7 +834,7 @@ export function SectionModal({
                     type="button"
                     class="btn btn-sm"
                     data-section-open-fuzzer
-                    onClick={() => void import('../analytics/diagnostic/StrategyFuzzerModal').then((m) => m.openStrategyFuzzerModal())}
+                    onClick={() => openStrategyFuzzerModal()}
                   >
                     {tr('Открыть Strategy Fuzzer', 'Open Strategy Fuzzer')}
                   </button>

@@ -1,6 +1,7 @@
 import type { JsonRecord, StoreSnapshot } from '../../api/types';
 import { tr } from '../../i18n';
 import { asBool, asNumber, asRecord, asString } from '../dashboard/helpers';
+import { copyText, downloadBlobFile } from '../analytics/helpers';
 import type { MultiSelectChoice } from '../../components/SearchableMultiSelect';
 import type { SelectOption } from '../../components/Select';
 
@@ -656,43 +657,13 @@ export function buildDeviceChoicesRecord(
 
 export function downloadTextFile(filename: string, content: string): void {
   try {
-    const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    downloadBlobFile(content, filename, 'text/plain;charset=utf-8');
   } catch {
-    void copyToClipboard(content);
+    void copyText(content);
   }
 }
 
-export async function copyToClipboard(text: string): Promise<boolean> {
-  try {
-    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(text);
-      return true;
-    }
-  } catch {
-    // fallback below
-  }
-  try {
-    const ta = document.createElement('textarea');
-    ta.value = text;
-    ta.style.position = 'fixed';
-    ta.style.opacity = '0';
-    document.body.appendChild(ta);
-    ta.select();
-    const ok = document.execCommand('copy');
-    document.body.removeChild(ta);
-    return ok;
-  } catch {
-    return false;
-  }
-}
+export const copyToClipboard = copyText;
 
 export function getProtocolLabel(protocol: string): string {
   const key = protocol.trim().toLowerCase();

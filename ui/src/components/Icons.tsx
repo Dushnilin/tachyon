@@ -38,10 +38,19 @@ function mkPath(d: string) {
   );
 }
 
-function mkCircle(d: string) {
+function mkCircle(d: string, r = 10) {
   return (props: IconProps) => (
     <SvgIcon {...props}>
-      <circle cx="12" cy="12" r="10" />
+      <circle cx="12" cy="12" r={r} />
+      <path d={d} />
+    </SvgIcon>
+  );
+}
+
+function mkRect(x: number, y: number, w: number, h: number, rx: number, d: string) {
+  return (props: IconProps) => (
+    <SvgIcon {...props}>
+      <rect x={x} y={y} width={w} height={h} rx={rx} />
       <path d={d} />
     </SvgIcon>
   );
@@ -49,29 +58,11 @@ function mkCircle(d: string) {
 
 export const IconActivity = mkPath('M22 12h-4l-3 9L9 3l-3 9H2');
 export const IconArrowUpRight = mkPath('M7 7h10v10M7 17 17 7');
-
-export function IconGamepad(props: IconProps) {
-  return (
-    <SvgIcon {...props}>
-      <path d="M6 11h4M8 9v4M15 12h.01M18 10h.01" />
-      <rect x="2" y="6" width="20" height="12" rx="4" />
-    </SvgIcon>
-  );
-}
-
+export const IconGamepad = mkRect(2, 6, 20, 12, 4, 'M6 11h4M8 9v4M15 12h.01M18 10h.01');
 export const IconBookOpen = mkPath(
   'M12 7v14M3 18a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-6a3 3 0 0 0-3 3 3 3 0 0 0-3-3z',
 );
-
-export function IconBot(props: IconProps) {
-  return (
-    <SvgIcon {...props}>
-      <path d="M12 8V4H8M2 14h2M20 14h2M15 13v2M9 13v2" />
-      <rect width="16" height="12" x="4" y="8" rx="2" />
-    </SvgIcon>
-  );
-}
-
+export const IconBot = mkRect(4, 8, 16, 12, 2, 'M12 8V4H8M2 14h2M20 14h2M15 13v2M9 13v2');
 export const IconCircleSlash = mkCircle('M9 15 15 9');
 
 export const IconHeart = mkPath(
@@ -87,15 +78,7 @@ export const IconChevronLeft = mkPath('m15 18-6-6 6-6');
 export const IconChevronRight = mkPath('m9 18 6-6-6-6');
 export const IconClock = mkCircle('M12 6v6l4 2');
 export const IconClose = mkPath('M18 6 6 18M6 6l12 12');
-
-export function IconCopy(props: IconProps) {
-  return (
-    <SvgIcon {...props}>
-      <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
-      <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
-    </SvgIcon>
-  );
-}
+export const IconCopy = mkRect(8, 8, 14, 14, 2, 'M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2');
 
 export function IconCpu(props: IconProps) {
   return (
@@ -121,41 +104,15 @@ export function IconDashboard(props: IconProps) {
 export const IconDownload = mkPath('M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3');
 export const IconEdit = mkPath('M12 20h9M16.5 3.5a2.121 2.121 0 1 1 3 3L7 19l-4 1 1-4Z');
 export const IconExternalLink = mkPath('M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6');
-
-export function IconEye(props: IconProps) {
-  return (
-    <SvgIcon {...props}>
-      <path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0" />
-      <circle cx="12" cy="12" r="3" />
-    </SvgIcon>
-  );
-}
-
+export const IconEye = mkCircle('M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0', 3);
 export const IconFileText = mkPath('M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7ZM14 2v4a2 2 0 0 0 2 2h4M10 9H8M16 13H8M16 17H8');
 export const IconFilter = mkPath('M22 3H2l8 9.46V19l4 2v-8.54Z');
 export const IconGlobe = mkCircle('M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20M2 12h20');
 export const IconInfo = mkCircle('M12 16v-4M12 8h.01');
-
-export function IconLayout(props: IconProps) {
-  return (
-    <SvgIcon {...props}>
-      <rect width="18" height="18" x="3" y="3" rx="2" />
-      <path d="M3 9h18M9 21V9" />
-    </SvgIcon>
-  );
-}
-
+export const IconLayout = mkRect(3, 3, 18, 18, 2, 'M3 9h18M9 21V9');
 export const IconLink = mkPath('M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71');
 export const IconList = mkPath('M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01');
-
-export function IconLock(props: IconProps) {
-  return (
-    <SvgIcon {...props}>
-      <rect width="18" height="11" x="3" y="11" rx="2" ry="2" />
-      <path d="M7 11V7a5 5 0 0 1 10 0v4" />
-    </SvgIcon>
-  );
-}
+export const IconLock = mkRect(3, 11, 18, 11, 2, 'M7 11V7a5 5 0 0 1 10 0v4');
 
 export const IconLogOut = mkPath('M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9');
 export const IconMenu = mkPath('M4 6h16M4 12h16M4 18h16');
@@ -217,14 +174,10 @@ export function IconServer(props: IconProps) {
   );
 }
 
-export function IconSettings(props: IconProps) {
-  return (
-    <SvgIcon {...props}>
-      <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" />
-      <circle cx="12" cy="12" r="3" />
-    </SvgIcon>
-  );
-}
+export const IconSettings = mkCircle(
+  'M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z',
+  3,
+);
 
 export const IconShield = mkPath('M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z');
 export const IconShuffle = mkPath('M2 18h1.4c1.3 0 2.5-.6 3.3-1.7l6.1-8.6c.7-1.1 2-1.7 3.3-1.7H22M18 2l4 4-4 4M2 6h1.9c1.5 0 2.9.9 3.6 2.2M22 18h-5.9c-1.3 0-2.6-.7-3.3-1.8l-.5-.8M18 14l4 4-4 4');

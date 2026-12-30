@@ -31,14 +31,20 @@ import {
   asRecord,
   asString,
   buildDashboardSections,
+  /* @tachyon-full-only:start */
   buildInboundSummary,
+  /* @tachyon-full-only:end */
   computeAutoFullWidgetIds,
   computePolicySectionOrderWarning,
+  /* @tachyon-full-only:start */
   createInboundRateTracker,
   isAdguardEnabled,
+  /* @tachyon-full-only:end */
   isServerInboundsEnabled,
   loadSectionTypeFilter,
+  /* @tachyon-full-only:start */
   normalizeAdblockStats,
+  /* @tachyon-full-only:end */
   normalizeRoutingProfiles,
   parseConnectionsSnapshot,
   parseDashboardLayout,
@@ -92,11 +98,13 @@ export default function DashboardView(_props: ScreenProps) {
   const [profilesOverview, setProfilesOverview] = useState<RoutingProfilesOverview | null>(null);
   const [liteBusy, setLiteBusy] = useState(false);
 
+  /* @tachyon-full-only:start */
   const [adblockPeriod, setAdblockPeriod] = useState<AdblockPeriod>('24h');
   const [adblockStats, setAdblockStats] = useState<AdblockStats>(() =>
     normalizeAdblockStats(null, '24h', !isAdguardEnabled(capabilities)),
   );
   const [adblockLoading, setAdblockLoading] = useState(false);
+  /* @tachyon-full-only:end */
 
   const [typeFilter, setTypeFilter] = useState<DashboardSectionTypeFilter>(loadSectionTypeFilter);
   const [showHidden, setShowHidden] = useState<boolean>(Boolean(uiPrefs.dashboard_show_hidden));
@@ -126,7 +134,9 @@ export default function DashboardView(_props: ScreenProps) {
   const mountedRef = useRef(true);
   const manualModeSelectedRef = useRef(false);
   const probedTagsRef = useRef<Map<string, number>>(new Map());
+  /* @tachyon-full-only:start */
   const inboundRateTrackerRef = useRef(createInboundRateTracker());
+  /* @tachyon-full-only:end */
   const storeRef = useRef(store);
   storeRef.current = store;
   const latencyOverridesRef = useRef(latencyOverrides);
@@ -142,7 +152,9 @@ export default function DashboardView(_props: ScreenProps) {
   const lastFullRefreshRef = useRef(0);
   const bootstrapLiveRef = useRef(asRecord(bootstrap?.live));
   bootstrapLiveRef.current = asRecord(bootstrap?.live);
+  /* @tachyon-full-only:start */
   const adblockAllowed = isAdguardEnabled(capabilities);
+  /* @tachyon-full-only:end */
 
   useEffect(() => {
     mountedRef.current = true;
@@ -154,6 +166,7 @@ export default function DashboardView(_props: ScreenProps) {
     };
   }, []);
 
+  /* @tachyon-full-only:start */
   const loadAdblock = useCallback(
     async (period: AdblockPeriod) => {
       if (!adblockAllowed) {
@@ -174,6 +187,7 @@ export default function DashboardView(_props: ScreenProps) {
     },
     [adblockAllowed],
   );
+  /* @tachyon-full-only:end */
 
   const refreshExitCountry = useCallback(async (refresh = false, node?: string) => {
     setExitLoading(true);
@@ -379,9 +393,11 @@ export default function DashboardView(_props: ScreenProps) {
     };
   }, [loadDashboardSnapshot, refreshExitCountry]);
 
+  /* @tachyon-full-only:start */
   useEffect(() => {
     void loadAdblock(adblockPeriod);
   }, [adblockPeriod, loadAdblock]);
+  /* @tachyon-full-only:end */
 
   const liveObj = useMemo(
     () => asRecord(telemetry?.live ?? bootstrap?.live),
@@ -449,6 +465,7 @@ export default function DashboardView(_props: ScreenProps) {
 
   const policyWarning = useMemo(() => computePolicySectionOrderWarning(store), [store]);
 
+  /* @tachyon-full-only:start */
   const inboundSummary = useMemo(
     () =>
       buildInboundSummary(
@@ -459,6 +476,7 @@ export default function DashboardView(_props: ScreenProps) {
       ),
     [store, parsedConns, runtimeState?.errors],
   );
+  /* @tachyon-full-only:end */
 
   const avgLatencyMs = useMemo(() => {
     const vals = sections.map((s) => s.latencyMs).filter((ms) => ms > 0);
