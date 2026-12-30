@@ -196,8 +196,8 @@ export function ServerSubscriptionModal({
     <div class="ty-stack">
       <p class="ty-muted" style={{ margin: 0, fontSize: '12.5px' }}>
         {tr(
-          'Одна ссылка подписки объединяет выбранные активные серверы и обновляет их параметры на клиентских устройствах.',
-          'One subscription URL imports selected enabled servers and updates their parameters on client devices.',
+          'Одна ссылка объединяет активные серверы и обновляет их на клиентах.',
+          'One link bundles active servers and updates clients.',
         )}
       </p>
 

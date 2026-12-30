@@ -14,6 +14,7 @@ import { ClientHelloPreview } from './ClientHelloPreview';
 /* @tachyon-full-only:start */
 import { openStrategyFuzzerModal } from '../analytics/diagnostic/StrategyFuzzerModal';
 import { WarpAutoWizardPanel } from '../wizard/WarpAutoWizardPanel';
+import { createInitialWizardDraft } from '../wizard/wizardSteps';
 /* @tachyon-full-only:end */
 import {
   entityId,
@@ -22,6 +23,7 @@ import {
   getDesyncPresets,
   getSourceTypeChoices,
   makeId,
+  normalizeKeepSocket,
   normalizeSourceType,
   parseLineList,
   parseStringList,
@@ -33,138 +35,16 @@ export interface OutboundModalProps {
   onSaved: () => void;
 }
 
-const DIRECT_PROTOCOLS = new Set([
-  'vless',
-  'trojan',
-  'vmess',
-  'shadowsocks',
-  'hysteria2',
-  'tuic',
-  'anytls',
-  'naive',
-  'mieru',
-  'snell',
-  'shadowtls',
-  'trusttunnel',
-  'tewfai',
-]);
-
-const DROPPED_KEYS = [
-  'awg_server_address',
-  'awg_server_port',
-  'awg_local_address',
-  'awg_private_key',
-  'awg_peer_public_key',
-  'awg_preshared_key',
-  'awg_mtu',
-  'awg_reserved',
-  'openvpn_server',
-  'openvpn_server_port',
-  'openvpn_username',
-  'openvpn_password',
-  'warp_flow_uri',
-  'tewfai_pqc_enabled',
-  'tewfai_handover_enabled',
-  'tewfai_fec_enabled',
-  'desync_fake_ttl',
-  'bypass_method',
-  'preferred_server',
-  'csqtt_vk_endpoint',
-] as const;
-
-const CLAMP_16_KEYS = [
-  'server_port',
-  'wg_mtu',
-  'warp_mtu',
-  'warp_server_port',
-  'openvpn_mtu',
-  'tor_socks_port',
-  'masque_mtu',
-  'csqtt_server_port',
-  'csqtt_raw_port',
-  'csqtt_wg_port',
-  'csqtt_local_port',
-  'csqtt_workers',
-  'csqtt_mtu',
-  'desync_seqovl',
-  'desync_wsize',
-  'desync_udplen',
-] as const;
+const DIRECT_PROTOCOLS = new Set('vless trojan vmess shadowsocks hysteria2 tuic anytls naive mieru snell shadowtls trusttunnel tewfai'.split(' '));
+const DROPPED_KEYS = 'awg_server_address awg_server_port awg_local_address awg_private_key awg_peer_public_key awg_preshared_key awg_mtu awg_reserved openvpn_server openvpn_server_port openvpn_username openvpn_password warp_flow_uri tewfai_pqc_enabled tewfai_handover_enabled tewfai_fec_enabled desync_fake_ttl bypass_method preferred_server csqtt_vk_endpoint'.split(' ');
+const CLAMP_16_KEYS = 'server_port wg_mtu warp_mtu warp_server_port openvpn_mtu tor_socks_port masque_mtu csqtt_server_port csqtt_raw_port csqtt_wg_port csqtt_local_port csqtt_workers csqtt_mtu desync_seqovl desync_wsize desync_udplen'.split(' ');
 
 /* @tachyon-full-only:start */
 function LazyWarpAutoSlotsPanel(props: { sourceId: string }) {
   return (
     <WarpAutoWizardPanel
       sourceId={props.sourceId}
-      draft={{
-        step: 2,
-        selectedQuickPresetId: '',
-        quickInputText: '',
-        method: 'warp_auto',
-        connName: '',
-        subUrl: '',
-        proxyLinksText: '',
-        amneziaText: '',
-        amneziaPremiumKey: '',
-        amneziaPremiumEndpoint: '',
-        amneziaPremiumPublicKey: '',
-        amneziaPremiumProtocol: 'auto',
-        amneziaPremiumCountries: [],
-        amneziaPremiumMeta: null,
-        warpPrivateKey: '',
-        warpPeerPublicKey: '',
-        warpLocalAddress: '',
-        warpIpv6: '',
-        warpServer: '',
-        warpServerPort: '2408',
-        warpReserved: '',
-        warpMtu: 1280,
-        warpDeviceId: '',
-        warpAwgVersion: '2.0',
-        warpAwgOptions: {},
-        warpAutoProtocol: 'auto',
-        warpAutoCount: 3,
-        warpAutoServices: [],
-        warpAutoMatchMode: 'all',
-        fptnToken: '',
-        fptnSni: '',
-        fptnBypassMethod: 'obfuscation',
-        fptnPreferredServer: '',
-        desyncPreset: 'auto',
-        desyncFakeSni: '',
-        desyncMode: 'fake_split',
-        desyncFooling: '',
-        desyncQuicFake: true,
-        customProto: 'anytls',
-        customServer: '',
-        customPort: '443',
-        customUsername: '',
-        customPassword: '',
-        customSni: '',
-        customInterfaceName: '',
-        customJson: '',
-        customMasqueUri: '',
-        customOpenconnectProtocol: 'anyconnect',
-        customOpenvpnConfig: '',
-        targetMode: 'pool_only',
-        targetExistingSection: '',
-        appendListsToExisting: false,
-        newSectionName: '',
-        selectedLists: [],
-        customDomainsText: '',
-        enableAutoUrlTest: false,
-        enableDirectBypass: false,
-        directBypassLists: [],
-        enableAdBlockSection: false,
-        globalDnsPreset: 'keep',
-        autotuneDnsType: '',
-        autotuneDnsServers: [],
-        autotuneDnsBootstrap: [],
-        customGlobalDnsType: 'doh',
-        customGlobalDnsServer: '',
-        enableDnsDetour: false,
-        ipv6Mode: 'auto',
-      }}
+      draft={{ ...createInitialWizardDraft([]), step: 2, method: 'warp_auto', targetMode: 'pool_only' }}
       onPatch={() => undefined}
     />
   );
@@ -238,7 +118,7 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
       auto_hwid: base.auto_hwid === undefined ? true : asBool(base.auto_hwid, true),
       show_dashboard_metadata: base.show_dashboard_metadata === undefined ? true : asBool(base.show_dashboard_metadata, true),
       desync_udp_fake: base.desync_udp_fake === undefined ? true : asBool(base.desync_udp_fake, true),
-      desync_udp_keep_socket: base.desync_udp_keep_socket === true || base.desync_udp_keep_socket === '1' ? '1' : '',
+      desync_udp_keep_socket: normalizeKeepSocket(base.desync_udp_keep_socket),
       desync_ttl: asNumber(base.desync_ttl ?? base.desync_fake_ttl, 0),
       desync_preset: asString(base.desync_preset, 'auto'),
       desync_mode: asString(base.desync_mode, 'fake_split'),
@@ -427,7 +307,7 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
         anytls_min_idle_session: Math.max(0, Math.floor(Number(draft.anytls_min_idle_session) || 0)),
         naive_insecure_concurrency: Math.max(0, Math.floor(Number(draft.naive_insecure_concurrency) || 0)),
         custom_device_headers: asBool(draft.custom_device_headers, false),
-        desync_udp_keep_socket: draft.desync_udp_keep_socket === '1' || draft.desync_udp_keep_socket === true ? '1' : '',
+        desync_udp_keep_socket: normalizeKeepSocket(draft.desync_udp_keep_socket),
         amnezia_premium_countries: parseStringList(draft.amnezia_premium_countries).slice(0, 3),
       };
       for (const k of CLAMP_16_KEYS) payload[k] = clamp(draft[k], 65535);
@@ -1198,11 +1078,17 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
               {rowSw('desync_syndata', tr('Данные в SYN-пакете', 'Data in SYN packet'))}
               {rowSw('desync_ipfrag', tr('Фрагментация IP-пакетов', 'IP packet fragmentation'))}
               {rowSw('desync_udp_fake', tr('Подставные UDP-пакеты (QUIC / голос)', 'Fake UDP packets (QUIC / voice)'), true)}
-              <SwitchRow
-                label={tr('Удерживать UDP-сокет', 'Keep UDP socket')}
-                checked={draft.desync_udp_keep_socket === '1'}
-                onChange={(next) => patch({ desync_udp_keep_socket: next ? '1' : '' })}
-              />
+              <FormRow label={tr('Удерживать UDP-сокет', 'Keep UDP socket')}>
+                <Select
+                  value={draft.desync_udp_keep_socket === '1' || draft.desync_udp_keep_socket === '0' ? String(draft.desync_udp_keep_socket) : ''}
+                  onChange={(val) => patch({ desync_udp_keep_socket: val })}
+                  options={[
+                    { value: '', label: tr('По умолчанию', 'Default') },
+                    { value: '1', label: tr('Включено', 'Enabled') },
+                    { value: '0', label: tr('Выключено', 'Disabled') },
+                  ]}
+                />
+              </FormRow>
               <div class="ty-form-row">
                 <ClientHelloPreview mode={asString(draft.desync_mode, 'fake_split')} splitPos={asString(draft.desync_split_pos, 'midsld')} seqovl={asNumber(draft.desync_seqovl, 0)} tlsrecFirst={asBool(draft.desync_tlsrec_first, false)} />
                 {/* @tachyon-full-only:start */}

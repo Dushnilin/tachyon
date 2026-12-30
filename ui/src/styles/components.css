@@ -1107,11 +1107,11 @@ select::-ms-expand {
   inset: 0;
   z-index: 1200;
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: center;
-  padding: min(6vh, 48px) 16px 24px;
+  padding: 16px;
   background: var(--modal-backdrop);
-  overflow-y: auto;
+  overflow: hidden;
   overscroll-behavior: contain;
   animation: tachyonUiBackdropFadeIn 0.16s ease-out;
 }
@@ -1131,7 +1131,7 @@ select::-ms-expand {
   background: var(--surface);
   color: var(--text);
   box-shadow: var(--shadow-modal);
-  overflow-x: hidden;
+  overflow: hidden;
   animation: tachyonUiModalScaleIn 0.2s cubic-bezier(0.22, 1, 0.36, 1);
 }
 

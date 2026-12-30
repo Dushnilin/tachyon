@@ -117,7 +117,7 @@ export function BalancerModal({ initial, allSections, onClose, onSaved }: Balanc
       switch_to_faster_same_priority: asBool(base.switch_to_faster_same_priority, false),
       outbound_group_levels: parseStringList(base.outbound_group_levels),
       priority_levels: normalizePriorityTiers(base.priority_levels),
-      filter_mode: asString(base.filter_mode, ''),
+      filter_mode: asString(base.filter_mode, 'disabled') || 'disabled',
       include_country_flags: parseStringList(base.include_country_flags),
       exclude_country_flags: parseStringList(base.exclude_country_flags),
       include_protocols: parseStringList(base.include_protocols),
@@ -739,43 +739,59 @@ export function BalancerModal({ initial, allSections, onClose, onSaved }: Balanc
         />
         <FormRow label={tr('Режим фильтров', 'Filter mode')}>
           <Select
-            value={asString(draft.filter_mode)}
+            value={asString(draft.filter_mode, 'disabled') || 'disabled'}
             onChange={(val) => patch({ filter_mode: val })}
             options={[
-              { value: '', label: tr('По умолчанию', 'Default') },
-              { value: 'include', label: tr('Включить', 'Include') },
+              { value: 'disabled', label: tr('Отключено (все узлы)', 'Disabled (All nodes)') },
               { value: 'exclude', label: tr('Исключить', 'Exclude') },
+              { value: 'include', label: tr('Включить', 'Include') },
               { value: 'mixed', label: tr('Смешанный', 'Mixed') },
             ]}
           />
         </FormRow>
-        {filterPickers.map(([key, label, choices, allowCustom]) => (
-          <FormRow key={key} label={label}>
-            <SearchableMultiSelect
-              values={parseStringList(draft[key])}
-              choices={choices}
-              showChips
-              allowCustom={allowCustom}
-              onChange={(next) => patch({ [key]: next })}
-            />
-          </FormRow>
-        ))}
-        <FormRow label={tr('Включить по Regex', 'Include by Regex')}>
-          <input
-            type="text"
-            class="ty-input mono"
-            value={asString(draft.include_name_regex)}
-            onInput={(e) => patch({ include_name_regex: (e.currentTarget as HTMLInputElement).value })}
-          />
-        </FormRow>
-        <FormRow label={tr('Исключить по Regex', 'Exclude by Regex')}>
-          <input
-            type="text"
-            class="ty-input mono"
-            value={asString(draft.exclude_name_regex)}
-            onInput={(e) => patch({ exclude_name_regex: (e.currentTarget as HTMLInputElement).value })}
-          />
-        </FormRow>
+        {(() => {
+          const fm = asString(draft.filter_mode, 'disabled') || 'disabled';
+          const showInc = fm === 'include' || fm === 'mixed';
+          const showExc = fm === 'exclude' || fm === 'mixed';
+          if (!showInc && !showExc) return null;
+          return (
+            <>
+              {filterPickers
+                .filter(([key]) => (key.startsWith('include_') ? showInc : showExc))
+                .map(([key, label, choices, allowCustom]) => (
+                  <FormRow key={key} label={label}>
+                    <SearchableMultiSelect
+                      values={parseStringList(draft[key])}
+                      choices={choices}
+                      showChips
+                      allowCustom={allowCustom}
+                      onChange={(next) => patch({ [key]: next })}
+                    />
+                  </FormRow>
+                ))}
+              {showInc && (
+                <FormRow label={tr('Включить по Regex', 'Include by Regex')}>
+                  <input
+                    type="text"
+                    class="ty-input mono"
+                    value={asString(draft.include_name_regex)}
+                    onInput={(e) => patch({ include_name_regex: (e.currentTarget as HTMLInputElement).value })}
+                  />
+                </FormRow>
+              )}
+              {showExc && (
+                <FormRow label={tr('Исключить по Regex', 'Exclude by Regex')}>
+                  <input
+                    type="text"
+                    class="ty-input mono"
+                    value={asString(draft.exclude_name_regex)}
+                    onInput={(e) => patch({ exclude_name_regex: (e.currentTarget as HTMLInputElement).value })}
+                  />
+                </FormRow>
+              )}
+            </>
+          );
+        })()}
         <FormRow label={tr('Используется в секциях', 'Used in sections')}>
           <div data-field="_target_sections">
             {linkedSections.length > 0 ? (

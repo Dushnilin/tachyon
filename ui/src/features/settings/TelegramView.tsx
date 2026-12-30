@@ -342,8 +342,8 @@ export default function TelegramView(_props: ScreenProps) {
       label: tr('Пауза между повторными алертами (сек)', 'Alert Cooldown (s)'),
       placeholder: '300',
       description: tr(
-        'Минимальный интервал между повторяющимися уведомлениями одного типа (30..86400 сек, по умолчанию 300).',
-        'Minimum interval between repeated notifications of the same type (30..86400 s, default 300).',
+        'Пауза между повторными уведомлениями (30..86400 с, по ум. 300).',
+        'Cooldown between repeated alerts (30..86400s, default 300).',
       ),
       min: 30,
       max: 86400,

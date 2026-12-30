@@ -378,8 +378,8 @@ export function PanelAuthWidget() {
       {authMode === 'luci' && (
         <div class="tachyon-auth-note">
           {tr(
-            'В этом режиме вход в панель Tachyon проверяется через ubus/LuCI с учётными данными роутера (обычно root).',
-            'In this mode, panel login is verified via ubus/LuCI using your router credentials (typically root).',
+            'Вход проверяется через ubus/LuCI с логином роутера (root).',
+            'Login uses ubus/LuCI router credentials (root).',
           )}
         </div>
       )}

@@ -311,8 +311,8 @@ export const SERVICES_SCHEMA: readonly SettingsFieldSpec[] = [
     dynamicDesc: (ctx) =>
       ctx.smartDetectMode === 'plus'
         ? tr(
-            'Plus: расширенный режим с перехватом сбоев TLS/QUIC/HTTP и проверкой исключений клиентов и IP назначения.',
-            'Plus: extended mode tracking TLS/QUIC/HTTP failures with client and destination IP exclusion support.',
+            'Plus: перехват сбоев TLS/QUIC/HTTP с исключениями клиентов и IP.',
+            'Plus: tracks TLS/QUIC/HTTP failures with client and IP exclusions.',
           )
         : tr(
             'Default: счётчики аномалий ядра (2+ сбоев) + /tachyon/flight, затем HTTPS HEAD проверка с перепроверкой.',

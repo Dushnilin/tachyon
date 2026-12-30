@@ -314,6 +314,10 @@ export function getDesyncPresets() {
     { value: 'split', label: 'TCP Split Only (midsld)' },
     { value: 'fake', label: 'Fake Packet Injection Only (RAW/TTL)' },
     { value: 'oob', label: 'TCP Urgent OOB Desync (midsld)' },
+    { value: 'gt1', label: 'GT1 — UDP Gaming (1 fake, 1-2)' },
+    { value: 'gt2', label: 'GT2 — UDP Gaming (5 fakes, 1-2)' },
+    { value: 'gt3', label: 'GT3 — UDP Gaming (5 fakes, 1-3)' },
+    { value: 'gt4', label: 'GT4 — UDP Gaming (10 fakes, 1-4)' },
     { value: 'custom', label: tr('Свои параметры', 'Custom parameters') },
   ];
 }
@@ -333,6 +337,7 @@ export function getDesyncModes() {
     { value: 'fake', label: 'fake' },
     { value: 'oob', label: 'oob' },
     { value: 'disoob', label: 'disoob' },
+    { value: 'none', label: 'none (UDP only)' },
   ];
 }
 
@@ -358,27 +363,7 @@ export function getDesyncFoolingOptions() {
   ];
 }
 
-export const FAKE_SNI_SUGGESTIONS = [
-  'ya.ru',
-  'vk.com',
-  'max.ru',
-  'gosuslugi.ru',
-  'sberbank.ru',
-  'tbank.ru',
-  'ozon.ru',
-  'wildberries.ru',
-  'rutube.ru',
-  'dzen.ru',
-  'avito.ru',
-  'rzd.ru',
-  'pochta.ru',
-  '2gis.ru',
-  'mail.ru',
-  'fonts.google.com',
-  'www.google.com',
-  'padencap',
-  'rndsni',
-];
+export const FAKE_SNI_SUGGESTIONS = 'ya.ru vk.com max.ru gosuslugi.ru sberbank.ru tbank.ru ozon.ru wildberries.ru rutube.ru dzen.ru avito.ru rzd.ru pochta.ru 2gis.ru mail.ru fonts.google.com www.google.com padencap rndsni'.split(' ');
 
 export function getBalancerModes() {
   return [
@@ -400,81 +385,26 @@ export function getBalancerModes() {
   ];
 }
 
-export const COMMON_COUNTRY_CHOICES = [
-  { value: 'NL', label: 'NL — Netherlands' },
-  { value: 'DE', label: 'DE — Germany' },
-  { value: 'FI', label: 'FI — Finland' },
-  { value: 'FR', label: 'FR — France' },
-  { value: 'GB', label: 'GB — United Kingdom' },
-  { value: 'US', label: 'US — United States' },
-  { value: 'SE', label: 'SE — Sweden' },
-  { value: 'PL', label: 'PL — Poland' },
-  { value: 'EE', label: 'EE — Estonia' },
-  { value: 'LV', label: 'LV — Latvia' },
-  { value: 'LT', label: 'LT — Lithuania' },
-  { value: 'CH', label: 'CH — Switzerland' },
-  { value: 'AT', label: 'AT — Austria' },
-  { value: 'CZ', label: 'CZ — Czechia' },
-  { value: 'TR', label: 'TR — Turkey' },
-  { value: 'KZ', label: 'KZ — Kazakhstan' },
-  { value: 'SG', label: 'SG — Singapore' },
-  { value: 'JP', label: 'JP — Japan' },
-  { value: 'HK', label: 'HK — Hong Kong' },
-  { value: 'RU', label: 'RU — Russia' },
-  { value: 'UA', label: 'UA — Ukraine' },
-  { value: 'BY', label: 'BY — Belarus' },
-];
+export const COMMON_COUNTRY_CHOICES = 'NL:Netherlands|DE:Germany|FI:Finland|FR:France|GB:United Kingdom|US:United States|SE:Sweden|PL:Poland|EE:Estonia|LV:Latvia|LT:Lithuania|CH:Switzerland|AT:Austria|CZ:Czechia|TR:Turkey|KZ:Kazakhstan|SG:Singapore|JP:Japan|HK:Hong Kong|RU:Russia|UA:Ukraine|BY:Belarus'
+  .split('|')
+  .map((e) => {
+    const [value, n] = e.split(':');
+    return { value, label: `${value} — ${n}` };
+  });
 
-export const PROTOCOL_FILTER_CHOICES = [
-  'vless',
-  'hysteria2',
-  'tuic',
-  'trojan',
-  'vmess',
-  'shadowsocks',
-  'anytls',
-  'naive',
-  'amneziawg',
-  'wireguard',
-  'openvpn',
-  'fptn',
-  'mieru',
-  'trusttunnel',
-  'masque',
-  'openconnect',
-  'shadowtls',
-  'snell',
-  'warp',
-  'tewfai',
-  'csqtt',
-  'tailscale',
-  'tor',
-  'desync',
-  'socks',
-  'http',
-  'direct',
-].map((p) => ({ value: p, label: p }));
+export const PROTOCOL_FILTER_CHOICES = 'vless hysteria2 tuic trojan vmess shadowsocks anytls naive amneziawg wireguard openvpn fptn mieru trusttunnel masque openconnect shadowtls snell warp tewfai csqtt tailscale tor desync socks http direct'
+  .split(' ')
+  .map((p) => ({ value: p, label: p }));
 
-export const TRANSPORT_FILTER_CHOICES = [
-  'tcp',
-  'ws',
-  'grpc',
-  'http',
-  'httpupgrade',
-  'quic',
-  'kcp',
-  'xhttp',
-].map((t) => ({ value: t, label: t }));
+export const TRANSPORT_FILTER_CHOICES = 'tcp ws grpc http httpupgrade quic kcp xhttp'
+  .split(' ')
+  .map((t) => ({ value: t, label: t }));
 
-export const SECURITY_FILTER_CHOICES = [
-  { value: 'none', label: 'none' },
-  { value: 'tls', label: 'tls' },
-  { value: 'reality', label: 'reality' },
-];
+export const SECURITY_FILTER_CHOICES = 'none tls reality'.split(' ').map((s) => ({ value: s, label: s }));
 
-export const PORT_FILTER_CHOICES = ['443', '80', '8443', '2053', '2083', '2087', '2096', '8080'].map(
-  (p) => ({ value: p, label: p }),
-);
+export const PORT_FILTER_CHOICES = '443 80 8443 2053 2083 2087 2096 8080'
+  .split(' ')
+  .map((p) => ({ value: p, label: p }));
 
 export function formatUnixTime(unix: number): string {
   if (!Number.isFinite(unix) || unix <= 0) return '—';
@@ -486,4 +416,10 @@ export function formatUnixTime(unix: number): string {
 export function isEnabled(record: JsonRecord, defaultValue = true): boolean {
   if (record.enabled === undefined) return defaultValue;
   return asBool(record.enabled, defaultValue);
+}
+
+export function normalizeKeepSocket(raw: unknown): string {
+  if (raw === true || raw === '1') return '1';
+  if (raw === false || raw === '0') return '0';
+  return '';
 }

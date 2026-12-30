@@ -70,8 +70,8 @@ function TempOverrideModalBody({
     <div class="ty-stack" data-temp-override-modal={targetTag}>
       <p class="ty-muted" style={{ margin: 0, fontSize: '12.5px' }}>
         {`${displayName || targetTag} — ${tr(
-          'выберите, сколько этот узел будет активен до автоматического возврата к предыдущему или автовыбору.',
-          'Select how long this node stays active before automatically returning to your previous or Priority selection.',
+          'длительность активности узла до возврата к предыдущему выбору.',
+          'duration before reverting to previous selection.',
         )}`}
       </p>
 

@@ -21,6 +21,7 @@ export function Select({
   className,
   id,
 }: SelectProps) {
+  const hasVal = options.some((o) => o.value === value);
   return (
     <select
       id={id}
@@ -32,6 +33,7 @@ export function Select({
         onChange(target.value);
       }}
     >
+      {!hasVal && value && <option value={value}>{value}</option>}
       {options.map((opt) => (
         <option key={opt.value} value={opt.value} disabled={opt.disabled}>
           {opt.label}

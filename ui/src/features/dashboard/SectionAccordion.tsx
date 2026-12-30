@@ -1272,8 +1272,8 @@ export function SectionAccordion({
           <div class="tachyon-sec-modal__card">
             <span class="tachyon-sec-modal__empty-hint">
               {tr(
-                'Для этой секции не заданы отдельные фильтры доменов — правило применяется по приоритету секции.',
-                'No specific domain filters are attached to this section — matches traffic by section priority.',
+                'Фильтры доменов не заданы — секция срабатывает по приоритету.',
+                'No domain filters — matches by section priority.',
               )}
             </span>
           </div>

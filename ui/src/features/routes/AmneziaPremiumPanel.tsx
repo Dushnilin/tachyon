@@ -121,8 +121,8 @@ export function AmneziaPremiumPanel({
       setErrorHint('');
       setInfoSummary(
         tr(
-          'Ключ уже сохранён на сервере. Используйте кнопку «Синхронизировать» ниже или вставьте новый ключ для проверки.',
-          'Key is already saved on the server. Use Sync below or paste a new key to inspect it.',
+          'Ключ уже сохранён на сервере. Нажмите «Синхронизировать».',
+          'Key is already saved on server. Click Sync.',
         ),
       );
       return;
@@ -332,8 +332,8 @@ export function AmneziaPremiumPanel({
           }}
         >
           {tr(
-            'Режим «Все доступные» при нескольких странах автоматически ограничивается одним протоколом на страну.',
-            'Protocol "All available" with multiple countries is restricted to one protocol per country.',
+            'При нескольких странах «Все доступные» берёт 1 протокол на страну.',
+            'With multiple countries, "All available" uses 1 protocol per country.',
           )}
         </div>
       )}
