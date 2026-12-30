@@ -1976,6 +1976,74 @@ pub(crate) fn collect_active_outbound_tags_from_live(
     collect_active_outbound_tags(None, live_outbounds, d)
 }
 
+/// Collect live leaf proxy tags actively selected by enabled proxy sections.
+/// Walks only `sel-{sec.id}` and `sec.active_selected_tag` chains, excluding
+/// builtin/direct/desync/srv/group tags and never falling back to index `[0]`.
+pub(crate) fn collect_live_selected_proxy_tags(
+    live_outbounds: &[crate::store::OutboundHealthEntry],
+    d: &RouterStoreData,
+) -> Vec<String> {
+    let mut selected_by_group: HashMap<String, String> = HashMap::new();
+    let mut live_tags: HashSet<&str> = HashSet::new();
+    for o in live_outbounds {
+        if !o.tag.is_empty() {
+            live_tags.insert(o.tag.as_str());
+            if let Some(sel) = o.selected.as_deref()
+                && !sel.is_empty()
+            {
+                selected_by_group.insert(o.tag.clone(), sel.to_string());
+            }
+        }
+    }
+    let resolve_leaf = |start: &str| -> String {
+        let mut cur = start.to_string();
+        for _ in 0..8 {
+            match selected_by_group.get(&cur) {
+                Some(next) if next != &cur => cur = next.clone(),
+                _ => break,
+            }
+        }
+        cur
+    };
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut result: Vec<String> = Vec::new();
+    for sec in &d.sections {
+        if !sec.enabled
+            || matches!(
+                sec.action.as_str(),
+                "direct" | "block" | "reject" | "desync"
+            )
+            || sec.connection_type.eq_ignore_ascii_case("desync")
+        {
+            continue;
+        }
+        let sel_group = format!("sel-{}", sec.id);
+        let starts = [
+            selected_by_group
+                .contains_key(&sel_group)
+                .then_some(sel_group.as_str()),
+            Some(sec.active_selected_tag.trim()).filter(|s| !s.is_empty()),
+        ];
+        for start in starts.into_iter().flatten() {
+            let leaf = resolve_leaf(start);
+            if leaf.is_empty()
+                || super::is_builtin_non_proxy_outbound(&leaf)
+                || leaf.eq_ignore_ascii_case("direct")
+                || leaf.starts_with("desync-")
+                || leaf.starts_with("srv-")
+                || selected_by_group.contains_key(&leaf)
+                || (!live_tags.is_empty() && !live_tags.contains(leaf.as_str()))
+            {
+                continue;
+            }
+            if seen.insert(leaf.clone()) {
+                result.push(leaf);
+            }
+        }
+    }
+    result
+}
+
 /// Sum the cumulative counters for upstreams with a recent error. Core's
 /// last-seen timestamp also advances on failed queries.
 pub(super) fn dns_upstream_error_total(servers: &[Value], now: i64) -> u64 {

@@ -57,9 +57,9 @@ pub struct SelfHealBudget {
 
 impl SelfHealBudget {
     pub fn prune(&mut self, now: i64) {
-        self.actions_10m.retain(|&ts| now.saturating_sub(ts) <= 600);
+        self.actions_10m.retain(|&ts| now.saturating_sub(ts) < 600);
         self.flash_writes_1h
-            .retain(|&ts| now.saturating_sub(ts) <= 3600);
+            .retain(|&ts| now.saturating_sub(ts) < 3600);
         self.backoffs
             .retain(|_, b| now.saturating_sub(b.last_attempt_ts.max(b.last_ok_ts)) <= 7200);
     }
@@ -511,7 +511,7 @@ pub fn plan_self_heal_actions(
 
     // L3: Proxy E2E health failure (from ai_proxy_health_* settings)
     if obs.core_alive && obs.proxy_health_failed {
-        let mut scheduled = push_fix_if_allowed(
+        let scheduled = push_fix_if_allowed(
             &mut out,
             budget,
             obs.now,
@@ -521,17 +521,22 @@ pub fn plan_self_heal_actions(
             false,
         );
         if !scheduled {
-            scheduled = push_fix_if_allowed(
-                &mut out,
-                budget,
-                obs.now,
-                "restart_core",
-                "L3",
-                "Устойчивый сбой проверки прокси: перезапуск ядра",
-                false,
-            );
+            let reset_fails = budget
+                .backoffs
+                .get("sh:reset_outbound_pool")
+                .map_or(0, |b| b.consecutive_failures);
+            if reset_fails >= 2 {
+                push_fix_if_allowed(
+                    &mut out,
+                    budget,
+                    obs.now,
+                    "restart_core",
+                    "L3",
+                    "Устойчивый сбой проверки прокси: перезапуск ядра",
+                    false,
+                );
+            }
         }
-        let _ = scheduled;
     }
 
     // L4 (FullAuto only): bounded bootstrap DNS repair; never silently overwrite user DNS with DoH.
@@ -792,5 +797,63 @@ mod tests {
         let reset = budget.backoffs.get(key).expect("backoff entry exists");
         assert_eq!(reset.consecutive_failures, 0);
         assert_eq!(reset.next_allowed_ts, now + 900 + BACKOFF_LADDER_SECS[0]);
+    }
+
+    #[test]
+    fn prune_uses_strict_600s_window() {
+        let mut budget = SelfHealBudget::default();
+        budget.actions_10m.push(1000);
+        budget.flash_writes_1h.push(1000);
+
+        budget.prune(1599);
+        assert_eq!(budget.actions_10m.len(), 1);
+        budget.prune(1600);
+        assert!(
+            budget.actions_10m.is_empty(),
+            "action exactly 600s old must be pruned (< 600 window)"
+        );
+
+        budget.prune(4599);
+        assert_eq!(budget.flash_writes_1h.len(), 1);
+        budget.prune(4600);
+        assert!(
+            budget.flash_writes_1h.is_empty(),
+            "flash write exactly 3600s old must be pruned (< 3600 window)"
+        );
+    }
+
+    #[test]
+    fn proxy_health_cooldown_does_not_immediately_escalate_to_restart_core() {
+        let mut budget = SelfHealBudget::default();
+        let mut obs = healthy_obs(1000);
+        obs.proxy_health_failed = true;
+
+        // First failure dispatches reset_outbound_pool (L1)
+        let d1 = plan_self_heal_actions(&obs, &mut budget);
+        assert_eq!(d1.len(), 1);
+        assert!(matches!(
+            &d1[0].action,
+            SelfHealAction::Fix { fix_id, level, .. }
+            if fix_id == "reset_outbound_pool" && *level == "L1"
+        ));
+        budget.record_outcome("sh:reset_outbound_pool", 1000, false);
+
+        // Next tick while reset_outbound_pool is in backoff (1 failure < 2) must NOT escalate to restart_core
+        obs.now = 1020;
+        let d2 = plan_self_heal_actions(&obs, &mut budget);
+        assert!(
+            d2.is_empty(),
+            "must not escalate to restart_core on first reset_outbound_pool cooldown: {d2:?}"
+        );
+
+        // After 2 failed reset_outbound_pool attempts, escalation to restart_core (L3) is allowed
+        budget.record_outcome("sh:reset_outbound_pool", 1035, false);
+        obs.now = 1040;
+        let d3 = plan_self_heal_actions(&obs, &mut budget);
+        assert!(matches!(
+            d3.first().map(|d| &d.action),
+            Some(SelfHealAction::Fix { fix_id, level, .. })
+            if fix_id == "restart_core" && *level == "L3"
+        ));
     }
 }

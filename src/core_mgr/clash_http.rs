@@ -72,6 +72,7 @@ pub(super) fn extract_semver_token(raw: &str) -> Option<String> {
 }
 
 // Provider IDs are literal object keys, not JSON Pointer path components.
+#[cfg(test)]
 pub(super) fn subscription_info_for_source<'a>(
     listing: &'a Value,
     source_id: &str,
@@ -154,9 +155,18 @@ pub(super) fn snapshot_subscription_source_for_refresh(
     })
 }
 
+#[cfg(test)]
 pub(super) fn build_subscription_refresh_snapshot(
     store: &crate::store::RouterStoreData,
     source_id: &str,
+) -> SubscriptionRefreshSnapshot {
+    build_subscription_refresh_snapshot_filtered(store, source_id, false)
+}
+
+pub(super) fn build_subscription_refresh_snapshot_filtered(
+    store: &crate::store::RouterStoreData,
+    source_id: &str,
+    only_auto_update: bool,
 ) -> SubscriptionRefreshSnapshot {
     let target_ids = resolve_subscription_target_ids(store, source_id);
     let sources_by_id: HashMap<&str, &crate::store::OutboundSource> = store
@@ -169,6 +179,7 @@ pub(super) fn build_subscription_refresh_snapshot(
         .iter()
         .filter(|src| {
             matches!(src.source_type.as_str(), "subscription" | "amnezia_premium")
+                && (!only_auto_update || src.subscription_update_enabled)
                 && target_ids
                     .as_ref()
                     .map_or(src.enabled, |ids| ids.contains(&src.id))
@@ -928,4 +939,39 @@ pub(super) fn parse_subscription_interval_secs(raw: &str) -> u64 {
         return 6 * 3600;
     }
     n.saturating_mul(mult).max(300)
+}
+
+#[cfg(test)]
+mod subscription_auto_update_tests {
+    use super::*;
+
+    #[test]
+    fn test_build_subscription_refresh_snapshot_auto_only_skips_disabled_auto_update() {
+        let mut store = crate::store::RouterStoreData::empty_base();
+        store.outbound_sources = vec![
+            crate::store::OutboundSource {
+                id: "sub_manual".to_string(),
+                enabled: true,
+                source_type: "subscription".to_string(),
+                subscription_update_enabled: false,
+                subscription_urls: vec!["https://example.org/manual".to_string()],
+                ..Default::default()
+            },
+            crate::store::OutboundSource {
+                id: "sub_auto".to_string(),
+                enabled: true,
+                source_type: "subscription".to_string(),
+                subscription_update_enabled: true,
+                subscription_urls: vec!["https://example.org/auto".to_string()],
+                ..Default::default()
+            },
+        ];
+
+        let auto_snap = build_subscription_refresh_snapshot_filtered(&store, "", true);
+        let auto_ids: Vec<&str> = auto_snap.sources.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(auto_ids, vec!["sub_auto"]);
+
+        let manual_snap = build_subscription_refresh_snapshot_filtered(&store, "", false);
+        assert_eq!(manual_snap.sources.len(), 2);
+    }
 }

@@ -134,6 +134,22 @@ pub(super) fn is_builtin_non_proxy_outbound(tag: &str) -> bool {
     )
 }
 
+pub(super) fn select_reset_outbound_candidate(
+    live_outbounds: &[crate::store::OutboundHealthEntry],
+    active_tags: &[String],
+) -> Option<String> {
+    if active_tags.is_empty() {
+        return None;
+    }
+    let active_set: HashSet<&str> = active_tags.iter().map(String::as_str).collect();
+    live_outbounds
+        .iter()
+        .filter(|o| o.dial_fail > 0 && active_set.contains(o.tag.as_str()))
+        .max_by_key(|o| o.dial_fail)
+        .map(|o| o.tag.clone())
+        .or_else(|| active_tags.first().cloned())
+}
+
 pub(super) fn apply_fix_dnsmasq_dropins(
     store: &RouterStoreData,
     conf_dirs: &[std::path::PathBuf],
@@ -243,10 +259,13 @@ pub(crate) fn parse_http_date_rfc2822(raw: &str) -> Option<i64> {
 
 pub(super) async fn fetch_http_date_unix(addr: &str) -> Option<i64> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let mut stream = tokio::time::timeout(Duration::from_secs(3), TcpStream::connect(addr))
-        .await
-        .ok()?
-        .ok()?;
+    let mut stream = tokio::time::timeout(
+        Duration::from_secs(3),
+        crate::net_stack::connect_tcp_bypass_host(addr),
+    )
+    .await
+    .ok()?
+    .ok()?;
     let req = b"HEAD / HTTP/1.0\r\nHost: 1.1.1.1\r\nConnection: close\r\n\r\n";
     tokio::time::timeout(Duration::from_secs(2), stream.write_all(req))
         .await
@@ -1122,28 +1141,14 @@ pub(super) async fn qf_part_runtime(
         }
         "reset_outbound_pool" => {
             let candidate_tag = {
+                let d = state.data.read().await;
                 let live = state.live.read().await;
-                live.outbound_health
-                    .iter()
-                    .filter(|o| {
-                        o.dial_fail > 0
-                            && !is_builtin_non_proxy_outbound(&o.tag)
-                            && !o.tag.eq_ignore_ascii_case("direct")
-                    })
-                    .max_by_key(|o| o.dial_fail)
-                    .map(|o| o.tag.clone())
-                    .or_else(|| {
-                        live.outbound_health
-                            .iter()
-                            .find(|o| {
-                                !is_builtin_non_proxy_outbound(&o.tag)
-                                    && !o.tag.eq_ignore_ascii_case("direct")
-                            })
-                            .map(|o| o.tag.clone())
-                    })
+                let active_tags =
+                    super::collect_live_selected_proxy_tags(&live.outbound_health, &d);
+                select_reset_outbound_candidate(&live.outbound_health, &active_tags)
             };
             let Some(tag) = candidate_tag else {
-                anyhow::bail!("Нет активных outbound-тегов для сброса");
+                anyhow::bail!("Нет активных выбранных proxy-узлов для сброса");
             };
             let _ = core.reset_core_outbound(&tag, true, None).await?;
             let _ = core
@@ -3041,7 +3046,13 @@ pub fn apply_quick_fix_verified_with_before<'a>(
                 None
             };
 
-        let fix_res = apply_quick_fix_boxed(state, core, fix_id).await;
+        let fix_res = if trigger == "auto" && base_id == "update_subscriptions" {
+            Box::pin(core.refresh_auto_update_subscriptions())
+                .await
+                .map(|n| format!("Автообновлено подписок: {n}"))
+        } else {
+            apply_quick_fix_boxed(state, core, fix_id).await
+        };
         let (exec_ok, mut message) = match fix_res {
             Ok(m) => (true, m),
             Err(e) => (false, format!("Ошибка выполнения '{fix_id}': {e}")),
@@ -3223,4 +3234,40 @@ pub fn apply_quick_fix_verified_with_before<'a>(
             next_report,
         ))
     })
+}
+
+#[cfg(test)]
+mod reset_outbound_tests {
+    use super::*;
+
+    #[test]
+    fn select_reset_outbound_candidate_prefers_active_failing_tag() {
+        let live = vec![
+            crate::store::OutboundHealthEntry {
+                tag: "unused_dead".to_string(),
+                dial_fail: 99,
+                ..Default::default()
+            },
+            crate::store::OutboundHealthEntry {
+                tag: "active_ok".to_string(),
+                dial_fail: 0,
+                ..Default::default()
+            },
+            crate::store::OutboundHealthEntry {
+                tag: "active_fail".to_string(),
+                dial_fail: 3,
+                ..Default::default()
+            },
+        ];
+        let active = vec!["active_ok".to_string(), "active_fail".to_string()];
+        assert_eq!(
+            select_reset_outbound_candidate(&live, &active).as_deref(),
+            Some("active_fail")
+        );
+        assert_eq!(
+            select_reset_outbound_candidate(&live[..2], &["active_ok".to_string()]).as_deref(),
+            Some("active_ok")
+        );
+        assert!(select_reset_outbound_candidate(&live, &[]).is_none());
+    }
 }

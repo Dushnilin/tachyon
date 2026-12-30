@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use tokio::net::{TcpStream, UdpSocket};
+use tokio::net::UdpSocket;
 use tokio::task::JoinSet;
 
 use crate::config_gen;
@@ -98,6 +98,8 @@ pub struct WatchdogState {
     pub last_proxy_health_ts: i64,
     pub last_dns_continuous_ts: i64,
     pub last_bootstrap_probe_ts: i64,
+    #[cfg(not(feature = "monitoring-full"))]
+    pub last_wan_probe_ts: i64,
     pub cached_dns_bootstrap_broken: bool,
     pub prev_wan_healthy: bool,
     pub last_firewall_reload_ts: i64,
@@ -181,6 +183,8 @@ impl Default for WatchdogState {
             last_proxy_health_ts: 0,
             last_dns_continuous_ts: 0,
             last_bootstrap_probe_ts: 0,
+            #[cfg(not(feature = "monitoring-full"))]
+            last_wan_probe_ts: 0,
             cached_dns_bootstrap_broken: false,
             prev_wan_healthy: true,
             last_firewall_reload_ts: 0,
@@ -415,6 +419,19 @@ async fn sync_ebpf_mac_policy_if_changed_with_tables(
     core.push_ebpf_policy_body(&body).await.is_ok()
 }
 
+pub(crate) fn count_auto_update_empty_subscriptions(d: &crate::store::RouterStoreData) -> usize {
+    d.outbound_sources
+        .iter()
+        .filter(|s| {
+            s.enabled
+                && s.source_type == "subscription"
+                && s.subscription_update_enabled
+                && s.cached_nodes.is_empty()
+                && s.proxy_links.is_empty()
+        })
+        .count()
+}
+
 /// Non-blocking concurrent TCP connect check against WAN targets without shell subprocesses.
 pub async fn probe_wan_health(targets: &[SocketAddr]) -> (bool, u64) {
     if targets.is_empty() {
@@ -425,9 +442,12 @@ pub async fn probe_wan_health(targets: &[SocketAddr]) -> (bool, u64) {
     for &addr in targets {
         set.spawn(async move {
             let t0 = Instant::now();
-            let ok = tokio::time::timeout(Duration::from_millis(1200), TcpStream::connect(addr))
-                .await
-                .is_ok_and(|res| res.is_ok());
+            let ok = tokio::time::timeout(
+                Duration::from_millis(1200),
+                crate::net_stack::connect_tcp_bypass(addr),
+            )
+            .await
+            .is_ok_and(|res| res.is_ok());
             (ok, u64::try_from(t0.elapsed().as_millis()).unwrap_or(1200))
         });
     }
@@ -1353,9 +1373,12 @@ async fn probe_bootstrap_servers_light(servers: &[String]) -> Vec<BootstrapProbe
             continue;
         };
         let reachable = if use_tcp {
-            tokio::time::timeout(Duration::from_millis(1200), TcpStream::connect(addr))
-                .await
-                .is_ok_and(|res| res.is_ok())
+            tokio::time::timeout(
+                Duration::from_millis(1200),
+                crate::net_stack::connect_tcp_bypass(addr),
+            )
+            .await
+            .is_ok_and(|res| res.is_ok())
         } else {
             probe_local_dns_health(addr, "connectivitycheck.gstatic.com")
                 .await
@@ -1535,6 +1558,7 @@ fn run_watchdog_prep_light_boxed<'a>(
             memory_limit_mb,
             did_recompute,
             wan_probe_hosts,
+            wan_failover_enabled,
             doh_blocked,
         ) = {
             let store_guard = core.state.data.read().await;
@@ -1567,6 +1591,7 @@ fn run_watchdog_prep_light_boxed<'a>(
                 store_guard.settings.memory_limit_mb,
                 did_recompute,
                 store_guard.settings.wan_failover_probe_hosts.clone(),
+                store_guard.settings.wan_failover_enabled,
                 doh_blocked,
             )
         };
@@ -1586,8 +1611,28 @@ fn run_watchdog_prep_light_boxed<'a>(
         };
 
         let wan_targets = resolve_wan_probe_targets(&wan_probe_hosts, doh_blocked);
+        let (prev_wan_healthy, prev_wan_ms) = {
+            let live = core.state.live.read().await;
+            (live.wan_healthy, live.wan_probe_ms)
+        };
+        let skip_wan_probe = {
+            let wd = core.watchdog.lock().await;
+            !wan_failover_enabled
+                && prev_wan_healthy
+                && wd.last_wan_probe_ts > 0
+                && now.saturating_sub(wd.last_wan_probe_ts) < 30
+        };
         let ((wan_ok, wan_ms), (dns_probe_ok, dns_ms)) = tokio::join!(
-            Box::pin(probe_wan_health(&wan_targets)),
+            Box::pin(async {
+                if skip_wan_probe {
+                    (true, prev_wan_ms)
+                } else {
+                    let res = Box::pin(probe_wan_health(&wan_targets)).await;
+                    let mut wd = core.watchdog.lock().await;
+                    wd.last_wan_probe_ts = now;
+                    res
+                }
+            }),
             Box::pin(probe_local_dns_health_multi(
                 dns_target,
                 &["connectivitycheck.gstatic.com", "ya.ru"]
@@ -2232,16 +2277,7 @@ fn run_self_heal_tick_boxed<'a>(
         ) = {
             let d = core.state.data.read().await;
             let has_fc = d.sections.iter().any(crate::store::is_fail_closed_section);
-            let empty_subs = d
-                .outbound_sources
-                .iter()
-                .filter(|s| {
-                    s.enabled
-                        && s.source_type == "subscription"
-                        && s.cached_nodes.is_empty()
-                        && s.proxy_links.is_empty()
-                })
-                .count();
+            let empty_subs = count_auto_update_empty_subscriptions(&d);
             (
                 d.settings.self_heal_mode.clone(),
                 d.settings.enable_watchdog,
@@ -2462,44 +2498,36 @@ fn run_self_heal_tick_boxed<'a>(
                 }
             };
             if due_proxy {
-                let first_tag = {
+                let candidates: Vec<String> = {
                     let d_snap = core.state.data.read().await;
                     let live = core.state.live.read().await;
-                    let active_selected =
-                        crate::diagnostics::collect_active_outbound_tags_from_live(
-                            &live.outbound_health,
-                            &d_snap,
-                        );
-                    let is_proxy_probe_candidate = |tag: &str| {
-                        !tag.is_empty()
-                            && !tag.eq_ignore_ascii_case("direct")
-                            && !tag.eq_ignore_ascii_case("block")
-                            && !tag.eq_ignore_ascii_case("reject")
-                            && !tag.eq_ignore_ascii_case("dns")
-                            && !tag.starts_with("desync-")
-                            && !tag.starts_with("srv-")
-                    };
-                    live.outbound_health
-                        .iter()
-                        .find(|o| {
-                            is_proxy_probe_candidate(&o.tag)
-                                && !active_selected.is_empty()
-                                && active_selected.contains(o.tag.as_str())
-                        })
-                        .or_else(|| {
-                            live.outbound_health.iter().find(|o| {
-                                is_proxy_probe_candidate(&o.tag) && active_selected.is_empty()
-                            })
-                        })
-                        .map(|o| o.tag.clone())
-                };
-                if let Some(tag) = first_tag {
-                    let ms = Box::pin(
-                        core.probe_single_node_e2e_delay_with_url(&tag, Some(&ai_proxy_health_url)),
+                    crate::diagnostics::collect_live_selected_proxy_tags(
+                        &live.outbound_health,
+                        &d_snap,
                     )
-                    .await;
+                    .into_iter()
+                    .take(4)
+                    .collect()
+                };
+                if candidates.is_empty() {
                     let mut wd = core.watchdog.lock().await;
-                    if ms > 0 {
+                    wd.proxy_health_fail_streak = 0;
+                    proxy_health_failed = false;
+                } else {
+                    let mut any_ok = false;
+                    for tag in candidates {
+                        let ms = Box::pin(core.probe_single_node_e2e_delay_with_url(
+                            &tag,
+                            Some(&ai_proxy_health_url),
+                        ))
+                        .await;
+                        if ms > 0 {
+                            any_ok = true;
+                            break;
+                        }
+                    }
+                    let mut wd = core.watchdog.lock().await;
+                    if any_ok {
                         wd.proxy_health_fail_streak = 0;
                     } else {
                         wd.proxy_health_fail_streak = wd.proxy_health_fail_streak.saturating_add(1);
@@ -2742,6 +2770,12 @@ fn run_self_heal_tick_boxed<'a>(
                         }
                         if effective_fix == "flush_core_dns" {
                             wd.last_dns_flush_ts = now;
+                        }
+                        if matches!(
+                            effective_fix.as_str(),
+                            "reset_outbound_pool" | "restart_core" | "rollback_known_good"
+                        ) {
+                            wd.proxy_health_fail_streak = 0;
                         }
                     }
                     let mut live = core.state.live.write().await;
@@ -7210,5 +7244,102 @@ default dev pppoe-wan scope link
         assert_eq!(calls.load(Ordering::Acquire), 3);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(feature = "monitoring-full")]
+    #[test]
+    fn test_ai_proxy_health_candidates_ignore_inactive_unselected_and_builtins() {
+        let mut store = crate::store::RouterStoreData::empty_base();
+        store.sections.push(crate::store::RoutingSection {
+            id: "Main".to_string(),
+            enabled: true,
+            action: "proxy".to_string(),
+            connection_type: "proxy".to_string(),
+            active_selected_tag: "healthy_active".to_string(),
+            ..Default::default()
+        });
+        store.sections.push(crate::store::RoutingSection {
+            id: "YT".to_string(),
+            enabled: true,
+            action: "desync".to_string(),
+            connection_type: "desync".to_string(),
+            active_selected_tag: "desync-yt".to_string(),
+            ..Default::default()
+        });
+        let live_outbounds = vec![
+            crate::store::OutboundHealthEntry {
+                tag: "dead_unused_sub0".to_string(),
+                ..Default::default()
+            },
+            crate::store::OutboundHealthEntry {
+                tag: "block-out".to_string(),
+                ..Default::default()
+            },
+            crate::store::OutboundHealthEntry {
+                tag: "dns-out".to_string(),
+                ..Default::default()
+            },
+            crate::store::OutboundHealthEntry {
+                tag: "desync-yt".to_string(),
+                ..Default::default()
+            },
+            crate::store::OutboundHealthEntry {
+                tag: "sel-Main".to_string(),
+                selected: Some("healthy_active".to_string()),
+                ..Default::default()
+            },
+            crate::store::OutboundHealthEntry {
+                tag: "healthy_active".to_string(),
+                ..Default::default()
+            },
+        ];
+
+        let cands = crate::diagnostics::collect_live_selected_proxy_tags(&live_outbounds, &store);
+        assert_eq!(cands, vec!["healthy_active".to_string()]);
+
+        // Empty active selection must yield zero candidates (never fall back to index [0])
+        let empty_store = crate::store::RouterStoreData::empty_base();
+        let empty_cands = crate::diagnostics::collect_live_selected_proxy_tags(
+            &live_outbounds[..4],
+            &empty_store,
+        );
+        assert!(empty_cands.is_empty());
+    }
+
+    #[test]
+    fn test_empty_subs_ignores_disabled_auto_update_subscriptions() {
+        let mut store = crate::store::RouterStoreData::empty_base();
+        store.outbound_sources.push(crate::store::OutboundSource {
+            id: "sub_manual".to_string(),
+            enabled: true,
+            source_type: "subscription".to_string(),
+            subscription_update_enabled: false,
+            ..Default::default()
+        });
+        assert_eq!(count_auto_update_empty_subscriptions(&store), 0);
+
+        store.outbound_sources.push(crate::store::OutboundSource {
+            id: "sub_auto".to_string(),
+            enabled: true,
+            source_type: "subscription".to_string(),
+            subscription_update_enabled: true,
+            ..Default::default()
+        });
+        assert_eq!(count_auto_update_empty_subscriptions(&store), 1);
+    }
+
+    #[cfg(not(feature = "monitoring-full"))]
+    #[tokio::test]
+    async fn probe_bootstrap_servers_light_succeeds_against_mock_listener() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let accept_task = tokio::spawn(async move {
+            let _ = listener.accept().await;
+        });
+        let outcomes = probe_bootstrap_servers_light(&[format!("tls://127.0.0.1:{port}")]).await;
+        let _ = accept_task.await;
+        assert_eq!(outcomes.len(), 1);
+        assert!(outcomes[0].reachable);
+        assert!(!outcomes[0].fakeip_loop);
     }
 }

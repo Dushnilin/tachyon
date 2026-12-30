@@ -7503,7 +7503,7 @@ async fn execute_cli_part_early(
             let boot_target = resolve_dns_bench_target(&boot_srv, "udp");
             let boot_ok = tokio::time::timeout(
                 Duration::from_millis(800),
-                tokio::net::TcpStream::connect(&boot_target),
+                crate::net_stack::connect_tcp_bypass_host(&boot_target),
             )
             .await
             .is_ok_and(|r| r.is_ok())

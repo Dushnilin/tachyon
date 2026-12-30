@@ -3034,9 +3034,16 @@ impl CoreManager {
     }
 
     /// Refresh a single subscription `OutboundSource` (or all sources in a `RoutingSection`, or all if `source_id` is empty).
-    /// Syncs both via `tachyon-core` `/providers/proxies` and HTTP headers (`Subscription-Userinfo`).
+    /// Metadata is parsed directly from HTTP `Subscription-Userinfo` headers.
     pub async fn refresh_subscription_source(&self, source_id: &str) -> anyhow::Result<usize> {
         boxed_fut(|| self.refresh_subscription_source_with_stats(source_id))
+            .await
+            .map(|stats| stats.updated_sources)
+    }
+
+    pub async fn refresh_auto_update_subscriptions(&self) -> anyhow::Result<usize> {
+        let _sub_guard = self.sub_refresh_lock.lock().await;
+        boxed_fut(|| self.refresh_subscription_source_locked_with_stats_filtered("", true))
             .await
             .map(|stats| stats.updated_sources)
     }
@@ -3046,7 +3053,8 @@ impl CoreManager {
         source_id: &str,
     ) -> anyhow::Result<SubscriptionRefreshStats> {
         let _sub_guard = self.sub_refresh_lock.lock().await;
-        boxed_fut(|| self.refresh_subscription_source_locked_with_stats(source_id)).await
+        boxed_fut(|| self.refresh_subscription_source_locked_with_stats_filtered(source_id, false))
+            .await
     }
 
     /// Body of [`Self::refresh_subscription_source`] for callers that already
@@ -3055,28 +3063,24 @@ impl CoreManager {
         &self,
         source_id: &str,
     ) -> anyhow::Result<usize> {
-        self.refresh_subscription_source_locked_with_stats(source_id)
+        self.refresh_subscription_source_locked_with_stats_filtered(source_id, false)
             .await
             .map(|stats| stats.updated_sources)
     }
 
-    pub(super) async fn refresh_subscription_source_locked_with_stats(
+    pub(super) async fn refresh_subscription_source_locked_with_stats_filtered(
         &self,
         source_id: &str,
+        only_auto_update: bool,
     ) -> anyhow::Result<SubscriptionRefreshStats> {
         let (snapshot, eff_core_cfg) = {
             let store = self.state.data.read().await;
             (
-                build_subscription_refresh_snapshot(&store, source_id),
+                build_subscription_refresh_snapshot_filtered(&store, source_id, only_auto_update),
                 Self::effective_core_config_path_for(&self.state, &store.settings),
             )
         };
         let now = unix_now_secs();
-
-        // Trigger native `tachyon-core` provider refresh if running.
-        let providers_map = boxed_fut(|| self.clash_request("GET", "/providers/proxies", None))
-            .await
-            .ok();
 
         // Only the section proxy ports and subscription inputs needed by this refresh
         // are copied; unrelated routing/configuration collections stay in the store.
@@ -3100,38 +3104,6 @@ impl CoreManager {
         let mut fetched_results: Vec<SubFetchResult> = Vec::new();
         for orig_src in &snapshot.sources {
             let mut src = Box::new(orig_src.as_ref().clone());
-            if src.source_type != "amnezia_premium" {
-                let enc_src_id = crate::store::url_encode_component(&src.id);
-                let put_path = format!("/providers/proxies/{enc_src_id}");
-                let put_ok = boxed_fut(|| self.clash_request("PUT", &put_path, None))
-                    .await
-                    .is_ok();
-                let fresh_providers = if put_ok {
-                    boxed_fut(|| self.clash_request("GET", "/providers/proxies", None))
-                        .await
-                        .ok()
-                } else {
-                    None
-                };
-
-                // Check if `tachyon-core` `/providers/proxies` has `subscriptionInfo` for this source
-                if let Some(pmap) = fresh_providers.as_ref().or(providers_map.as_ref())
-                    && let Some(sub_info) = subscription_info_for_source(pmap, &src.id)
-                {
-                    if let Some(u) = sub_info.get("Upload").and_then(Value::as_u64) {
-                        src.sub_upload_bytes = u;
-                    }
-                    if let Some(d) = sub_info.get("Download").and_then(Value::as_u64) {
-                        src.sub_download_bytes = d;
-                    }
-                    if let Some(t) = sub_info.get("Total").and_then(Value::as_u64) {
-                        src.sub_total_bytes = t;
-                    }
-                    if let Some(e) = sub_info.get("Expire").and_then(Value::as_i64) {
-                        src.sub_expire_unix = e;
-                    }
-                }
-            }
 
             let explicit_proxy_opt = if src.download_via_proxy_enabled {
                 sec_proxy_ports
