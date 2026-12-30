@@ -25,6 +25,7 @@ import {
   getBalancerModes,
   makeId,
   parseStringList,
+  readStoreEntities,
 } from './types';
 
 export interface BalancerModalProps {
@@ -153,12 +154,11 @@ export function BalancerModal({ initial, allSections, onClose, onSaved }: Balanc
   const tiers = normalizePriorityTiers(draft.priority_levels);
   const storeSnap = appStore.getState().store;
   const poolChoices = useMemo(() => {
-    const src = (Array.isArray(storeSnap?.sources) ? storeSnap.sources : [])
-      .filter((s): s is JsonRecord => Boolean(s) && typeof s === 'object')
+    const { sources, groups } = readStoreEntities(storeSnap);
+    const src = sources
       .filter((s) => Boolean(entityId(s)))
       .map((s) => ({ value: entityId(s), label: entityLabel(s), badge: asString(s.source_type) }));
-    const grp = (Array.isArray(storeSnap?.outbound_groups) ? storeSnap.outbound_groups : [])
-      .filter((g): g is JsonRecord => Boolean(g) && typeof g === 'object')
+    const grp = groups
       .filter((g) => Boolean(entityId(g)))
       .map((g) => ({ value: `group:${entityId(g)}`, label: entityLabel(g), badge: tr('группа', 'group') }));
     return [...grp, ...src];

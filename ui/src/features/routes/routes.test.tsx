@@ -1792,5 +1792,46 @@ describe('Task 7: Маршруты (StudioDeck, SectionModal, AmneziaPremium, Ru
     act(() => condTab2.click());
     const wlSelect2 = reopenRoot.querySelector('[data-mode-override-row="whitelist"] select') as HTMLSelectElement;
     expect(wlSelect2.value).toBe('disable');
+
+    // 4. OutboundModal & BalancerModal populate choices from Rust outbound_sources / outbound_groups keys
+    appStore.setState({
+      store: {
+        sections: [{ id: 'sec_main', label: 'Main', action: 'proxy' }],
+        outbound_sources: [
+          { id: 'src_self', name: 'Clouds', source_type: 'subscription' },
+          { id: 'src_other', name: 'SoftPortal', source_type: 'subscription' },
+          { id: 'src_vless', name: 'DirectNode', source_type: 'vless' },
+        ],
+        outbound_groups: [{ id: 'grp_eu', name: 'EU Pool' }],
+        conditions: [],
+        balancers: [],
+      },
+    });
+    const subRoot = mount(
+      <OutboundModal
+        initial={{ id: 'src_self', name: 'Clouds', source_type: 'subscription' }}
+        onClose={() => undefined}
+        onSaved={() => undefined}
+      />,
+    );
+    act(() => (subRoot.querySelector('[data-outbound-tab="advanced"]') as HTMLButtonElement).click());
+    const mergedTrigger = subRoot.querySelector('[data-field="merged_subscription_ids"] button') as HTMLButtonElement;
+    expect(mergedTrigger).not.toBeNull();
+    act(() => mergedTrigger.click());
+    expect(subRoot.textContent).toContain('SoftPortal');
+    expect(subRoot.textContent).not.toContain('DirectNode');
+
+    const balPoolRoot = mount(
+      <BalancerModal
+        initial={{ id: 'bal_pool', name: 'PoolBal', balancer_type: 'urltest' }}
+        onClose={() => undefined}
+        onSaved={() => undefined}
+      />,
+    );
+    const poolTrigger = balPoolRoot.querySelector('[data-field="balancer_pool"] button') as HTMLButtonElement;
+    expect(poolTrigger).not.toBeNull();
+    act(() => poolTrigger.click());
+    expect(balPoolRoot.textContent).toContain('SoftPortal');
+    expect(balPoolRoot.textContent).toContain('EU Pool');
   });
 });

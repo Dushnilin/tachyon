@@ -32,6 +32,7 @@ import {
   normalizeSourceType,
   parseLineList,
   parseStringList,
+  readStoreEntities,
   useNetworkInterfaces,
 } from './types';
 
@@ -163,20 +164,23 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
   const awgVersion = asString(draft.awg_version, '2.0');
   const selfId = entityId(draft);
   const storeSnap = appStore.getState().store;
-  const mergedSubChoices = useMemo(() => {
-    const raw = (Array.isArray(storeSnap?.sources) ? storeSnap.sources : []).filter(
-      (s): s is JsonRecord => Boolean(s) && typeof s === 'object',
-    );
-    return raw
-      .filter((s) => entityId(s) !== selfId && normalizeSourceType(s.source_type) === 'subscription')
-      .map((s) => ({ value: entityId(s), label: entityLabel(s) }));
-  }, [storeSnap, selfId]);
-  const allStoreSections = useMemo(
-    () =>
-      (Array.isArray(storeSnap?.sections) ? storeSnap.sections : [])
-        .filter((s): s is JsonRecord => Boolean(s) && typeof s === 'object')
-        .filter((s) => Boolean(entityId(s))),
+  const { sources: storeSources, sections: rawStoreSections } = useMemo(
+    () => readStoreEntities(storeSnap),
     [storeSnap],
+  );
+  const mergedSubChoices = useMemo(
+    () =>
+      storeSources
+        .filter((s) => {
+          const id = entityId(s);
+          return Boolean(id) && id !== selfId && normalizeSourceType(s.source_type) === 'subscription';
+        })
+        .map((s) => ({ value: entityId(s), label: entityLabel(s) })),
+    [storeSources, selfId],
+  );
+  const allStoreSections = useMemo(
+    () => rawStoreSections.filter((s) => Boolean(entityId(s))),
+    [rawStoreSections],
   );
   const sectionOpts = useMemo(
     () => [{ value: '', label: '—' }, ...allStoreSections.map((s) => ({ value: entityId(s), label: entityLabel(s) }))],
