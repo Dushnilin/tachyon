@@ -2348,6 +2348,33 @@ pub(super) fn build_filtered_source_nodes(src: &OutboundSource) -> Vec<(String, 
             }
             if let Some(m) = val.as_object_mut() {
                 m.set_val("outbounds", json!(kept_members));
+                if let Some(bal) = m.get_mut("balancer").and_then(Value::as_object_mut)
+                    && let Some(raw_tiers) = bal.get("tiers").and_then(Value::as_array)
+                {
+                    let mut mapped_tiers: Vec<Vec<String>> = Vec::new();
+                    for tier in raw_tiers {
+                        let Some(items) = tier.as_array() else {
+                            continue;
+                        };
+                        let mut kept_tier: Vec<String> = Vec::new();
+                        for item in items.iter().filter_map(Value::as_str) {
+                            let mapped = renamed_tags.get(item).map(String::as_str).unwrap_or(item);
+                            if surviving_leaf_tags.contains(mapped)
+                                && !kept_tier.iter().any(|existing| existing == mapped)
+                            {
+                                kept_tier.push(mapped.to_string());
+                            }
+                        }
+                        if !kept_tier.is_empty() {
+                            mapped_tiers.push(kept_tier);
+                        }
+                    }
+                    if mapped_tiers.is_empty() {
+                        bal.remove("tiers");
+                    } else {
+                        bal.set_val("tiers", json!(mapped_tiers));
+                    }
+                }
             }
         } else if let Some(d_old) = val.get("detour").and_then(Value::as_str).map(String::from) {
             let d_resolved = renamed_tags.get(&d_old).cloned().unwrap_or(d_old);

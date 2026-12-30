@@ -19373,4 +19373,110 @@ proxies:
             "domain-only block section must not emit source-dns-in"
         );
     }
+
+    #[test]
+    fn test_xray_vless_encryption_and_prefixed_urltest_balancer_tiers() {
+        let xray_payload = serde_json::json!([
+            {
+                "remarks": "🇷🇺 Россия",
+                "outbounds": [
+                    {
+                        "tag": "proxy",
+                        "protocol": "vless",
+                        "settings": {
+                            "vnext": [{
+                                "address": "ru.example.com",
+                                "port": 443,
+                                "users": [{
+                                    "id": "8d7cf9f4-434e-00d9-942a-ac4f381920ec",
+                                    "encryption": "mlkem768x25519plus.native.1rtt.test-key"
+                                }]
+                            }]
+                        },
+                        "streamSettings": {
+                            "network": "xhttp",
+                            "security": "tls",
+                            "tlsSettings": { "serverName": "ru.example.com" },
+                            "xhttpSettings": { "path": "/v1/session", "mode": "stream-up" }
+                        }
+                    }
+                ]
+            }
+        ])
+        .to_string();
+        let parsed = parse_json_subscription_payload(&xray_payload).expect("parse xray json");
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(
+            parsed[0].outbound_json["encryption"],
+            "mlkem768x25519plus.native.1rtt.test-key"
+        );
+
+        let raw_outbounds = vec![
+            serde_json::json!({
+                "type": "urltest",
+                "tag": "🇪🇺 Евро / резерв",
+                "remark": "🇪🇺 Евро / резерв",
+                "outbounds": ["sub-primary", "sub-res-1", "sub-res-2"],
+                "balancer": {
+                    "strategy": "priority",
+                    "tiers": [["sub-primary"], ["sub-res-1", "sub-res-2"]]
+                }
+            }),
+            serde_json::json!({
+                "type": "vless",
+                "tag": "sub-primary",
+                "__tachyon_hidden": true,
+                "server": "eu1.example.com",
+                "server_port": 443,
+                "uuid": "8d7cf9f4-434e-00d9-942a-ac4f381920ec"
+            }),
+            serde_json::json!({
+                "type": "vless",
+                "tag": "sub-res-1",
+                "__tachyon_hidden": true,
+                "server": "eu2.example.com",
+                "server_port": 443,
+                "uuid": "8d7cf9f4-434e-00d9-942a-ac4f381920ec"
+            }),
+            serde_json::json!({
+                "type": "vless",
+                "tag": "sub-res-2",
+                "__tachyon_hidden": true,
+                "server": "eu3.example.com",
+                "server_port": 443,
+                "uuid": "8d7cf9f4-434e-00d9-942a-ac4f381920ec"
+            }),
+        ];
+        let src = OutboundSource {
+            id: "src_tn".to_string(),
+            enabled: true,
+            source_type: "subscription".to_string(),
+            include_urltest_groups: true,
+            hide_urltest_group_outbounds: true,
+            prefix_nodes: true,
+            node_prefix: "TN".to_string(),
+            cached_nodes: normalize_singbox_json_outbounds(&raw_outbounds),
+            ..Default::default()
+        };
+        let built = build_filtered_source_nodes(&src);
+        let visible_tags: Vec<&str> = built
+            .iter()
+            .filter(|(_, _, vis)| *vis)
+            .map(|(t, _, _)| t.as_str())
+            .collect();
+        assert_eq!(visible_tags, vec!["TN 🇪🇺 Евро / резерв"]);
+
+        let (_, group_val, _) = built
+            .iter()
+            .find(|(t, _, _)| t == "TN 🇪🇺 Евро / резерв")
+            .expect("prefixed urltest group");
+        assert_eq!(
+            group_val["outbounds"],
+            serde_json::json!(["TN sub-primary", "TN sub-res-1", "TN sub-res-2"])
+        );
+        assert_eq!(
+            group_val["balancer"]["tiers"],
+            serde_json::json!([["TN sub-primary"], ["TN sub-res-1", "TN sub-res-2"]])
+        );
+    }
 }

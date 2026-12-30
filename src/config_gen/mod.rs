@@ -1253,6 +1253,14 @@ fn convert_xray_outbound_to_singbox(outbound: &Value, tag: &str) -> Option<Value
             {
                 obj.set_val("flow", json!(flow));
             }
+            if let Some(enc) = json_str_at(user, &["encryption"])
+                .or_else(|| json_str_at(vnext, &["encryption"]))
+                .or_else(|| json_str_at(settings, &["encryption"]))
+                .or_else(|| json_str_at(outbound, &["encryption"]))
+                && !enc.eq_ignore_ascii_case("none")
+            {
+                obj.set_val("encryption", json!(enc));
+            }
             if let Some(tls) = xray_tls_from_stream(stream, &network) {
                 obj.insert("tls".into(), tls);
             }
