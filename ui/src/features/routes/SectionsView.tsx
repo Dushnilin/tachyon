@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'preact/hooks';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { endpoints } from '../../api/endpoints';
 import type { JsonRecord, RuntimeSectionStateResponse } from '../../api/types';
 import { IconCopy, IconFileText, IconGamepad, IconGlobe, IconSearch, IconWarning } from '../../components/Icons';
@@ -77,6 +77,8 @@ export default function SectionsView(_props: ScreenProps) {
   const [runtime, setRuntime] = useState<RuntimeSectionStateResponse | null>(null);
   const [dragId, setDragId] = useState<string | null>(null);
   const [dragOverId, setDragOverId] = useState<string | null>(null);
+  const [reordering, setReordering] = useState(false);
+  const dragIdRef = useRef<string | null>(null);
   const [traceTarget, setTraceTarget] = useState('');
   const [traceBusy, setTraceBusy] = useState(false);
   const [traceResult, setTraceResult] = useState<string>('');
@@ -219,8 +221,35 @@ export default function SectionsView(_props: ScreenProps) {
   const handleClone = (sec: JsonRecord) =>
     cloneRouteEntity(sec, 'sec', endpoints.sections.save, tr('Клонировано', 'Cloned'));
 
-  const handleMove = (id: string, dir: number, toIndex?: number) =>
-    execRouteSave(endpoints.sections.reorder(toIndex !== undefined ? { id, to_index: toIndex } : { id, dir }));
+  const handleMove = async (id: string, dir: number, toIndex?: number) => {
+    if (reordering) return;
+    const prevStore = appStore.getState().store;
+    const prevList = Array.isArray(prevStore?.sections) ? [...(prevStore.sections as JsonRecord[])] : [];
+    const fromIdx = prevList.findIndex((s) => entityId(s) === id);
+    if (fromIdx < 0) return;
+
+    let targetIdx = toIndex;
+    if (targetIdx === undefined && dir) {
+      const peers = filtered.filter((s) => isEnabled(s) === isEnabled(prevList[fromIdx]));
+      const peer = peers[peers.findIndex((s) => entityId(s) === id) + dir];
+      if (peer) targetIdx = prevList.findIndex((s) => entityId(s) === entityId(peer));
+    }
+    const finalIdx = Math.max(0, Math.min(prevList.length - 1, targetIdx ?? fromIdx + dir));
+    if (finalIdx === fromIdx) return;
+
+    const nextList = [...prevList];
+    nextList.splice(finalIdx, 0, nextList.splice(fromIdx, 1)[0]);
+    if (prevStore) appStore.setState({ store: { ...prevStore, sections: nextList } });
+    setReordering(true);
+    try {
+      const ok = await execRouteSave(
+        endpoints.sections.reorder(toIndex !== undefined || finalIdx !== fromIdx + dir ? { id, to_index: finalIdx } : { id, dir }),
+      );
+      if (!ok && prevStore) appStore.setState({ store: prevStore });
+    } finally {
+      setReordering(false);
+    }
+  };
 
   const handleDelete = (sec: JsonRecord) =>
     deleteRouteEntity(tr('Удалить секцию?', 'Delete section?'), entityLabel(sec), () => endpoints.sections.delete(entityId(sec)), tr('Удалено', 'Deleted'));
@@ -294,25 +323,49 @@ export default function SectionsView(_props: ScreenProps) {
       return renderActionGlyph(action, '', 18);
     };
 
+    const visiblePeers = filtered.filter((s) => isEnabled(s) === enabled);
+    const visIdx = visiblePeers.findIndex((s) => entityId(s) === sid);
+    const useVisibleBounds = enabled && visiblePeers.length > 1 && visIdx >= 0;
+    const orderIdx = useVisibleBounds ? visIdx : Math.max(0, globalIdx);
+    const orderTotal = useVisibleBounds ? visiblePeers.length : entities.sections.length;
+
     return (
       <article
         key={sid}
-        draggable
-        onDragStart={() => setDragId(sid)}
+        draggable={!reordering}
+        onDragStart={(e: DragEvent) => {
+          dragIdRef.current = sid;
+          if (e.dataTransfer) {
+            e.dataTransfer.effectAllowed = 'move';
+            e.dataTransfer.setData('text/plain', sid);
+          }
+          window.requestAnimationFrame(() => setDragId(sid));
+        }}
         onDragOver={(e: DragEvent) => {
           e.preventDefault();
-          setDragOverId(sid);
+          if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+          if (dragOverId !== sid) setDragOverId(sid);
         }}
-        onDragLeave={() => {
+        onDragLeave={(e: DragEvent) => {
+          const rel = e.relatedTarget as Node | null;
+          if (rel && (e.currentTarget as HTMLElement).contains(rel)) return;
           if (dragOverId === sid) setDragOverId(null);
+        }}
+        onDragEnd={() => {
+          dragIdRef.current = null;
+          setDragId(null);
+          setDragOverId(null);
         }}
         onDrop={(e: DragEvent) => {
           e.preventDefault();
+          const fromId =
+            dragIdRef.current || e.dataTransfer?.getData('text/plain') || dragId;
+          dragIdRef.current = null;
           setDragOverId(null);
-          if (dragId && dragId !== sid && globalIdx >= 0) {
-            void handleMove(dragId, 0, globalIdx);
-          }
           setDragId(null);
+          if (fromId && fromId !== sid && globalIdx >= 0) {
+            void handleMove(fromId, 0, globalIdx);
+          }
         }}
         class={`tachyon-studio-card${enabled ? '' : ' is-disabled'}${dragOverId === sid ? ' is-drag-over' : ''}`}
         data-section-card={sid}
@@ -322,9 +375,9 @@ export default function SectionsView(_props: ScreenProps) {
           <div class="tachyon-studio-card__identity">
             <StudioOrderControls
               id={sid}
-              index={globalIdx >= 0 ? globalIdx : 0}
-              total={entities.sections.length}
-              onMove={(dir) => void handleMove(sid, dir)}
+              index={orderIdx}
+              total={orderTotal}
+              onMove={reordering ? undefined : (dir) => void handleMove(sid, dir)}
             />
             <button
               type="button"
@@ -471,7 +524,7 @@ export default function SectionsView(_props: ScreenProps) {
         </div>
 
         {(rt.active || rt.latencyMs > 0 || rt.down > 0 || rt.up > 0) && (
-          <div class="ty-muted tabnum" style={{ fontSize: '11px', display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+          <div class="ty-muted tabnum ty-f11 ty-fx ty-g8 ty-fw">
             {rt.active && (
               <span>
                 {tr('Активен:', 'Active:')} <strong style={{ color: 'var(--text)' }}>{rt.active}</strong>
@@ -563,8 +616,8 @@ export default function SectionsView(_props: ScreenProps) {
       </StudioDeckHeader>
 
       <div class="tachyon-studio-panel" data-section-route-tracer>
-        <div class="ty-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
-          <strong style={{ fontSize: '12.5px' }}>{tr('Трассировка', 'Trace')}</strong>
+        <div class="ty-row ty-g8 ty-fw">
+          <strong class="ty-f125">{tr('Трассировка', 'Trace')}</strong>
           <input
             type="text"
             class="ty-input"

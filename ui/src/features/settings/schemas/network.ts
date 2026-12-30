@@ -113,14 +113,14 @@ export const NETWORK_SCHEMA: readonly SettingsFieldSpec[] = [
             : '';
         return (
           tr(
-            'На Keenetic режим TProxy использует iptables. При выборе отдельных политик Keenetic доступны только TProxy и redirect DNS.',
-            'On Keenetic, TProxy mode uses iptables. When filtering by selected Keenetic policies, only TProxy and DNS redirect are available.',
+            'На Keenetic TProxy работает через iptables. С политиками Keenetic доступны только TProxy и redirect DNS.',
+            'On Keenetic, TProxy uses iptables. Selected policies allow only TProxy and DNS redirect.',
           ) + ebpfHint
         );
       }
       return tr(
-        'TProxy: перехват через nftables (по умолчанию). TUN: ядро управляет маршрутами через tun-интерфейс. eBPF TC: перехват в TC ingress через bpf_sk_assign (Linux 5.7+, с авто-откатом на TProxy).',
-        'TProxy: interception through nftables (default). TUN: core owns routes through a tun interface. eBPF TC: TC ingress via bpf_sk_assign (Linux 5.7+, auto-fallback to TProxy).',
+        'TProxy: nftables (по умолчанию). TUN: tun-интерфейс ядра. eBPF TC: TC ingress (Linux 5.7+, откат на TProxy).',
+        'TProxy: nftables (default). TUN: core tun interface. eBPF TC: TC ingress (Linux 5.7+, fallback to TProxy).',
       );
     },
     defaultValue: 'tproxy',
@@ -248,10 +248,10 @@ export const NETWORK_SCHEMA: readonly SettingsFieldSpec[] = [
     defaultValue: 'tun0',
     placeholder: 'tun0',
     options: [
-      { value: 'tun0', labelRu: 'tun0 (Default)', labelEn: 'tun0 (Default)' },
-      { value: 'tachyon0', labelRu: 'tachyon0', labelEn: 'tachyon0' },
-      { value: 'singtun0', labelRu: 'singtun0', labelEn: 'singtun0' },
-      { value: 'utun0', labelRu: 'utun0', labelEn: 'utun0' },
+      { value: 'tun0', labelRu: 'tun0 (Default)' },
+      { value: 'tachyon0', labelRu: 'tachyon0' },
+      { value: 'singtun0', labelRu: 'singtun0' },
+      { value: 'utun0', labelRu: 'utun0' },
     ],
     depends: (values) => asText(values.proxy_mode, 'tproxy') === 'tun',
   },
@@ -260,12 +260,12 @@ export const NETWORK_SCHEMA: readonly SettingsFieldSpec[] = [
     type: 'select',
     labelRu: 'Сетевой стек TUN',
     labelEn: 'TUN Network Stack',
-    dynamicDesc: () => tr('Стек пользовательского пространства: mixed (быстрее), system (ядро), gvisor.', 'User-space stack for the tun interface: mixed (faster), system (kernel stack), gvisor.'),
+    dynamicDesc: () => tr('Стек TUN: mixed (быстрее), system (ядро), gvisor.', 'TUN stack: mixed (faster), system, gvisor.'),
     defaultValue: 'mixed',
     options: [
       { value: 'mixed', labelRu: 'Mixed (по умолчанию)', labelEn: 'Mixed (Default)' },
-      { value: 'system', labelRu: 'System', labelEn: 'System' },
-      { value: 'gvisor', labelRu: 'gVisor', labelEn: 'gVisor' },
+      { value: 'system', labelRu: 'System' },
+      { value: 'gvisor', labelRu: 'gVisor' },
     ],
     depends: (values) => asText(values.proxy_mode, 'tproxy') === 'tun',
   },
@@ -283,7 +283,7 @@ export const NETWORK_SCHEMA: readonly SettingsFieldSpec[] = [
     type: 'number',
     labelRu: 'MTU TUN-интерфейса',
     labelEn: 'TUN Interface MTU',
-    dynamicDesc: () => tr('MTU tun-интерфейса. Слишком большое значение вызывает фрагментацию, слишком маленькое снижает пропускную способность.', 'MTU of the tun interface.'),
+    dynamicDesc: () => tr('MTU TUN-интерфейса (по умолчанию 1400).', 'TUN interface MTU (default 1400).'),
     defaultValue: 1400,
     min: 576,
     max: 9000,
@@ -295,7 +295,7 @@ export const NETWORK_SCHEMA: readonly SettingsFieldSpec[] = [
     type: 'switch',
     labelRu: 'GSO для TUN-интерфейса',
     labelEn: 'TUN Generic Segmentation Offload (GSO)',
-    dynamicDesc: () => tr('Включает разгрузку сегментации (GSO) для снижения нагрузки на CPU.', 'Enables GSO on the tun interface to lower CPU usage at high throughput.'),
+    dynamicDesc: () => tr('Разгрузка сегментации GSO для снижения нагрузки CPU.', 'Enable TUN GSO to reduce CPU load.'),
     defaultValue: false,
     depends: (values) => asText(values.proxy_mode, 'tproxy') === 'tun',
   },
@@ -303,8 +303,7 @@ export const NETWORK_SCHEMA: readonly SettingsFieldSpec[] = [
     uciKey: 'tun_endpoint_independent_nat',
     type: 'switch',
     labelRu: 'Endpoint-Independent NAT (Full-Cone NAT)',
-    labelEn: 'Endpoint-Independent NAT (Full-Cone NAT)',
-    dynamicDesc: () => tr('Включает Full-Cone NAT для входящего перехвата (TUN / eBPF / TProxy), улучшая STUN/WebRTC, игры и голосовой UDP-трафик.', 'Enables Full-Cone NAT for inbound interception (TUN / eBPF / TProxy), improving STUN/WebRTC, gaming, and UDP voice traversal.'),
+    dynamicDesc: () => tr('Full-Cone NAT для TUN / eBPF / TProxy (игры, STUN/WebRTC, UDP).', 'Full-Cone NAT for TUN / eBPF / TProxy (games, STUN/WebRTC, UDP).'),
     defaultValue: false,
     depends: (values) => {
       const m = asText(values.proxy_mode, 'tproxy');
@@ -326,7 +325,7 @@ export const NETWORK_SCHEMA: readonly SettingsFieldSpec[] = [
     type: 'text',
     labelRu: 'Адрес TUN IPv4 (CIDR)',
     labelEn: 'TUN IPv4 Address (CIDR)',
-    dynamicDesc: () => tr('Адрес и маска TUN-интерфейса IPv4 (по умолчанию: 172.19.0.1/30). Не должен пересекаться с FakeIP IPv4.', 'IPv4 CIDR address for the TUN interface (default: 172.19.0.1/30). Must not overlap with FakeIP IPv4.'),
+    dynamicDesc: () => tr('IPv4 CIDR для TUN (172.19.0.1/30), без пересечения с FakeIP.', 'TUN IPv4 CIDR (172.19.0.1/30), must not overlap FakeIP.'),
     placeholder: '172.19.0.1/30',
     depends: (values) => asText(values.proxy_mode, 'tproxy') === 'tun',
     validate: validateCidrNoOverlap(
@@ -342,7 +341,7 @@ export const NETWORK_SCHEMA: readonly SettingsFieldSpec[] = [
     type: 'text',
     labelRu: 'Адрес TUN IPv6 (CIDR)',
     labelEn: 'TUN IPv6 Address (CIDR)',
-    dynamicDesc: () => tr('Адрес и маска TUN-интерфейса IPv6 (например: fdfe:dcba:9876::1/126). Не должен пересекаться с FakeIPv6.', 'IPv6 CIDR address for the TUN interface (e.g. fdfe:dcba:9876::1/126). Must not overlap with FakeIPv6.'),
+    dynamicDesc: () => tr('IPv6 CIDR для TUN (fdfe:dcba:9876::1/126), без пересечения с FakeIP.', 'TUN IPv6 CIDR (fdfe:dcba:9876::1/126), must not overlap FakeIP.'),
     placeholder: 'fdfe:dcba:9876::1/126',
     depends: (values) => asText(values.proxy_mode, 'tproxy') === 'tun',
     validate: validateCidrNoOverlap(
@@ -358,7 +357,7 @@ export const NETWORK_SCHEMA: readonly SettingsFieldSpec[] = [
     type: 'switch',
     labelRu: 'Приоритизация интерактивного трафика (Smart Queue)',
     labelEn: 'Interactive Traffic Prioritization (Smart Queue)',
-    dynamicDesc: () => tr('Встроенный планировщик очередей tachyon-core (CAKE-lite): приоритет DNS, рукопожатиям, голосу и играм.', 'Built-in queue scheduler (CAKE-lite): prioritizes DNS, handshakes, voice, and gaming ahead of bulk downloads.'),
+    dynamicDesc: () => tr('Планировщик CAKE-lite: приоритет DNS, голосу и играм.', 'CAKE-lite scheduler: prioritizes DNS, voice and gaming.'),
     defaultValue: false,
   },
   {
@@ -366,7 +365,7 @@ export const NETWORK_SCHEMA: readonly SettingsFieldSpec[] = [
     type: 'switch',
     labelRu: 'Приоритизация DSCP в CAKE (diffserv4)',
     labelEn: 'CAKE DSCP Prioritization (diffserv4)',
-    dynamicDesc: () => tr('Использовать классы diffserv4 вместо besteffort для разделения интерактивного и фонового трафика.', 'Use CAKE diffserv4 classes instead of besteffort to prioritize interactive, gaming, and bulk traffic.'),
+    dynamicDesc: () => tr('Классы diffserv4 вместо besteffort для разделения трафика.', 'Use diffserv4 instead of besteffort for traffic classes.'),
     defaultValue: false,
     depends: (values) => isTruthy(values.smart_queue),
   },
@@ -375,7 +374,7 @@ export const NETWORK_SCHEMA: readonly SettingsFieldSpec[] = [
     type: 'number',
     labelRu: 'Лимит входящего канала для QoS (Кбит/с)',
     labelEn: 'QoS Inbound Limit (kbps)',
-    dynamicDesc: () => tr('Ограничение входящей полосы (Кбит/с). 0 — использовать sqm_download_kbps.', 'Inbound bandwidth limit for QoS shaping (kbps). 0 uses sqm_download_kbps.'),
+    dynamicDesc: () => tr('Входящий лимит QoS (Кбит/с; 0 — из sqm_download_kbps).', 'QoS inbound limit (kbps; 0 = sqm_download_kbps).'),
     defaultValue: 0,
     placeholder: '0',
     min: 0,
@@ -392,11 +391,11 @@ export const NETWORK_SCHEMA: readonly SettingsFieldSpec[] = [
     options: [
       { value: 'default', labelRu: 'По умолчанию (системный стек)', labelEn: 'Default (System Stack)' },
       { value: 'auto', labelRu: 'Авто (под отпечаток TLS uTLS)', labelEn: 'Auto (Match TLS uTLS Fingerprint)' },
-      { value: 'windows', labelRu: 'Windows (TTL 128, MSS 1460, RCVBUF 64K)', labelEn: 'Windows (TTL 128, MSS 1460, RCVBUF 64K)' },
-      { value: 'macos', labelRu: 'macOS (TTL 64, MSS 1460, RCVBUF 128K)', labelEn: 'macOS (TTL 64, MSS 1460, RCVBUF 128K)' },
-      { value: 'ios', labelRu: 'iOS (TTL 64, MSS 1460, RCVBUF 64K)', labelEn: 'iOS (TTL 64, MSS 1460, RCVBUF 64K)' },
-      { value: 'android', labelRu: 'Android (TTL 64, MSS 1460, RCVBUF 64K)', labelEn: 'Android (TTL 64, MSS 1460, RCVBUF 64K)' },
-      { value: 'linux', labelRu: 'Linux (TTL 64, MSS 1460, RCVBUF 85K)', labelEn: 'Linux (TTL 64, MSS 1460, RCVBUF 85K)' },
+      { value: 'windows', labelRu: 'Windows (TTL 128, MSS 1460, RCVBUF 64K)' },
+      { value: 'macos', labelRu: 'macOS (TTL 64, MSS 1460, RCVBUF 128K)' },
+      { value: 'ios', labelRu: 'iOS (TTL 64, MSS 1460, RCVBUF 64K)' },
+      { value: 'android', labelRu: 'Android (TTL 64, MSS 1460, RCVBUF 64K)' },
+      { value: 'linux', labelRu: 'Linux (TTL 64, MSS 1460, RCVBUF 85K)' },
     ],
   },
   {

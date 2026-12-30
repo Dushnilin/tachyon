@@ -301,7 +301,7 @@ export default function ProfilesView(_props: ScreenProps) {
         kicker={tr('СЕМЕЙНЫЕ ПОЛИТИКИ', 'FAMILY POLICIES')}
         title={tr('Настройки семейных профилей', 'Family profiles settings')}
         panelTitle={tr('Семейные профили', 'Family Profiles')}
-        subtitle={tr('Дневные квоты, SafeSearch, фильтрация DoH и списки сайтов по группам устройств.', 'Daily quotas, SafeSearch, DoH filtering, and blocked domains per device group.')}
+        subtitle={tr('Квоты, SafeSearch, DoH и фильтры по группам устройств.', 'Quotas, SafeSearch, DoH and filters per device group.')}
         activeCount={activeCount}
         totalCount={entities.profiles.length}
         viewMode={viewMode}
@@ -314,7 +314,7 @@ export default function ProfilesView(_props: ScreenProps) {
       >
         {filteredProfiles.length === 0 ? (
           <div class="ty-muted" style={{ textAlign: 'center', padding: '20px' }}>
-            {tr('Семейные профили ещё не настроены', 'No family profiles configured yet')}
+            {tr('Профили не настроены', 'No profiles yet')}
           </div>
         ) : (
           <>

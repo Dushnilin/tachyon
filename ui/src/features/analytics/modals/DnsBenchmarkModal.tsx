@@ -317,8 +317,8 @@ export function DnsBenchmarkModalContent({
     <div class="tachyon-dns-benchmark-modal ty-stack" style={{ gap: '12px' }}>
       <p class="ty-muted" style={{ fontSize: '12.5px', lineHeight: 1.5, margin: 0 }}>
         {tr(
-          'Бенчмарк измеряет реальную задержку и надёжность разрешения популярных DNS-серверов (UDP 53 и шифрованный DoH/DoT/DoQ) напрямую с роутера, чтобы подобрать самый быстрый доступный апстрим для вашего провайдера.',
-          'Benchmark measures actual latency and resolution reliability of major DNS servers (UDP 53 and encrypted DoH/DoT/DoQ) directly from your router to find the fastest reachable upstream for your ISP.',
+          'Измеряет задержку и надёжность DNS (UDP 53 и DoH/DoT/DoQ) с роутера для выбора лучшего апстрима.',
+          'Measures router latency and reliability of DNS servers (UDP 53 and DoH/DoT/DoQ) to pick the best upstream.',
         )}
       </p>
 

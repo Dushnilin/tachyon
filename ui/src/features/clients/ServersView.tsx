@@ -515,16 +515,16 @@ export default function ServersView(_props: ScreenProps) {
             <strong>{tr('Изолированная публикация подписок по HTTPS (Sub-WAN)', 'Isolated WAN HTTPS Subscription Listener')}</strong>
             <Switch checked={subWanEnabled} onChange={setSubWanEnabled} />
           </div>
-          <div class="ty-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
+          <div class="ty-row ty-g8 ty-fw">
             <input type="text" class="ty-input mono" style={{ flex: 2, minWidth: '160px' }} placeholder="sub.example.com" value={subWanDomain} onInput={(ev) => setSubWanDomain((ev.currentTarget as HTMLInputElement).value)} />
             <input type="number" min={443} max={65535} class="ty-input ty-tabnum" style={{ maxWidth: '100px' }} value={subWanPort} onInput={(ev) => setSubWanPort((ev.currentTarget as HTMLInputElement).value)} />
           </div>
-          <div class="ty-row" style={{ gap: '8px', flexWrap: 'wrap' }}>
+          <div class="ty-row ty-g8 ty-fw">
             <input type="text" class="ty-input mono" style={{ flex: 1, minWidth: '180px' }} placeholder="/etc/acme/example.com/fullchain.cer" value={subWanCert} onInput={(ev) => setSubWanCert((ev.currentTarget as HTMLInputElement).value)} />
             <input type="text" class="ty-input mono" style={{ flex: 1, minWidth: '180px' }} placeholder="/etc/acme/example.com/example.com.key" value={subWanKey} onInput={(ev) => setSubWanKey((ev.currentTarget as HTMLInputElement).value)} />
           </div>
           <div class="ty-row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
-            <span class="ty-muted" style={{ fontSize: '12px' }}>{subWanStatusText}</span>
+            <span class="ty-muted ty-f12">{subWanStatusText}</span>
             <button type="button" class="tachyon-studio-btn tachyon-studio-btn--primary" disabled={subWanBusy} onClick={() => void handleApplySubWan()}>
               {tr('Применить Sub-WAN', 'Apply Sub-WAN')}
             </button>
@@ -533,7 +533,7 @@ export default function ServersView(_props: ScreenProps) {
       )}
 
       <StudioDeckHeader
-        kicker="INBOUND SERVER HUB"
+        kicker={tr('ВХОДЯЩИЕ СЕРВЕРЫ', 'INBOUND SERVER HUB')}
         title={tr('Настройки входящих серверов (Inbound)', 'Inbound servers settings')}
         panelTitle={tr('Серверы (Inbound)', 'Inbound Servers')}
         subtitle={tr('Входящие VPN и прокси-серверы на роутере для внешних устройств', 'Inbound VPN and proxy servers hosted on the router')}

@@ -164,8 +164,8 @@ function GroupEditorModal({
     <div class="ty-stack" data-outbound-group-modal>
       {error && <div role="alert" class="badge badge-danger">{error}</div>}
       {usedInSections.length > 0 && (
-        <div class="ty-row" style={{ gap: '6px', flexWrap: 'wrap' }} data-group-used-sections>
-          <span class="ty-subtle" style={{ fontSize: '12px' }}>{tr('Используется в секциях:', 'Used in sections:')}</span>
+        <div class="ty-row ty-g6 ty-fw" data-group-used-sections>
+          <span class="ty-subtle ty-f12">{tr('Используется в секциях:', 'Used in sections:')}</span>
           {usedInSections.map((sName) => (
             <span key={sName} class="tachyon-studio-chip tachyon-studio-chip--section">{sName}</span>
           ))}
@@ -288,7 +288,7 @@ export function OutboundGroupsPanel({
         <div class="tachyon-studio-toolbar">
           <div class="tachyon-studio-toolbar__top">
             <div class="tachyon-studio-toolbar__titles">
-              <span class="tachyon-studio-kicker">SERVER FILTERING • LAYER 2</span>
+              <span class="tachyon-studio-kicker">{tr('ФИЛЬТРАЦИЯ СЕРВЕРОВ · УРОВЕНЬ 2', 'SERVER FILTERING • LAYER 2')}</span>
               <h3 class="tachyon-studio-toolbar__title">{tr('Уровень 2: Группы узлов', 'Layer 2: Outbound Groups')}</h3>
               <p class="tachyon-studio-toolbar__subtitle">{tr('Фильтр узлов пула.', 'Filter pool servers.')}</p>
             </div>
@@ -303,7 +303,7 @@ export function OutboundGroupsPanel({
 
         {groups.length === 0 ? (
           <div class="tachyon-studio-panel">
-            <div class="ty-muted" style={{ fontSize: '12.5px' }}>{tr('Группы не настроены.', 'No outbound groups configured.')}</div>
+            <div class="ty-muted ty-f125">{tr('Группы не настроены.', 'No outbound groups configured.')}</div>
           </div>
         ) : (
           <div class="tachyon-studio-groups-grid">
@@ -332,7 +332,7 @@ export function OutboundGroupsPanel({
                       <div class="tachyon-studio-card__title-wrap">
                         <div class="tachyon-studio-card__title-row">
                           <span class="tachyon-studio-card__title">{entityLabel(grp)}</span>
-                          <span class="tachyon-studio-badge tachyon-studio-badge--proto">FILTER GROUP</span>
+                          <span class="tachyon-studio-badge tachyon-studio-badge--proto">{tr('ГРУППА ФИЛЬТРОВ', 'FILTER GROUP')}</span>
                           <span class="tachyon-studio-badge tachyon-studio-badge--proxy tabnum">
                             {tr('Узлов:', 'Nodes:')} {matched.length}
                           </span>

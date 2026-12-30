@@ -211,7 +211,7 @@ export default function UpdatesView(_props: ScreenProps) {
         : [];
       const findEntry = (id: 'tachyon' | 'tachyon-core') =>
         compList.find((c) => c && (c.id === id || c.component === id)) ??
-        resultList.find((r) => r && (r.component === id || (id === 'tachyon-core' && r.component === 'sing_box')));
+        resultList.find((r) => r && r.component === id);
 
       const next: ComponentInfo[] = MANAGED_DEFS.map((def) => {
         const entry = findEntry(def.id);
@@ -1151,8 +1151,8 @@ export default function UpdatesView(_props: ScreenProps) {
           <div class="tachyon-edition-banner tachyon-edition-banner--warn">
             <div class="tachyon-edition-banner__text">
               {tr(
-                'Установлена Light-версия tachyon-core при активных входящих серверах в конфигурации. Для запуска входящих серверов переключите ядро на Full.',
-                'tachyon-core Light is installed while inbound servers are enabled in config. Switch tachyon-core to Full to start inbound servers.',
+                'Активны входящие серверы, но ядро Light. Переключите tachyon-core на Full.',
+                'Inbound servers are active with Light core. Switch tachyon-core to Full.',
               )}
             </div>
             <button

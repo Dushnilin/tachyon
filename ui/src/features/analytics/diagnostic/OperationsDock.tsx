@@ -132,7 +132,7 @@ export function OperationsDock(props: OperationsDockProps) {
               <IconZap size={13} />
               {tr('Управление службой', 'Service Control')}
             </b>
-            <span class="tachyon_diagnostic-action-group__subtitle">DAEMON · INIT</span>
+            <span class="tachyon_diagnostic-action-group__subtitle">{tr('СЛУЖБА · ИНИТ', 'DAEMON · INIT')}</span>
           </header>
           <div class="tachyon_diagnostic-action-group__grid">
             <button type="button" class="btn tachyon-diag-btn--action" disabled={busyAction !== null} onClick={() => void runCoreAction('restart')}>
@@ -172,7 +172,7 @@ export function OperationsDock(props: OperationsDockProps) {
               <IconGlobe size={13} />
               {tr('Проверка сети и маршрутизации', 'Network & Route Verification')}
             </b>
-            <span class="tachyon_diagnostic-action-group__subtitle">PROBES · TRACE</span>
+            <span class="tachyon_diagnostic-action-group__subtitle">{tr('ПРОБЫ · ТРАССА', 'PROBES · TRACE')}</span>
           </header>
           <div class="tachyon_diagnostic-action-group__grid">
             <button type="button" class="btn tachyon-diag-btn--action" onClick={props.onOpenServiceCheck}>
@@ -254,7 +254,7 @@ export function OperationsDock(props: OperationsDockProps) {
               <IconWrench size={13} />
               {tr('Логи, конфигурация и отчёты', 'Logs, Config & Reports')}
             </b>
-            <span class="tachyon_diagnostic-action-group__subtitle">CONFIG · EXPORT</span>
+            <span class="tachyon_diagnostic-action-group__subtitle">{tr('КОНФИГ · ЭКСПОРТ', 'CONFIG · EXPORT')}</span>
           </header>
           <div class="tachyon_diagnostic-action-group__grid">
             <button type="button" class="btn tachyon-diag-btn--neutral" onClick={props.onOpenViewLogs}>
@@ -287,7 +287,7 @@ export function OperationsDock(props: OperationsDockProps) {
             <span class="tachyon_diagnostic-page__right-bar__wiki__icon"><IconBookOpen size={14} /></span>
             <b>{tr('Документация и ресурсы проекта', 'Documentation & Project Links')}</b>
           </div>
-          <span class="tachyon_diagnostic-page__right-bar__wiki__meta">DOCS · REPO</span>
+          <span class="tachyon_diagnostic-page__right-bar__wiki__meta">{tr('ДОКИ · РЕПО', 'DOCS · REPO')}</span>
         </header>
         <button type="button" class="btn tachyon-diag-btn--neutral" onClick={() => window.open('https://github.com/Dushnilin/tachyon#readme', '_blank', 'noopener,noreferrer')}>
           {tr('Открыть страницу проекта', 'Open Project Page')}

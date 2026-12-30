@@ -1431,12 +1431,14 @@ select::-ms-expand {
   flex-shrink: 0;
 }
 
+/* @tachyon-full-only:start */
 .tachyon-history-modal {
   display: flex;
   flex-direction: column;
   gap: 10px;
   width: 100%;
 }
+/* @tachyon-full-only:end */
 
 /* Shared cards & QR frame used outside Clients */
 .ty-device-card {
@@ -1852,3 +1854,22 @@ select::-ms-expand {
 .tachyon-visual-canvas-grid.is-hidden-tray {
   opacity: 0.92;
 }
+
+.ty-f11 { font-size: 11px !important; }
+.ty-f115 { font-size: 11.5px !important; }
+.ty-f12 { font-size: 12px !important; }
+.ty-f125 { font-size: 12.5px !important; }
+.ty-f13 { font-size: 13px !important; }
+.ty-g4 { gap: 4px !important; }
+.ty-g6 { gap: 6px !important; }
+.ty-g8 { gap: 8px !important; }
+.ty-g10 { gap: 10px !important; }
+.ty-g12 { gap: 12px !important; }
+.ty-fw { flex-wrap: wrap !important; }
+.ty-tr { text-align: right !important; }
+.ty-tc { text-align: center !important; }
+.ty-fw6 { font-weight: 600 !important; }
+.ty-ptr { cursor: pointer !important; }
+.ty-err-b { white-space: normal !important; padding: 8px 10px !important; }
+.ty-fx { display: flex !important; }
+.ty-fxc { display: flex !important; align-items: center !important; }

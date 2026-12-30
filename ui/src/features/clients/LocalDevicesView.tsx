@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'preact/hooks';
 import { endpoints } from '../../api/endpoints';
 import type { JsonRecord } from '../../api/types';
-import { IconEdit, IconLayout, IconList, IconQrCode, IconRefresh, IconZap } from '../../components/Icons';
+import { IconEdit, IconGlobe, IconLayout, IconList, IconQrCode, IconRefresh, IconZap } from '../../components/Icons';
 import { ModalActions } from '../../components/Modal';
 import { Switch } from '../../components/Switch';
 import { tr } from '../../i18n';
@@ -116,7 +116,11 @@ export function LocalDevicesView(_props: Partial<ScreenProps>) {
 
   const sections = useMemo(() => {
     const raw = (store?.sections ?? []) as JsonRecord[];
-    return raw.filter((s) => Boolean(s) && typeof s === 'object');
+    return raw.filter((s) => {
+      if (!s || typeof s !== 'object' || s.enabled === false) return false;
+      const act = asString(s.action).toLowerCase();
+      return act !== 'dns' && act !== 'hosts';
+    });
   }, [store?.sections]);
 
   const filteredDevices = useMemo(() => {
@@ -154,16 +158,23 @@ export function LocalDevicesView(_props: Partial<ScreenProps>) {
 
   const handleAssignSection = (ip: string, sectionId: string) =>
     runDevAction(
-      () => endpoints.devices.assign({ ip, target_type: 'section', target_id: sectionId }),
-      tr('Маршрут обновлён', 'Device route updated'),
+      () =>
+        endpoints.devices.assign({
+          ip,
+          target_type: sectionId === '__direct__' ? 'direct' : 'section',
+          target_id: sectionId,
+        }),
+      sectionId === '__direct__'
+        ? tr('Устройство переведено в Direct (напрямую)', 'Device set to Direct bypass')
+        : tr('Маршрут обновлён', 'Device route updated'),
       'store',
     );
 
-  const handleApplyLimit = (dev: MergedLanDevice) => {
+  const handleApplyLimit = async (dev: MergedLanDevice) => {
     const draft = getLimitDraft(dev);
     const downMbps = Math.max(0, Math.floor(Number(draft.down) || 0));
     const upMbps = Math.max(0, Math.floor(Number(draft.up) || 0));
-    return runDevAction(
+    await runDevAction(
       () =>
         endpoints.devices.limit({
           ip: dev.ip,
@@ -175,6 +186,11 @@ export function LocalDevicesView(_props: Partial<ScreenProps>) {
       tr('Лимит применён', 'Speed limit applied'),
       'store',
     );
+    setLimitDrafts((prev) => {
+      const next = { ...prev };
+      delete next[dev.ip];
+      return next;
+    });
   };
 
   const handleQosChange = (dev: MergedLanDevice, profile: string, durOverride?: number) =>
@@ -227,6 +243,7 @@ export function LocalDevicesView(_props: Partial<ScreenProps>) {
       onChange={(ev) => void handleAssignSection(dev.ip, (ev.currentTarget as HTMLSelectElement).value)}
     >
       <option value="">{tr('По правилам', 'By rules')}</option>
+      <option value="__direct__">{tr('Напрямую (Direct)', 'Direct (Bypass)')}</option>
       {sections.map((sec) => {
         const sid = asString(sec.id) || asString(sec['.name']);
         const slabel = asString(sec.label) || asString(sec.name) || sid;
@@ -283,7 +300,7 @@ export function LocalDevicesView(_props: Partial<ScreenProps>) {
       <div class="tachyon-studio-toolbar">
         <div class="tachyon-studio-toolbar__top">
           <div class="tachyon-studio-toolbar__titles">
-            <span class="tachyon-studio-kicker">LOCAL NETWORK</span>
+            <span class="tachyon-studio-kicker">{tr('ЛОКАЛЬНАЯ СЕТЬ', 'LOCAL NETWORK')}</span>
             <h3 class="tachyon-studio-toolbar__title">{tr('Локальные устройства', 'Local Devices')}</h3>
             <p class="tachyon-studio-toolbar__subtitle">{tr('Маршруты, лимиты, QoS, WoL.', 'Device routing, speed limits, QoS profiles, and Wake-on-LAN.')}</p>
           </div>
@@ -370,7 +387,7 @@ export function LocalDevicesView(_props: Partial<ScreenProps>) {
                             style={{ width: '7px', height: '7px', flexShrink: 0 }}
                           />
                           <div style={{ minWidth: 0 }}>
-                            <div class="tachyon-studio-card__title" style={{ fontSize: '12.5px' }}>{dev.name}</div>
+                            <div class="tachyon-studio-card__title ty-f125">{dev.name}</div>
                             <div class="tachyon-studio-card__sid mono tabnum">{metaLine || '—'}</div>
                           </div>
                         </div>
@@ -380,6 +397,18 @@ export function LocalDevicesView(_props: Partial<ScreenProps>) {
                       <td>{dev.ip ? renderQosControls(dev) : '—'}</td>
                       <td>
                         <div class="ty-row" style={{ gap: '4px', flexWrap: 'nowrap' }}>
+                          {dev.ip && (
+                            <button
+                              type="button"
+                              class={`tachyon-studio-action-btn${dev.directBypass ? ' is-active' : ''}`}
+                              title={dev.directBypass ? tr('Вернуть маршрутизацию по правилам', 'Restore routing by rules') : tr('Пустить напрямую (Direct)', 'Route directly (Direct)')}
+                              aria-label={tr('Direct', 'Direct')}
+                              data-device-direct={dev.ip}
+                              onClick={() => void handleAssignSection(dev.ip, dev.directBypass ? '' : '__direct__')}
+                            >
+                              <IconGlobe size={12} />
+                            </button>
+                          )}
                           {dev.ip && (
                             <button type="button" class="tachyon-studio-action-btn" aria-label={tr('Изменить', 'Edit')} onClick={() => openMetaModal(dev)}>
                               <IconEdit size={12} />
@@ -406,7 +435,7 @@ export function LocalDevicesView(_props: Partial<ScreenProps>) {
                 <article key={dev.ip || dev.mac} class="ty-device-card" data-device-ip={dev.ip}>
                   <div class="ty-device-card__head">
                     <div style={{ minWidth: 0 }}>
-                      <strong style={{ fontSize: '13px' }}>{dev.name}</strong>
+                      <strong class="ty-f13">{dev.name}</strong>
                       <div class="ty-device-card__meta mono">{metaLine}</div>
                     </div>
                     <span class={`tachyon-studio-badge ${dev.online ? 'tachyon-studio-badge--proxy' : 'tachyon-studio-badge--dpi'}`}>
@@ -414,13 +443,23 @@ export function LocalDevicesView(_props: Partial<ScreenProps>) {
                     </span>
                   </div>
                   {dev.ip && (
-                    <div class="ty-stack" style={{ gap: '6px' }}>
+                    <div class="ty-stack ty-g6">
                       {renderSectionSelect(dev)}
                       {renderLimitInputs(dev)}
                       {renderQosControls(dev)}
                     </div>
                   )}
                   <div class="tachyon-studio-card__footer">
+                    {dev.ip && (
+                      <button
+                        type="button"
+                        class={`tachyon-studio-action-btn${dev.directBypass ? ' is-active' : ''}`}
+                        onClick={() => void handleAssignSection(dev.ip, dev.directBypass ? '' : '__direct__')}
+                      >
+                        <IconGlobe size={12} />
+                        <span>{dev.directBypass ? tr('Direct вкл.', 'Direct On') : 'Direct'}</span>
+                      </button>
+                    )}
                     {dev.ip && (
                       <button type="button" class="tachyon-studio-action-btn" onClick={() => openMetaModal(dev)}>
                         <IconEdit size={12} />

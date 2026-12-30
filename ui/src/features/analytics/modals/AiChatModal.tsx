@@ -34,7 +34,7 @@ function nowTime(): string {
 function initialGreeting(): ChatMessage {
   return {
     sender: 'assistant',
-    text: tr('AI-ассистент Tachyon. Спросите о маршрутизации, диагностике или настройках.', 'Tachyon AI Assistant. Ask about routing, diagnostics, or settings.'),
+    text: tr('AI-ассистент по маршрутам, диагностике и настройкам.', 'AI assistant for routing, diagnostics and settings.'),
     timestamp: nowTime(),
   };
 }
@@ -181,7 +181,7 @@ export function AiChatModalContent({ modalId }: { modalId: string }) {
           style={{ flex: '1 1 auto', minWidth: 0 }}
           disabled={busy}
           value={input}
-          placeholder={tr('Задайте вопрос AI-ассистенту Tachyon...', 'Ask Tachyon AI Assistant a question...')}
+          placeholder={tr('Спросите AI-ассистента...', 'Ask AI assistant...')}
           onInput={(e) => setInput((e.currentTarget as HTMLInputElement).value)}
           onKeyDown={(e) => {
             if (e.key === 'Enter') {

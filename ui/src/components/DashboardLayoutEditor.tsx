@@ -426,8 +426,8 @@ export function DashboardLayoutEditor({
           </span>
           <span class="tachyon-dash-editor__section-sub">
             {tr(
-              '«Классический (Стандартный)» повторяет исходный вид дашборда до виджетов. Выберите пресет или соберите свой макет ниже',
-              '"Classic Standard" matches the original pre-widget dashboard. Choose a preset or build your own layout below',
+              '«Классический» повторяет базовый дашборд. Выберите пресет или настройте макет ниже',
+              '"Classic" matches the default dashboard. Pick a preset or build your layout below',
             )}
           </span>
         </div>
@@ -482,8 +482,8 @@ export function DashboardLayoutEditor({
           </span>
           <span class="tachyon-dash-editor__section-sub">
             {tr(
-              'Перетаскивайте блоки мышью (⋮⋮) или кнопками ←↑ / ↓→. Два соседних виджета с шириной 50% автоматически встают рядом в 2 колонки',
-              'Drag blocks with mouse (⋮⋮) or ←↑ / ↓→ buttons. Two adjacent 50% widgets automatically sit side-by-side in 2 columns',
+              'Перетаскивайте блоки (⋮⋮) или кнопками ←↑ / ↓→. Два соседних блока 50% встают в 2 колонки',
+              'Drag blocks (⋮⋮) or use ←↑ / ↓→. Two adjacent 50% blocks sit in 2 columns',
             )}
           </span>
         </div>

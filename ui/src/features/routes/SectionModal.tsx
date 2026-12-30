@@ -200,7 +200,7 @@ export function SectionModal({
     for (const k of [
       'description', 'icon_domain', 'prefix_text', 'condition_expression', 'section_health_url', 'fail_policy',
       'outbound_detour_section', 'ipv6_support', 'bind_interface', 'desync_fooling', 'desync_fake_sni',
-      'nfqws2_opt', 'nfqws_opt', 'byedpi_cmd_opts', 'fptn_access_token', 'fptn_sni', 'dns_hosts',
+      'nfqws2_opt', 'fptn_access_token', 'fptn_sni', 'dns_hosts',
       'dns_detour_section', 'fptn_preferred_server', 'desync_udp_fake_payload', 'desync_udp_out_range',
       'desync_opts', 'fail_policy_expected_status', 'packet_encoding', 'override_address', 'udp_timeout',
       'mixed_proxy_username', 'mixed_proxy_password',
@@ -619,8 +619,8 @@ export function SectionModal({
               <FormRow
                 label={tr('DNS-сервер', 'DNS server')}
                 desc={tr(
-                  'DNS-серверы для доменов этой секции. Несколько серверов дают автоматическое переключение при сбоях. Поддерживаются префиксы протоколов: udp://, tcp://, tls://, https://, quic://, h3://, tdns:// (включая IPv6-адреса вида udp://[...]:53).',
-                  'DNS servers for domains in this section. Multiple servers provide automatic failover. Protocol prefixes supported: udp://, tcp://, tls://, https://, quic://, h3://, tdns:// (including IPv6 like udp://[...]:53).',
+                  'DNS для доменов секции с failover. Префиксы: udp://, tcp://, tls://, https://, quic://, h3://, tdns://.',
+                  'Section DNS with failover (udp://, tcp://, tls://, https://, quic://, h3://, tdns://).',
                 )}
               >
                 <SearchableMultiSelect
@@ -678,8 +678,8 @@ export function SectionModal({
             <SwitchRow
               label={tr('Без FakeIP (возвращать реальные IP-адреса)', 'Bypass FakeIP (resolve real IP addresses)')}
               desc={tr(
-                'Реальные IP вместо FakeIP. Внимание: домены зависят от TLS SNI sniffing и DNS reverse_mapping; ECH, QUIC и кэш IP могут обойти правила.',
-                'Real IPs instead of FakeIP. Warning: domain rules rely on TLS SNI sniffing and DNS reverse_mapping; ECH, QUIC, or cached IPs may miss rules.',
+                'Реальные IP вместо FakeIP (домены через TLS SNI и DNS reverse_mapping; ECH/QUIC могут не попасть).',
+                'Real IPs instead of FakeIP (domain rules rely on TLS SNI and DNS reverse_mapping; ECH/QUIC may miss).',
               )}
               checked={asBool(draft.disable_fakeip, false)}
               onChange={(next) => patch({ disable_fakeip: next })}
@@ -749,8 +749,8 @@ export function SectionModal({
             <div class="ty-device-card ty-stack" style={{ gap: '4px' }} data-section-group-info>
               <span style={{ fontSize: '12.5px', color: 'var(--text2)' }}>
                 {tr(
-                  'Состав группы, интервал проверки, допуск задержки и таймауты настраиваются в разделе «Балансировщики». Привяжите нужный балансировщик на вкладке «Серверы».',
-                  'Group members, check interval, latency tolerance, and timeouts are configured under "Balancers". Link the balancer on the "Servers" tab.',
+                  'Состав, интервал и таймауты задаются в разделе «Балансировщики». Привяжите его на вкладке «Серверы».',
+                  'Members, interval, and timeouts are configured in "Balancers". Link it on the "Servers" tab.',
                 )}
               </span>
             </div>
@@ -1082,8 +1082,8 @@ export function SectionModal({
             <strong style={{ fontSize: '12.5px' }}>AmneziaWG 2.0 / 3.0 / 3.1</strong>
             <span style={{ fontSize: '12.5px', color: 'var(--text2)' }}>
               {tr(
-                'Ключи и параметры обфускации AmneziaWG настраиваются в разделе «Узлы и подписки». Здесь доступны только параметры самой секции маршрутизации.',
-                'AmneziaWG keys and obfuscation parameters are configured under "Nodes & Subscriptions". Only routing section fields are edited here.',
+                'Ключи и обфускация AmneziaWG задаются в разделе «Узлы и подписки».',
+                'AmneziaWG keys and obfuscation are configured under "Nodes & Subscriptions".',
               )}
             </span>
           </div>
@@ -1146,8 +1146,8 @@ export function SectionModal({
           <FormRow label={tr('Ссылки на списки hosts', 'Hosts list URLs')}>
             <textarea class="ty-input mono" rows={2} value={parseStringList(draft.hosts_list_urls).join('\n')} placeholder="https://example.com/hosts.txt" onInput={(e) => patch({ hosts_list_urls: parseLineList((e.currentTarget as HTMLTextAreaElement).value) })} />
           </FormRow>
-          <FormRow label={tr('Ручные аргументы Desync / nfqws', 'Manual Desync / nfqws flags')}>
-            <input type="text" class="ty-input mono" value={asString(draft.nfqws2_opt || draft.nfqws_opt || draft.byedpi_cmd_opts)} onInput={(e) => patch({ nfqws2_opt: (e.currentTarget as HTMLInputElement).value })} />
+          <FormRow label={tr('Ручные аргументы Desync', 'Manual Desync flags')}>
+            <input type="text" class="ty-input mono" value={asString(draft.nfqws2_opt)} onInput={(e) => patch({ nfqws2_opt: (e.currentTarget as HTMLInputElement).value })} />
           </FormRow>
         </div>
       )}

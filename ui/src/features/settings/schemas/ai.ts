@@ -55,11 +55,11 @@ export const AI_SCHEMA: readonly SettingsFieldSpec[] = [
     dynamicDesc: () => tr('LLM-провайдер диагностики.', 'LLM provider for diagnostics.'),
     defaultValue: 'openai',
     options: [
-      { value: 'openai', labelRu: 'OpenAI (ChatGPT)', labelEn: 'OpenAI (ChatGPT)' },
-      { value: 'anthropic', labelRu: 'Anthropic (Claude API)', labelEn: 'Anthropic (Claude API)' },
-      { value: 'deepseek', labelRu: 'DeepSeek API', labelEn: 'DeepSeek API' },
-      { value: 'openrouter', labelRu: 'OpenRouter (openrouter.ai)', labelEn: 'OpenRouter (openrouter.ai)' },
-      { value: 'gemini', labelRu: 'Google Gemini API (gemini-2.5-flash / pro)', labelEn: 'Google Gemini API (gemini-2.5-flash / pro)' },
+      { value: 'openai', labelRu: 'OpenAI (ChatGPT)' },
+      { value: 'anthropic', labelRu: 'Anthropic (Claude API)' },
+      { value: 'deepseek', labelRu: 'DeepSeek API' },
+      { value: 'openrouter', labelRu: 'OpenRouter (openrouter.ai)' },
+      { value: 'gemini', labelRu: 'Google Gemini API (gemini-2.5-flash / pro)' },
       { value: 'ollama', labelRu: 'Ollama (локальный ПК / сервер)', labelEn: 'Ollama (Local PC / Server)' },
       { value: 'lmstudio', labelRu: 'LM Studio (локальный ПК / сервер)', labelEn: 'LM Studio (Local PC / Server)' },
       { value: 'custom', labelRu: 'Пользовательский OpenAI-совместимый API', labelEn: 'Custom OpenAI-Compatible API' },
@@ -88,8 +88,8 @@ export const AI_SCHEMA: readonly SettingsFieldSpec[] = [
     dynamicDesc: () => tr('Язык заключений ИИ-диагностики.', 'Language for AI Doctor diagnosis responses.'),
     defaultValue: 'ru',
     options: [
-      { value: 'ru', labelRu: 'Русский (Russian)', labelEn: 'Русский (Russian)' },
-      { value: 'en', labelRu: 'English', labelEn: 'English' },
+      { value: 'ru', labelRu: 'Русский (Russian)' },
+      { value: 'en', labelRu: 'English' },
     ],
     depends: (values) => isTruthy(values.enable_ai_doctor),
   },
@@ -202,8 +202,8 @@ export const AI_SCHEMA: readonly SettingsFieldSpec[] = [
         );
       }
       return tr(
-        'Если все попытки восстановления исчерпаны, направляет трафик напрямую через WAN. Отключено при активной секции Fail-Closed.',
-        'Routes traffic directly via WAN if all recovery attempts fail. Always off while any section uses Fail-Closed.',
+        'Прямой выход через WAN при исчерпании попыток (отключено при Fail-Closed).',
+        'Direct WAN fallback if recovery fails (off with Fail-Closed).',
       );
     },
     defaultValue: true,
@@ -272,7 +272,7 @@ export const AI_SCHEMA: readonly SettingsFieldSpec[] = [
     type: 'switch',
     labelRu: 'Включить проверку конфигурации',
     labelEn: 'Enable Config Validation',
-    dynamicDesc: () => tr('Проверяет конфиг tachyon-core перед перезапуском.', 'Validates Tachyon Core config before restart to prevent crash loops.'),
+    dynamicDesc: () => tr('Проверка конфига ядра перед перезапуском.', 'Validate core config before restart.'),
     defaultValue: true,
     depends: (values) => isTruthy(values.enable_watchdog),
   },
@@ -281,7 +281,7 @@ export const AI_SCHEMA: readonly SettingsFieldSpec[] = [
     type: 'switch',
     labelRu: 'Включить мягкое деградирование',
     labelEn: 'Enable Graceful Degradation',
-    dynamicDesc: () => tr('При ошибке отдельной проверки продолжает выполнять остальные проверки.', 'Continues remaining health checks even if one check encounters an error.'),
+    dynamicDesc: () => tr('Продолжать остальные проверки при ошибке одной.', 'Continue remaining checks if one fails.'),
     defaultValue: true,
     depends: (values) => isTruthy(values.enable_watchdog),
   },

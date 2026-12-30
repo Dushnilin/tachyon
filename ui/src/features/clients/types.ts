@@ -421,6 +421,7 @@ export interface MergedLanDevice {
   qosBoostUntil: number;
   qosBoostDurationMins: number;
   assignedSectionId: string;
+  directBypass: boolean;
 }
 
 export function mergeLanDevices(
@@ -432,8 +433,16 @@ export function mergeLanDevices(
   const { deviceRegistry, sections } = readClientsEntities(store);
   const byKey = new Map<string, MergedLanDevice>();
 
+  const excludedRaw = asRecord(store?.settings).excluded_ips;
+  const excludedIps = new Set<string>(
+    Array.isArray(excludedRaw)
+      ? excludedRaw.map((v) => String(v ?? '').trim()).filter(Boolean)
+      : [],
+  );
+
   const sectionByIp = new Map<string, string>();
   for (const sec of sections) {
+    if (sec.enabled === false) continue;
     const secId = asString(sec.id) || asString(sec['.name']);
     const ips = Array.isArray(sec.fully_routed_ips) ? sec.fully_routed_ips : [];
     for (const rawIp of ips) {
@@ -512,7 +521,12 @@ export function mergeLanDevices(
       qosBoostDurationMins:
         partial.qosBoostDurationMins ??
         asNumber(meta?.qos_boost_duration_mins, prev?.qosBoostDurationMins ?? 0),
-      assignedSectionId: ip ? (sectionByIp.get(ip) ?? '') : (prev?.assignedSectionId ?? ''),
+      directBypass: Boolean(mergedIp && excludedIps.has(mergedIp)),
+      assignedSectionId: mergedIp
+        ? excludedIps.has(mergedIp)
+          ? '__direct__'
+          : (sectionByIp.get(mergedIp) ?? '')
+        : (prev?.assignedSectionId ?? ''),
     };
     byKey.set(key, next);
   };

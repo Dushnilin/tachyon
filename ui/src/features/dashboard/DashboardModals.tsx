@@ -100,7 +100,7 @@ function SectionTypesModal({
                       {active ? tr('Включено', 'Enabled') : tr('Скрыто', 'Hidden')}
                     </span>
                   </div>
-                  <div class="ty-muted" style={{ fontSize: '12px' }}>
+                  <div class="ty-muted ty-f12">
                     {tr(def.descRu, def.descEn)}
                   </div>
                 </div>
@@ -407,7 +407,7 @@ function NodeDetailsModal({
   const activeMember = members.find((m) => m.tag === effectiveSelectedTag);
   const arrow = (col: 'name' | 'protocol' | 'latency') => (sortBy === col ? (sortDir === 'asc' ? ' ▲' : ' ▼') : '');
   const algoLabel = isPriority
-    ? tr('Приоритет (EWMA + RFC 3550 Jitter + штраф потерь)', 'Priority (EWMA + RFC 3550 Jitter + Loss Penalty)')
+    ? tr('Приоритет (EWMA + Jitter + штраф)', 'Priority (EWMA + Jitter + penalty)')
     : tr('Минимальная задержка (URLTest)', 'Lowest latency (URLTest)');
 
   return (
@@ -415,7 +415,7 @@ function NodeDetailsModal({
       <dl class="tachyon_dashboard-page__urltest-details__params">
         <div class="tachyon_dashboard-page__urltest-details__param">
           <dt>{tr('Выбран', 'Selected')}</dt>
-          <dd class="tachyon_dashboard-page__urltest-details__selected-value ty-row" style={{ gap: '6px', flexWrap: 'wrap' }}>
+          <dd class="tachyon_dashboard-page__urltest-details__selected-value ty-row ty-g6 ty-fw">
             <strong class="tachyon_dashboard-page__urltest-details__selected-name">{activeMember?.label || selectedTag || '—'}</strong>
             <span class={`badge ${selectionMode === 'auto' ? 'badge-ok' : 'badge-warn'}`}>
               {selectionMode === 'auto' ? tr('Авто', 'Auto') : tr('Вручную', 'Manual')}
@@ -511,10 +511,10 @@ function NodeDetailsModal({
       </dl>
 
       <div class="ty-row" style={{ justifyContent: 'space-between', flexWrap: 'wrap' }}>
-        <span class="ty-muted" style={{ fontSize: '12px' }}>
+        <span class="ty-muted ty-f12">
           {tr(`Лимит параллельных проб: ${PRIORITY_PROBE_CONCURRENCY}`, `Probe concurrency cap: ${PRIORITY_PROBE_CONCURRENCY}`)}
         </span>
-        <div class="ty-row" style={{ gap: '6px', flexWrap: 'wrap' }}>
+        <div class="ty-row ty-g6 ty-fw">
           <button type="button" class="btn btn-sm" disabled={refreshingSubs} onClick={() => void handleRefreshSubs()}>
             <IconRefresh size={13} className={refreshingSubs ? 'ty-spin' : undefined} />
             <span>{tr('Обновить подписки', 'Refresh subs')}</span>
@@ -527,8 +527,8 @@ function NodeDetailsModal({
       </div>
 
       {sorted.length === 0 ? (
-        <div class="ty-muted" style={{ fontSize: '12.5px' }}>
-          {tr('В этой секции нет доступных узлов.', 'No nodes configured in this section.')}
+        <div class="ty-muted ty-f125">
+          {tr('Нет узлов в секции.', 'No nodes in section.')}
         </div>
       ) : (
         <div class="table-wrap">
@@ -543,15 +543,15 @@ function NodeDetailsModal({
             <thead>
               <tr>
                 {isPriority && <th>{tr('Уровень', 'Level')}</th>}
-                <th style={{ cursor: 'pointer' }} onClick={() => toggleSort('name')}>
+                <th class="ty-ptr" onClick={() => toggleSort('name')}>
                   {tr('Сервер', 'Server')}
                   {arrow('name')}
                 </th>
-                <th style={{ cursor: 'pointer' }} onClick={() => toggleSort('protocol')}>
+                <th class="ty-ptr" onClick={() => toggleSort('protocol')}>
                   {tr('Протокол', 'Protocol')}
                   {arrow('protocol')}
                 </th>
-                <th style={{ cursor: 'pointer' }} onClick={() => toggleSort('latency')}>
+                <th class="ty-ptr" onClick={() => toggleSort('latency')}>
                   {tr('Задержка', 'Latency')}
                   {arrow('latency')}
                 </th>
@@ -611,24 +611,24 @@ function NodeDetailsModal({
                     )}
                     <td>
                       <div class="ty-stack" style={{ gap: '2px' }}>
-                        <div class="ty-row" style={{ gap: '6px', flexWrap: 'wrap' }}>
+                        <div class="ty-row ty-g6 ty-fw">
                           <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', minWidth: 0, maxWidth: '100%' }}>
                             <span class={`tachyon-status-dot ${isActive ? 'is-ok' : ''}`} style={{ flexShrink: 0 }} />
                             <strong style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{member.label}</strong>
                           </span>
                           {tel?.quarantined && (
                             <span class="badge badge-danger tabnum">
-                              {tr('Quarantine', 'Quarantine')} {tel.quarantine_rem_s ?? 0}s
+                              {tr('Карантин', 'Quarantine')} {tel.quarantine_rem_s ?? 0}{tr('с', 's')}
                             </span>
                           )}
                         </div>
                         {(tel?.ewma_rtt_ms || tel?.jitter_ms || tel?.loss_penalty || tel?.penalty_ms || urlBreakdown.length > 0 || reason) && (
                           <div class="ty-row" style={{ gap: '4px', flexWrap: 'wrap', fontSize: '10.5px' }}>
                             {tel?.ewma_rtt_ms && <span class="badge badge-off tabnum">EWMA {tel.ewma_rtt_ms}ms</span>}
-                            {tel?.jitter_ms && <span class="badge badge-off tabnum">Jitter ±{tel.jitter_ms}ms</span>}
+                            {tel?.jitter_ms && <span class="badge badge-off tabnum">{tr('Джиттер', 'Jitter')} ±{tel.jitter_ms}{tr('мс', 'ms')}</span>}
                             {(tel?.loss_penalty || tel?.penalty_ms) && (
                               <span class="badge badge-warn tabnum">
-                                Penalty {tel.loss_penalty ?? tel.penalty_ms}
+                                {tr('Штраф', 'Penalty')} {tel.loss_penalty ?? tel.penalty_ms}
                               </span>
                             )}
                             {urlBreakdown.map((u) => (
@@ -653,7 +653,7 @@ function NodeDetailsModal({
                         {member.latencyMs > 0 ? `${member.latencyMs} ms` : member.latencyMs < 0 ? 'ERR' : '—'}
                       </button>
                     </td>
-                    <td style={{ textAlign: 'right' }}>
+                    <td class="ty-tr">
                       <div class="ty-row" style={{ justifyContent: 'flex-end', gap: '4px' }}>
                         <button
                           type="button"
@@ -697,7 +697,7 @@ function NodeDetailsModal({
       )}
 
       <div class="tachyon-inspector-tools">
-        <div class="ty-row" style={{ gap: '6px', flexWrap: 'wrap' }}>
+        <div class="ty-row ty-g6 ty-fw">
           <input
             class="ty-input mono"
             style={{ flex: '1 1 160px', minHeight: '30px' }}
@@ -714,12 +714,12 @@ function NodeDetailsModal({
         </div>
         <div class="ty-row" style={{ justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
           {/* @tachyon-full-only:start */}
-          <label class="ty-row" style={{ gap: '6px', fontSize: '12px' }}>
+          <label class="ty-row ty-g6 ty-f12">
             <span class="ty-muted">TTL (m):</span>
             <input type="number" class="ty-input tabnum" style={{ width: '64px', minHeight: '28px' }} min={1} max={1440} value={tempTtlMins} onInput={(ev) => setTempTtlMins((ev.currentTarget as HTMLInputElement).value)} />
           </label>
           {/* @tachyon-full-only:end */}
-          <div class="ty-row" style={{ gap: '6px', fontSize: '12px' }}>
+          <div class="ty-row ty-g6 ty-f12">
             <input type="color" value={prefixBg} onInput={(ev) => setPrefixBg((ev.currentTarget as HTMLInputElement).value)} />
             <input type="color" value={prefixColor} onInput={(ev) => setPrefixColor((ev.currentTarget as HTMLInputElement).value)} />
             <button type="button" class="btn btn-sm" onClick={() => void handleSaveBadgeColors()}>{tr('Цвет', 'Color')}</button>
@@ -756,6 +756,8 @@ function AdguardJournalModal({
   onCleared: () => void;
 }) {
   const [clearing, setClearing] = useState(false);
+  const [excluding, setExcluding] = useState<string | null>(null);
+  const [excluded, setExcluded] = useState<Record<string, true>>({});
 
   const handleClear = async () => {
     setClearing(true);
@@ -774,6 +776,43 @@ function AdguardJournalModal({
     } finally {
       setClearing(false);
     }
+  };
+
+  const handleExclude = async (rawDomain: string) => {
+    const dom = rawDomain.trim().replace(/^\.+|\.+$/g, '').toLowerCase();
+    if (!dom || excluding) return;
+    setExcluding(dom);
+    try {
+      await endpoints.dns.excludeDomain(dom);
+      setExcluded((prev) => ({ ...prev, [dom]: true }));
+      showToast(tr(`Домен ${dom} добавлен в исключения`, `Excluded ${dom}`), 'success');
+    } catch (err) {
+      showToast(
+        err instanceof Error
+          ? err.message
+          : tr('Не удалось исключить домен', 'Failed to exclude domain'),
+        'error',
+      );
+    } finally {
+      setExcluding(null);
+    }
+  };
+
+  const renderExcludeBtn = (rawDomain: string) => {
+    const dom = rawDomain.trim().replace(/^\.+|\.+$/g, '').toLowerCase();
+    if (!dom || !dom.includes('.')) return null;
+    const isDone = Boolean(excluded[dom]);
+    const isBusy = excluding === dom;
+    return (
+      <button
+        type="button"
+        class={`btn btn-sm${isDone ? ' btn-primary' : ''}`}
+        disabled={isDone || Boolean(excluding)}
+        onClick={() => void handleExclude(dom)}
+      >
+        {isDone ? tr('Исключён', 'Excluded') : isBusy ? '…' : tr('Исключить', 'Allow')}
+      </button>
+    );
   };
 
   return (
@@ -795,7 +834,7 @@ function AdguardJournalModal({
       </div>
 
       {stats.top_domains.length > 0 && (
-        <div class="ty-stack" style={{ gap: '6px' }}>
+        <div class="ty-stack ty-g6">
           <div class="card-title" style={{ marginBottom: 0 }}>
             {tr('Топ заблокированных доменов', 'Top blocked domains')}
           </div>
@@ -805,7 +844,8 @@ function AdguardJournalModal({
                 <tr>
                   <th>{tr('Домен', 'Domain')}</th>
                   <th>{tr('Источник', 'Source')}</th>
-                  <th style={{ textAlign: 'right' }}>{tr('Кол-во', 'Count')}</th>
+                  <th class="ty-tr">{tr('Кол-во', 'Count')}</th>
+                  <th class="ty-tr">{tr('Действие', 'Action')}</th>
                 </tr>
               </thead>
               <tbody>
@@ -813,8 +853,11 @@ function AdguardJournalModal({
                   <tr key={d.domain}>
                     <td class="mono">{d.domain}</td>
                     <td>{d.list_source || '—'}</td>
-                    <td class="tabnum" style={{ textAlign: 'right' }}>
+                    <td class="tabnum ty-tr">
                       {formatCompactCount(d.count)}
+                    </td>
+                    <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                      {renderExcludeBtn(d.domain)}
                     </td>
                   </tr>
                 ))}
@@ -824,12 +867,12 @@ function AdguardJournalModal({
         </div>
       )}
 
-      <div class="ty-stack" style={{ gap: '6px' }}>
+      <div class="ty-stack ty-g6">
         <div class="card-title" style={{ marginBottom: 0 }}>
           {tr('Последние события', 'Recent events')}
         </div>
         {stats.recent_events.length === 0 ? (
-          <div class="ty-muted" style={{ fontSize: '12.5px' }}>
+          <div class="ty-muted ty-f125">
             {tr('Нет записей за выбранный период.', 'No log entries for this period.')}
           </div>
         ) : (
@@ -840,6 +883,7 @@ function AdguardJournalModal({
                   <th>{tr('Клиент', 'Client')}</th>
                   <th>{tr('Домен', 'Domain')}</th>
                   <th>{tr('Правило', 'Rule')}</th>
+                  <th class="ty-tr">{tr('Действие', 'Action')}</th>
                 </tr>
               </thead>
               <tbody>
@@ -848,6 +892,9 @@ function AdguardJournalModal({
                     <td>{ev.client_name || ev.client_ip}</td>
                     <td class="mono">{ev.domain}</td>
                     <td class="mono ty-muted">{ev.matched_rule || ev.list_source || '—'}</td>
+                    <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                      {renderExcludeBtn(ev.domain)}
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -897,10 +944,10 @@ export function openInboundClientsModal(server: ServerInboundItem, isRunning: bo
         {clients.length === 0 ? (
           <div class="tachyon-inbound-clients-modal__empty">
             <IconUsers size={32} />
-            <div style={{ fontWeight: 600 }}>
+            <div class="ty-fw6">
               {tr('Нет подключённых клиентов', 'No connected clients')}
             </div>
-            <div class="ty-muted" style={{ fontSize: '12px' }}>
+            <div class="ty-muted ty-f12">
               {tr(
                 'Активные и недавние сессии появятся здесь автоматически.',
                 'Active and recent sessions will appear here automatically.',
@@ -914,10 +961,10 @@ export function openInboundClientsModal(server: ServerInboundItem, isRunning: bo
                 <tr>
                   <th>{tr('Устройство / Хост', 'Device / Host')}</th>
                   <th>{tr('IP-адрес', 'IP Address')}</th>
-                  <th style={{ textAlign: 'center' }}>{tr('Соединения', 'Connections')}</th>
+                  <th class="ty-tc">{tr('Соединения', 'Connections')}</th>
                   <th>{tr('Трафик', 'Traffic')}</th>
                   <th>{tr('Маршрут / Цель', 'Route / Target')}</th>
-                  <th style={{ textAlign: 'center' }}>{tr('Статус', 'Status')}</th>
+                  <th class="ty-tc">{tr('Статус', 'Status')}</th>
                 </tr>
               </thead>
               <tbody>
@@ -927,16 +974,16 @@ export function openInboundClientsModal(server: ServerInboundItem, isRunning: bo
                       <strong>{cl.name || cl.ip}</strong>
                     </td>
                     <td class="mono tabnum">{cl.ip}</td>
-                    <td class="tabnum" style={{ textAlign: 'center' }}>
+                    <td class="tabnum ty-tc">
                       {cl.activeConns}
                     </td>
                     <td class="tabnum">
                       ↓ {prettyBytes(cl.download)} / ↑ {prettyBytes(cl.upload)}
                     </td>
-                    <td class="mono" style={{ fontSize: '11.5px' }}>
+                    <td class="mono ty-f115">
                       {[cl.chain, cl.targets[0]].filter(Boolean).join(' → ') || '—'}
                     </td>
-                    <td style={{ textAlign: 'center' }}>
+                    <td class="ty-tc">
                       <span class={`badge ${cl.isOnline ? 'badge-ok' : 'badge-off'}`}>
                         {cl.isOnline ? tr('Онлайн', 'Online') : tr('Недавно', 'Recent')}
                       </span>
@@ -1084,7 +1131,7 @@ export function openPolicyReorderConflictModal(
     size: 'md',
     content: (
       <div class="ty-stack">
-        <div class="ty-muted" style={{ fontSize: '12.5px' }}>
+        <div class="ty-muted ty-f125">
           {tr(
             'Предварительная проверка выявила возможные изменения маршрутизации:',
             'Preflight check detected potential routing changes:',

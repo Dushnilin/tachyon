@@ -69,6 +69,28 @@ const BOOTSTRAP_DNS_CHOICES: Record<string, string> = pairsMap([
   ['77.88.8.1', 'Yandex DNS'],
 ]);
 
+const SHARED_TLS_DNS: ReadonlyArray<readonly [string, string, string]> = [
+  ['security.cloudflare-dns.com', '1.1.1.2', 'Cloudflare Security'],
+  ['family.cloudflare-dns.com', '1.1.1.3', 'Cloudflare Family'],
+  ['dns.google', '8.8.8.8', 'Google'],
+  ['dns.quad9.net', '9.9.9.9', 'Quad9 Filtered'],
+  ['dns10.quad9.net', '9.9.9.10', 'Quad9 Unfiltered'],
+  ['dns.adguard-dns.com', '94.140.14.14', 'AdGuard Default'],
+  ['unfiltered.adguard-dns.com', '94.140.14.140', 'AdGuard Non-filtering'],
+  ['family.adguard-dns.com', '94.140.14.15', 'AdGuard Family'],
+  ['dns.mullvad.net', '194.242.2.2', 'Mullvad Base'],
+  ['adblock.dns.mullvad.net', '194.242.2.3', 'Mullvad Adblock'],
+  ['extended.dns.mullvad.net', '194.242.2.4', 'Mullvad Extended'],
+  ['dns.nextdns.io', '45.90.28.0', 'NextDNS'],
+  ['unfiltered.joindns4.eu', '86.54.11.100', 'DNS4EU Unfiltered'],
+  ['protective.joindns4.eu', '86.54.11.1', 'DNS4EU Protective'],
+  ['noads.joindns4.eu', '86.54.11.13', 'DNS4EU Adblock'],
+  ['child.joindns4.eu', '86.54.11.12', 'DNS4EU Child'],
+  ['dns.dns-ai.ru', '45.15.184.29', 'DNS-AI'],
+  ['dns.alidns.com', '223.5.5.5', 'AliDNS'],
+  ['common.dot.dns.yandex.net', '77.88.8.8', 'Yandex'],
+];
+
 export const DNS_SERVER_CHOICES_BY_PROTOCOL: Record<string, Record<string, string>> = {
   udp: pairsMap([
     ['1.1.1.1', 'Cloudflare'],
@@ -106,65 +128,29 @@ export const DNS_SERVER_CHOICES_BY_PROTOCOL: Record<string, Record<string, strin
   doh: hostMap(
     [
       ['cloudflare-dns.com', '1.1.1.1', 'Cloudflare'],
-      ['security.cloudflare-dns.com', '1.1.1.2', 'Cloudflare Security'],
-      ['family.cloudflare-dns.com', '1.1.1.3', 'Cloudflare Family'],
-      ['dns.google', '8.8.8.8', 'Google'],
-      ['dns.quad9.net', '9.9.9.9', 'Quad9 Filtered'],
-      ['dns10.quad9.net', '9.9.9.10', 'Quad9 Unfiltered'],
-      ['dns.adguard-dns.com', '94.140.14.14', 'AdGuard Default'],
-      ['unfiltered.adguard-dns.com', '94.140.14.140', 'AdGuard Non-filtering'],
-      ['family.adguard-dns.com', '94.140.14.15', 'AdGuard Family'],
-      ['dns.mullvad.net', '194.242.2.2', 'Mullvad Base'],
-      ['adblock.dns.mullvad.net', '194.242.2.3', 'Mullvad Adblock'],
-      ['extended.dns.mullvad.net', '194.242.2.4', 'Mullvad Extended'],
-      ['dns.nextdns.io', '45.90.28.0', 'NextDNS'],
+      ...SHARED_TLS_DNS,
       ['freedns.controld.com', '76.76.2.0', 'Control D Uncensored', '/p0'],
       ['freedns.controld.com', '76.76.2.1', 'Control D Malware', '/p1'],
       ['freedns.controld.com', '76.76.2.2', 'Control D Adblock', '/p2'],
       ['doh.dns.sb', '185.222.222.222', 'DNS.SB'],
-      ['unfiltered.joindns4.eu', '86.54.11.100', 'DNS4EU Unfiltered'],
-      ['protective.joindns4.eu', '86.54.11.1', 'DNS4EU Protective'],
-      ['noads.joindns4.eu', '86.54.11.13', 'DNS4EU Adblock'],
-      ['child.joindns4.eu', '86.54.11.12', 'DNS4EU Child'],
-      ['dns.dns-ai.ru', '45.15.184.29', 'DNS-AI'],
       ['odvr.nic.cz', '193.17.47.1', 'CZ.NIC ODVR', '/doh'],
-      ['dns.alidns.com', '223.5.5.5', 'AliDNS'],
       ['doh.opendns.com', '208.67.222.222', 'OpenDNS'],
       ['doh.cleanbrowsing.org', '185.228.168.9', 'CleanBrowsing Security', '/doh/security-filter/'],
       ['doh.cleanbrowsing.org', '185.228.168.168', 'CleanBrowsing Family', '/doh/family-filter/'],
-      ['common.dot.dns.yandex.net', '77.88.8.8', 'Yandex'],
     ],
     true,
   ),
   dot: hostMap([
     ['1.1.1.1', '', 'Cloudflare'],
     ['1.0.0.1', '', 'Cloudflare Secondary'],
-    ['security.cloudflare-dns.com', '1.1.1.2', 'Cloudflare Security'],
-    ['family.cloudflare-dns.com', '1.1.1.3', 'Cloudflare Family'],
-    ['dns.google', '8.8.8.8', 'Google'],
-    ['dns.quad9.net', '9.9.9.9', 'Quad9 Filtered'],
-    ['dns10.quad9.net', '9.9.9.10', 'Quad9 Unfiltered'],
-    ['dns.adguard-dns.com', '94.140.14.14', 'AdGuard Default'],
-    ['unfiltered.adguard-dns.com', '94.140.14.140', 'AdGuard Non-filtering'],
-    ['family.adguard-dns.com', '94.140.14.15', 'AdGuard Family'],
-    ['dns.mullvad.net', '194.242.2.2', 'Mullvad Base'],
-    ['adblock.dns.mullvad.net', '194.242.2.3', 'Mullvad Adblock'],
-    ['extended.dns.mullvad.net', '194.242.2.4', 'Mullvad Extended'],
-    ['dns.nextdns.io', '45.90.28.0', 'NextDNS'],
+    ...SHARED_TLS_DNS,
     ['p0.freedns.controld.com', '76.76.2.0', 'Control D Uncensored'],
     ['p1.freedns.controld.com', '76.76.2.1', 'Control D Malware'],
     ['p2.freedns.controld.com', '76.76.2.2', 'Control D Adblock'],
     ['dot.sb', '185.222.222.222', 'DNS.SB'],
-    ['unfiltered.joindns4.eu', '86.54.11.100', 'DNS4EU Unfiltered'],
-    ['protective.joindns4.eu', '86.54.11.1', 'DNS4EU Protective'],
-    ['noads.joindns4.eu', '86.54.11.13', 'DNS4EU Adblock'],
-    ['child.joindns4.eu', '86.54.11.12', 'DNS4EU Child'],
-    ['dns.dns-ai.ru', '45.15.184.29', 'DNS-AI'],
     ['odvr.nic.cz', '193.17.47.1', 'CZ.NIC ODVR'],
-    ['dns.alidns.com', '223.5.5.5', 'AliDNS'],
     ['security-filter-dns.cleanbrowsing.org', '185.228.168.9', 'CleanBrowsing Security'],
     ['family-filter-dns.cleanbrowsing.org', '185.228.168.168', 'CleanBrowsing Family'],
-    ['common.dot.dns.yandex.net', '77.88.8.8', 'Yandex'],
     ['safe.dot.dns.yandex.net', '77.88.8.88', 'Yandex Safe'],
   ]),
   doq: hostMap([
@@ -186,16 +172,10 @@ export const DNS_SERVER_CHOICES_BY_PROTOCOL: Record<string, Record<string, strin
 function validateFallbackDnsEntry(entry: string): true | string {
   const normalized = entry.trim();
   if (!normalized) return true;
-  if (normalized.includes('://')) {
+  if (normalized.includes('://') || normalized.includes('/')) {
     return tr(
-      'Резервный DNS должен быть обычным UDP (IP или домен). URL DoH/DoT здесь не поддерживаются.',
-      'Fallback DNS servers must be plain UDP (IP or hostname). DoH/DoT URLs are not allowed here.',
-    );
-  }
-  if (normalized.includes('/')) {
-    return tr(
-      'Резервный DNS должен быть обычным UDP (IP или домен). Пути DoH (например domain/path) не поддерживаются.',
-      'Fallback DNS servers must be plain UDP (IP or hostname). Path-style DoH (e.g. domain/path) is not allowed here.',
+      'Резервный DNS — только UDP (IP/домен), без DoH/DoT и путей.',
+      'Fallback DNS must be plain UDP (IP/host), no DoH/DoT URLs or paths.',
     );
   }
   if (/\s/.test(normalized)) {
@@ -260,8 +240,8 @@ export const DNS_SCHEMA: readonly SettingsFieldSpec[] = [
     defaultValue: 'udp',
     options: [
       { value: 'doh', labelRu: 'DNS через HTTPS (DoH)', labelEn: 'DNS over HTTPS (DoH)' },
-      { value: 'dot', labelRu: 'DNS over TLS (DoT)', labelEn: 'DNS over TLS (DoT)' },
-      { value: 'doq', labelRu: 'DNS over QUIC (DoQ)', labelEn: 'DNS over QUIC (DoQ)' },
+      { value: 'dot', labelRu: 'DNS over TLS (DoT)' },
+      { value: 'doq', labelRu: 'DNS over QUIC (DoQ)' },
       { value: 'udp', labelRu: 'UDP (незащищённый DNS)', labelEn: 'UDP (Unprotected DNS)' },
     ],
   },
@@ -270,7 +250,7 @@ export const DNS_SCHEMA: readonly SettingsFieldSpec[] = [
     type: 'select',
     labelRu: 'Режим DNS Upstream',
     labelEn: 'Upstream Mode',
-    dynamicDesc: () => tr('Последовательный: переключение на следующий сервер после N сбоев. Параллельный: быстрый failover за секунды (1 сбой = переход), лучше подходит при ограничениях DoH/DoT у провайдера.', 'Sequential: failover to the next server after N failures. Parallel: fast failover in seconds (1 failure = switch), best if your ISP filters DoH/DoT.'),
+    dynamicDesc: () => tr('Последовательный — переключение после N сбоев; параллельный — быстрый failover за 1 сбой.', 'Sequential: switch after N fails; parallel: instant failover on 1 fail.'),
     defaultValue: 'sequential',
     options: [
       {
@@ -747,7 +727,7 @@ export const DNS_SCHEMA: readonly SettingsFieldSpec[] = [
     type: 'dynlist',
     labelRu: 'RCODE для переотправки (response_rcode)',
     labelEn: 'Trigger RCODEs',
-    dynamicDesc: () => tr('Коды DNS-ответа для повторного запроса через удалённый резолвер (например: NXDOMAIN, REFUSED, SERVFAIL).', 'DNS response codes that trigger fallback to remote resolvers (e.g. NXDOMAIN, REFUSED, SERVFAIL).'),
+    dynamicDesc: () => tr('Коды DNS-ответа для повторного запроса (NXDOMAIN, REFUSED, SERVFAIL).', 'Trigger RCODEs for remote retry (NXDOMAIN, REFUSED, SERVFAIL).'),
     placeholder: 'NXDOMAIN',
     depends: (values) => isTruthy(values.dns_response_guard),
   },
@@ -756,7 +736,7 @@ export const DNS_SCHEMA: readonly SettingsFieldSpec[] = [
     type: 'dynlist',
     labelRu: 'IP/заглушки в ответе для переотправки (response_answer)',
     labelEn: 'Trigger Response Answers',
-    dynamicDesc: () => tr('IP или подсети (например 127.0.0.1, 0.0.0.0), при возврате которых запрос повторяется через удалённый DNS.', 'Answer IPs or CIDRs (e.g. 127.0.0.1, 0.0.0.0) that trigger re-querying over the remote DNS server.'),
+    dynamicDesc: () => tr('IP/CIDR заглушек в ответе (127.0.0.1, 0.0.0.0) для повтора через удалённый DNS.', 'Trigger answer IPs/CIDRs (127.0.0.1, 0.0.0.0) for remote DNS retry.'),
     placeholder: '127.0.0.1',
     depends: (values) => isTruthy(values.dns_response_guard),
   },

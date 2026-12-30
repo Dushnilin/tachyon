@@ -78,12 +78,23 @@ export default defineConfig(({ mode }) => {
                 !norm.includes('ThemePickerPanel') &&
                 !norm.includes('ThemeModal') &&
                 !norm.includes('DashboardLayoutEditor') &&
-                !norm.includes('ConfigHistoryModal')) ||
+                !norm.includes('ConfigHistoryModal') &&
+                !norm.includes('CommunityListPicker') &&
+                !norm.includes('SchemaForm') &&
+                !norm.includes('SearchableMultiSelect') &&
+                !norm.includes('DynamicList') &&
+                !norm.includes('FormRow')) ||
               norm.includes('/src/helpers/') ||
               norm.includes('/src/i18n/') ||
               norm.includes('/src/shell/') ||
               norm.includes('/src/store/') ||
-              norm.includes('/src/theme/')
+              norm.includes('/src/theme/') ||
+              (norm.includes('/src/features/dashboard/') &&
+                !norm.includes('SectionAccordion') &&
+                !norm.includes('DashboardCustomizeModal') &&
+                !norm.includes('PinSitesModal') &&
+                !norm.includes('SectionInspectorModal') &&
+                !norm.includes('TempOverrideModal'))
             ) {
               return 'index';
             }
@@ -93,6 +104,12 @@ export default defineConfig(({ mode }) => {
               norm.includes('ThemeModal') ||
               norm.includes('DashboardLayoutEditor') ||
               norm.includes('ConfigHistoryModal') ||
+              norm.includes('CommunityListPicker') ||
+              norm.includes('SchemaForm') ||
+              norm.includes('SearchableMultiSelect') ||
+              norm.includes('DynamicList') ||
+              norm.includes('FormRow') ||
+              norm.includes('SectionAccordion') ||
               norm.includes('DashboardCustomizeModal') ||
               norm.includes('PinSitesModal') ||
               norm.includes('SectionInspectorModal') ||

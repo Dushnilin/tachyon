@@ -135,8 +135,8 @@ export const SERVICES_SCHEMA: readonly SettingsFieldSpec[] = [
     labelEn: 'Intercept All LAN DNS',
     dynamicDesc: (ctx) => {
       const base = tr(
-        'Перенаправляет все запросы DNS (порт 53) на резолвер роутера, отклоняет DoT (853) и известные DoH-адреса. Исключённые клиенты не затрагиваются.',
-        'Redirects every LAN DNS query (port 53) to the router resolver, refuses DoT (853) and well-known DoH resolvers. Excluded clients are unaffected.',
+        'Перенаправляет DNS (53) на роутер, отклоняет DoT (853) и известные DoH. Исключения не трогает.',
+        'Redirects LAN DNS (53) to router, refuses DoT (853) and known DoH. Excluded clients bypass.',
       );
       if (ctx.failClosedSections && ctx.failClosedSections.length > 0) {
         return `${base} ${tr(
@@ -315,13 +315,13 @@ export const SERVICES_SCHEMA: readonly SettingsFieldSpec[] = [
             'Plus: extended mode tracking TLS/QUIC/HTTP failures with client and destination IP exclusion support.',
           )
         : tr(
-            'Default: использует счётчики аномалий ядра (2+ сбоев) и журнал /tachyon/flight, затем проверяет прямой и прокси-доступ пакетом HTTPS HEAD с короткой перепроверкой.',
-            'Default: uses core anomaly counters (2+ failures) and failed /tachyon/flight records, then verifies direct vs proxy reachability via HTTPS HEAD batch probes with a short recheck.',
+            'Default: счётчики аномалий ядра (2+ сбоев) + /tachyon/flight, затем HTTPS HEAD проверка с перепроверкой.',
+            'Default: core anomaly counters (2+ failures) + /tachyon/flight, then HTTPS HEAD batch check with recheck.',
           ),
     defaultValue: 'default',
     options: [
       { value: 'default', labelRu: 'Default (штатный)', labelEn: 'Default (upstream)' },
-      { value: 'plus', labelRu: 'Plus', labelEn: 'Plus' },
+      { value: 'plus', labelRu: 'Plus' },
     ],
     depends: (values) => isTruthy(values.smart_detect),
   },
@@ -367,7 +367,7 @@ export const SERVICES_SCHEMA: readonly SettingsFieldSpec[] = [
     fullOnly: true,
     labelRu: 'Исключенные из Smart Detect домены',
     labelEn: 'Excluded domains from Smart Detect',
-    dynamicDesc: () => tr('Домены и поддомены, которые никогда не добавляются автоматически (например: yandex.net, mail.ru).', 'Domains and subdomains never added automatically by Smart Detect.'),
+    dynamicDesc: () => tr('Домены, исключённые из автодобавления (yandex.net, mail.ru).', 'Domains never auto-added by Smart Detect.'),
     placeholder: 'example.com',
     depends: (values) => isTruthy(values.smart_detect),
   },
@@ -379,7 +379,7 @@ export const SERVICES_SCHEMA: readonly SettingsFieldSpec[] = [
     fullOnly: true,
     labelRu: 'Готовые списки исключений Smart Detect',
     labelEn: 'Preset exclusions for Smart Detect',
-    dynamicDesc: () => tr('Выбранные пресеты исключают свои домены из автодобавления Smart Detect. Рекомендуется ru_whitelist или ru_only_inside (для внутренних доменов RU); осторожно с russia_inside — он содержит и зарубежные ресурсы.', 'Selected presets exclude their domains from automatic Smart Detect additions. Recommended: ru_whitelist or ru_only_inside (domestic RU domains); use russia_inside carefully.'),
+    dynamicDesc: () => tr('Пресеты исключений Smart Detect (рекомендуется ru_whitelist или ru_only_inside).', 'Smart Detect exclusion presets (recommended: ru_whitelist or ru_only_inside).'),
     placeholderRu: 'Выберите списки исключений…',
     placeholderEn: 'Select exclusion lists…',
     choices: LIST_CATALOG.filter((item) => !SMART_DETECT_IP_ONLY_LISTS.has(item.key)).map(
@@ -400,7 +400,7 @@ export const SERVICES_SCHEMA: readonly SettingsFieldSpec[] = [
     fullOnly: true,
     labelRu: 'Исключённые клиенты (IP / MAC)',
     labelEn: 'Excluded clients (IP / MAC)',
-    dynamicDesc: () => tr('IP-адреса, подсети (CIDR) или MAC-адреса клиентов, трафик которых не участвует в захвате Smart Detect Plus.', 'Client IPs, CIDRs, or MAC addresses skipped from Smart Detect Plus capture.'),
+    dynamicDesc: () => tr('IP/CIDR/MAC клиентов вне захвата Smart Detect Plus.', 'Client IPs/CIDRs/MACs skipped from Smart Detect Plus.'),
     placeholder: '192.168.1.50',
     depends: (values) =>
       isTruthy(values.smart_detect) &&
@@ -412,7 +412,7 @@ export const SERVICES_SCHEMA: readonly SettingsFieldSpec[] = [
     fullOnly: true,
     labelRu: 'Исключённые IP / подсети назначения',
     labelEn: 'Excluded destination IPs / CIDRs',
-    dynamicDesc: () => tr('Целевые IP-адреса или подсети (CIDR), исключаемые из анализа Smart Detect Plus.', 'Destination IP addresses or CIDRs excluded from Smart Detect Plus analysis.'),
+    dynamicDesc: () => tr('Целевые IP/CIDR вне анализа Smart Detect Plus.', 'Destination IPs/CIDRs skipped from Smart Detect Plus.'),
     placeholder: '198.51.100.0/24',
     depends: (values) =>
       isTruthy(values.smart_detect) &&

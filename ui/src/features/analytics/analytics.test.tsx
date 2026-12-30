@@ -1361,7 +1361,7 @@ describe('Analytics: DiagnosticView & MonitoringView', () => {
 
       // System telemetry strip & 3-card CoreTelemetryWorkbench powered by /api/core/telemetry-snapshot
       expect(host.querySelector('.tachyon_diagnostic-page__right-bar__system-info')).not.toBeNull();
-      expect(host.textContent).toContain('NODE · KERNEL · RUNTIME');
+      expect(host.textContent).toContain('УЗЕЛ · ЯДРО · РАНТАЙМ');
       expect(host.textContent).toContain('GL-MT6000');
       expect(host.textContent).toContain('Пропускная способность и баланс трафика');
       expect(host.textContent).toContain('Ресурсы ядра, DNS-кэши и узлы');
@@ -1614,9 +1614,9 @@ describe('Analytics: DiagnosticView & MonitoringView', () => {
     expect(Array.from(modeSelect.options).some((o) => o.value === 'custom')).toBe(false);
     clickButton(fzDialog, /Запустить бенчмарк/i);
     await flushPromises(10);
-    expect(fzDialog.textContent).toContain('completed — TLS Record Split (--mode=tlsrec --split-pos=midsld)');
+    expect(fzDialog.textContent).toContain('Завершено — TLS Record Split (--mode=tlsrec --split-pos=midsld)');
     expect(fzDialog.textContent).toContain('TLS Record Split');
-    expect(fzDialog.textContent).toContain('27ms');
+    expect(fzDialog.textContent).toContain('27мс');
     expect(fzDialog.textContent).toContain('sni_filter');
     clickButton(fzDialog, /Применить лучшую/i);
     await flushPromises(6);
@@ -1681,14 +1681,14 @@ describe('Analytics: DiagnosticView & MonitoringView', () => {
     clickButton(host, /Отчёт о стабильности/i);
     const stabDialog = await waitForDialog(host);
     await flushPromises(10);
-    expect(stabDialog.textContent).toContain('94% OPTIMAL');
+    expect(stabDialog.textContent).toContain('94% · Оптимально');
     expect(stabDialog.textContent).toContain('1d 0h 0m');
     expect(stabDialog.textContent).toContain('Tachyon Core');
-    clickButton(stabDialog, /Парк серверов и рейтинг/i);
+    clickButton(stabDialog, /Парк серверов/i);
     await flushPromises(4);
     expect(stabDialog.textContent).toContain('NL Edge');
-    expect(stabDialog.textContent).toContain('42 ms');
-    clickButton(stabDialog, /Инциденты и таймлайн/i);
+    expect(stabDialog.textContent).toContain('42 мс');
+    clickButton(stabDialog, /Инциденты/i);
     await flushPromises(4);
     expect(stabDialog.textContent).toContain('Transient DNS timeout recovered');
     closeAllModals();
@@ -1701,12 +1701,12 @@ describe('Analytics: DiagnosticView & MonitoringView', () => {
     clickButton(tlsDialog, /Проверить TLS/i);
     await flushPromises(6);
     expect(tlsDialog.textContent).toContain('TLSv1.3');
-    clickButton(tlsDialog, /URL Test/i);
+    clickButton(tlsDialog, /Проверка URL/i);
     clickButton(tlsDialog, /Проверить узлы/i);
     await flushPromises(6);
     expect(tlsDialog.textContent).toContain('proxy-nl');
     expect(tlsDialog.textContent).toContain('44 ms');
-    clickButton(tlsDialog, /SNI Scan/i);
+    clickButton(tlsDialog, /Скан SNI/i);
     clickButton(tlsDialog, /Сканировать SNI/i);
     await flushPromises(6);
     expect(tlsDialog.textContent).toContain('www.microsoft.com');

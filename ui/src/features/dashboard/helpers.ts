@@ -1026,35 +1026,26 @@ export function nodeLatencyTone(ms: number): 'fast' | 'medium' | 'slow' | 'neutr
   return 'slow';
 }
 
-const REGION_BY_COUNTRY: Record<string, string> = {
-  DE: 'EU', NL: 'EU', FI: 'EU', SE: 'EU', NO: 'EU', DK: 'EU', PL: 'EU', CZ: 'EU',
-  FR: 'EU', GB: 'EU', UK: 'EU', IT: 'EU', ES: 'EU', PT: 'EU', AT: 'EU', CH: 'EU',
-  BE: 'EU', IE: 'EU', LV: 'EU', LT: 'EU', EE: 'EU', RO: 'EU', BG: 'EU', HU: 'EU',
-  SK: 'EU', HR: 'EU', SI: 'EU', GR: 'EU', LU: 'EU', IS: 'EU', UA: 'EU', MD: 'EU',
-  BY: 'CIS', RU: 'CIS', KZ: 'CIS', AM: 'CIS', GE: 'CIS', AZ: 'CIS', UZ: 'CIS', KG: 'CIS',
-  US: 'NA', CA: 'NA', MX: 'NA',
-  BR: 'SA', AR: 'SA', CL: 'SA', CO: 'SA',
-  JP: 'AS', SG: 'AS', HK: 'AS', KR: 'AS', TW: 'AS', IN: 'AS', TH: 'AS', VN: 'AS', ID: 'AS', MY: 'AS', PH: 'AS',
-  TR: 'ME', AE: 'ME', IL: 'ME', SA: 'ME', QA: 'ME',
-  AU: 'OC', NZ: 'OC',
-  ZA: 'AF', EG: 'AF', NG: 'AF',
-};
+const REGION_BY_COUNTRY: Record<string, string> = (() => {
+  const m: Record<string, string> = {};
+  for (const [r, cs] of [
+    ['EU', 'DE NL FI SE NO DK PL CZ FR GB UK IT ES PT AT CH BE IE LV LT EE RO BG HU SK HR SI GR LU IS UA MD'],
+    ['CIS', 'BY RU KZ AM GE AZ UZ KG'], ['NA', 'US CA MX'], ['SA', 'BR AR CL CO'],
+    ['AS', 'JP SG HK KR TW IN TH VN ID MY PH'], ['ME', 'TR AE IL SA QA'], ['OC', 'AU NZ'], ['AF', 'ZA EG NG'],
+  ] as const) {
+    for (const c of cs.split(' ')) m[c] = r;
+  }
+  return m;
+})();
 
-const COUNTRY_NAME_BY_CODE: Record<string, [string, string]> = {
-  DE: ['Германия', 'Germany'], NL: ['Нидерланды', 'Netherlands'], FI: ['Финляндия', 'Finland'],
-  SE: ['Швеция', 'Sweden'], NO: ['Норвегия', 'Norway'], PL: ['Польша', 'Poland'],
-  FR: ['Франция', 'France'], GB: ['Великобритания', 'UK'], UK: ['Великобритания', 'UK'],
-  CH: ['Швейцария', 'Switzerland'], AT: ['Австрия', 'Austria'], CZ: ['Чехия', 'Czechia'],
-  ES: ['Испания', 'Spain'], IT: ['Италия', 'Italy'], EE: ['Эстония', 'Estonia'],
-  LV: ['Латвия', 'Latvia'], LT: ['Литва', 'Lithuania'], RO: ['Румыния', 'Romania'],
-  US: ['США', 'USA'], CA: ['Канада', 'Canada'], TR: ['Турция', 'Turkey'],
-  AE: ['ОАЭ', 'UAE'], IL: ['Израиль', 'Israel'], JP: ['Япония', 'Japan'],
-  SG: ['Сингапур', 'Singapore'], HK: ['Гонконг', 'Hong Kong'], KR: ['Корея', 'Korea'],
-  KZ: ['Казахстан', 'Kazakhstan'], RU: ['Россия', 'Russia'], BY: ['Беларусь', 'Belarus'],
-  UA: ['Украина', 'Ukraine'], MD: ['Молдова', 'Moldova'], AM: ['Армения', 'Armenia'],
-  GE: ['Грузия', 'Georgia'], AU: ['Австралия', 'Australia'], BR: ['Бразилия', 'Brazil'],
-  IN: ['Индия', 'India'],
-};
+const COUNTRY_NAME_BY_CODE: Record<string, [string, string]> = Object.fromEntries(
+  'DE:Германия:Germany|NL:Нидерланды:Netherlands|FI:Финляндия:Finland|SE:Швеция:Sweden|NO:Норвегия:Norway|PL:Польша:Poland|FR:Франция:France|GB:Великобритания:UK|UK:Великобритания:UK|CH:Швейцария:Switzerland|AT:Австрия:Austria|CZ:Чехия:Czechia|ES:Испания:Spain|IT:Италия:Italy|EE:Эстония:Estonia|LV:Латвия:Latvia|LT:Литва:Lithuania|RO:Румыния:Romania|US:США:USA|CA:Канада:Canada|TR:Турция:Turkey|AE:ОАЭ:UAE|IL:Израиль:Israel|JP:Япония:Japan|SG:Сингапур:Singapore|HK:Гонконг:Hong Kong|KR:Корея:Korea|KZ:Казахстан:Kazakhstan|RU:Россия:Russia|BY:Беларусь:Belarus|UA:Украина:Ukraine|MD:Молдова:Moldova|AM:Армения:Armenia|GE:Грузия:Georgia|AU:Австралия:Australia|BR:Бразилия:Brazil|IN:Индия:India'
+    .split('|')
+    .map((e) => {
+      const [c, ru, en] = e.split(':');
+      return [c, [ru, en]];
+    }),
+);
 
 const FLAG_PAIR_EXTRACT_RE = /([\u{1F1E6}-\u{1F1FF}]{2})/u;
 

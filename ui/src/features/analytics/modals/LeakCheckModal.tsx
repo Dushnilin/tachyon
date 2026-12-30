@@ -137,10 +137,10 @@ function LeakCheckModalContent({ modalId }: { modalId: string }) {
   });
 
   return (
-    <div class="ty-stack" style={{ gap: '12px' }}>
-      <div class="tachyon-health-card" style={{ flexWrap: 'wrap' }}>
+    <div class="ty-stack ty-g12">
+      <div class="tachyon-health-card ty-fw">
         <span class="ty-muted" style={{ fontSize: '12px', flex: '1 1 280px' }}>
-          {tr('Одновременная проверка публичного IP и DNS-резолверов через прямой канал и прокси.', 'Simultaneous check of public IP and DNS resolvers via direct WAN and proxy.')}
+          {tr('Проверка публичного IP и DNS через прямой WAN и прокси.', 'Check public IP and DNS via direct WAN and proxy.')}
         </span>
         <label class="ty-fuzzer-chip">
           <input type="checkbox" disabled={running} checked={plus} onChange={(e) => handleTogglePlus((e.currentTarget as HTMLInputElement).checked)} />
@@ -155,33 +155,33 @@ function LeakCheckModalContent({ modalId }: { modalId: string }) {
         </div>
       )}
 
-      {error && <div class="badge badge-danger" style={{ whiteSpace: 'normal', padding: '8px 10px' }}>{error}</div>}
+      {error && <div class="badge badge-danger ty-err-b">{error}</div>}
 
       {result && (
-        <div class="ty-stack" style={{ gap: '12px' }}>
-          <section class="card ty-stack" style={{ gap: '8px' }}>
+        <div class="ty-stack ty-g12">
+          <section class="card ty-stack ty-g8">
             <b style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '13px' }}>
               <IconGlobe size={14} />
               {tr('Изоляция публичного IP', 'Public IP Address Isolation')}
             </b>
             <div class={`tachyon-health-card ${!proxyOnline ? '' : isDirectRouting || ipv6Leaked ? 'is-warn' : 'is-ok'}`} style={{ fontSize: '12px' }}>
               {!proxyOnline
-                ? tr('Прокси-канал неактивен или не настроен для локальной проверки.', 'Proxy outbound is inactive or not configured.')
+                ? tr('Прокси-канал неактивен или не настроен.', 'Proxy outbound is inactive.')
                 : isDirectRouting
-                  ? tr('Прямое соединение (WAN): IP совпадает с адресом провайдера.', 'Direct connection (WAN): public IP matches ISP.')
+                  ? tr('Прямой WAN: IP совпадает с провайдером.', 'Direct WAN: IP matches ISP.')
                   : ipv6Leaked
-                    ? tr('Обнаружена утечка IPv6: IPv4 скрыт, но IPv6 совпадает с WAN.', 'IPv6 egress leak detected.')
-                    : tr('Публичный IP скрыт за прокси-каналом.', 'Public IP is concealed behind proxy outbound.')}
+                    ? tr('Утечка IPv6: IPv6 совпадает с WAN.', 'IPv6 leak detected.')
+                    : tr('Публичный IP скрыт за прокси.', 'Public IP hidden behind proxy.')}
             </div>
             <div class="tbl-wrap">
-              <table class="ty-table" style={{ fontSize: '12px' }}>
+              <table class="ty-table ty-f12">
                 <thead>
                   <tr>
                     <th>{tr('Канал', 'Connection Path')}</th>
                     <th>{tr('Публичный IP', 'Observed Public IP')}</th>
                     <th>{tr('Локация', 'Location')}</th>
                     <th>{tr('Провайдер / ASN', 'ISP / Org')}</th>
-                    <th style={{ textAlign: 'center' }}>{tr('Статус', 'Status')}</th>
+                    <th class="ty-tc">{tr('Статус', 'Status')}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -190,16 +190,16 @@ function LeakCheckModalContent({ modalId }: { modalId: string }) {
                     <td><code>{asString(ipLeak.direct_ip, '—')}</code></td>
                     <td>{[asString(ipLeak.direct_country), asString(ipLeak.direct_city)].filter(Boolean).join(', ') || '—'}</td>
                     <td>{asString(ipLeak.direct_isp, '—')}</td>
-                    <td style={{ textAlign: 'center' }}><span class="badge badge-off">WAN</span></td>
+                    <td class="ty-tc"><span class="badge badge-off">WAN</span></td>
                   </tr>
                   <tr>
                     <td><strong>{tr('Прокси-выход', 'Proxy Outbound')}</strong></td>
                     <td><code>{asString(ipLeak.proxy_ip, '—')}</code></td>
                     <td>{[asString(ipLeak.proxy_country), asString(ipLeak.proxy_city)].filter(Boolean).join(', ') || '—'}</td>
                     <td>{asString(ipLeak.proxy_org, '—')}</td>
-                    <td style={{ textAlign: 'center' }}>
+                    <td class="ty-tc">
                       <span class={`badge ${!proxyOnline ? 'badge-off' : isDirectRouting ? 'badge-proto' : 'badge-ok'}`}>
-                        {!proxyOnline ? 'INACTIVE' : isDirectRouting ? 'DIRECT' : 'SECURE'}
+                        {!proxyOnline ? tr('Неактивен', 'Inactive') : isDirectRouting ? tr('Напрямую', 'Direct') : tr('Защищён', 'Secure')}
                       </span>
                     </td>
                   </tr>
@@ -207,41 +207,41 @@ function LeakCheckModalContent({ modalId }: { modalId: string }) {
               </table>
             </div>
             {hasIpv6Telemetry && (
-              <div class="tachyon-health-card" style={{ fontSize: '11.5px', flexWrap: 'wrap' }}>
-                <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap' }}>
+              <div class="tachyon-health-card ty-f115 ty-fw">
+                <div class="ty-fx ty-g12 ty-fw">
                   {asString(result.ipv6_effective_state) && <span>IPv6: {asString(result.ipv6_effective_state)}</span>}
                   <span><strong>Direct IPv6:</strong> <code>{directIpv6 || '—'}</code></span>
                   <span><strong>Proxy IPv6:</strong> <code>{proxyIpv6 || (ipv6GuardOn ? tr('Защищён (Leak Guard)', 'Guarded (Leak Guard)') : '—')}</code></span>
                 </div>
                 <span class={`badge ${ipv6Leaked ? 'badge-danger' : ipv6GuardOn || (proxyIpv6 && proxyIpv6 !== directIpv6) ? 'badge-ok' : 'badge-off'}`}>
-                  {ipv6Leaked ? 'IPv6 LEAKED' : ipv6GuardOn ? 'IPv6 LEAK GUARD' : proxyIpv6 ? 'IPv6 TUNNELED' : 'IPv6 N/A'}
+                  {ipv6Leaked ? tr('Утечка IPv6', 'IPv6 leaked') : ipv6GuardOn ? tr('Защита IPv6', 'IPv6 Leak Guard') : proxyIpv6 ? tr('IPv6 в туннеле', 'IPv6 tunneled') : tr('IPv6 н/д', 'IPv6 N/A')}
                 </span>
               </div>
             )}
           </section>
 
-          <section class="card ty-stack" style={{ gap: '8px' }}>
+          <section class="card ty-stack ty-g8">
             <b style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '13px' }}>
               <IconSearch size={14} />
               {tr('Анализ вышестоящих DNS-резолверов', 'DNS Upstream Resolver Analysis')}
             </b>
             <div class={`tachyon-health-card ${asBool(dnsLeak.leaked ?? dnsLeak.dns_leaked, false) || asString(dnsLeak.verdict) === 'plaintext_observed' ? 'is-warn' : proxyDns.length > 0 ? 'is-ok' : ''}`} style={{ fontSize: '12px' }}>
               {asString(dnsLeak.verdict) === 'plaintext_observed'
-                ? tr('Тестовые DNS-запросы замечены в открытом виде на интерфейсе WAN.', 'Unencrypted DNS queries observed on WAN.')
+                ? tr('Замечены открытые DNS-запросы на WAN.', 'Plaintext DNS observed on WAN.')
                 : proxyDns.length === 0
-                  ? tr('DNS-резолверы через прокси не зафиксированы.', 'No proxy DNS resolvers captured.')
+                  ? tr('DNS через прокси не зафиксированы.', 'No proxy DNS captured.')
                   : asBool(dnsLeak.leaked ?? dnsLeak.dns_leaked, false)
-                    ? tr('Обнаружено совпадение резолвера с настроенным WAN DNS.', 'Resolver matches a configured WAN DNS address.')
-                    : tr('Совпадений с WAN DNS в пробе прокси не обнаружено.', 'No WAN DNS address observed in the proxy probe.')}
+                    ? tr('Резолвер совпадает с WAN DNS.', 'Resolver matches WAN DNS.')
+                    : tr('Совпадений с WAN DNS не найдено.', 'No WAN DNS match observed.')}
             </div>
             <div class="tbl-wrap">
-              <table class="ty-table" style={{ fontSize: '12px' }}>
+              <table class="ty-table ty-f12">
                 <thead>
                   <tr>
                     <th>{tr('IP резолвера', 'Resolver IP')}</th>
                     <th>{tr('Страна', 'Country')}</th>
                     <th>{tr('Провайдер / ASN', 'Provider / ASN')}</th>
-                    <th style={{ textAlign: 'center' }}>{tr('Вердикт', 'Verdict')}</th>
+                    <th class="ty-tc">{tr('Вердикт', 'Verdict')}</th>
                     <th>{tr('Канал', 'Path')}</th>
                   </tr>
                 </thead>
@@ -254,12 +254,12 @@ function LeakCheckModalContent({ modalId }: { modalId: string }) {
                         <td><code>{asString(s.ip, '—')}</code></td>
                         <td>{asString(s.country, '—')}</td>
                         <td>{asString(s.isp || s.organization || s.type, '—')}</td>
-                        <td style={{ textAlign: 'center' }}>
+                        <td class="ty-tc">
                           <span class={`badge ${asBool(s.is_isp, false) ? 'badge-warn' : asString(s.verdict) === 'unknown' ? 'badge-off' : 'badge-ok'}`}>
-                            {asBool(s.is_isp, false) ? 'ISP / WAN' : asString(s.verdict) === 'unknown' ? 'UNCONFIRMED' : asBool(s.is_public, false) ? 'PUBLIC DNS' : 'SAFE'}
+                            {asBool(s.is_isp, false) ? tr('Провайдер / WAN', 'ISP / WAN') : asString(s.verdict) === 'unknown' ? tr('Не подтверждён', 'Unconfirmed') : asBool(s.is_public, false) ? tr('Публичный DNS', 'Public DNS') : tr('Безопасно', 'Safe')}
                           </span>
                         </td>
-                        <td class="ty-muted" style={{ fontSize: '11.5px' }}>{asString(s._path)}</td>
+                        <td class="ty-muted ty-f115">{asString(s._path)}</td>
                       </tr>
                     ))
                   )}
@@ -269,11 +269,11 @@ function LeakCheckModalContent({ modalId }: { modalId: string }) {
 
             {asString(result.mode) === 'plus' && (
               <div class="ty-stack" style={{ gap: '8px', borderTop: '1px solid var(--border)', paddingTop: '8px' }}>
-                <b style={{ fontSize: '12.5px' }}>{tr('Plus: транспорт DNS роутера', 'Plus: router DNS and configured transport')}</b>
+                <b class="ty-f125">{tr('Plus: транспорт DNS роутера', 'Plus: router DNS and configured transport')}</b>
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '8px' }}>
                   <div class={`tachyon-health-card ${asString(wanCap.status) === 'plaintext_observed' ? 'is-warn' : ''}`} style={{ flexDirection: 'column', alignItems: 'flex-start', fontSize: '12px' }}>
                     <strong>{tr('Открытый DNS на WAN', 'Unencrypted DNS on WAN')}</strong>
-                    <span class="ty-muted">{asString(wanCap.interface, '—')} · {asNumber(wanCap.queries, 0)} queries ({asString(wanCap.status, 'n/a')})</span>
+                    <span class="ty-muted">{asString(wanCap.interface, '—')} · {asNumber(wanCap.queries, 0)} {tr('запр.', 'queries')} ({asString(wanCap.status, tr('н/д', 'n/a'))})</span>
                   </div>
                   <div class={`tachyon-health-card ${asString(dohProbe.status) === 'verified' ? 'is-ok' : ''}`} style={{ flexDirection: 'column', alignItems: 'flex-start', fontSize: '12px' }}>
                     <strong>{tr('Независимая проба DoH/TLS', 'Independent DoH/TLS probe')}</strong>

@@ -1442,9 +1442,9 @@ describe('DashboardView (1-to-1 with v2.0.5-beta.8)', () => {
     expect(pModal.textContent).toContain('[Backup EU]');
     expect(pModal.textContent).toContain('Fallback (1/2 URL)');
     expect(pModal.textContent).toContain('EWMA 42ms');
-    expect(pModal.textContent).toContain('Jitter ±3ms');
-    expect(pModal.textContent).toContain('Penalty 5');
-    expect(pModal.textContent).toContain('Quarantine 9s');
+    expect(pModal.textContent).toContain('Джиттер ±3мс');
+    expect(pModal.textContent).toContain('Штраф 5');
+    expect(pModal.textContent).toContain('Карантин 9с');
     expect(pModal.textContent).toContain('Перейти на автовыбор');
 
     // Live inbound speed deltas via tracker

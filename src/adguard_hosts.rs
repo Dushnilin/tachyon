@@ -2882,7 +2882,12 @@ fn parse_text_log_dns_block(
     }
 
     let domain = extract_domain_from_log_tokens(line)?;
-    if domain == "use-application-dns.net" {
+    if domain == "use-application-dns.net"
+        || (!lower.contains("adguard")
+            && !lower.contains("rule_set")
+            && !lower.contains("trs-")
+            && crate::config_gen::is_doh_anti_bypass_domain(&domain))
+    {
         return None;
     }
 
@@ -3160,7 +3165,13 @@ fn parse_json_entry_dns_block(
     .filter_map(Value::as_str)
     .find_map(|raw| extract_block_target(raw, is_route_block))
     .or_else(|| extract_domain_from_log_tokens(msg))?;
-    if domain == "use-application-dns.net" {
+    if domain == "use-application-dns.net"
+        || (!explicit_adguard
+            && !rule_lower.contains("rule_set")
+            && !rule_lower.contains("trs-")
+            && (is_dns_nxdomain || rule_lower.contains("=> dns(reject)"))
+            && crate::config_gen::is_doh_anti_bypass_domain(&domain))
+    {
         return None;
     }
 

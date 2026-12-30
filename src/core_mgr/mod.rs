@@ -3517,6 +3517,7 @@ impl CoreManager {
             wd.emergency_bypass_reason.clear();
         }
         boxed_fut(|| self.restore_saved_selectors(&store_snapshot)).await;
+        boxed_fut(|| self.reapply_device_rate_limits(&store_snapshot)).await;
         self.record_watchdog_applied_config(
             &store_snapshot,
             &prepared_cfg,
@@ -3586,6 +3587,7 @@ impl CoreManager {
                 {
                     Self::invalidate_clash_cred_cache();
                     boxed_fut(|| self.restore_saved_selectors(&store_snapshot)).await;
+                    boxed_fut(|| self.reapply_device_rate_limits(&store_snapshot)).await;
                     self.record_watchdog_applied_config(
                         &store_snapshot,
                         &re_prepared_cfg,
@@ -4349,6 +4351,7 @@ impl CoreManager {
             return self.start_boxed().await;
         }
         boxed_fut(|| self.restore_saved_selectors(&store_snapshot)).await;
+        boxed_fut(|| self.reapply_device_rate_limits(&store_snapshot)).await;
         self.record_watchdog_applied_config(
             &store_snapshot,
             &prepared_cfg,

@@ -153,7 +153,7 @@ function UpdateProgressBody({
               ? tr('Операция завершена', 'Operation complete')
               : tr('Ошибка обновления', 'Update failed')),
         )
-      : initialMessage || tr('Операция запущена. Ожидание вывода журнала…', 'Operation started. Waiting for log output…'),
+      : initialMessage || tr('Операция запущена, ожидание журнала…', 'Operation started, waiting for logs…'),
   );
   const [phaseRaw, setPhaseRaw] = useState(hasSyncResult ? (syncOk ? 'completed' : 'failed') : 'starting');
   const [done, setDone] = useState(hasSyncResult);
@@ -304,7 +304,7 @@ function UpdateProgressBody({
           }
           if (active && reloadActiveRef.current) {
             setReloadStatus(
-              tr('Службы перезапущены. Нажмите кнопку для обновления страницы.', 'Services restarted. Click to reload page.'),
+              tr('Службы перезапущены. Обновите страницу.', 'Services restarted. Reload page.'),
             );
           }
         }
@@ -555,7 +555,7 @@ function UpdateProgressBody({
         </div>
       ) : (
         <p style={{ margin: 0, fontSize: '13px', color: failed ? 'var(--danger)' : 'var(--text2)' }}>
-          {reloading ? reloadStatus || tr('Служба перезапускается, ожидание готовности…', 'Services restarting, waiting for panel…') : statusText}
+          {reloading ? reloadStatus || tr('Перезапуск служб, ожидание готовности…', 'Restarting services, waiting…') : statusText}
         </p>
       )}
 
@@ -572,7 +572,7 @@ function UpdateProgressBody({
           </button>
         </div>
         <pre ref={logPreRef} class="tachyon-update-modal__log mono">
-          {log || tr('Операция запущена. Ожидание вывода журнала…', 'Operation started. Waiting for log output…')}
+          {log || tr('Операция запущена, ожидание журнала…', 'Operation started, waiting for logs…')}
         </pre>
       </div>
 

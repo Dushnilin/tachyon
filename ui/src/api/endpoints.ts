@@ -125,7 +125,7 @@ export const endpoints = {
       url?: string;
       group?: string;
       timeout_ms?: number;
-    }) => apiClient.post<JsonRecord>('/api/outbounds/probe-url', payload),
+    }) => apiClient.post<JsonRecord>('/api/outbounds/probe-url', payload, { timeoutMs: 65_000 }),
     fptnDecode: (token: string) =>
       apiClient.post<JsonRecord>('/api/outbounds/fptn-decode', { token }),
     amneziaInspect: (payload: JsonRecord) =>
@@ -241,6 +241,8 @@ export const endpoints = {
     blockStats: (period?: string) =>
       apiClient.get<JsonRecord>(`/api/dns/block-stats${qs(period ? { period } : undefined)}`),
     clearBlockStats: () => apiClient.post<ApiOkResponse>('/api/dns/block-stats/clear'),
+    excludeDomain: (domain: string) =>
+      apiClient.post<ApiOkResponse>('/api/dns/block-exclude', { domain }),
     updateHosts: () => apiClient.post<ApiOkResponse>('/api/dns/hosts/update'),
     fakeipCheck: () => apiClient.get<JsonRecord>('/api/diagnostics/fakeip-check'),
     dnsCheck: (payload: JsonRecord) =>

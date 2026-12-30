@@ -214,7 +214,10 @@ export default function OutboundsView(_props: ScreenProps) {
     setProbeSummary(null);
     setProbeRows([]);
     try {
-      const resp = await endpoints.sources.probeUrl({ url, group: probeTarget.trim() || 'all' });
+      const resp = await endpoints.sources.probeUrl({
+        url,
+        group: probeTarget.trim() || 'all',
+      });
       const ok = rowOk(resp, false);
       const ms0 = asNumber(resp.latency_ms ?? resp.delay, 0);
       const st0 = asNumber(resp.status_code ?? resp.http_status, 0);
@@ -226,7 +229,7 @@ export default function OutboundsView(_props: ScreenProps) {
           node: asString(x.tag || x.name || x.node || x.target, `#${i + 1}`),
           country: asString(x.country || x.country_code || x.exit_country, '—'),
           source: asString(x.prefix || x.source || x.source_name, '—'),
-          status: code > 0 ? `HTTP ${code}` : rOk ? 'OK' : asString(x.error, 'ERR'),
+          status: code > 0 ? `HTTP ${code}` : rOk ? tr('ОК', 'OK') : asString(x.error, tr('Нет ответа', 'No reply')),
           latencyMs: ms,
           ok: rOk,
         };
@@ -339,7 +342,7 @@ export default function OutboundsView(_props: ScreenProps) {
         data-source-card={sid}
       >
         <div class="tachyon-studio-card__head">
-          <div class="tachyon-studio-card__identity" style={{ cursor: 'pointer' }} onClick={toggleExpanded}>
+          <div class="tachyon-studio-card__identity ty-ptr" onClick={toggleExpanded}>
             <StudioOrderControls id={sid} index={idx} total={listLen} />
             <span class="tachyon-studio-card__icon">{renderActionGlyph(st === 'desync' ? 'desync' : 'proxy', st, 16)}</span>
             <div class="tachyon-studio-card__title-wrap">
@@ -352,7 +355,7 @@ export default function OutboundsView(_props: ScreenProps) {
               </div>
               <div class="tachyon-studio-card__sid">{subLine}</div>
               {usedInGroups.length > 0 && (
-                <div class="ty-row" style={{ gap: '4px', flexWrap: 'wrap', fontSize: '11px' }}>
+                <div class="ty-row ty-g4 ty-fw ty-f11">
                   <span class="ty-muted">{tr('В группах:', 'Groups:')}</span>
                   {usedInGroups.map((g) => <span key={g} class="tachyon-studio-chip tachyon-studio-chip--balancer">{g}</span>)}
                 </div>
@@ -536,11 +539,11 @@ export default function OutboundsView(_props: ScreenProps) {
 
       <div class="tachyon-studio-panel" data-url-prober>
         <div class="tachyon-studio-panel__header">
-          <span class="tachyon-studio-kicker">LIVE CONNECTIVITY PROBER</span>
-          <h4 class="tachyon-studio-panel__title">{tr('Проверка доступности URL (URL Prober)', 'URL Reachability Prober')}</h4>
-          <p class="tachyon-studio-toolbar__subtitle">{tr('Проверка URL', 'URL Check')}</p>
+          <span class="tachyon-studio-kicker">{tr('ПРОВЕРКА ДОСТУПНОСТИ', 'LIVE CONNECTIVITY PROBER')}</span>
+          <h4 class="tachyon-studio-panel__title">{tr('Проверка доступности URL', 'URL Reachability Prober')}</h4>
+          <p class="tachyon-studio-toolbar__subtitle">{tr('Проверка отклика через выбранные узлы', 'Check URL reachability across active outbounds')}</p>
         </div>
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center' }}>
+        <div class="ty-fxc ty-fw ty-g8">
           <input
             type="text"
             class="ty-input"

@@ -149,7 +149,7 @@ export function FuzzerPatternsTab({
       <div class="ty-fuzzer-card">
         <div style={{ fontSize: '13px', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '6px' }}>
           <IconWrench size={14} />
-          <span>{tr('Матрица параметров десинхронизации (tachyon-core)', 'Native Desync (tachyon-core) Matrix Patterns')}</span>
+          <span>{tr('Матрица параметров Desync', 'Desync Matrix Patterns')}</span>
         </div>
         <ChipEditor
           label="modes (--mode)"
@@ -228,7 +228,7 @@ export function FuzzerCustomStrategiesTab({
     const cleanName = name.trim();
     const cleanArgs = args.trim();
     if (!cleanName || !cleanArgs) {
-      showToast(tr('Заполните имя и аргументы стратегии', 'Enter strategy name and arguments'), 'error');
+      showToast(tr('Укажите имя и аргументы', 'Enter name and args'), 'error');
       return;
     }
     const next: FuzzerPatternsConfig = {
@@ -307,7 +307,7 @@ export function FuzzerCustomStrategiesTab({
             {list.length === 0 ? (
               <tr>
                 <td colSpan={3} class="ty-muted" style={{ textAlign: 'center', padding: '18px' }}>
-                  {tr('Пользовательские стратегии ещё не добавлены.', 'No custom strategies added yet.')}
+                  {tr('Свои стратегии не добавлены.', 'No custom strategies yet.')}
                 </td>
               </tr>
             ) : (
@@ -356,13 +356,13 @@ export function FuzzerAiRagTab({
           <span>{tr('Синтез стратегий с ИИ', 'AI Strategy Synthesizer')}</span>
         </b>
         <span class="ty-muted" style={{ fontSize: '11px' }}>
-          {tr('RAG-база знаний + контекст анализа маршрута', 'RAG Knowledge Base + Live Route Probe Context')}
+          {tr('RAG + контекст пробы маршрута', 'RAG + Route Probe Context')}
         </span>
       </div>
       <div class="ty-muted" style={{ fontSize: '12px' }}>
         {tr(
-          'Оценивает поведение транзитных узлов для выбранной цели и формирует 3–5 профилей десинхронизации для автоматической проверки во вкладке «Бенчмарк и тест».',
-          'Evaluates transit network filtering behavior for the selected target and synthesizes 3-5 desync profiles to benchmark automatically.',
+          'Анализирует маршрут цели и формирует 3–5 профилей десинхронизации для автопроверки.',
+          'Analyzes target path and generates 3-5 desync profiles to benchmark.',
         )}
       </div>
       <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
@@ -647,7 +647,7 @@ export function FuzzerScoreboardTab() {
     <div class="ty-stack" style={{ gap: '10px' }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
         <b style={{ fontSize: '13px' }}>
-          {tr('Адаптивная таблица L3-десинхронизации', 'Adaptive L3 Desync & Address Scoreboard')}
+          {tr('Таблица L3-десинхронизации', 'L3 Desync Scoreboard')}
         </b>
         <button type="button" class="btn btn-sm" disabled={loading} onClick={() => void load()}>
           <IconRefresh size={12} />
@@ -683,7 +683,7 @@ export function FuzzerScoreboardTab() {
             {rows.length === 0 ? (
               <tr>
                 <td colSpan={5} class="ty-muted" style={{ textAlign: 'center', padding: '18px' }}>
-                  {tr('Активных L3-наблюдений пока нет.', 'No active L3 domain/address observations yet.')}
+                  {tr('Нет активных L3-записей.', 'No active L3 entries.')}
                 </td>
               </tr>
             ) : (

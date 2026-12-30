@@ -5,10 +5,13 @@ import {
   asNumber,
   asRecord,
   asString,
+  formatListSourceLabel,
+  formatUptime,
+  maskIp as maskIpWithFlag,
   prettyBytes,
 } from '../dashboard/helpers';
 
-export { asBool, asNumber, asRecord, asString, prettyBytes };
+export { asBool, asNumber, asRecord, asString, formatListSourceLabel, formatUptime, prettyBytes };
 
 export type DnsBlockPeriod = '1h' | '24h' | '7d' | 'all';
 
@@ -82,18 +85,6 @@ export function isOpenWrtOnlyFix(fixId: string): boolean {
   return /dnsmasq|odhcpd|uhttpd|^(restart_network|fix_ip_symlink|reconcile_nftables|sync_flow_offload_guard|disable_flow_offloading|fix_resolv_symlink)$/.test(base);
 }
 
-export function formatUptime(totalSecs: number): string {
-  const secs = Math.max(0, Math.floor(Number.isFinite(totalSecs) ? totalSecs : 0));
-  const days = Math.floor(secs / 86400);
-  const hours = Math.floor((secs % 86400) / 3600);
-  const mins = Math.floor((secs % 3600) / 60);
-  const rem = secs % 60;
-  if (days > 0) return `${days}d ${hours}h ${mins}m`;
-  if (hours > 0) return `${hours}h ${mins}m`;
-  if (mins > 0) return `${mins}m ${rem}s`;
-  return `${rem}s`;
-}
-
 export function formatTimestamp(unixSec: number): string {
   if (!unixSec || !Number.isFinite(unixSec)) return '—';
   const ms = unixSec > 1e12 ? unixSec : unixSec * 1000;
@@ -123,17 +114,7 @@ function isPrivacyModeEnabled(): boolean {
 }
 
 export function maskIp(ip: string): string {
-  const clean = ip.trim();
-  if (!clean || !isPrivacyModeEnabled()) return clean;
-  if (clean.includes(':')) {
-    const parts = clean.split(':');
-    return `${parts.slice(0, 2).join(':')}:•••`;
-  }
-  const octets = clean.split('.');
-  if (octets.length === 4) {
-    return `${octets[0]}.${octets[1]}.•••.•••`;
-  }
-  return '•••';
+  return maskIpWithFlag(ip, isPrivacyModeEnabled());
 }
 
 export async function copyText(text: string): Promise<boolean> {
@@ -448,13 +429,6 @@ export function humanizeRouteTag(rawTag: string, explicitDisplayName?: string): 
   if (secMatch?.[1]) return secMatch[1];
   if (raw === 'direct-out' || raw === 'kernel-conntrack' || raw === 'nf_conntrack') return 'direct';
   return raw;
-}
-
-export function formatListSourceLabel(raw: string): string {
-  const clean = (raw || '').trim();
-  if (!clean) return '—';
-  const parts = clean.split('/');
-  return parts[parts.length - 1] || clean;
 }
 
 export function isLoopbackIp(ip: string): boolean {

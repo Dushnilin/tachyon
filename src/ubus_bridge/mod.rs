@@ -10563,23 +10563,32 @@ async fn execute_cli_part_routes_state(
             crate::adguard_hosts::get_hosts_list_status(d)
         }
         "toggle_client_bypass" => {
-            let ip = rest.first().map(String::as_str).unwrap_or("");
+            let ip = rest.first().map(String::as_str).unwrap_or("").trim();
             let mode = rest.get(1).map(String::as_str).unwrap_or("toggle");
             let mut cand = Box::new(d.clone());
-            let bypassed = if !ip.is_empty()
-                && let Some(cond) = cand.conditions.first_mut()
-            {
-                if let Some(pos) = cond.exclude_client_ips.iter().position(|x| x == ip) {
+            let bypassed = if !ip.is_empty() && ip.parse::<std::net::IpAddr>().is_ok() {
+                if let Some(pos) = cand
+                    .settings
+                    .excluded_ips
+                    .iter()
+                    .position(|x| x.trim() == ip)
+                {
                     if mode == "enable" {
+                        for s in &mut cand.sections {
+                            s.fully_routed_ips.retain(|x| x.trim() != ip);
+                        }
                         true
                     } else {
-                        cond.exclude_client_ips.remove(pos);
+                        cand.settings.excluded_ips.remove(pos);
                         false
                     }
                 } else if mode == "disable" {
                     false
                 } else {
-                    cond.exclude_client_ips.push(ip.to_string());
+                    for s in &mut cand.sections {
+                        s.fully_routed_ips.retain(|x| x.trim() != ip);
+                    }
+                    cand.settings.excluded_ips.push(ip.to_string());
                     true
                 }
             } else {
@@ -10896,7 +10905,19 @@ async fn execute_cli_part_routes_state(
             let mut best_cand: Option<(String, u32, String, String)> = None;
             let all_built = crate::config_gen::build_all_source_outbounds(d);
 
+            let enabled_sec_ids: std::collections::HashSet<&str> = d
+                .sections
+                .iter()
+                .filter(|s| s.enabled)
+                .map(|s| s.id.as_str())
+                .collect();
             for (owner_sec, src, _) in collect_section_sources_with_owner(d, "all") {
+                if !src.enabled
+                    || (!enabled_sec_ids.is_empty()
+                        && !enabled_sec_ids.contains(owner_sec.as_str()))
+                {
+                    continue;
+                }
                 let nodes = all_built.get(&src.id).map(Vec::as_slice).unwrap_or(&[]);
                 if nodes.is_empty() {
                     let tag = src.id.clone();
@@ -11166,7 +11187,32 @@ async fn execute_cli_part_routes_state(
                 Some(sys_info::collect_dnsmasq_status())
             };
             let daemon_up = sys_info::daemon_uptime_secs();
-            let total_srv = d.outbound_sources.len();
+            // Resolve real tachyon-core daemon state so CLI invocations or stale LiveTelemetry
+            // never misreport a live core as `core_stopped`.
+            let (core_running, core_pid, core_uptime_secs, core_rss_bytes) =
+                if live.core_running && live.core_pid.is_some_and(|p| p > 0) {
+                    let pid = live.core_pid.unwrap_or(0);
+                    let rss = if live.core_rss_bytes > 0 {
+                        live.core_rss_bytes
+                    } else {
+                        sys_info::process_rss_bytes(pid)
+                    };
+                    (true, Some(pid), live.core_uptime_secs, rss)
+                } else if let Some((pid, up)) =
+                    sys_info::find_running_process_by_name_and_arg("tachyon-core", "run")
+                {
+                    (true, Some(pid), up, sys_info::process_rss_bytes(pid))
+                } else if core.has_spawned_child().await {
+                    (
+                        true,
+                        live.core_pid,
+                        live.core_uptime_secs,
+                        live.core_rss_bytes,
+                    )
+                } else {
+                    (false, None, 0, 0)
+                };
+            let total_srv = d.outbound_sources.iter().filter(|s| s.enabled).count();
             let healthy_srv = live.node_latencies_ms.values().filter(|&&v| v > 0).count();
             let used_pct = (sys.memory_used_mb * 100)
                 .checked_div(sys.memory_total_mb)
@@ -11190,13 +11236,17 @@ async fn execute_cli_part_routes_state(
             };
             let (watchdog_restarts, engine_crashes, wan_flaps, dns_failovers, config_rollbacks) =
                 compute_stability_event_counters(&live.events);
+            let needs_nft = matches!(
+                d.settings.proxy_mode.trim().to_ascii_lowercase().as_str(),
+                "tproxy" | "redirect"
+            );
             let mut score: i32 = 100;
             let mut penalties: Vec<&str> = Vec::new();
-            if !live.core_running {
+            if !core_running {
                 score -= 35;
                 penalties.push("core_stopped");
             }
-            if !live.nft_table_active {
+            if needs_nft && !live.nft_table_active {
                 score -= 15;
                 penalties.push("nft_inactive");
             }
@@ -11243,7 +11293,13 @@ async fn execute_cli_part_routes_state(
             } else {
                 let mut sec_counts = Map::new();
                 for sec in &d.sections {
-                    let cnt = collect_section_sources_with_owner(d, &sec.id).len();
+                    if !sec.enabled {
+                        continue;
+                    }
+                    let cnt = collect_section_sources_with_owner(d, &sec.id)
+                        .into_iter()
+                        .filter(|(_, src, _)| src.enabled)
+                        .count();
                     sec_counts.insert(sec.id.clone(), json!(cnt));
                 }
                 let best_srv = live
@@ -11260,8 +11316,28 @@ async fn execute_cli_part_routes_state(
                 let total_kb = sys.memory_total_mb * 1024;
                 let used_kb = sys.memory_used_mb * 1024;
                 let free_kb = total_kb.saturating_sub(used_kb);
-                let core_fds = sys_info::count_open_fds(live.core_pid);
+                let core_fds = core_pid
+                    .filter(|&p| p > 0)
+                    .map(|p| sys_info::count_open_fds(Some(p)))
+                    .unwrap_or(0);
                 let daemon_fds = sys_info::count_open_fds(None);
+                let dnsmasq_rss_kb = dnsmasq
+                    .as_ref()
+                    .filter(|dm| dm.running && dm.pid > 0)
+                    .map(|dm| {
+                        let rss = sys_info::process_rss_bytes(dm.pid);
+                        if rss > 0 {
+                            rss / 1024
+                        } else {
+                            dm.memory_rss_mb * 1024
+                        }
+                    })
+                    .unwrap_or(0);
+                let dnsmasq_fds = dnsmasq
+                    .as_ref()
+                    .filter(|dm| dm.running && dm.pid > 0)
+                    .map(|dm| sys_info::count_open_fds(Some(dm.pid)))
+                    .unwrap_or(0);
                 let (sys_fd_alloc, sys_fd_max) = std::fs::read_to_string("/proc/sys/fs/file-nr")
                     .ok()
                     .and_then(|raw| {
@@ -11296,10 +11372,10 @@ async fn execute_cli_part_routes_state(
                 daemons_map.insert(
                     "tachyon-core".to_string(),
                     json!({
-                        "running": live.core_running,
-                        "pid": live.core_pid,
-                        "uptime_seconds": live.core_uptime_secs,
-                        "pretty": format_uptime_pretty(live.core_uptime_secs)
+                        "running": core_running,
+                        "pid": core_pid,
+                        "uptime_seconds": core_uptime_secs,
+                        "pretty": if core_running { format_uptime_pretty(core_uptime_secs) } else { String::new() }
                     }),
                 );
                 let wd_running = core.is_watchdog_effectively_running().await;
@@ -11322,6 +11398,22 @@ async fn execute_cli_part_routes_state(
                             "pretty": if dm.running { format_uptime_pretty(dm.uptime_secs) } else { String::new() }
                         }),
                     );
+                }
+
+                let mut daemons_rss = serde_json::Map::new();
+                daemons_rss.insert("tachyon-core".to_string(), json!(core_rss_bytes / 1024));
+                daemons_rss.insert("tachyon".to_string(), json!(sys.panel_rss_bytes / 1024));
+                daemons_rss.insert("watchdog".to_string(), json!(sys.panel_rss_bytes / 1024));
+                if dnsmasq.is_some() {
+                    daemons_rss.insert("dnsmasq".to_string(), json!(dnsmasq_rss_kb));
+                }
+
+                let mut daemons_fds = serde_json::Map::new();
+                daemons_fds.insert("tachyon-core".to_string(), json!(core_fds));
+                daemons_fds.insert("tachyon".to_string(), json!(daemon_fds));
+                daemons_fds.insert("watchdog".to_string(), json!(daemon_fds));
+                if dnsmasq.is_some() {
+                    daemons_fds.insert("dnsmasq".to_string(), json!(dnsmasq_fds));
                 }
 
                 #[allow(unused_mut)]
@@ -11358,19 +11450,13 @@ async fn execute_cli_part_routes_state(
                             "swap_total_kb": sys.zram_total_bytes / 1024,
                             "swap_free_kb": sys.zram_total_bytes.saturating_sub(sys.zram_used_bytes) / 1024,
                             "swap_used_kb": sys.zram_used_bytes / 1024,
-                            "daemons_rss_kb": {
-                                "tachyon-core": live.core_rss_bytes / 1024,
-                                "tachyon": sys.panel_rss_bytes / 1024
-                            }
+                            "daemons_rss_kb": Value::Object(daemons_rss)
                         },
                         "file_descriptors": {
                             "system_allocated": sys_fd_alloc,
                             "system_max": sys_fd_max,
                             "system_used_pct": sys_fd_pct,
-                            "daemons": {
-                                "tachyon-core": core_fds,
-                                "tachyon": daemon_fds
-                            }
+                            "daemons": Value::Object(daemons_fds)
                         },
                         "orphans": {
                             "count": 0,
@@ -12505,52 +12591,89 @@ pub(crate) async fn handle_probe_outbound_url_batch(
 
     let mut delays: std::collections::HashMap<String, Option<u64>> =
         std::collections::HashMap::new();
-    let eff_timeout = timeout_ms.clamp(1000, 10_000);
+    let eff_timeout = timeout_ms.clamp(1000, 6_000);
     let encoded_url = url_encode_component(target_url);
 
-    for chunk in targets.chunks(24) {
-        let body = json!({
-            "names": chunk,
-            "url": target_url,
-            "timeout": eff_timeout,
-        })
-        .to_string();
-        if let Ok(batch_resp) = core
-            .clash_request("POST", "/tachyon/delay-batch", Some(&body))
-            .await
-            && let Some(res_map) = batch_resp.get("results").and_then(Value::as_object)
-        {
-            for tag in chunk {
-                let ms = res_map
-                    .get(tag)
-                    .and_then(|v| v.get("delay"))
-                    .and_then(Value::as_u64)
-                    .filter(|&d| d > 0);
-                delays.insert(tag.clone(), ms);
+    // Probe chunks concurrently (up to 3 batches of 48 nodes in flight) so large pools
+    // complete well under the HTTP request timeout instead of stalling sequentially.
+    let sem = Arc::new(tokio::sync::Semaphore::new(3));
+    let mut batch_set = tokio::task::JoinSet::new();
+    for chunk in targets.chunks(48) {
+        let sem_c = Arc::clone(&sem);
+        let core_c = Arc::clone(core);
+        let chunk_vec: Vec<String> = chunk.to_vec();
+        let url_owned = target_url.to_string();
+        let enc_url = encoded_url.clone();
+        batch_set.spawn(async move {
+            let Ok(_permit) = sem_c.acquire_owned().await else {
+                return Vec::new();
+            };
+            let body = json!({
+                "names": chunk_vec,
+                "url": url_owned,
+                "timeout": eff_timeout,
+            })
+            .to_string();
+            let mut out: Vec<(String, Option<u64>)> = Vec::with_capacity(chunk_vec.len());
+            match core_c
+                .clash_request("POST", "/tachyon/delay-batch", Some(&body))
+                .await
+            {
+                Ok(batch_resp) => {
+                    if let Some(res_map) = batch_resp.get("results").and_then(Value::as_object) {
+                        for tag in chunk_vec {
+                            let ms = res_map
+                                .get(&tag)
+                                .and_then(|v| v.get("delay"))
+                                .and_then(Value::as_u64)
+                                .filter(|&d| d > 0);
+                            out.push((tag, ms));
+                        }
+                        return out;
+                    }
+                    for tag in chunk_vec {
+                        out.push((tag, None));
+                    }
+                    out
+                }
+                Err(err) => {
+                    let msg = err.to_string().to_ascii_lowercase();
+                    let unsupported = msg.contains("404") || msg.contains("not found");
+                    if !unsupported {
+                        for tag in chunk_vec {
+                            out.push((tag, None));
+                        }
+                        return out;
+                    }
+                    // Fallback only for older cores without /tachyon/delay-batch
+                    let mut set = tokio::task::JoinSet::new();
+                    for tag in chunk_vec {
+                        let core_one = Arc::clone(&core_c);
+                        let path = format!(
+                            "/proxies/{}/delay?url={enc_url}&timeout={eff_timeout}",
+                            url_encode_component(&tag)
+                        );
+                        set.spawn(async move {
+                            let ms = core_one
+                                .clash_request("GET", &path, None)
+                                .await
+                                .ok()
+                                .and_then(|v| v.get("delay").and_then(Value::as_u64))
+                                .filter(|&d| d > 0);
+                            (tag, ms)
+                        });
+                    }
+                    while let Some(Ok(item)) = set.join_next().await {
+                        out.push(item);
+                    }
+                    out
+                }
             }
-            continue;
-        }
-        // Fallback for cores without /tachyon/delay-batch
-        let mut set = tokio::task::JoinSet::new();
-        for tag in chunk {
-            let core_c = Arc::clone(core);
-            let tag_c = tag.clone();
-            let path = format!(
-                "/proxies/{}/delay?url={encoded_url}&timeout={eff_timeout}",
-                url_encode_component(tag)
-            );
-            set.spawn(async move {
-                let ms = core_c
-                    .clash_request("GET", &path, None)
-                    .await
-                    .ok()
-                    .and_then(|v| v.get("delay").and_then(Value::as_u64))
-                    .filter(|&d| d > 0);
-                (tag_c, ms)
-            });
-        }
-        while let Some(Ok((tag_c, ms))) = set.join_next().await {
-            delays.insert(tag_c, ms);
+        });
+    }
+    while let Some(Ok(chunk_res)) = batch_set.join_next().await {
+        for (tag, ms) in chunk_res {
+            delays.insert(tag, ms);
         }
     }
 

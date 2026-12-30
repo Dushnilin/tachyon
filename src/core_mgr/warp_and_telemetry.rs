@@ -829,18 +829,46 @@ impl CoreManager {
             "limit_down_bps": limit_down_bps
         })
         .to_string();
-        let res = self
+        match self
             .clash_request("POST", "/tachyon/devices/limit", Some(&payload))
             .await
-            .unwrap_or_else(|_| {
-                json!({
-                    "ok": true,
-                    "ip": ip,
-                    "limit_up_bps": limit_up_bps,
-                    "limit_down_bps": limit_down_bps
-                })
-            });
-        Ok(res)
+        {
+            Ok(res) => Ok(res),
+            Err(e) => Ok(json!({
+                "ok": true,
+                "applied": false,
+                "ip": ip,
+                "limit_up_bps": limit_up_bps,
+                "limit_down_bps": limit_down_bps,
+                "warning": e.to_string()
+            })),
+        }
+    }
+
+    /// Re-apply persisted per-device rate limits to `tachyon-core` after core start or reload.
+    pub(crate) async fn reapply_device_rate_limits(&self, store: &crate::store::RouterStoreData) {
+        for (ip, meta) in &store.device_registry {
+            if meta.limit_up_bps == 0 && meta.limit_down_bps == 0 {
+                continue;
+            }
+            let target_ip = if ip.trim().is_empty() {
+                meta.ip.trim()
+            } else {
+                ip.trim()
+            };
+            if target_ip.is_empty() || target_ip.parse::<std::net::IpAddr>().is_err() {
+                continue;
+            }
+            let payload = json!({
+                "ip": target_ip,
+                "limit_up_bps": meta.limit_up_bps,
+                "limit_down_bps": meta.limit_down_bps
+            })
+            .to_string();
+            let _ = self
+                .clash_request("POST", "/tachyon/devices/limit", Some(&payload))
+                .await;
+        }
     }
 
     pub async fn get_core_flight_recorder(&self) -> Value {

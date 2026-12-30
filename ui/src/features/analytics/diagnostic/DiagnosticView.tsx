@@ -474,7 +474,7 @@ export default function DiagnosticView(_props: ScreenProps) {
               {tr('Системная информация', 'System information')}
             </span>
             <div class="tachyon_diagnostic-sys-head-right">
-              <span class="tachyon_diagnostic-sys-head-code">NODE · KERNEL · RUNTIME</span>
+              <span class="tachyon_diagnostic-sys-head-code">{tr('УЗЕЛ · ЯДРО · РАНТАЙМ', 'NODE · KERNEL · RUNTIME')}</span>
               <button
                 type="button"
                 class="tachyon_diagnostic-sys-copy-btn"

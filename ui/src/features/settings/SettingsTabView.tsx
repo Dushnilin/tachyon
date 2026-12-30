@@ -564,8 +564,8 @@ export default function SettingsTabView({ navKey }: ScreenProps) {
       {subTab === 'dns' && values.dns_strategy === 'ipv6_only' && (
         <div class="tachyon-ipv6-warning-banner" role="status" data-dns-ipv6-only-warning>
           {tr(
-            'Внимание: стратегия «Только DNS IPv6 (AAAA)» отключает DNS-запросы IPv4 (A). Ресурсы без AAAA-записей перестанут открываться при отсутствии полной IPv6-связности.',
-            'Warning: the "IPv6 only (AAAA)" strategy disables IPv4 (A) DNS queries. Resources without AAAA records will stop resolving without full IPv6 connectivity.',
+            'Внимание: «Только DNS IPv6 (AAAA)» отключает IPv4 (A). Ресурсы без AAAA перестанут открываться.',
+            'Warning: "IPv6 only (AAAA)" disables IPv4 (A) queries. Hosts without AAAA will fail to resolve.',
           )}
         </div>
       )}

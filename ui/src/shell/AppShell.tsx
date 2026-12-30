@@ -897,8 +897,8 @@ export function AppShell({ onOpenWizard, children }: AppShellProps) {
       aria-pressed={ecoActive}
       disabled={ecoBusy}
       title={tr(
-        'Эко-режим (Tachyon Lite) для слабых роутеров: пониженный приоритет прокси (nice 15), ct mark Short-Circuit + connlimit и гибернация фоновых проверок при нагрузке',
-        'Tachyon Lite eco mode for low-power routers: lower proxy priority (nice 15), ct mark Short-Circuit + connlimit and background check hibernation under load',
+        'Эко-режим (Tachyon Lite): nice 15, ct mark Short-Circuit + connlimit и пауза фоновых проверок',
+        'Tachyon Lite eco mode: nice 15, ct mark Short-Circuit + connlimit, background check hibernation',
       )}
       onClick={() => void handleToggleEco()}
     >

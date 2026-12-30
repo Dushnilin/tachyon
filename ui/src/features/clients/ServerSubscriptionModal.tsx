@@ -346,8 +346,8 @@ export function ServerSubscriptionModal({
         {tokenIsRedacted && !rotatedToken && (
           <div class="ty-form-row__desc">
             {tr(
-              'Текущий токен скрыт ([REDACTED]) и не перезаписывается при сохранении. Нажмите «Сменить токен», чтобы выпустить новый URL.',
-              'Current token is hidden ([REDACTED]) and preserved on save. Click "Rotate token" to issue a new URL.',
+              'Токен скрыт ([REDACTED]) и сохраняется без изменений. Нажмите «Сменить токен» для нового URL.',
+              'Token is hidden ([REDACTED]) and preserved on save. Click "Rotate token" for a new URL.',
             )}
           </div>
         )}

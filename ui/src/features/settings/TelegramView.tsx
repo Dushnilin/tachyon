@@ -220,7 +220,7 @@ export default function TelegramView(_props: ScreenProps) {
       ? (rawSections as Array<{ id?: string; label?: string; action?: string; enabled?: boolean }>)
       : [];
     return [
-      { value: '', label: tr('По умолчанию (авто — внутренний смешанный прокси)', 'Default (auto — service mixed proxy)') },
+      { value: '', label: tr('По умолчанию (внутренний прокси)', 'Default (service proxy)') },
       { value: 'direct', label: tr('Прямой WAN (без прокси)', 'Direct WAN (no proxy)') },
       { value: 'fallback_socks', label: tr('Резервный SOCKS5 прокси', 'Fallback SOCKS5 Proxy') },
       ...arr
@@ -479,7 +479,7 @@ export default function TelegramView(_props: ScreenProps) {
       key: 'quiet_hours_critical_bypass',
       type: 'switch',
       depends: (vals) => isBotEnabled(vals) && isEnabledFlag(vals.quiet_hours_enabled),
-      label: tr('Пропускать критичные алерты в тихие часы', 'Bypass Quiet Hours for Critical Alerts'),
+      label: tr('Критичные алерты в тихие часы', 'Allow critical alerts in quiet hours'),
       description: tr(
         'Сбои ядра и аварийные события доставляются даже в тихие часы.',
         'Deliver critical core crashes and emergency alerts even during quiet hours.',
@@ -563,7 +563,7 @@ export default function TelegramView(_props: ScreenProps) {
                   `Все проверки пройдены${botUsername ? ` (@${botUsername.replace(/^@/, '')})` : ''}`,
                   `All checks passed${botUsername ? ` (@${botUsername.replace(/^@/, '')})` : ''}`,
                 )
-              : tr('Обнаружены ошибки в конфигурации Telegram-бота', 'Telegram bot diagnostic checks found errors')}
+              : tr('Ошибки в настройках Telegram-бота', 'Telegram bot config errors')}
           </div>
           {diagChecks.map((check, idx) => {
             const passed = Boolean(check.ok ?? check.passed);

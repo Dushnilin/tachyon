@@ -314,8 +314,8 @@ export function ServerShareModal({
                 </strong>
                 <span class="ty-muted" style={{ fontSize: '12px' }}>
                   {normProto === 'tailscale'
-                    ? tr('Клиенты подключаются через ваш Tailscale tailnet — отдельная URI-ссылка не требуется.', 'Clients connect via your Tailscale tailnet — no standalone URI link is required.')
-                    : tr('Параметры подключения задаются вручную согласно вашему custom JSON inbound.', 'Client connection parameters follow your custom JSON inbound definition.')}
+                    ? tr('Подключение через Tailscale tailnet — URI не требуется.', 'Connect via Tailscale tailnet — no URI required.')
+                    : tr('Параметры задаются по вашему custom JSON inbound.', 'Connection params follow your custom JSON inbound.')}
                 </span>
               </div>
             )}
@@ -323,8 +323,8 @@ export function ServerShareModal({
             {showCgnatWarn && (
               <div class="fkp-server-info-modal__warning" role="status" data-share-cgnat-warn="true">
                 {tr(
-                  'Выбран частный или CGNAT IP-адрес. Внешние клиенты из интернета не смогут подключиться напрямую — укажите публичный IP или DDNS.',
-                  'Selected address is private or CGNAT. External internet clients cannot reach it directly — choose a public IP or DDNS hostname.',
+                  'Частный/CGNAT IP недоступен из интернета — укажите публичный IP или DDNS.',
+                  'Private/CGNAT IP is unreachable from the internet — use public IP or DDNS.',
                 )}
               </div>
             )}

@@ -186,20 +186,33 @@ export function extractTrCallsInSource(
       node.arguments.length === 2
     ) {
       const arg0 = node.arguments[0];
+      const arg1 = node.arguments[1];
       if (ts.isStringLiteral(arg0) || ts.isNoSubstitutionTemplateLiteral(arg0)) {
         const ruText = arg0.text;
-        let idx = state.indexByRu.get(ruText);
-        if (idx === undefined) {
-          idx = state.ruStrings.length;
-          state.indexByRu.set(ruText, idx);
-          state.ruStrings.push(ruText);
+        if (
+          usePlaceholder &&
+          (ts.isStringLiteral(arg1) || ts.isNoSubstitutionTemplateLiteral(arg1)) &&
+          arg1.text === ruText
+        ) {
+          replacements.push({
+            start: node.getStart(sf),
+            end: node.getEnd(),
+            text: JSON.stringify(ruText),
+          });
+        } else {
+          let idx = state.indexByRu.get(ruText);
+          if (idx === undefined) {
+            idx = state.ruStrings.length;
+            state.indexByRu.set(ruText, idx);
+            state.ruStrings.push(ruText);
+          }
+          state.callCount += 1;
+          replacements.push({
+            start: arg0.getStart(sf),
+            end: arg0.getEnd(),
+            text: usePlaceholder ? `"__TY_RU_${idx}__"` : String(idx),
+          });
         }
-        state.callCount += 1;
-        replacements.push({
-          start: arg0.getStart(sf),
-          end: arg0.getEnd(),
-          text: usePlaceholder ? `"__TY_RU_${idx}__"` : String(idx),
-        });
       }
     }
 

@@ -16,7 +16,7 @@ export type SettingsSubTab =
 export interface LocalizedChoice {
   value: string;
   labelRu: string;
-  labelEn: string;
+  labelEn?: string;
 }
 
 export interface SettingsSchemaContext {
@@ -46,7 +46,7 @@ export interface SettingsFieldSpec {
   storeKey?: string;
   type: SchemaFieldType;
   labelRu: string;
-  labelEn: string;
+  labelEn?: string;
   descRu?: string;
   descEn?: string;
   placeholder?: string;
@@ -436,13 +436,13 @@ export function buildSettingsFields(
       ? spec.dynamicOptions(ctx)
       : spec.options?.map((o) => ({
           value: o.value,
-          label: tr(o.labelRu, o.labelEn),
+          label: tr(o.labelRu, o.labelEn ?? o.labelRu),
         }));
     const choices = spec.dynamicChoices
       ? spec.dynamicChoices(ctx)
       : spec.choices?.map((c) => ({
           value: c.value,
-          label: tr(c.labelRu, c.labelEn),
+          label: tr(c.labelRu, c.labelEn ?? c.labelRu),
         }));
     const dynlistChoices = spec.dynamicDynlistChoices
       ? spec.dynamicDynlistChoices(ctx)
@@ -462,7 +462,7 @@ export function buildSettingsFields(
     const disabled = spec.dynamicDisabled ? spec.dynamicDisabled(ctx) : spec.disabled;
     out.push({
       key,
-      label: tr(spec.labelRu, spec.labelEn),
+      label: tr(spec.labelRu, spec.labelEn ?? spec.labelRu),
       type: spec.type,
       placeholder,
       description,

@@ -1,5 +1,5 @@
 import { useState } from 'preact/hooks';
-import { IconCheck, IconCopy, IconExternalLink, IconSparkles } from '../../../components/Icons';
+import { IconCheck, IconCopy, IconExternalLink } from '../../../components/Icons';
 import { ModalActions } from '../../../components/Modal';
 import { tr } from '../../../i18n';
 import { closeModal, openModal } from '../../../store/modalStore';
@@ -16,14 +16,50 @@ interface CryptoTile {
 
 const CRYPTO_LIST: CryptoTile[] = [
   { name: 'Bitcoin', badge: 'BTC', icon: '₿', accent: '#f59e0b', address: 'bc1q9ehdv7y9g948jejyflkq7xmau3tytgunxgh35h' },
-  { name: 'Ethereum', badge: 'ETH / ERC-20', icon: 'Ξ', accent: '#0a84ff', address: '0x6CB7a4547eD62EF64990D5C6B5D9fdA58EB223E6' },
-  { name: 'TON', badge: 'TON', icon: '◆', accent: '#0ea5e9', address: 'UQDPhLRjMz5KltDLACAT3YXXHDVEtIDOHky2i33ZIOtsMEoR' },
-  { name: 'Solana', badge: 'SOL', icon: '◎', accent: '#10b981', address: '3csTGaNeU9KjhCKHEKAU3XLS5UfVjEeBVhXihpsETZwh' },
+  { name: 'Ethereum', badge: 'ETH / ERC-20', icon: 'Ξ', accent: '#60a5fa', address: '0x6CB7a4547eD62EF64990D5C6B5D9fdA58EB223E6' },
+  { name: 'TON', badge: 'TON', icon: '◆', accent: '#38bdf8', address: 'UQDPhLRjMz5KltDLACAT3YXXHDVEtIDOHky2i33ZIOtsMEoR' },
+  { name: 'Solana', badge: 'SOL', icon: '◎', accent: '#34d399', address: '3csTGaNeU9KjhCKHEKAU3XLS5UfVjEeBVhXihpsETZwh' },
 ];
 
-const BOOSTY_URL = 'https://boosty.to/tachyon';
-const OZON_SBP_URL = 'https://finance.ozon.ru/apps/sbp/ozonbankpay/019af2ed-d158-77a9-a698-2805a5e61be5';
-const CLOUDTIPS_URL = 'https://pay.cloudtips.ru/p/449c5ef9';
+const DIRECT_METHODS: Array<{
+  titleRu: string;
+  titleEn: string;
+  descRu: string;
+  descEn: string;
+  ctaRu: string;
+  ctaEn: string;
+  url: string;
+  primary?: boolean;
+}> = [
+  {
+    titleRu: 'Boosty',
+    titleEn: 'Boosty',
+    descRu: 'Ежемесячная подписка или разовый донат',
+    descEn: 'Monthly subscription or one-time donation',
+    ctaRu: 'Открыть Boosty',
+    ctaEn: 'Open Boosty',
+    url: 'https://boosty.to/tachyon',
+    primary: true,
+  },
+  {
+    titleRu: 'СБП (Ozon Банк)',
+    titleEn: 'SBP (Ozon Bank)',
+    descRu: 'Мгновенный перевод по СБП без комиссии',
+    descEn: 'Instant SBP transfer without fees',
+    ctaRu: 'Перевести по СБП',
+    ctaEn: 'Transfer via SBP',
+    url: 'https://finance.ozon.ru/apps/sbp/ozonbankpay/019af2ed-d158-77a9-a698-2805a5e61be5',
+  },
+  {
+    titleRu: 'Карты РФ / СБП',
+    titleEn: 'Cards / SBP',
+    descRu: 'Быстрая поддержка через CloudTips',
+    descEn: 'Quick donation via CloudTips',
+    ctaRu: 'Открыть CloudTips',
+    ctaEn: 'Open CloudTips',
+    url: 'https://pay.cloudtips.ru/p/449c5ef9',
+  },
+];
 
 function SupportModalContent({ modalId }: { modalId: string }) {
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -33,88 +69,74 @@ function SupportModalContent({ modalId }: { modalId: string }) {
     if (ok) {
       setCopiedId(badge);
       showToast(tr('Адрес скопирован', 'Address copied'), 'success');
-      setTimeout(() => {
+      window.setTimeout(() => {
         setCopiedId((cur) => (cur === badge ? null : cur));
       }, 1800);
     } else {
-      showToast(tr('Ошибка', 'Error'), 'error');
+      showToast(tr('Не удалось скопировать адрес', 'Failed to copy address'), 'error');
     }
   };
 
   return (
-    <div class="ty-stack" style={{ gap: '12px' }}>
-      <div class="tachyon-health-card" style={{ justifyContent: 'flex-start', gap: '12px', padding: '12px 14px' }}>
-        <IconSparkles size={18} />
-        <p style={{ margin: 0, fontSize: '13px', lineHeight: 1.5 }}>
-          {tr(
-            'Если Tachyon помогает в ежедневной работе сети, вы можете поддержать дальнейшее развитие проекта.',
-            'If Tachyon powers your daily networking, consider supporting ongoing development.',
-          )}
-        </p>
-      </div>
+    <div class="ty-support">
+      <p class="ty-support__lead">
+        {tr(
+          'Tachyon — открытый и бесплатный проект. Поддержка помогает оплачивать тестовые серверы и ускорять релизы.',
+          'Tachyon is free and open-source. Support funds test servers and faster releases.',
+        )}
+      </p>
 
       <div class="ty-support-grid">
-        <div class="ty-support-card">
-          <div>
-            <div style={{ fontWeight: 600, fontSize: '14px' }}>Boosty</div>
-            <div class="ty-muted" style={{ fontSize: '12px', marginTop: '2px' }}>
-              {tr('Подписки и разовые донаты', 'Subscriptions and one-time donations')}
+        {DIRECT_METHODS.map((m) => (
+          <div key={m.url} class={`ty-support-card${m.primary ? ' is-primary' : ''}`}>
+            <div class="ty-support-card__body">
+              <div class="ty-support-card__title">{tr(m.titleRu, m.titleEn)}</div>
+              <div class="ty-support-card__desc">{tr(m.descRu, m.descEn)}</div>
             </div>
+            <button
+              type="button"
+              class={`btn btn-sm${m.primary ? ' btn-primary' : ''}`}
+              onClick={() => window.open(m.url, '_blank', 'noopener,noreferrer')}
+            >
+              <IconExternalLink size={12} />
+              <span>{tr(m.ctaRu, m.ctaEn)}</span>
+            </button>
           </div>
-          <button type="button" class="btn btn-primary btn-sm" onClick={() => window.open(BOOSTY_URL, '_blank', 'noopener,noreferrer')}>
-            <IconExternalLink size={12} />
-            {tr('Открыть Boosty', 'Support on Boosty')}
-          </button>
-        </div>
-
-        <div class="ty-support-card">
-          <div>
-            <div style={{ fontWeight: 600, fontSize: '14px' }}>{tr('СБП (Ozon Банк)', 'SBP (Ozon Bank)')}</div>
-            <div class="ty-muted" style={{ fontSize: '12px', marginTop: '2px' }}>
-              {tr('Мгновенный перевод по СБП без комиссии', 'Instant SBP transfer without fees')}
-            </div>
-          </div>
-          <button type="button" class="btn btn-sm" onClick={() => window.open(OZON_SBP_URL, '_blank', 'noopener,noreferrer')}>
-            <IconExternalLink size={12} />
-            {tr('Открыть СБП', 'Support via SBP')}
-          </button>
-        </div>
-
-        <div class="ty-support-card">
-          <div>
-            <div style={{ fontWeight: 600, fontSize: '14px' }}>{tr('Карты РФ / СБП', 'Cards / SBP')}</div>
-            <div class="ty-muted" style={{ fontSize: '12px', marginTop: '2px' }}>
-              {tr('Быстрый перевод через CloudTips', 'Quick donation via CloudTips')}
-            </div>
-          </div>
-          <button type="button" class="btn btn-sm" onClick={() => window.open(CLOUDTIPS_URL, '_blank', 'noopener,noreferrer')}>
-            <IconExternalLink size={12} />
-            {tr('Открыть CloudTips', 'Support on CloudTips')}
-          </button>
-        </div>
+        ))}
       </div>
 
-      <div class="card ty-stack" style={{ gap: '10px' }}>
-        <b style={{ fontSize: '12.5px' }}>{tr('Криптовалюты', 'Cryptocurrency')}</b>
+      <div class="ty-support-section">
+        <div class="ty-support-section__head">
+          <span class="tachyon_diag-caption">{tr('Криптовалюты', 'Cryptocurrency')}</span>
+          <span class="ty-muted">{tr('Нажмите на адрес, чтобы скопировать', 'Click an address to copy')}</span>
+        </div>
         <div class="ty-support-crypto-grid">
           {CRYPTO_LIST.map((item) => {
             const isCopied = copiedId === item.badge;
             return (
-              <div key={item.badge} class="ty-support-card" style={{ gap: '8px' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
-                    <span style={{ fontWeight: 700, fontSize: '14px', color: item.accent }}>{item.icon}</span>
+              <div key={item.badge} class={`ty-support-card ty-support-card--crypto${isCopied ? ' is-copied' : ''}`}>
+                <div class="ty-support-crypto__top">
+                  <div class="ty-support-crypto__id">
+                    <span class="ty-support-crypto__glyph" style={{ color: item.accent }}>{item.icon}</span>
                     <div>
-                      <div style={{ fontWeight: 600, fontSize: '13px', lineHeight: 1.2 }}>{item.name}</div>
-                      <div class="ty-muted" style={{ fontSize: '10.5px' }}>{item.badge}</div>
+                      <div class="ty-support-card__title">{item.name}</div>
+                      <div class="ty-support-crypto__net">{item.badge}</div>
                     </div>
                   </div>
-                  <button type="button" class={`btn btn-sm${isCopied ? ' btn-primary' : ''}`} onClick={() => void handleCopy(item.badge, item.address)}>
+                  <button
+                    type="button"
+                    class={`btn btn-sm${isCopied ? ' btn-primary' : ''}`}
+                    onClick={() => void handleCopy(item.badge, item.address)}
+                  >
                     {isCopied ? <IconCheck size={12} /> : <IconCopy size={12} />}
-                    {isCopied ? tr('Скопировано!', 'Copied!') : tr('Копировать', 'Copy')}
+                    <span>{isCopied ? tr('Скопировано', 'Copied') : tr('Копировать', 'Copy')}</span>
                   </button>
                 </div>
-                <code class="ty-support-code" title={item.address} onClick={() => void handleCopy(item.badge, item.address)}>
+                <code
+                  class="ty-support-code"
+                  title={item.address}
+                  onClick={() => void handleCopy(item.badge, item.address)}
+                >
                   {item.address}
                 </code>
               </div>

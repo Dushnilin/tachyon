@@ -16,6 +16,40 @@ function formatRemaining(untilMs: number): string {
   return `${Math.floor(remSec / 60)}m ${remSec % 60}s`;
 }
 
+function verdictLbl(v: string): string {
+  switch (v.toLowerCase()) {
+    case 'ok': case 'healthy': return tr('Доступен', 'Reachable');
+    case 'filter_sni': return tr('Фильтр SNI', 'SNI filter');
+    case 'partial_block': return tr('TLS не отвечает', 'TLS unreachable');
+    case 'port_block': return tr('Порт недоступен', 'Port unreachable');
+    case 'shape': return tr('Ограничение скорости', 'Rate shaped');
+    default: return v || tr('Неизвестно', 'Unknown');
+  }
+}
+
+function causeLbl(c: string): string {
+  switch (c.toLowerCase()) {
+    case 'address': return tr('Ограничение IP', 'IP limit');
+    case 'filter': return tr('Фильтр SNI', 'SNI filter');
+    case 'strategy': return tr('Стратегия', 'Strategy');
+    case 'ip_throttle_16k': return tr('Лимит 16 КБ (IP)', '16 KB IP cap');
+    case 'sni_cap_16k': return tr('Лимит 16 КБ (SNI)', '16 KB SNI cap');
+    case 'unattributed': return tr('Не определена', 'Unattributed');
+    case 'none': case '': return '—';
+    default: return c;
+  }
+}
+
+function stateLbl(s: string): string {
+  switch (s.toLowerCase()) {
+    case 'quarantined': return tr('Карантин', 'Quarantined');
+    case 'flaky': return tr('Нестабилен', 'Flaky');
+    case 'healthy': return tr('Штатно', 'Healthy');
+    case 'observe_only': return tr('Наблюдение', 'Observe');
+    default: return s || '—';
+  }
+}
+
 function AddressesModalContent({ modalId }: { modalId: string }) {
   const [addresses, setAddresses] = useState<JsonRecord[]>([]);
   const [counters, setCounters] = useState<JsonRecord>({});
@@ -99,16 +133,16 @@ function AddressesModalContent({ modalId }: { modalId: string }) {
   };
 
   return (
-    <div class="ty-stack" style={{ gap: '12px' }}>
+    <div class="ty-stack ty-g12">
       <div class="ty-kpi-strip">
         <div class="ty-kpi-tile"><small>{tr('На карантине', 'Quarantined')}</small><strong>{asNumber(counters.quarantined, 0)}</strong></div>
         <div class="ty-kpi-tile"><small>{tr('Нестабильные', 'Flaky')}</small><strong>{asNumber(counters.flaky, 0)}</strong></div>
         <div class="ty-kpi-tile"><small>{tr('Наблюдение', 'Observe Only')}</small><strong>{asNumber(counters.observe_only, 0)}</strong></div>
         <div class="ty-kpi-tile"><small>{tr('Ложный карантин', 'False Quarantine')}</small><strong>{asNumber(counters.false_quarantine_total, 0)}</strong></div>
-        <div class="ty-kpi-tile"><small>Fail-Open</small><strong>{asBool(counters.fail_open, false) ? tr('Активен', 'Active') : tr('Выкл', 'Off')}</strong></div>
+        <div class="ty-kpi-tile"><small>{tr('Аварийный обход', 'Fail-Open')}</small><strong>{asBool(counters.fail_open, false) ? tr('Активен', 'Active') : tr('Выкл', 'Off')}</strong></div>
       </div>
 
-      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center' }}>
+      <div class="ty-fxc ty-fw ty-g8">
         <input
           type="text"
           class="ty-input"
@@ -140,15 +174,15 @@ function AddressesModalContent({ modalId }: { modalId: string }) {
 
       {checkResults.length > 0 && (
         <div class="tbl-wrap">
-          <table class="ty-table" style={{ fontSize: '12px', fontVariantNumeric: 'tabular-nums' }}>
-            <thead><tr><th>IP</th><th>TCP / TLS</th><th>TTFB / Rate</th><th>{tr('Вердикт', 'Verdict')}</th></tr></thead>
+          <table class="ty-table ty-stab__tbl">
+            <thead><tr><th>IP</th><th>TCP / TLS</th><th>{tr('Отклик / Скорость', 'TTFB / Rate')}</th><th>{tr('Вердикт', 'Verdict')}</th></tr></thead>
             <tbody>
               {checkResults.map((r, idx) => (
                 <tr key={asString(r.ip, String(idx))}>
                   <td><code>{asString(r.ip, '—')}</code></td>
-                  <td>{asBool(r.tcp, false) ? 'TCP OK' : 'TCP FAIL'} · {asBool(r.tls, false) ? 'TLS OK' : 'TLS FAIL'}</td>
-                  <td>{asNumber(r.ttfb_ms, 0)} ms · {asNumber(r.rate_kbps, 0)} KB/s</td>
-                  <td>{asString(r.verdict, 'unknown')}{asString(r.cause) ? ` (${asString(r.cause)})` : ''}</td>
+                  <td>{asBool(r.tcp, false) ? tr('TCP ОК', 'TCP OK') : tr('TCP сбой', 'TCP FAIL')} · {asBool(r.tls, false) ? tr('TLS ОК', 'TLS OK') : tr('TLS сбой', 'TLS FAIL')}</td>
+                  <td>{asNumber(r.ttfb_ms, 0)} {tr('мс', 'ms')} · {asNumber(r.rate_kbps, 0)} {tr('КБ/с', 'KB/s')}</td>
+                  <td>{verdictLbl(asString(r.verdict, 'unknown'))}{asString(r.cause) ? ` (${causeLbl(asString(r.cause))})` : ''}</td>
                 </tr>
               ))}
             </tbody>
@@ -156,14 +190,14 @@ function AddressesModalContent({ modalId }: { modalId: string }) {
         </div>
       )}
 
-      {error && <div class="badge badge-danger" style={{ whiteSpace: 'normal', padding: '8px 10px' }}>{error}</div>}
+      {error && <div class="badge badge-danger ty-stab__err">{error}</div>}
 
-      <div class="ty-muted" style={{ fontSize: '12px' }}>
+      <div class="ty-muted ty-stab__tbl">
         {loading ? tr('Загрузка списка адресов...', 'Loading addresses...') : `${tr('Отслеживаемых адресов:', 'Tracked addresses:')} ${addresses.length}`}
       </div>
 
       <div class="ty-table-scroll">
-        <table class="ty-table" style={{ fontSize: '12px', fontVariantNumeric: 'tabular-nums' }}>
+        <table class="ty-table ty-stab__tbl">
           <thead>
             <tr>
               <th>{tr('Хост', 'Host')}</th>
@@ -176,7 +210,7 @@ function AddressesModalContent({ modalId }: { modalId: string }) {
           </thead>
           <tbody>
             {addresses.length === 0 ? (
-              <tr><td colSpan={6} style={{ textAlign: 'center', padding: '16px' }} class="ty-muted">{tr('Список отслеживаемых адресов пуст.', 'Address health table is currently empty.')}</td></tr>
+              <tr><td colSpan={6} class="ty-muted ty-stab__empty">{tr('Список отслеживаемых адресов пуст.', 'Address health table is currently empty.')}</td></tr>
             ) : (
               addresses.map((entry, idx) => {
                 const ip = asString(entry.ip);
@@ -185,10 +219,10 @@ function AddressesModalContent({ modalId }: { modalId: string }) {
                   <tr key={`${ip}-${idx}`}>
                     <td>{h || '—'}</td>
                     <td><code>{ip}</code></td>
-                    <td><span class="badge badge-proto">{asString(entry.state, '—')}</span></td>
-                    <td title={asString(entry.attribution)}>{asString(entry.cause, '—')}</td>
+                    <td><span class="badge badge-proto">{stateLbl(asString(entry.state))}</span></td>
+                    <td title={asString(entry.attribution)}>{causeLbl(asString(entry.cause))}</td>
                     <td>{asNumber(entry.fail_count, 0)} / {formatRemaining(asNumber(entry.quarantine_until_ms, 0))}</td>
-                    <td style={{ display: 'flex', gap: '4px' }}>
+                    <td class="ty-row">
                       <button type="button" class="btn btn-sm" onClick={() => void runProbe(h, [ip])}>{tr('Проверить', 'Check')}</button>
                       <button type="button" class="btn btn-danger btn-sm" onClick={() => void handleRelease(ip)}>{tr('Снять', 'Release')}</button>
                     </td>

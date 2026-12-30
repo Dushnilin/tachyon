@@ -45,21 +45,60 @@ import {
 } from './fuzzerTypes';
 import { loadLanClientsForModal, type LanClientItem } from './lanClientsHelper';
 
+const INCOMPATIBLE_FUZZER_ACTIONS = new Set(['block', 'reject', 'direct', 'bypass', 'dns', 'hosts']);
+
 function readRuleSections(): FuzzerRuleSection[] {
-  const sections = asArray(appStore.getState().store?.sections);
-  return sections.map((entry, idx) => {
-    const rec = asRecord(entry);
+  const st = appStore.getState().store;
+  const sections = asArray(st?.sections);
+  const sources = asArray(st?.outbound_sources ?? (st as unknown as Record<string, unknown> | null)?.sources);
+  const desyncSourceIds = new Set<string>();
+  for (const src of sources) {
+    const sr = asRecord(src);
+    if (asString(sr.source_type).toLowerCase() === 'desync') {
+      const sid = asString(sr.id);
+      if (sid) desyncSourceIds.add(sid);
+    }
+  }
+  const out: FuzzerRuleSection[] = [];
+  for (let idx = 0; idx < sections.length; idx++) {
+    const rec = asRecord(sections[idx]);
     const id = asString(rec.id, asString(rec.name, `section_${idx + 1}`));
+    const rawAction = asString(rec.action, asString(rec.mode)).toLowerCase();
+    const connType = asString(rec.connection_type).toLowerCase();
+    if (INCOMPATIBLE_FUZZER_ACTIONS.has(rawAction) || INCOMPATIBLE_FUZZER_ACTIONS.has(connType)) {
+      continue;
+    }
+    const srcRefs = asArray(rec.outbound_source_refs).map((v) => asString(v));
+    const isDesync =
+      rawAction === 'desync' ||
+      connType === 'desync' ||
+      srcRefs.some((ref) => desyncSourceIds.has(ref));
     const domains = asArray(rec.domains ?? rec.custom_domains)
       .map((d) => asString(d).trim())
       .filter(Boolean);
-    return {
+    out.push({
       id,
       label: asString(rec.label, asString(rec.name, id)),
-      action: asString(rec.action, asString(rec.mode)),
+      action: isDesync ? 'desync' : (connType || rawAction || 'proxy'),
       domains,
-    };
-  });
+    });
+  }
+  return out;
+}
+
+function fuzzerPhaseLabel(raw: string, isRun: boolean): string {
+  switch (raw.trim().toLowerCase()) {
+    case '': return isRun ? tr('Выполняется…', 'Running…') : tr('Готов', 'Ready');
+    case 'idle': return tr('Готов', 'Ready');
+    case 'completed': case 'done': return tr('Завершено', 'Completed');
+    case 'stopped': case 'cancelled': return tr('Остановлено', 'Stopped');
+    case 'failed': case 'error': return tr('Ошибка', 'Error');
+    case 'detecting_dpi': case 'diagnosing': return tr('Анализ маршрута', 'Path Diagnosis');
+    case 'exploration': return tr('Подбор стратегий', 'Strategy Search');
+    case 'verification': return tr('Верификация', 'Verification');
+    case 'probing': return tr('Проверка узлов', 'Probing');
+    default: return raw;
+  }
 }
 
 function parsePatterns(raw: unknown): FuzzerPatternsConfig {
@@ -162,6 +201,9 @@ export function StrategyFuzzerModalContent({
   const [selectedDeviceProfile, setSelectedDeviceProfile] = useState('auto');
   const [lanClients, setLanClients] = useState<LanClientItem[]>([]);
   const [selectedDevices, setSelectedDevices] = useState<SelectedLanDeviceForFuzzer[]>([]);
+  const [configOpen, setConfigOpen] = useState(true);
+  const [devicesOpen, setDevicesOpen] = useState(false);
+  const autoCollapsedRef = useRef(false);
   const preferredSection = useMemo(
     () =>
       options.initialRuleSection ??
@@ -281,10 +323,7 @@ export function StrategyFuzzerModalContent({
       }
       setCurrentStrategy(currentLabel);
       setStatusText(
-        asString(
-          data.phase,
-          asString(data.status, isRun ? tr('Выполняется...', 'Running...') : ''),
-        ),
+        fuzzerPhaseLabel(asString(data.phase, asString(data.status)), isRun),
       );
       const errStr = asString(data.error);
       if (errStr) setError(errStr);
@@ -294,7 +333,13 @@ export function StrategyFuzzerModalContent({
       if (nextBanner) setDpiBanner(nextBanner);
 
       const parsedRows = parseResults(data.results ?? data.strategies);
-      if (parsedRows.length > 0) setResults(parsedRows);
+      if (parsedRows.length > 0) {
+        setResults(parsedRows);
+        if (!autoCollapsedRef.current) {
+          autoCollapsedRef.current = true;
+          setConfigOpen(false);
+        }
+      }
 
       const bestRec = data.best_strategy ? asRecord(data.best_strategy) : null;
       const bestItem = bestRec && asString(bestRec.args)
@@ -562,7 +607,7 @@ export function StrategyFuzzerModalContent({
   ];
 
   return (
-    <div class="ty-stack" style={{ gap: '12px' }}>
+    <div class="ty-stack ty-g12">
       <div class="ty-fuzzer-tabs" role="tablist">
         {tabs.map((tab) => (
           <button
@@ -580,195 +625,147 @@ export function StrategyFuzzerModalContent({
       </div>
 
       {activeTab === 'benchmark' && (
-        <div class="ty-stack" style={{ gap: '12px' }}>
-          <div class="ty-fuzzer-grid">
-            <div class="ty-fuzzer-field">
-              <label class="ty-fuzzer-label" for="fz-mode">
-                {tr('Режим подбора', 'Search Mode')}
-              </label>
-              <select
-                id="fz-mode"
-                class="ty-select"
-                value={mode}
-                onChange={(e) => setMode((e.currentTarget as HTMLSelectElement).value)}
-              >
-                <option value="presets">{tr('Быстрый бенчмарк (пресеты ~30+)', 'Quick Benchmark (Presets ~30+)')}</option>
-                <option value="adaptive">{tr('Адаптивный подбор', 'Adaptive Smart Fuzzing')}</option>
-                <option value="combinatorial">{tr('Глубокая матрица (~150-300+)', 'Combinatorial Deep Fuzzing (~150-300+)')}</option>
-                <option value="custom_only">{tr('Только мои стратегии', 'My Custom Strategies Only')}</option>
-              </select>
-            </div>
+        <div class="ty-fuzzer-body">
+          <div class="ty-fuzzer-cfg">
+            <div class="ty-fuzzer-cfg__panel">
+              <div class="ty-fuzzer-grid">
+                <div class="ty-fuzzer-field">
+                  <label class="ty-fuzzer-label" for="fz-mode">{tr('Режим подбора', 'Search Mode')}</label>
+                  <select id="fz-mode" class="ty-select" value={mode} onChange={(e) => setMode((e.currentTarget as HTMLSelectElement).value)}>
+                    <option value="presets">{tr('Быстрый (пресеты ~30+)', 'Quick (Presets ~30+)')}</option>
+                    <option value="adaptive">{tr('Адаптивный подбор', 'Adaptive Smart')}</option>
+                    <option value="combinatorial">{tr('Глубокая матрица (~150+)', 'Combinatorial (~150+)')}</option>
+                    <option value="custom_only">{tr('Только мои стратегии', 'My Strategies Only')}</option>
+                  </select>
+                </div>
 
-            <div class="ty-fuzzer-field">
-              <label class="ty-fuzzer-label" for="fz-timeout">
-                {tr('Таймаут бенчмарка', 'Benchmark Timeout')}
-              </label>
-              <select
-                id="fz-timeout"
-                class="ty-select"
-                value={String(timeoutSecs)}
-                onChange={(e) => setTimeoutSecs(Number((e.currentTarget as HTMLSelectElement).value))}
-              >
-                <option value="900">{tr('15 мин — быстрый', '15 min — Quick')}</option>
-                <option value="1800">{tr('30 мин — стандарт', '30 min — Standard')}</option>
-                <option value="2700">{tr('45 мин — глубокий (рекоменд.)', '45 min — Deep (Recommended)')}</option>
-                <option value="3600">{tr('60 мин — полный', '60 min — Exhaustive')}</option>
-                <option value="0">{tr('Без лимита', 'Unlimited')}</option>
-              </select>
-            </div>
+                <div class="ty-fuzzer-field">
+                  <label class="ty-fuzzer-label" for="fz-timeout">{tr('Таймаут', 'Timeout')}</label>
+                  <select id="fz-timeout" class="ty-select" value={String(timeoutSecs)} onChange={(e) => setTimeoutSecs(Number((e.currentTarget as HTMLSelectElement).value))}>
+                    <option value="900">{tr('15 мин — быстрый', '15 min — Quick')}</option>
+                    <option value="1800">{tr('30 мин — стандарт', '30 min — Standard')}</option>
+                    <option value="2700">{tr('45 мин — глубокий', '45 min — Deep')}</option>
+                    <option value="3600">{tr('60 мин — полный', '60 min — Full')}</option>
+                    <option value="0">{tr('Без лимита', 'Unlimited')}</option>
+                  </select>
+                </div>
 
-            <div class="ty-fuzzer-field">
-              <label class="ty-fuzzer-label" for="fz-profile">
-                {tr('Профиль устройства', 'Device Profile')}
-              </label>
-              <select
-                id="fz-profile"
-                class="ty-select"
-                value={selectedDeviceProfile}
-                onChange={(e) => setSelectedDeviceProfile((e.currentTarget as HTMLSelectElement).value)}
-              >
-                {deviceProfiles.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name}
-                  </option>
-                ))}
-              </select>
-              {profileHint && (
-                <div class="ty-muted" style={{ fontSize: '11px', lineHeight: 1.35 }}>
-                  {profileHint}
+                <div class="ty-fuzzer-field">
+                  <label class="ty-fuzzer-label" for="fz-profile" title={profileHint}>{tr('Профиль устройства', 'Device Profile')}</label>
+                  <select id="fz-profile" class="ty-select" value={selectedDeviceProfile} title={profileHint} onChange={(e) => setSelectedDeviceProfile((e.currentTarget as HTMLSelectElement).value)}>
+                    {deviceProfiles.map((p) => (
+                      <option key={p.id} value={p.id}>{p.name}</option>
+                    ))}
+                  </select>
+                </div>
+
+                {!options.onApplyStrategy && (
+                  <div class="ty-fuzzer-field">
+                    <label class="ty-fuzzer-label" for="fz-section">{tr('Целевая секция', 'Target Section')}</label>
+                    <select id="fz-section" class="ty-select" value={selectedRuleSection} onChange={(e) => setSelectedRuleSection((e.currentTarget as HTMLSelectElement).value)}>
+                      <option value="">{tr('— Выберите секцию —', '-- Select section --')}</option>
+                      {rules.map((r) => (
+                        <option key={r.id} value={r.id}>
+                          {r.label}{r.action ? ` [${r.action}]` : ''}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+              </div>
+
+              <div class="ty-fuzzer-row-head">
+                <div class="ty-fuzzer-presets">
+                  <button type="button" class="btn btn-sm" onClick={() => setConfigOpen((v) => !v)}>
+                    {tr('Сервисы и цели', 'Target Services')}: {selectedTargets.length}
+                    {configOpen ? ' ▴' : ' ▾'}
+                  </button>
+                  <button type="button" class="btn btn-sm" onClick={() => setDevicesOpen((v) => !v)}>
+                    {selectedDevices.length > 0
+                      ? `${tr('Устройства LAN', 'LAN Devices')}: ${selectedDevices.length}`
+                      : tr('Устройства LAN', 'LAN Devices')}
+                    {devicesOpen ? ' ▴' : ' ▾'}
+                  </button>
+                  <button type="button" class="btn btn-sm" onClick={handleUseSectionDomains}>
+                    {tr('Домены из секции', 'Use section domains')}
+                  </button>
+                </div>
+                <label class="ty-fuzzer-check">
+                  <input type="checkbox" checked={autoApply} onChange={(e) => setAutoApply((e.currentTarget as HTMLInputElement).checked)} />
+                  <span>{tr('Автоприменение лучшей', 'Auto-apply best')}</span>
+                </label>
+              </div>
+
+              {configOpen && (
+                <div class="ty-fuzzer-field">
+                  <div class="ty-fuzzer-row-head">
+                    <span class="ty-fuzzer-label">{tr('Наборы сервисов', 'Service Suites')}</span>
+                    <div class="ty-fuzzer-presets">
+                      <button type="button" class="btn btn-sm" onClick={() => setSelectedTargets(['youtube_suite', 'discord_suite', 'cs2_faceit_suite'])}>
+                        YouTube + Discord + CS2
+                      </button>
+                      <button type="button" class="btn btn-sm" onClick={() => setSelectedTargets(['cs2_faceit_suite', 'discord_suite'])}>
+                        {tr('Игры + Discord (UDP)', 'Games + Discord (UDP)')}
+                      </button>
+                      <button type="button" class="btn btn-sm" onClick={() => setSelectedTargets(['youtube_suite'])}>
+                        {tr('Только YouTube', 'YouTube Only')}
+                      </button>
+                    </div>
+                  </div>
+                  <div class="ty-fuzzer-suites">
+                    {suites.map((opt) => (
+                      <label key={opt.value} class="ty-fuzzer-check">
+                        <input
+                          type="checkbox"
+                          checked={selectedTargets.includes(opt.value)}
+                          onChange={(e) => handleToggleTarget(opt.value, (e.currentTarget as HTMLInputElement).checked)}
+                        />
+                        <span>{opt.label}</span>
+                      </label>
+                    ))}
+                  </div>
+                  {selectedTargets.includes('custom') && (
+                    <textarea
+                      class="ty-input mono ty-fuzzer-custom"
+                      rows={2}
+                      placeholder={'youtube.com\ndiscord.com, example.org:8443/path'}
+                      value={customUrl}
+                      onInput={(e) => setCustomUrl((e.currentTarget as HTMLTextAreaElement).value)}
+                    />
+                  )}
+                </div>
+              )}
+
+              {devicesOpen && (
+                <div class="ty-fuzzer-devices">
+                  {lanClients.filter((c) => Boolean(c.ip.trim() || c.mac.trim())).length > 0 ? (
+                    lanClients
+                      .filter((c) => Boolean(c.ip.trim() || c.mac.trim()))
+                      .map((client) => {
+                        const key = (client.mac || client.ip).toLowerCase();
+                        const active = selectedDevices.some((d) => (d.mac || d.ip).toLowerCase() === key);
+                        const rawHost = client.hostname.trim();
+                        const displayName = rawHost && rawHost !== '—' && rawHost !== '-' ? rawHost : client.ip || client.mac;
+                        const showIp = Boolean(client.ip.trim()) && displayName !== client.ip;
+                        return (
+                          <button
+                            key={key}
+                            type="button"
+                            class={`ty-fuzzer-chip${active ? ' is-active' : ''}`}
+                            onClick={() => toggleDeviceChip(client)}
+                          >
+                            {active && <IconCheck size={11} />}
+                            <span>{displayName}</span>
+                            {showIp && <span class="ty-muted mono">{client.ip}</span>}
+                          </button>
+                        );
+                      })
+                  ) : (
+                    <span class="ty-muted">{tr('Активные устройства LAN не обнаружены', 'No active LAN devices found')}</span>
+                  )}
                 </div>
               )}
             </div>
-
-            {!options.onApplyStrategy && (
-              <div class="ty-fuzzer-field">
-                <label class="ty-fuzzer-label" for="fz-section">
-                  {tr('Применить стратегию к секции', 'Apply Strategy To')}
-                </label>
-                <select
-                  id="fz-section"
-                  class="ty-select"
-                  value={selectedRuleSection}
-                  onChange={(e) => setSelectedRuleSection((e.currentTarget as HTMLSelectElement).value)}
-                >
-                  <option value="">{tr('— Выберите секцию —', '-- Select section --')}</option>
-                  {rules.map((r) => (
-                    <option key={r.id} value={r.id}>
-                      {r.label}
-                      {r.action ? ` [${r.action}]` : ''}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
-          </div>
-
-          <div class="ty-fuzzer-field">
-            <span class="ty-fuzzer-label">
-              {tr('Привязать стратегию к устройствам LAN', 'Bind Strategy to LAN Devices')}
-            </span>
-            {lanClients.filter((c) => Boolean(c.ip.trim() || c.mac.trim())).length > 0 ? (
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
-                {lanClients
-                  .filter((c) => Boolean(c.ip.trim() || c.mac.trim()))
-                  .map((client) => {
-                    const key = (client.mac || client.ip).toLowerCase();
-                    const active = selectedDevices.some((d) => (d.mac || d.ip).toLowerCase() === key);
-                    const rawHost = client.hostname.trim();
-                    const displayName = rawHost && rawHost !== '—' && rawHost !== '-' ? rawHost : client.ip || client.mac;
-                    const showIp = Boolean(client.ip.trim()) && displayName !== client.ip;
-                    return (
-                      <button
-                        key={key}
-                        type="button"
-                        class={`ty-fuzzer-chip${active ? ' is-active' : ''}`}
-                        onClick={() => toggleDeviceChip(client)}
-                      >
-                        {active && <IconCheck size={11} />}
-                        <span>{displayName}</span>
-                        {showIp && (
-                          <span class="ty-muted mono" style={{ fontSize: '10px' }}>
-                            {client.ip}
-                          </span>
-                        )}
-                      </button>
-                    );
-                  })}
-              </div>
-            ) : (
-              <div class="ty-muted" style={{ fontSize: '11.5px' }}>
-                {tr('Активные устройства LAN не обнаружены', 'No active LAN devices found')}
-              </div>
-            )}
-          </div>
-
-          <div class="ty-fuzzer-field">
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '6px' }}>
-              <span class="ty-fuzzer-label">
-                {tr('Целевые сервисы и наборы', 'Target Services / Suites')}
-              </span>
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '5px', alignItems: 'center' }}>
-                <button
-                  type="button"
-                  class="btn btn-sm"
-                  style={{ fontSize: '11px', padding: '2px 7px' }}
-                  onClick={() => setSelectedTargets(['youtube_suite', 'discord_suite', 'cs2_faceit_suite'])}
-                >
-                  YouTube + Discord + CS2
-                </button>
-                <button
-                  type="button"
-                  class="btn btn-sm"
-                  style={{ fontSize: '11px', padding: '2px 7px' }}
-                  onClick={() => setSelectedTargets(['cs2_faceit_suite', 'discord_suite'])}
-                >
-                  CS2 / Faceit + Discord (Games + UDP)
-                </button>
-                <button
-                  type="button"
-                  class="btn btn-sm"
-                  style={{ fontSize: '11px', padding: '2px 7px' }}
-                  onClick={() => setSelectedTargets(['youtube_suite'])}
-                >
-                  {tr('Только YouTube', 'YouTube Only')}
-                </button>
-              </div>
-            </div>
-            <div class="ty-fuzzer-suites">
-              {suites.map((opt) => (
-                <label key={opt.value} style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', cursor: 'pointer' }}>
-                  <input
-                    type="checkbox"
-                    checked={selectedTargets.includes(opt.value)}
-                    onChange={(e) => handleToggleTarget(opt.value, (e.currentTarget as HTMLInputElement).checked)}
-                  />
-                  <span>{opt.label}</span>
-                </label>
-              ))}
-            </div>
-            <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap', marginTop: '4px' }}>
-              <button type="button" class="btn btn-sm" onClick={handleUseSectionDomains}>
-                {tr('Использовать домены из секции', 'Use domains from section')}
-              </button>
-              <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '12px', cursor: 'pointer' }}>
-                <input
-                  type="checkbox"
-                  checked={autoApply}
-                  onChange={(e) => setAutoApply((e.currentTarget as HTMLInputElement).checked)}
-                />
-                <span>{tr('Автоприменение лучшей стратегии', 'Auto-apply best strategy')}</span>
-              </label>
-            </div>
-            {selectedTargets.includes('custom') && (
-              <textarea
-                class="ty-input mono"
-                rows={3}
-                style={{ width: '100%', resize: 'vertical', marginTop: '4px' }}
-                placeholder={'youtube.com\ndiscord.com, example.org:8443/path\nudp://stun.l.google.com:19302'}
-                value={customUrl}
-                onInput={(e) => setCustomUrl((e.currentTarget as HTMLTextAreaElement).value)}
-              />
-            )}
           </div>
 
           {dpiBanner && (() => {
@@ -779,16 +776,35 @@ export function StrategyFuzzerModalContent({
               ip_block: tr('Таймаут IP', 'IP Timeout'),
               sandbox_error: tr('Ошибка песочницы', 'Sandbox Error'),
               unknown: tr('Фильтрация маршрута', 'Transit Filter'),
-              none: tr('Прямое OK', 'Direct OK'),
+              none: tr('Прямой доступ ОК', 'Direct OK'),
             };
             const traitLabels: Record<string, string> = {
-              control_sni_ok: tr('Контроль SNI OK', 'Control SNI OK'),
-              control_sni_failed: tr('Контроль SNI FAIL', 'Control SNI FAIL'),
-              tls13_filtered: tr('Лимит TLS 1.3', 'TLS 1.3 Limited'),
-              tls12_filtered: tr('Лимит TLS 1.2', 'TLS 1.2 Limited'),
-              ip_level_loss: tr('Потери IP', 'IP Loss'),
-              post_handshake_cap: tr('Лимит 16–32 КБ', '16-32 KB Cap'),
-              sni_filtered_both_tls: tr('SNI TLS 1.2/1.3', 'SNI TLS 1.2+1.3'),
+              control_sni_ok: tr('Контроль ОК', 'Control OK'),
+              control_sni_failed: tr('Контроль: сбой', 'Control fail'),
+              tls13_filtered: tr('Фильтр TLS 1.3', 'TLS 1.3 filter'),
+              tls12_filtered: tr('Фильтр TLS 1.2', 'TLS 1.2 filter'),
+              tls13_ok: tr('TLS 1.3 ОК', 'TLS 1.3 OK'),
+              tls12_ok: tr('TLS 1.2 ОК', 'TLS 1.2 OK'),
+              tls13_only_snifilter: tr('SNI TLS 1.3', 'SNI TLS 1.3'),
+              tls12_only_snifilter: tr('SNI TLS 1.2', 'SNI TLS 1.2'),
+              tls13_not_supported_by_server: tr('Нет TLS 1.3', 'No TLS 1.3'),
+              tls12_not_supported_by_server: tr('Нет TLS 1.2', 'No TLS 1.2'),
+              ip_level_loss: tr('Ограничение IP', 'IP limit'),
+              post_handshake_cap: tr('Лимит 16 КБ', '16 KB cap'),
+              sni_filtered_both_tls: tr('SNI TLS 1.2/1.3', 'SNI TLS 1.2/1.3'),
+              active_tcp_rst: tr('TCP RST', 'TCP RST'),
+              post_sni_stall: tr('Замирание SNI', 'SNI stall'),
+              tcp_syn_ok_tls_filtered: tr('TCP ОК, TLS сбой', 'TCP OK, TLS fail'),
+              adaptive_repeat_failed: tr('Повтор: сбой', 'Repeat fail'),
+              http_path_interference: tr('Фильтр HTTP', 'HTTP filter'),
+              direct_clean: tr('Прямой ОК', 'Direct OK'),
+              dns_failed: tr('Сбой DNS', 'DNS fail'),
+              sandbox_error: tr('Сбой песочницы', 'Sandbox err'),
+              filter_class_l0_minus: tr('Класс L0-', 'Class L0-'),
+              filter_class_l0: tr('Класс L0', 'Class L0'),
+              filter_class_l0_seqovl: tr('Класс L0+SeqOvl', 'Class L0+SeqOvl'),
+              filter_class_l2: tr('Класс L2', 'Class L2'),
+              filter_class_window: tr('Оконный фильтр', 'Window filter'),
             };
             const bannerCls =
               dpiBanner.type === 'none'
@@ -798,25 +814,28 @@ export function StrategyFuzzerModalContent({
                   : 'tachyon-fuzzer-dpi-banner';
             const diag = dpiBanner.filterDiagnosis;
             const probes = diag ? asRecord(diag.probes) : {};
+            const okTxt = tr('ОК', 'OK');
+            const failTxt = tr('Сбой', 'FAIL');
+            const naTxt = tr('Н/Д', 'N/A');
             const fmtP = (okKey: string, msKey: string, uKey?: string) => {
-              if (uKey && asBool(probes[uKey], false)) return 'N/A';
+              if (uKey && asBool(probes[uKey], false)) return naTxt;
               const ok = asBool(probes[okKey], false);
               const ms = asNumber(probes[msKey], 0);
-              return ok ? `OK${ms > 0 ? ` (${ms} ms)` : ''}` : 'FAIL';
+              return ok ? `${okTxt}${ms > 0 ? ` (${ms} ${tr('мс', 'ms')})` : ''}` : failTxt;
             };
             const probeParts: string[] = [];
             if (diag && Object.keys(probes).length > 0) {
               const host = asString(probes.host);
               const rip = asString(probes.resolved_ip);
               if (host) probeParts.push(`${tr('Цель', 'Target')}: ${rip ? `${host} (${rip})` : host}`);
-              probeParts.push(`Phase 0 (${asString(probes.control_sni, 'control')}): ${fmtP('phase0_ok', 'phase0_ms')}`);
+              probeParts.push(`${tr('Контроль', 'Control')} (${asString(probes.control_sni, 'SNI')}): ${fmtP('phase0_ok', 'phase0_ms')}`);
               probeParts.push(`TLS 1.3: ${fmtP('tls13_ok', 'tls13_ms', 'tls13_server_unsupported')}`);
               probeParts.push(`TLS 1.2: ${fmtP('tls12_ok', 'tls12_ms', 'tls12_server_unsupported')}`);
               if (typeof probes.repeat_ok === 'boolean') {
-                probeParts.push(`${tr('Повтор', 'Repeat')}: ${probes.repeat_ok ? 'OK' : 'FAIL'}`);
+                probeParts.push(`${tr('Повтор', 'Repeat')}: ${probes.repeat_ok ? okTxt : failTxt}`);
               }
             }
-            const tClass = asString(diag?.transport_class, 'unknown').toUpperCase();
+            const tClass = asString(diag?.transport_class, '').toUpperCase();
             const fClass = asString(diag?.filter_class);
             const classLabel = asString(diag?.class_label);
             const badgeText = [fClass && fClass.toUpperCase() !== tClass ? `${tClass} / ${fClass}` : fClass || tClass, classLabel]
@@ -824,76 +843,62 @@ export function StrategyFuzzerModalContent({
               .join(' · ');
             const traits = diag ? asArray(diag.traits).map((t) => asString(t)).filter(Boolean) : [];
             const minStrat = asString(diag?.minimal_recommended_strategy);
+            const recName = asString(diag?.recommended_strategy_name);
             const canApplyRec =
               Boolean(minStrat) && minStrat !== 'none' && (Boolean(selectedRuleSection) || Boolean(options.onApplyStrategy));
+            const singleSummary = asString(diag?.summary) || dpiBanner.summary;
 
-            const rowStyle = { display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '6px' } as const;
             return (
               <div id="tachyon-fuzzer-dpi-banner" class={bannerCls}>
-                <div style={rowStyle}>
-                  <strong style={{ fontSize: '12.5px' }}>
-                    {tr('Диагностика транзитного маршрута', 'Transit Path Diagnostics')}: {typeLabels[dpiBanner.type] || dpiBanner.type}
+                <div class="ty-fuzzer-row-head">
+                  <strong class="ty-fuzzer-diag__title">
+                    {tr('Диагностика сетевых фильтров', 'Network Filter Diagnosis')}: {typeLabels[dpiBanner.type] || dpiBanner.type}
                   </strong>
-                  {dpiBanner.confidence > 0 && (
-                    <span class="badge badge-proto">{dpiBanner.confidence}% {tr('уверенность', 'confidence')}</span>
-                  )}
+                  <div class="ty-fuzzer-presets">
+                    {badgeText && <span class="badge badge-off mono">{badgeText}</span>}
+                    {dpiBanner.confidence > 0 && (
+                      <span class="badge badge-proto">{dpiBanner.confidence}%</span>
+                    )}
+                  </div>
                 </div>
-                {dpiBanner.summary && <div class="ty-muted" style={{ fontSize: '11.5px', marginTop: '4px' }}>{dpiBanner.summary}</div>}
+                {singleSummary && <div class="ty-fuzzer-diag__sum">{singleSummary}</div>}
+                {probeParts.length > 0 && (
+                  <div class="ty-fuzzer-diag__probes mono">{probeParts.join(' · ')}</div>
+                )}
+                {traits.length > 0 && (
+                  <div class="ty-fuzzer-diag__traits">
+                    {traits.map((trait) => (
+                      <span key={trait} class="badge badge-off">{traitLabels[trait] || trait}</span>
+                    ))}
+                  </div>
+                )}
                 {diag && (
-                  <div class="tachyon-fuzzer-filter-box">
-                    <div style={{ ...rowStyle, marginBottom: '4px' }}>
-                      <strong style={{ fontSize: '12px' }}>{tr('Диагностика сетевых фильтров', 'Network Filter Diagnosis')}</strong>
-                      <span class="mono" style={{ fontSize: '11px', padding: '2px 6px', borderRadius: '4px', border: '1px solid var(--border)', fontWeight: 600 }}>
-                        {badgeText}
-                      </span>
-                    </div>
-                    {asString(diag.summary) && (
-                      <div style={{ fontSize: '11.5px', opacity: 0.9, marginBottom: '6px' }}>{asString(diag.summary)}</div>
+                  <div class="ty-fuzzer-diag__rec">
+                    <span>
+                      <strong>{tr('Рекомендация:', 'Recommended:')}</strong>{' '}
+                      {recName ? `${recName} ` : ''}
+                      <code class="mono">{minStrat || 'preset=auto'}</code>
+                    </span>
+                    {canApplyRec && (
+                      <button
+                        type="button"
+                        class="btn btn-primary btn-sm"
+                        onClick={() =>
+                          void applyStrategy({
+                            id: 'diagnosis_recommended',
+                            name: recName || tr('Рекомендованная стратегия', 'Recommended Strategy'),
+                            engine: 'desync',
+                            args: minStrat,
+                            success: true,
+                            ttfb_ms: 0,
+                            speed_kbps: 0,
+                            score: 0,
+                          })
+                        }
+                      >
+                        {tr('Применить рекомендованную', 'Apply Recommended')}
+                      </button>
                     )}
-                    {probeParts.length > 0 && (
-                      <div class="mono" style={{ fontSize: '11px', opacity: 0.85, marginBottom: '6px', fontVariantNumeric: 'tabular-nums' }}>
-                        {probeParts.join(' | ')}
-                      </div>
-                    )}
-                    {traits.length > 0 && (
-                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px', marginBottom: '6px' }}>
-                        {traits.map((trait) => (
-                          <span key={trait} class="badge badge-off" style={{ fontSize: '10px' }}>
-                            {traitLabels[trait] || trait}
-                          </span>
-                        ))}
-                      </div>
-                    )}
-                    <div style={{ ...rowStyle, justifyContent: 'flex-start', borderTop: '1px solid var(--border)', paddingTop: '6px', fontSize: '11.5px' }}>
-                      <strong>{tr('Минимальная рекомендуемая стратегия:', 'Minimal Recommended Strategy:')}</strong>
-                      <code class="mono" style={{ fontSize: '11px' }}>{minStrat || 'preset=auto'}</code>
-                      {canApplyRec && (
-                        <button
-                          type="button"
-                          class="btn btn-primary btn-sm"
-                          style={{ padding: '2px 8px', fontSize: '11px' }}
-                          onClick={() =>
-                            void applyStrategy({
-                              id: 'diagnosis_recommended',
-                              name: asString(diag.recommended_strategy_name, tr('Рекомендованная стратегия', 'Recommended Strategy')),
-                              engine: 'desync',
-                              args: minStrat,
-                              success: true,
-                              ttfb_ms: 0,
-                              speed_kbps: 0,
-                              score: 0,
-                            })
-                          }
-                        >
-                          {tr('Применить рекомендованную', 'Apply Recommended')}
-                        </button>
-                      )}
-                      {asString(diag.recommendation_reason) && (
-                        <div class="ty-muted" style={{ width: '100%', fontSize: '11px' }}>
-                          {asString(diag.recommendation_reason)}
-                        </div>
-                      )}
-                    </div>
                   </div>
                 )}
               </div>
@@ -901,9 +906,9 @@ export function StrategyFuzzerModalContent({
           })()}
 
           {(running || currentStrategy || progressPct > 0) && (
-            <div class="ty-stack" style={{ gap: '6px' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px', alignItems: 'center', gap: '8px' }}>
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+            <div class="ty-fuzzer-prog">
+              <div class="ty-fuzzer-row-head">
+                <span class="ty-fuzzer-check">
                   <IconClock size={13} />
                   {statusText || tr('Готов', 'Ready')}
                   {currentStrategy ? ` — ${currentStrategy}` : ''}
@@ -916,52 +921,29 @@ export function StrategyFuzzerModalContent({
             </div>
           )}
 
-          {error && (
-            <div class="badge badge-danger" style={{ whiteSpace: 'normal', padding: '8px 10px' }}>
-              {error}
-            </div>
-          )}
+          {error && <div class="badge badge-danger ty-stab__err">{error}</div>}
 
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
-            <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
-              <button
-                type="button"
-                class={`btn btn-sm${filterMode === 'all' ? ' btn-primary' : ''}`}
-                onClick={() => setFilterMode('all')}
-              >
+          <div class="ty-fuzzer-row-head">
+            <div class="ty-fuzzer-presets">
+              <button type="button" class={`btn btn-sm${filterMode === 'all' ? ' btn-primary' : ''}`} onClick={() => setFilterMode('all')}>
                 {tr('Все', 'All')} ({results.length})
               </button>
-              <button
-                type="button"
-                class={`btn btn-sm${filterMode === 'success' ? ' btn-primary' : ''}`}
-                onClick={() => setFilterMode('success')}
-              >
+              <button type="button" class={`btn btn-sm${filterMode === 'success' ? ' btn-primary' : ''}`} onClick={() => setFilterMode('success')}>
                 {tr('Успешные', 'Success')} ({results.filter((r) => r.success).length})
               </button>
-              <button
-                type="button"
-                class={`btn btn-sm${filterMode === 'fast' ? ' btn-primary' : ''}`}
-                onClick={() => setFilterMode('fast')}
-              >
+              <button type="button" class={`btn btn-sm${filterMode === 'fast' ? ' btn-primary' : ''}`} onClick={() => setFilterMode('fast')}>
                 {tr('Быстрые (>1 МБ/с)', 'Fast (>1 MB/s)')}
               </button>
             </div>
-            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+            <div class="ty-fuzzer-presets">
               {bestStrategy && (
-                <button
-                  type="button"
-                  class="btn btn-sm"
-                  style={{ borderColor: 'var(--success-border)', color: 'var(--ok)' }}
-                  onClick={() => void applyStrategy(bestStrategy)}
-                >
+                <button type="button" class="btn btn-sm ty-fuzzer-best-btn" onClick={() => void applyStrategy(bestStrategy)}>
                   <IconCheck size={13} />
-                  {tr('Применить лучшую', 'Apply Best Match')}
+                  <span>{tr('Применить лучшую', 'Apply Best')}</span>
                 </button>
               )}
               {!coreInstalled && !running && (
-                <span class="badge badge-warn" style={{ alignSelf: 'center' }}>
-                  {tr('Tachyon Core не установлен', 'Tachyon Core is not installed')}
-                </span>
+                <span class="badge badge-warn">{tr('Tachyon Core не установлен', 'Tachyon Core not installed')}</span>
               )}
               <button
                 type="button"
@@ -971,9 +953,7 @@ export function StrategyFuzzerModalContent({
                 onClick={() => void handleStartBenchmark()}
               >
                 {running ? <IconCircleStop size={13} /> : <IconZap size={13} />}
-                {running
-                  ? tr('Остановить', 'Stop Benchmark')
-                  : tr('Запустить бенчмарк', 'Start Benchmark')}
+                <span>{running ? tr('Остановить', 'Stop') : tr('Запустить бенчмарк', 'Start Benchmark')}</span>
               </button>
             </div>
           </div>
@@ -982,22 +962,22 @@ export function StrategyFuzzerModalContent({
             <table class="ty-table">
               <thead>
                 <tr>
-                  <th style={{ width: '40px' }}>#</th>
+                  <th style={{ width: '36px' }}>#</th>
                   <th>{tr('Стратегия и параметры', 'Strategy & Parameters')}</th>
-                  <th>{tr('Статус / Набор', 'Status / Suite')}</th>
+                  <th>{tr('Статус / Цели', 'Status / Targets')}</th>
                   <th>TTFB</th>
                   <th>{tr('Скорость', 'Speed')}</th>
                   <th>{tr('Оценка', 'Score')}</th>
-                  <th style={{ textAlign: 'center' }}>{tr('Действие', 'Action')}</th>
+                  <th class="ty-num-c">{tr('Действие', 'Action')}</th>
                 </tr>
               </thead>
               <tbody>
                 {filteredResults.length === 0 ? (
                   <tr>
-                    <td colSpan={7} class="ty-muted" style={{ textAlign: 'center', padding: '20px' }}>
+                    <td colSpan={7} class="ty-muted ty-stab__empty">
                       {tr(
                         'Результатов пока нет. Нажмите «Запустить бенчмарк».',
-                        'No benchmark results yet. Configure options and click "Start Benchmark".',
+                        'No benchmark results yet. Click "Start Benchmark".',
                       )}
                     </td>
                   </tr>
@@ -1005,28 +985,26 @@ export function StrategyFuzzerModalContent({
                   filteredResults.map((item, idx) => {
                     const isBest = bestStrategy?.id === item.id;
                     return (
-                      <tr key={`${item.id}-${idx}`} style={isBest ? { background: 'var(--hover)' } : undefined}>
+                      <tr key={`${item.id}-${idx}`} class={isBest ? 'ty-fuzzer-row--best' : undefined}>
                         <td class="ty-tabnum">{idx + 1}</td>
                         <td>
-                          <div style={{ fontWeight: 600 }}>
+                          <div class="ty-fw-600">
                             {item.name}{' '}
                             {isBest && <span class="badge badge-on">{tr('ЛУЧШАЯ', 'BEST')}</span>}
                           </div>
-                          <div class="mono ty-muted" style={{ fontSize: '10.5px', wordBreak: 'break-all' }}>
-                            {item.args}
-                          </div>
+                          <div class="mono ty-muted ty-fuzzer-args">{item.args}</div>
                         </td>
                         <td>
                           <span class={`badge ${item.success ? 'badge-ok' : 'badge-danger'}`}>
-                            {item.success ? 'OK' : tr('Сбой', 'DROP')}
+                            {item.success ? tr('ОК', 'OK') : tr('Сбой', 'FAIL')}
                           </span>
                           {item.total_endpoints !== undefined && item.total_endpoints > 1 && (
-                            <div class="ty-muted ty-tabnum" style={{ fontSize: '10.5px', marginTop: '2px' }}>
-                              {item.passed_endpoints ?? 0}/{item.total_endpoints} {tr('целей OK', 'endpoints OK')}
+                            <div class="ty-muted ty-tabnum ty-fuzzer-args">
+                              {item.passed_endpoints ?? 0}/{item.total_endpoints} {tr('целей', 'targets')}
                             </div>
                           )}
                           {item.sub_probes && item.sub_probes.length > 1 && (
-                            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '3px', marginTop: '3px' }}>
+                            <div class="ty-fuzzer-subprobes">
                               {item.sub_probes.map((sp, spIdx) => (
                                 <span
                                   key={`${sp.target_name ?? spIdx}-${spIdx}`}
@@ -1034,49 +1012,37 @@ export function StrategyFuzzerModalContent({
                                   title={sp.error || ''}
                                 >
                                   {sp.target_name || `#${spIdx + 1}`}:{' '}
-                                  {sp.success ? `OK${sp.ttfb_ms ? ` ${sp.ttfb_ms}ms` : ''}` : 'DROP'}
+                                  {sp.success ? `${tr('ОК', 'OK')}${sp.ttfb_ms ? ` ${sp.ttfb_ms}${tr('мс', 'ms')}` : ''}` : tr('Сбой', 'FAIL')}
                                 </span>
                               ))}
                             </div>
                           )}
                           {!item.success && item.error && (
-                            <div style={{ fontSize: '10.5px', color: 'var(--danger)', marginTop: '2px' }}>
-                              {item.error}
-                            </div>
+                            <div class="ty-fuzzer-err">{item.error}</div>
                           )}
                         </td>
                         <td class="ty-tabnum">
                           {item.success ? (
                             <>
-                              <div>{item.ttfb_ms}ms</div>
+                              <div>{item.ttfb_ms}{tr('мс', 'ms')}</div>
                               {item.jitter_ms !== undefined && item.jitter_ms > 0 && (
-                                <div class="ty-muted" style={{ fontSize: '10px' }}>
-                                  ±{item.jitter_ms}ms
-                                </div>
+                                <div class="ty-muted ty-fuzzer-args">±{item.jitter_ms}{tr('мс', 'ms')}</div>
                               )}
                             </>
-                          ) : (
-                            '—'
-                          )}
+                          ) : '—'}
                         </td>
                         <td class="ty-tabnum">
                           {item.success ? (
                             <>
-                              <div>{(item.speed_kbps / 1024).toFixed(1)} MB/s</div>
+                              <div>{(item.speed_kbps / 1024).toFixed(1)} {tr('МБ/с', 'MB/s')}</div>
                               {item.data_bytes !== undefined && item.data_bytes > 0 && (
-                                <div class="ty-muted" style={{ fontSize: '10px' }}>
-                                  {(item.data_bytes / 1024).toFixed(1)} KB
-                                </div>
+                                <div class="ty-muted ty-fuzzer-args">{(item.data_bytes / 1024).toFixed(1)} {tr('КБ', 'KB')}</div>
                               )}
                             </>
-                          ) : (
-                            '—'
-                          )}
+                          ) : '—'}
                         </td>
-                        <td class="ty-tabnum" style={{ fontWeight: 600 }}>
-                          {item.success ? item.score : 0}
-                        </td>
-                        <td style={{ textAlign: 'center', whiteSpace: 'nowrap' }}>
+                        <td class="ty-tabnum ty-fw-600">{item.success ? item.score : 0}</td>
+                        <td class="ty-num-c ty-nowrap">
                           <button
                             type="button"
                             class="btn btn-sm"

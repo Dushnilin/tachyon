@@ -72,8 +72,8 @@ export function UiQuickControlsWidget() {
         </div>
         <div class="tachyon-ui-quick-card__desc">
           {tr(
-            'Обычный скрывает низкоуровневые поля в формах; Расширенный открывает все экспертные настройки. Все пункты меню доступны в обоих режимах.',
-            'Simple hides low-level fields in forms; Advanced exposes all expert settings. All menu items are available in both modes.',
+            'Обычный скрывает экспертные поля; Расширенный открывает всё. Меню доступно в обоих режимах.',
+            'Simple hides expert fields; Advanced exposes everything. All menus stay available.',
           )}
         </div>
         <div class="tachyon-mode-switcher" style={{ marginTop: 'auto', flexWrap: 'wrap' }}>
@@ -332,8 +332,8 @@ export function PanelAuthWidget() {
           </div>
           <div class="tachyon-auth-sub">
             {tr(
-              'По умолчанию используются логин и пароль роутера (LuCI). Вы можете задать отдельные учётные данные только для панели Tachyon.',
-              'Router (LuCI) credentials are used by default. You can set separate credentials for the Tachyon panel only.',
+              'По умолчанию вход по данным LuCI. Можно задать отдельный логин/пароль для панели.',
+              'Uses LuCI credentials by default. You can set separate panel credentials.',
             )}
           </div>
         </div>

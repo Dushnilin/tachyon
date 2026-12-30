@@ -232,6 +232,50 @@ fn cmdline_contains_arg(raw: &[u8], required_arg: &str) -> bool {
         .any(|part| std::str::from_utf8(part).is_ok_and(|s| s == required_arg))
 }
 
+/// Find a running process by `/proc/<pid>/comm` and an exact argv token (e.g., `"tachyon-core"` + `"run"`),
+/// returning `(pid, uptime_secs)` while skipping short-lived CLI subcommands.
+pub fn find_running_process_by_name_and_arg(
+    comm_name: &str,
+    required_arg: &str,
+) -> Option<(u32, u64)> {
+    #[cfg(target_os = "linux")]
+    {
+        let host_uptime = std::fs::read_to_string("/proc/uptime")
+            .ok()
+            .and_then(|s| s.split_whitespace().next()?.parse::<f64>().ok())
+            .unwrap_or(0.0) as u64;
+        let entries = std::fs::read_dir("/proc").ok()?;
+        let self_pid = std::process::id();
+        for entry in entries.flatten() {
+            let fname = entry.file_name();
+            let Some(pid_str) = fname.to_str() else {
+                continue;
+            };
+            let Ok(pid) = pid_str.parse::<u32>() else {
+                continue;
+            };
+            if pid == self_pid {
+                continue;
+            }
+            if let Ok(comm) = std::fs::read_to_string(format!("/proc/{pid}/comm"))
+                && comm.trim() == comm_name
+                && let Ok(raw) = std::fs::read(format!("/proc/{pid}/cmdline"))
+                && cmdline_contains_arg(&raw, required_arg)
+            {
+                let start_ticks = read_pid_starttime(pid).unwrap_or(0);
+                let proc_uptime = host_uptime.saturating_sub(start_ticks / 100);
+                return Some((pid, proc_uptime));
+            }
+        }
+        None
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (comm_name, required_arg);
+        None
+    }
+}
+
 pub fn count_running_processes_by_name_and_arg(comm_name: &str, required_arg: &str) -> usize {
     #[cfg(target_os = "linux")]
     {

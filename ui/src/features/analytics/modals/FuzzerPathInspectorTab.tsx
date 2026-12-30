@@ -165,17 +165,17 @@ function verdictMeta(verdict: string): { label: string; cls: string } {
       };
     case 'partial':
       return {
-        label: tr('Частично (часть целей требует туннель)', 'Partial (some targets require tunnel)'),
+        label: tr('Частично (часть через туннель)', 'Partial (some need tunnel)'),
         cls: 'ty-verdict-card is-warn',
       };
     case 'not_needed':
       return {
-        label: tr('Ограничений на чистом TCP не обнаружено', 'No restrictions detected on plain TCP'),
+        label: tr('Ограничений TCP не найдено', 'No plain TCP limits'),
         cls: 'ty-verdict-card',
       };
     case 'impossible_use_tunnel':
       return {
-        label: tr('Десинхронизация неэффективна: нужен туннель', 'Desync ineffective: tunnel recommended'),
+        label: tr('Desync неэффективен: нужен туннель', 'Desync ineffective: use tunnel'),
         cls: 'ty-verdict-card is-danger',
       };
     case 'unconfirmed_need_root':
@@ -269,7 +269,7 @@ export function FuzzerPathInspectorTab(props: FuzzerPathInspectorTabProps) {
 
   const handleStart = async () => {
     if (target === 'custom' && !customDomains.trim()) {
-      showToast(tr('Укажите хотя бы один домен или URL', 'Please enter at least one domain or URL'), 'error');
+      showToast(tr('Укажите домен или URL', 'Enter domain or URL'), 'error');
       return;
     }
     setError('');
@@ -374,7 +374,7 @@ export function FuzzerPathInspectorTab(props: FuzzerPathInspectorTabProps) {
         {!props.hasCustomApply && (
           <div class="ty-fuzzer-field" style={{ gridColumn: '1 / -1' }}>
             <label class="ty-fuzzer-label" for="fz-inspect-section">
-              {tr('Целевая секция (для ручного применения)', 'Target Section (for manual Apply)')}
+              {tr('Целевая секция', 'Target Section')}
             </label>
             <select
               id="fz-inspect-section"
@@ -469,8 +469,8 @@ export function FuzzerPathInspectorTab(props: FuzzerPathInspectorTabProps) {
           }}
         >
           {tr(
-            'Прямые пробы мимо туннеля: этап/хоп ограничений, проверка 2/2 прогона и рейтинг протоколов. Применение только вручную.',
-            'Direct probes bypass the tunnel: diagnoses stage/hop limits, verifies 2/2 runs, and ranks protocols. Manual apply only.',
+            'Прямые пробы мимо туннеля: этап/хоп, проверка 2/2 и рейтинг протоколов (применение вручную).',
+            'Direct probes bypass tunnel: stage/hop limits, 2/2 check, protocol ranking (manual apply).',
           )}
         </div>
       )}
@@ -502,7 +502,7 @@ export function FuzzerPathInspectorTab(props: FuzzerPathInspectorTabProps) {
               <div style={{ fontSize: '11.5px', color: report.summary.direct_mark_ok ? 'var(--text2)' : 'var(--danger)' }}>
                 {report.summary.direct_mark_ok
                   ? `${tr('Прямой WAN-маршрут', 'Direct WAN path')}: ${report.summary.egress_src_ip ? `${report.summary.egress_src_ip} · ` : ''}SO_MARK ${report.summary.routing_mark}`
-                  : `${tr('Предупреждение: не удалось применить метку маршрута', 'Direct route warning: failed to apply routing mark')} (${report.summary.routing_mark})`}
+                  : `${tr('Не удалось применить метку маршрута', 'Failed to apply routing mark')} (${report.summary.routing_mark})`}
               </div>
             )}
           </div>

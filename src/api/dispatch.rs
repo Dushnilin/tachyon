@@ -1769,7 +1769,10 @@ pub(super) async fn dispatch_api(
             }
             match commit_and_sync(state, candidate).await {
                 Ok(plan) => {
-                    let _ = core.apply_or_reload().await;
+                    let core_c = Arc::clone(core);
+                    tokio::spawn(async move {
+                        let _ = core_c.apply_or_reload().await;
+                    });
                     send_plan_ok(stream, &plan).await
                 }
                 Err(e) => {
@@ -5026,7 +5029,10 @@ pub(super) async fn dispatch_api(
             let Ok(val) = serde_json::from_slice::<Value>(body) else {
                 return send_only_err(stream, 400, "invalid json").await;
             };
-            let ip = val.get("ip").and_then(Value::as_str).unwrap_or("");
+            let ip = val.get("ip").and_then(Value::as_str).unwrap_or("").trim();
+            if ip.is_empty() || ip.parse::<std::net::IpAddr>().is_err() {
+                return send_only_err(stream, 400, "invalid ip address").await;
+            }
             let up_bps = val
                 .get("limit_up_bps")
                 .and_then(Value::as_u64)
@@ -5271,34 +5277,61 @@ pub(super) async fn dispatch_api(
                 .unwrap_or("")
                 .trim()
                 .to_string();
+            if ip.is_empty() || ip.parse::<std::net::IpAddr>().is_err() {
+                return send_only_err(stream, 400, "invalid ip address").await;
+            }
             let target_type = val
                 .get("target_type")
                 .and_then(Value::as_str)
                 .unwrap_or("section");
-            let target_id = val.get("target_id").and_then(Value::as_str).unwrap_or("");
+            let target_id = val
+                .get("target_id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
             let mut candidate = state.data.read().await.clone();
-            #[cfg(feature = "parental")]
-            if target_type == "profile" {
+            let is_direct = target_type == "direct" || target_id == "__direct__";
+            if is_direct {
+                for s in &mut candidate.sections {
+                    s.fully_routed_ips.retain(|x| x.trim() != ip);
+                }
+                #[cfg(feature = "parental")]
                 for p in &mut candidate.profiles {
-                    p.device_ips.retain(|x| x != &ip);
-                    if p.id == target_id && !ip.is_empty() {
-                        p.device_ips.push(ip.clone());
-                    }
+                    p.device_ips.retain(|x| x.trim() != ip);
+                }
+                if !candidate
+                    .settings
+                    .excluded_ips
+                    .iter()
+                    .any(|x| x.trim() == ip)
+                {
+                    candidate.settings.excluded_ips.push(ip);
                 }
             } else {
-                for s in &mut candidate.sections {
-                    s.fully_routed_ips.retain(|x| x != &ip);
-                    if s.id == target_id && !ip.is_empty() {
-                        s.fully_routed_ips.push(ip.clone());
+                candidate.settings.excluded_ips.retain(|x| x.trim() != ip);
+                #[cfg(feature = "parental")]
+                if target_type == "profile" {
+                    for p in &mut candidate.profiles {
+                        p.device_ips.retain(|x| x.trim() != ip);
+                        if p.id == target_id {
+                            p.device_ips.push(ip.clone());
+                        }
+                    }
+                } else {
+                    for s in &mut candidate.sections {
+                        s.fully_routed_ips.retain(|x| x.trim() != ip);
+                        if s.id == target_id {
+                            s.fully_routed_ips.push(ip.clone());
+                        }
                     }
                 }
-            }
-            #[cfg(not(feature = "parental"))]
-            if target_type != "profile" {
-                for s in &mut candidate.sections {
-                    s.fully_routed_ips.retain(|x| x != &ip);
-                    if s.id == target_id && !ip.is_empty() {
-                        s.fully_routed_ips.push(ip.clone());
+                #[cfg(not(feature = "parental"))]
+                if target_type != "profile" {
+                    for s in &mut candidate.sections {
+                        s.fully_routed_ips.retain(|x| x.trim() != ip);
+                        if s.id == target_id {
+                            s.fully_routed_ips.push(ip.clone());
+                        }
                     }
                 }
             }
@@ -5441,6 +5474,68 @@ pub(super) async fn dispatch_api(
                 Err(e) => {
                     send_err(stream, 500, &e.to_string()).await
                 }
+            }
+        }
+        ("POST", "/api/dns/block-exclude") => {
+            let Ok(val) = serde_json::from_slice::<Value>(body) else {
+                return send_only_err(stream, 400, "invalid json").await;
+            };
+            let domain = val
+                .get("domain")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .trim_matches('.')
+                .to_ascii_lowercase();
+            if domain.is_empty()
+                || domain.len() > 253
+                || !domain.contains('.')
+                || !domain
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-' || b == b'_')
+            {
+                return send_only_err(stream, 400, "invalid domain").await;
+            }
+            let mut candidate = state.data.read().await.clone();
+            let mut updated_sections = 0usize;
+            for sec in &mut candidate.sections {
+                if sec.enabled
+                    && matches!(sec.action.as_str(), "block" | "reject")
+                    && !sec
+                        .exclude_domains
+                        .iter()
+                        .any(|d| d.trim().eq_ignore_ascii_case(&domain))
+                {
+                    sec.exclude_domains.push(domain.clone());
+                    updated_sections += 1;
+                }
+            }
+            let allow_rule = format!("@@||{domain}^$important");
+            if !candidate
+                .settings
+                .static_hosts
+                .iter()
+                .any(|line| line.trim().eq_ignore_ascii_case(&allow_rule))
+            {
+                candidate.settings.static_hosts.push(allow_rule);
+                candidate.settings.hosts_enabled = true;
+            }
+            match commit_and_sync(state, candidate).await {
+                Ok(plan) => {
+                    let _ = core.apply_or_reload().await;
+                    send_json(
+                        stream,
+                        200,
+                        &json!({
+                            "ok": true,
+                            "domain": domain,
+                            "updated_sections": updated_sections,
+                            "impact": plan.restart_impact,
+                        }),
+                    )
+                    .await
+                }
+                Err(e) => send_err(stream, 400, &e.to_string()).await,
             }
         }
         ("POST", "/api/dns/hosts/update") => {

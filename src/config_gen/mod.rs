@@ -73,6 +73,65 @@ pub use rulesets::{
 pub(crate) use rulesets::{
     custom_ruleset_tag, find_local_initial_ruleset_path, parse_inline_ruleset_spec, ruleset_url_ext,
 };
+
+pub(crate) const DOH_ANTI_BYPASS_SUFFIXES: &[&str] = &[
+    "dns.google",
+    "dns.google.com",
+    "cloudflare-dns.com",
+    "one.one.one.one",
+    "cloudflare-gateway.com",
+    "dns.quad9.net",
+    "quad9.net",
+    "doh.opendns.com",
+    "dns.umbrella.com",
+    "dns.adguard.com",
+    "dns.adguard-dns.com",
+    "adguard-dns.com",
+    "dns.nextdns.io",
+    "doh.cleanbrowsing.org",
+    "doh.mullvad.net",
+    "dns.mullvad.net",
+    "dns.controld.com",
+    "freedns.controld.com",
+    "dot.dns.yandex.net",
+    "doh.libredns.gr",
+    "dns1.nextdns.io",
+    "dns2.nextdns.io",
+    "dns.comss.one",
+    "router.comss.one",
+    "dns.sb",
+    "doh.sb",
+    "joindns4.eu",
+    "dns-ai.ru",
+    "dns.alidns.com",
+    "doh.pub",
+    "dot.pub",
+    "doh.360.cn",
+    "doh.applied-privacy.net",
+    "dns.digitale-gesellschaft.ch",
+    "dns.switch.ch",
+    "doh.ffmuc.net",
+    "dns.njal.la",
+    "doh.xfinity.com",
+    "dns.twnic.tw",
+    "use-application-dns.net",
+    "mask.icloud.com",
+    "mask-h2.icloud.com",
+];
+
+#[cfg(feature = "adguard-hosts")]
+pub(crate) fn is_doh_anti_bypass_domain(domain: &str) -> bool {
+    let low = domain.trim().trim_matches('.').to_ascii_lowercase();
+    if low.is_empty() {
+        return false;
+    }
+    DOH_ANTI_BYPASS_SUFFIXES.iter().any(|suffix| {
+        low == *suffix
+            || (low.len() > suffix.len()
+                && low.ends_with(suffix)
+                && low.as_bytes()[low.len() - suffix.len() - 1] == b'.')
+    })
+}
 #[cfg(feature = "server-inbounds")]
 #[allow(unused_imports)]
 pub(crate) use server_inbounds::active_inbound_clients;
@@ -4803,7 +4862,8 @@ fn emit_scoped_ip_resolve_rule(
     );
     if emitted_ip_resolve_keys.insert(rkey) {
         let mut res_rule = json!({
-            "action": "resolve"
+            "action": "resolve",
+            "route_only": true
         });
         if let Some(srv) = resolve_dns_server {
             res_rule.set_val("server", json!(srv));
@@ -8070,58 +8130,53 @@ fn compile_core_config_with_rt_dir(
             "action": "reject"
         }));
         if crate::store::effective_dns_intercept_all(store) {
-            let filtered_doh_suffixes: Vec<&str> = [
-                "dns.google",
-                "dns.google.com",
-                "cloudflare-dns.com",
-                "one.one.one.one",
-                "cloudflare-gateway.com",
-                "dns.quad9.net",
-                "quad9.net",
-                "doh.opendns.com",
-                "dns.umbrella.com",
-                "dns.adguard.com",
-                "dns.adguard-dns.com",
-                "adguard-dns.com",
-                "dns.nextdns.io",
-                "doh.cleanbrowsing.org",
-                "doh.mullvad.net",
-                "dns.mullvad.net",
-                "dns.controld.com",
-                "freedns.controld.com",
-                "dot.dns.yandex.net",
-                "doh.libredns.gr",
-                "dns1.nextdns.io",
-                "dns2.nextdns.io",
-                "dns.comss.one",
-                "router.comss.one",
-                "dns.sb",
-                "doh.sb",
-                "joindns4.eu",
-                "dns-ai.ru",
-                "dns.alidns.com",
-                "doh.pub",
-                "dot.pub",
-                "doh.360.cn",
-                "doh.applied-privacy.net",
-                "dns.digitale-gesellschaft.ch",
-                "dns.switch.ch",
-                "doh.ffmuc.net",
-                "dns.njal.la",
-                "doh.xfinity.com",
-                "dns.twnic.tw",
-                "use-application-dns.net",
-                "mask.icloud.com",
-                "mask-h2.icloud.com",
-            ]
-            .into_iter()
-            .filter(|suffix| {
-                let dot_suffix = format!(".{suffix}");
-                !configured_dns_hosts
-                    .iter()
-                    .any(|h| h == suffix || h.ends_with(&dot_suffix))
-            })
-            .collect();
+            let mut excluded_doh_hosts: Vec<String> = Vec::new();
+            for h in &configured_dns_hosts {
+                let low = h.trim().trim_matches('.').to_ascii_lowercase();
+                if !low.is_empty() {
+                    if low == "dns.google" {
+                        excluded_doh_hosts.push("dns.google.com".to_string());
+                    } else if low == "dns.google.com" {
+                        excluded_doh_hosts.push("dns.google".to_string());
+                    }
+                    excluded_doh_hosts.push(low);
+                }
+            }
+            for raw in &store.settings.static_hosts {
+                let t = raw.trim();
+                if let Some(rest) = t.strip_prefix("@@||") {
+                    let dom = rest
+                        .split(['^', '$', '/'])
+                        .next()
+                        .unwrap_or("")
+                        .trim()
+                        .trim_matches('.')
+                        .to_ascii_lowercase();
+                    if !dom.is_empty() {
+                        excluded_doh_hosts.push(dom);
+                    }
+                }
+            }
+            for sec in &store.sections {
+                if sec.enabled && matches!(sec.action.as_str(), "block" | "reject") {
+                    for d in &sec.exclude_domains {
+                        let low = d.trim().trim_matches('.').to_ascii_lowercase();
+                        if !low.is_empty() {
+                            excluded_doh_hosts.push(low);
+                        }
+                    }
+                }
+            }
+            let filtered_doh_suffixes: Vec<&str> = DOH_ANTI_BYPASS_SUFFIXES
+                .iter()
+                .copied()
+                .filter(|suffix| {
+                    let dot_suffix = format!(".{suffix}");
+                    !excluded_doh_hosts
+                        .iter()
+                        .any(|h| h == suffix || h.ends_with(&dot_suffix))
+                })
+                .collect();
             if !filtered_doh_suffixes.is_empty() {
                 dns_rules_vec.push(json!({
                     "action": "predefined",
@@ -10732,12 +10787,22 @@ fn collect_section_aaaa_noerror_dns_rules(
     }
 
     if sec.match_all {
-        out.push(json!({
+        let r = json!({
             "query_type": ["AAAA"],
             "action": "predefined",
             "rcode": "NOERROR"
-        }));
+        });
+        if !out.contains(&r) {
+            out.push(r);
+        }
     }
+    let mut deduped = Vec::with_capacity(out.len());
+    for item in out.drain(..) {
+        if !deduped.contains(&item) {
+            deduped.push(item);
+        }
+    }
+    *out = deduped;
 }
 
 fn push_wan_dns_ip(result: &mut Vec<String>, seen: &mut HashSet<String>, raw_ip: &str) {
@@ -12716,7 +12781,9 @@ fn collect_custom_dns_section_rules(
             if expand_v4_mapped {
                 expand_source_cidrs_with_v4_mapped(&mut wrapped);
             }
-            out.push(wrapped);
+            if !out.contains(&wrapped) {
+                out.push(wrapped);
+            }
         }
     }
     if sec.match_all {
@@ -12732,7 +12799,9 @@ fn collect_custom_dns_section_rules(
         if expand_v4_mapped {
             expand_source_cidrs_with_v4_mapped(&mut wrapped);
         }
-        out.push(wrapped);
+        if !out.contains(&wrapped) {
+            out.push(wrapped);
+        }
     }
 }
 
@@ -14529,7 +14598,7 @@ fn resolve_section_outbound(
                 "tag": sel_tag,
                 "outbounds": sel_outbounds,
                 "default": default_bal,
-                "interrupt_exist_connections": false
+                "interrupt_exist_connections": true
             }));
         }
         return sel_tag;
@@ -14555,7 +14624,7 @@ fn resolve_section_outbound(
                     "tag": sel_tag,
                     "outbounds": [candidate_tags[0].clone(), fp_target.to_string()],
                     "default": candidate_tags[0].clone(),
-                    "interrupt_exist_connections": false
+                    "interrupt_exist_connections": true
                 }));
             }
             return sel_tag;
@@ -14584,7 +14653,7 @@ fn resolve_section_outbound(
             "tag": sel_tag,
             "outbounds": sel_outbounds,
             "default": default_tag,
-            "interrupt_exist_connections": false
+            "interrupt_exist_connections": true
         }));
     }
     sel_tag

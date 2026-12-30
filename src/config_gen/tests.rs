@@ -19159,4 +19159,135 @@ mod reserved_outbound_tag_tests {
             .expect("remote ruleset");
         assert!(rs_off.get("update_interval").is_none());
     }
+
+    #[test]
+    fn test_scoped_ip_resolve_rule_sets_route_only_true() {
+        let mut store = RouterStoreData::default();
+        store.conditions.push(TrafficCondition {
+            id: "c_ip".into(),
+            enabled: true,
+            user_subnets: vec!["162.159.128.0/20".into()],
+            ..Default::default()
+        });
+        store.sections = vec![RoutingSection {
+            id: "Discord".into(),
+            enabled: true,
+            action: "desync".into(),
+            connection_type: "desync".into(),
+            condition_refs: vec!["c_ip".into()],
+            ..Default::default()
+        }];
+        let cfg = compile_core_config_with_wan6(&store, false).expect("compile");
+        let resolve_rules: Vec<&serde_json::Value> = cfg["route"]["rules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| r.get("action").and_then(|v| v.as_str()) == Some("resolve"))
+            .collect();
+        assert!(
+            !resolve_rules.is_empty(),
+            "expected resolve pre-rule for CIDR section"
+        );
+        for rule in resolve_rules {
+            assert_eq!(
+                rule.get("route_only").and_then(|v| v.as_bool()),
+                Some(true),
+                "resolve pre-rule must preserve Target::Domain via route_only: {rule}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_manual_selector_interrupts_existing_connections() {
+        let mut store = RouterStoreData::default();
+        store.outbound_sources = vec![OutboundSource {
+            id: "sub1".into(),
+            enabled: true,
+            source_type: "subscription".into(),
+            cached_nodes: vec![
+                crate::store::ParsedProxyNode {
+                    tag: "de-1".into(),
+                    protocol: "vless".into(),
+                    server: "1.1.1.1".into(),
+                    server_port: 443,
+                    raw_uri: "vless://11111111-1111-1111-1111-111111111111@1.1.1.1:443#de-1".into(),
+                    ..Default::default()
+                },
+                crate::store::ParsedProxyNode {
+                    tag: "nl-1".into(),
+                    protocol: "vless".into(),
+                    server: "2.2.2.2".into(),
+                    server_port: 443,
+                    raw_uri: "vless://22222222-2222-2222-2222-222222222222@2.2.2.2:443#nl-1".into(),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        }];
+        store.sections = vec![RoutingSection {
+            id: "Main".into(),
+            enabled: true,
+            action: "proxy".into(),
+            connection_type: "proxy".into(),
+            outbound_source_refs: vec!["sub1".into()],
+            domains: vec!["twitch.tv".into()],
+            ..Default::default()
+        }];
+        let cfg = compile_core_config_with_wan6(&store, false).expect("compile");
+        let sel = cfg["outbounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|o| o.get("tag").and_then(|v| v.as_str()) == Some("sel-Main"))
+            .expect("sel-Main selector");
+        assert_eq!(sel["type"], "selector");
+        assert_eq!(sel["interrupt_exist_connections"], true);
+    }
+
+    #[test]
+    fn test_dns_rules_dedup_mirrored_condition_refs() {
+        let mut store = RouterStoreData::default();
+        store.conditions.push(TrafficCondition {
+            id: "c_tw".into(),
+            enabled: true,
+            domains: vec!["twitch.tv".into()],
+            ..Default::default()
+        });
+        store.sections = vec![RoutingSection {
+            id: "Main".into(),
+            enabled: true,
+            action: "proxy".into(),
+            connection_type: "proxy".into(),
+            condition_refs: vec!["c_tw".into()],
+            domains: vec!["twitch.tv".into()],
+            routed_dns_servers: vec!["https://1.1.1.1/dns-query".into()],
+            ..Default::default()
+        }];
+        let cfg = compile_core_config_with_wan6(&store, false).expect("compile");
+        let matching: Vec<&serde_json::Value> = cfg["dns"]["rules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| {
+                r.get("domain_suffix")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| arr.iter().any(|d| d.as_str() == Some("twitch.tv")))
+                    .unwrap_or(false)
+            })
+            .collect();
+        assert_eq!(
+            matching.len(),
+            1,
+            "expected deduplicated DNS rule for mirrored condition_refs, got: {matching:?}"
+        );
+    }
+
+    #[cfg(feature = "adguard-hosts")]
+    #[test]
+    fn test_doh_anti_bypass_domain_helper() {
+        assert!(is_doh_anti_bypass_domain("dns.google.com"));
+        assert!(is_doh_anti_bypass_domain("DNS.GOOGLE"));
+        assert!(is_doh_anti_bypass_domain("doh.dns.google.com."));
+        assert!(!is_doh_anti_bypass_domain("youtube.com"));
+    }
 }

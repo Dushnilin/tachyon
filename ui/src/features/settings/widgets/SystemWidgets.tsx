@@ -1087,8 +1087,8 @@ export function WebRtcStunWidget() {
     <div class="tachyon-settings-list-card" data-webrtc-stun-widget>
       <div class="tachyon-ipv6-warning-banner" role="status">
         {tr(
-          'Исключения STUN применяются на уровне маршрутизатора для указанных устройств и ослабляют защиту от утечек WebRTC для заданных портов.',
-          'STUN exceptions apply device-wide for matched sources and relax WebRTC leak protection on the configured UDP ports.',
+          'Исключения STUN действуют на весь трафик устройства и ослабляют защиту WebRTC на заданных портах.',
+          'STUN exceptions apply device-wide and relax WebRTC leak protection on those UDP ports.',
         )}
       </div>
 

@@ -212,6 +212,7 @@
   margin-left: auto;
 }
 
+/* @tachyon-full-only:start */
 /* History button with auto-width badge that never overlaps Search Ctrl+K */
 .tachyon-history-btn {
   position: relative;
@@ -252,6 +253,7 @@
 .tachyon-history-btn__badge.is-hidden {
   display: none;
 }
+/* @tachyon-full-only:end */
 
 /* Sidebar */
 .tachyon-sidebar {
@@ -1933,6 +1935,7 @@
   font-size: 11px;
 }
 
+/* @tachyon-full-only:start */
 /* Config history modal */
 .tachyon-history-empty {
   padding: 20px;
@@ -1984,6 +1987,7 @@
   flex-wrap: wrap;
   gap: 6px;
 }
+/* @tachyon-full-only:end */
 
 .tachyon-theme-modal-body {
   display: flex;

@@ -104,8 +104,8 @@ export default function GuestModeView(_props: ScreenProps) {
         label: tr('Режим политики', 'Policy Mode'),
         type: 'select',
         description: tr(
-          'Выбранные: указанные устройства становятся гостями. Инвертированный: все устройства сети считаются гостями, кроме доверенных.',
-          'Selected: specified devices become guests. Inverted: all devices except trusted ones become guests.',
+          'Выбранные — указанные устройства; Инвертированный — все, кроме доверенных.',
+          'Selected: listed devices; Inverted: all except trusted ones.',
         ),
         options: [
           { value: 'selected', label: tr('Выбранные устройства — гости', 'Selected Devices are Guests (Explicit list)') },
@@ -220,8 +220,8 @@ export default function GuestModeView(_props: ScreenProps) {
               <h3 class="tachyon-studio-panel__title">{tr('Гостевой режим', 'Guest Mode')}</h3>
               <p class="tachyon-studio-panel__subtitle">
                 {tr(
-                  'Изоляция гостевых устройств от локальной сети, лимиты и расписание. Изменения применяются через «Сохранить и применить».',
-                  'Isolate guest devices from LAN with quotas and schedules. Changes commit via "Save & apply".',
+                  'Изоляция гостей от LAN, лимиты и расписание. Применяется через «Сохранить и применить».',
+                  'Guest LAN isolation, quotas, and schedules. Commits via "Save & apply".',
                 )}
               </p>
             </div>

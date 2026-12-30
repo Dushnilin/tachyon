@@ -84,27 +84,27 @@ function TlsProbeModalContent({ modalId }: { modalId: string }) {
   };
 
   return (
-    <div class="ty-stack" style={{ gap: '12px' }}>
+    <div class="ty-stack ty-g12">
       <div class="modal-tabs" role="tablist">
         <button type="button" role="tab" aria-selected={tab === 'tls'} class={`modal-tab${tab === 'tls' ? ' active' : ''}`} onClick={() => setTab('tls')}>
-          TLS / Donor Probe
+          {tr('TLS / донор-проба', 'TLS / Donor Probe')}
         </button>
         <button type="button" role="tab" aria-selected={tab === 'urltest'} class={`modal-tab${tab === 'urltest' ? ' active' : ''}`} onClick={() => setTab('urltest')}>
-          URL Test
+          {tr('Проверка URL', 'URL Test')}
         </button>
         <button type="button" role="tab" aria-selected={tab === 'sni'} class={`modal-tab${tab === 'sni' ? ' active' : ''}`} onClick={() => setTab('sni')}>
-          SNI Scan
+          {tr('Скан SNI', 'SNI Scan')}
         </button>
       </div>
 
       {error && (
-        <div class="badge badge-danger" style={{ whiteSpace: 'normal', padding: '8px 10px' }}>
+        <div class="badge badge-danger ty-err-b">
           {error}
         </div>
       )}
 
       {tab === 'tls' && (
-        <div class="ty-stack" style={{ gap: '10px' }}>
+        <div class="ty-stack ty-g10">
           <div class="ty-fuzzer-grid">
             <label class="ty-fuzzer-field">
               <span class="ty-fuzzer-label">{tr('Цель (host[:port])', 'Target (host[:port])')}</span>
@@ -115,21 +115,21 @@ function TlsProbeModalContent({ modalId }: { modalId: string }) {
               <input type="text" class="ty-input" value={sni} onInput={(e) => setSni((e.currentTarget as HTMLInputElement).value)} placeholder={target} />
             </label>
             <label class="ty-fuzzer-field">
-              <span class="ty-fuzzer-label">uTLS Fingerprint</span>
+              <span class="ty-fuzzer-label">{tr('Отпечаток uTLS', 'uTLS Fingerprint')}</span>
               <select class="ty-select" value={fingerprint} onChange={(e) => setFingerprint((e.currentTarget as HTMLSelectElement).value)}>
                 {FINGERPRINTS.map((fp) => <option key={fp} value={fp}>{fp}</option>)}
               </select>
             </label>
             <label class="ty-fuzzer-field">
-              <span class="ty-fuzzer-label">HTTP GET path</span>
+              <span class="ty-fuzzer-label">{tr('Путь HTTP GET', 'HTTP GET path')}</span>
               <input type="text" class="ty-input" value={httpGet} onInput={(e) => setHttpGet((e.currentTarget as HTMLInputElement).value)} placeholder="/" />
             </label>
             <label class="ty-fuzzer-field">
-              <span class="ty-fuzzer-label">Routing Mark</span>
+              <span class="ty-fuzzer-label">{tr('Метка маршрута (Mark)', 'Routing Mark')}</span>
               <input type="text" class="ty-input" value={routingMark} onInput={(e) => setRoutingMark((e.currentTarget as HTMLInputElement).value)} placeholder="0x100" />
             </label>
             <label class="ty-fuzzer-field">
-              <span class="ty-fuzzer-label">Timeout (ms)</span>
+              <span class="ty-fuzzer-label">{tr('Таймаут (мс)', 'Timeout (ms)')}</span>
               <input type="number" class="ty-input" value={timeoutMs} min={500} max={30000} onInput={(e) => setTimeoutMs((e.currentTarget as HTMLInputElement).value)} />
             </label>
           </div>
@@ -166,11 +166,11 @@ function TlsProbeModalContent({ modalId }: { modalId: string }) {
                     {asString(tlsResult.error) && <div style={{ color: 'var(--danger)' }}>{asString(tlsResult.error)}</div>}
                   </div>
                   <span class={`badge ${asBool(tlsResult.ok, false) ? 'badge-ok' : 'badge-danger'}`}>
-                    {asBool(tlsResult.ok, false) ? 'OK' : 'FAIL'}
+                    {asBool(tlsResult.ok, false) ? tr('ОК', 'OK') : tr('Сбой', 'FAIL')}
                   </span>
                 </div>
                 <details>
-                  <summary class="ty-muted" style={{ fontSize: '11px', cursor: 'pointer' }}>JSON</summary>
+                  <summary class="ty-muted ty-f11 ty-ptr">JSON</summary>
                   <pre class="config-pre" style={{ maxHeight: '180px', fontSize: '11px', margin: '4px 0 0' }}>
                     {JSON.stringify(tlsResult.data ?? tlsResult, null, 2)}
                   </pre>
@@ -182,7 +182,7 @@ function TlsProbeModalContent({ modalId }: { modalId: string }) {
       )}
 
       {tab === 'urltest' && (
-        <div class="ty-stack" style={{ gap: '10px' }}>
+        <div class="ty-stack ty-g10">
           <button type="button" class="btn btn-primary btn-sm" disabled={loading} onClick={() => void runUrltest()}>
             {loading ? tr('Измерение...', 'Probing...') : tr('Проверить узлы', 'Probe nodes')}
           </button>
@@ -192,14 +192,14 @@ function TlsProbeModalContent({ modalId }: { modalId: string }) {
                 <thead>
                   <tr>
                     <th>{tr('Узел', 'Node')}</th>
-                    <th style={{ textAlign: 'right' }}>RTT</th>
+                    <th class="ty-tr">RTT</th>
                   </tr>
                 </thead>
                 <tbody>
                   {latencies.map((item) => (
                     <tr key={item.tag}>
                       <td style={{ fontFamily: 'var(--mono)' }}>{item.tag}</td>
-                      <td style={{ textAlign: 'right' }}>{item.ms > 0 ? `${item.ms} ms` : '—'}</td>
+                      <td class="ty-tr">{item.ms > 0 ? `${item.ms} ms` : '—'}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -210,7 +210,7 @@ function TlsProbeModalContent({ modalId }: { modalId: string }) {
       )}
 
       {tab === 'sni' && (
-        <div class="ty-stack" style={{ gap: '10px' }}>
+        <div class="ty-stack ty-g10">
           <button type="button" class="btn btn-primary btn-sm" disabled={loading} onClick={() => void runSniScan()}>
             {loading ? tr('Сканирование...', 'Scanning...') : tr('Сканировать SNI', 'Scan SNI')}
           </button>
@@ -227,7 +227,7 @@ function TlsProbeModalContent({ modalId }: { modalId: string }) {
                   <tr>
                     <th>{tr('Домен', 'Domain')}</th>
                     <th>TLS</th>
-                    <th style={{ textAlign: 'right' }}>{tr('Задержка', 'Latency')}</th>
+                    <th class="ty-tr">{tr('Задержка', 'Latency')}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -239,7 +239,7 @@ function TlsProbeModalContent({ modalId }: { modalId: string }) {
                           {asBool(row.tls13, false) ? 'TLS 1.3' : asBool(row.reachable, false) ? 'TLS 1.2' : '—'}
                         </span>
                       </td>
-                      <td style={{ textAlign: 'right' }}>
+                      <td class="ty-tr">
                         {asBool(row.reachable, false) ? `${asNumber(row.latency_ms, 0)} ms` : '—'}
                       </td>
                     </tr>

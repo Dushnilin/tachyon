@@ -395,6 +395,7 @@
   border: 1px solid var(--border);
 }
 
+/* @tachyon-full-only:start */
 .tachyon-port-pill--online {
   background: color-mix(in srgb, var(--tachyon-accent) 12%, transparent) !important;
   color: var(--tachyon-accent-text) !important;
@@ -408,6 +409,7 @@
   border: 1px solid var(--danger-border) !important;
   font-weight: 600;
 }
+/* @tachyon-full-only:end */
 
 .tachyon-stat-pill--down {
   color: #0a84ff;
@@ -1797,6 +1799,7 @@
   color: var(--text);
 }
 
+/* @tachyon-full-only:start */
 /* Temp override pill & banner */
 .tachyon-temp-override-pill {
   display: inline-flex;
@@ -1836,7 +1839,13 @@
   font-size: 12px;
 }
 
-.tachyon-temp-override-presets,
+.tachyon-temp-override-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+/* @tachyon-full-only:end */
+
 .tachyon-pin-quick-chips {
   display: flex;
   flex-wrap: wrap;

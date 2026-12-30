@@ -12,7 +12,7 @@ export const ADVANCED_SCHEMA: readonly SettingsFieldSpec[] = [
     type: 'switch',
     labelRu: 'Tachyon Lite (Эко-режим для слабых MIPS/MIPSEL роутеров)',
     labelEn: 'Tachyon Lite (Eco Mode for Low-Power MIPS/MIPSEL Routers)',
-    dynamicDesc: () => tr('Понижает приоритет ядра, сокращает таймауты conntrack и фоновые проверки.', 'Lower core priority, tighter conntrack timeouts, fewer probes.'),
+    dynamicDesc: () => tr('Низкий приоритет ядра, короче таймауты и реже пробы.', 'Lower core priority, tighter timeouts, fewer probes.'),
     defaultValue: false,
   },
   {
@@ -28,7 +28,7 @@ export const ADVANCED_SCHEMA: readonly SettingsFieldSpec[] = [
     type: 'switch',
     labelRu: 'Авто-failover прокси-секций',
     labelEn: 'Auto-failover of proxy sections',
-    dynamicDesc: () => tr('Переключать трафик на резервную секцию при серии отказов.', 'Fail over to a backup section after consecutive probe failures.'),
+    dynamicDesc: () => tr('Переход на резервную секцию при сбоях.', 'Fail over to backup section on errors.'),
     defaultValue: false,
   },
   {
@@ -53,10 +53,10 @@ export const ADVANCED_SCHEMA: readonly SettingsFieldSpec[] = [
     dynamicDesc: () => tr('Путь к конфигу tachyon-core (Flash или RAM).', 'Active tachyon-core config path (Flash or RAM).'),
     defaultValue: '/etc/tachyon/tachyon.yaml',
     options: [
-      { value: '/etc/tachyon/tachyon.yaml', labelRu: 'Flash (/etc/tachyon/tachyon.yaml)', labelEn: 'Flash (/etc/tachyon/tachyon.yaml)' },
-      { value: '/tmp/tachyon-core/tachyon.yaml', labelRu: 'RAM (/tmp/tachyon-core/tachyon.yaml)', labelEn: 'RAM (/tmp/tachyon-core/tachyon.yaml)' },
-      { value: '/etc/tachyon-core/config.json', labelRu: 'Flash (/etc/tachyon-core/config.json, legacy)', labelEn: 'Flash (/etc/tachyon-core/config.json, legacy)' },
-      { value: '/tmp/tachyon-core/config.json', labelRu: 'RAM (/tmp/tachyon-core/config.json, legacy)', labelEn: 'RAM (/tmp/tachyon-core/config.json, legacy)' },
+      { value: '/etc/tachyon/tachyon.yaml', labelRu: 'Flash (/etc/tachyon/tachyon.yaml)' },
+      { value: '/tmp/tachyon-core/tachyon.yaml', labelRu: 'RAM (/tmp/tachyon-core/tachyon.yaml)' },
+      { value: '/etc/tachyon-core/config.json', labelRu: 'Flash (/etc/tachyon-core/config.json, legacy)' },
+      { value: '/tmp/tachyon-core/config.json', labelRu: 'RAM (/tmp/tachyon-core/config.json, legacy)' },
     ],
   },
   {
@@ -68,8 +68,8 @@ export const ADVANCED_SCHEMA: readonly SettingsFieldSpec[] = [
     defaultValue: '/tmp/tachyon-core/cache.db',
     placeholder: '/tmp/tachyon-core/cache.db',
     options: [
-      { value: '/usr/share/tachyon-core/cache.db', labelRu: 'Flash (/usr/share/tachyon-core/cache.db)', labelEn: 'Flash (/usr/share/tachyon-core/cache.db)' },
-      { value: '/tmp/tachyon-core/cache.db', labelRu: 'RAM (/tmp/tachyon-core/cache.db)', labelEn: 'RAM (/tmp/tachyon-core/cache.db)' },
+      { value: '/usr/share/tachyon-core/cache.db', labelRu: 'Flash (/usr/share/tachyon-core/cache.db)' },
+      { value: '/tmp/tachyon-core/cache.db', labelRu: 'RAM (/tmp/tachyon-core/cache.db)' },
     ],
     validate: (value) => {
       const text = String(value ?? '').trim();
@@ -126,12 +126,12 @@ export const ADVANCED_SCHEMA: readonly SettingsFieldSpec[] = [
     dynamicDesc: () => tr('Уровень журнала tachyon-core.', 'Tachyon Core log level.'),
     defaultValue: 'warn',
     options: [
-      { value: 'trace', labelRu: 'Trace', labelEn: 'Trace' },
-      { value: 'debug', labelRu: 'Debug', labelEn: 'Debug' },
-      { value: 'info', labelRu: 'Info', labelEn: 'Info' },
-      { value: 'warn', labelRu: 'Warn', labelEn: 'Warn' },
-      { value: 'error', labelRu: 'Error', labelEn: 'Error' },
-      { value: 'fatal', labelRu: 'Fatal', labelEn: 'Fatal' },
+      { value: 'trace', labelRu: 'Trace' },
+      { value: 'debug', labelRu: 'Debug' },
+      { value: 'info', labelRu: 'Info' },
+      { value: 'warn', labelRu: 'Warn' },
+      { value: 'error', labelRu: 'Error' },
+      { value: 'fatal', labelRu: 'Fatal' },
     ],
   },
   {
@@ -142,8 +142,8 @@ export const ADVANCED_SCHEMA: readonly SettingsFieldSpec[] = [
     labelEn: 'WebRTC Leak Protection',
     dynamicDesc: (ctx) => {
       const base = tr(
-        'Ограничивает STUN/TURN-пакеты в nftables для защиты реального IP-адреса при использовании WebRTC.',
-        'Detects and drops STUN/TURN packets in nftables to prevent real IP leaks via WebRTC.',
+        'Блокировка STUN/TURN в nftables против утечек IP через WebRTC.',
+        'Drop STUN/TURN in nftables to prevent WebRTC IP leaks.',
       );
       if (ctx.failClosedSections && ctx.failClosedSections.length > 0) {
         return `${base} ${tr(
@@ -243,9 +243,9 @@ export const ADVANCED_SCHEMA: readonly SettingsFieldSpec[] = [
     placeholder: 'rule',
     defaultValue: 'rule',
     options: [
-      { value: 'rule', labelRu: 'rule', labelEn: 'rule' },
-      { value: 'global', labelRu: 'global', labelEn: 'global' },
-      { value: 'direct', labelRu: 'direct', labelEn: 'direct' },
+      { value: 'rule', labelRu: 'rule' },
+      { value: 'global', labelRu: 'global' },
+      { value: 'direct', labelRu: 'direct' },
     ],
   },
   {
