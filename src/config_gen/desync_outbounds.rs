@@ -49,7 +49,29 @@ pub(super) fn normalize_desync_arg_key(raw: &str) -> String {
         .to_string()
 }
 
+#[cfg(any(feature = "full", test))]
 pub fn parse_desync_args_to_outbound(args_str: &str, tag: &str, sandbox_mark: bool) -> Value {
+    let (mut obj, has_preset_or_mode, is_auto_preset, explicit_auto_tune) =
+        parse_desync_args_map(args_str, tag, sandbox_mark);
+    if !has_preset_or_mode {
+        obj.set_str("preset", "auto");
+    } else if sandbox_mark && !explicit_auto_tune && !is_auto_preset {
+        obj.set_bool("auto_tune", false);
+    }
+    if sandbox_mark {
+        obj.insert(
+            "routing_mark".into(),
+            json!(crate::net_stack::BYPASS_FWMARK_U32),
+        );
+    }
+    Value::Object(obj)
+}
+
+fn parse_desync_args_map(
+    args_str: &str,
+    tag: &str,
+    sandbox_mark: bool,
+) -> (Map<String, Value>, bool, bool, bool) {
     let mut obj = json_obj_typed("desync", tag);
 
     let mut has_preset_or_mode = false;
@@ -293,19 +315,7 @@ pub fn parse_desync_args_to_outbound(args_str: &str, tag: &str, sandbox_mark: bo
     if is_hostfakesplit && !explicit_host_fake {
         obj.set_bool("host_fake", true);
     }
-    if !has_preset_or_mode {
-        obj.set_str("preset", "auto");
-    } else if sandbox_mark && !explicit_auto_tune && !is_auto_preset {
-        obj.set_bool("auto_tune", false);
-    }
-    if sandbox_mark {
-        obj.insert(
-            "routing_mark".into(),
-            json!(crate::net_stack::BYPASS_FWMARK_U32),
-        );
-    }
-
-    Value::Object(obj)
+    (obj, has_preset_or_mode, is_auto_preset, explicit_auto_tune)
 }
 
 pub(super) fn build_desync_outbound_json(
@@ -313,36 +323,6 @@ pub(super) fn build_desync_outbound_json(
     p: &DesyncParams<'_>,
     with_defaults: bool,
 ) -> Value {
-    if !p.opts.trim().is_empty() {
-        let mut parsed = parse_desync_args_to_outbound(p.opts, tag, false);
-        if let Some(obj) = parsed.as_object_mut() {
-            if p.auto_tune && !obj.contains_key("auto_tune") {
-                obj.set_bool("auto_tune", true);
-            }
-            if p.udp_fake && !obj.contains_key("udp_fake") {
-                obj.set_bool("udp_fake", true);
-            }
-            if p.udp_repeats > 0 && !obj.contains_key("udp_repeats") {
-                obj.set_val("udp_repeats", json!(p.udp_repeats));
-            }
-            if p.udp_fake_ttl > 0 && !obj.contains_key("udp_fake_ttl") {
-                obj.set_val("udp_fake_ttl", json!(p.udp_fake_ttl.min(128)));
-            }
-            if p.udplen > 0 && !obj.contains_key("udplen") {
-                obj.set_val("udplen", json!(p.udplen));
-            }
-            if !obj.contains_key("udp_fake_payload") {
-                insert_desync_udp_fake_payload(obj, p.udp_fake_payload);
-            }
-            if !obj.contains_key("udp_out_range") {
-                insert_desync_udp_out_range(obj, p.udp_out_range);
-            }
-            if !obj.contains_key("udp_keep_socket") {
-                insert_desync_udp_keep_socket(obj, p.udp_keep_socket);
-            }
-        }
-        return parsed;
-    }
     let mut obj = json_obj_typed("desync", tag);
 
     let preset_lc = p.preset.trim().to_ascii_lowercase();
@@ -538,6 +518,25 @@ pub(super) fn build_desync_outbound_json(
     }
     if p.udplen > 0 {
         obj.set_val("udplen", json!(p.udplen));
+    }
+    if !p.opts.trim().is_empty() {
+        let (opts_map, opts_has_preset_or_mode, _, _) = parse_desync_args_map(p.opts, tag, false);
+        if opts_has_preset_or_mode {
+            if opts_map.contains_key("mode") {
+                obj.remove("preset");
+            } else if opts_map.contains_key("preset") {
+                obj.remove("mode");
+            }
+        }
+        for (k, v) in opts_map {
+            if k == "type" || k == "tag" {
+                continue;
+            }
+            obj.insert(k, v);
+        }
+        if p.auto_tune && !obj.contains_key("auto_tune") {
+            obj.set_bool("auto_tune", true);
+        }
     }
     Value::Object(obj)
 }

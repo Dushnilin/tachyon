@@ -2,7 +2,7 @@ import type { JsonRecord, StoreSnapshot, UiPrefs } from '../../api/types';
 import { endpoints } from '../../api/endpoints';
 import { appStore } from '../../store/appStore';
 import { tr } from '../../i18n';
-import { asBool, asNumber, asRecord, asString } from '../dashboard/helpers';
+import { COUNTRY_NAME_BY_CODE, asBool, asNumber, asRecord, asString } from '../dashboard/helpers';
 
 export type StudioViewMode = 'cards' | 'pipeline';
 export type StudioScopeKey = 'sections' | 'outbounds' | 'conditions' | 'balancers';
@@ -165,67 +165,35 @@ export interface SourceTypeChoice {
   group: 'popular' | 'tunnel' | 'direct' | 'other';
 }
 
+export const mapPairs = (s: string) =>
+  s.split(';').map((e) => {
+    const i = e.indexOf(':');
+    return i < 0 ? { value: e, label: e } : { value: e.slice(0, i), label: e.slice(i + 1) };
+  });
+
+const groupChoices = (group: SourceTypeChoice['group'], s: string): SourceTypeChoice[] =>
+  mapPairs(s).map((p) => ({ ...p, group }));
+
 export function getSourceTypeChoices(): SourceTypeChoice[] {
   return [
     { value: 'subscription', label: tr('Подписка (URL)', 'Subscription URL'), group: 'popular' },
-    {
-      value: 'proxy_links',
-      label: tr('Ссылки прокси (vless://, hysteria2://, ss://)', 'Proxy Links (vless://, hysteria2://, ss://)'),
-      group: 'popular',
-    },
-    {
-      value: 'amnezia_premium',
-      label: tr('Amnezia Premium (ключ vpn://)', 'Amnezia Premium (vpn:// key)'),
-      group: 'popular',
-    },
-    {
-      value: 'amnezia_config',
-      label: tr('Amnezia / AmneziaWG (.conf / vpn://)', 'Amnezia / AmneziaWG (.conf / vpn://)'),
-      group: 'popular',
-    },
-    { value: 'awg', label: 'AmneziaWG / WireGuard', group: 'tunnel' },
-    { value: 'wireguard', label: 'WireGuard', group: 'tunnel' },
-    { value: 'warp', label: 'Cloudflare WARP', group: 'tunnel' },
+    { value: 'proxy_links', label: tr('Ссылки прокси (vless://, hysteria2://, ss://)', 'Proxy Links (vless://, hysteria2://, ss://)'), group: 'popular' },
+    { value: 'amnezia_premium', label: tr('Amnezia Premium (ключ vpn://)', 'Amnezia Premium (vpn:// key)'), group: 'popular' },
+    { value: 'amnezia_config', label: tr('Amnezia / AmneziaWG (.conf / vpn://)', 'Amnezia / AmneziaWG (.conf / vpn://)'), group: 'popular' },
+    ...groupChoices('tunnel', 'awg:AmneziaWG / WireGuard;wireguard:WireGuard;warp:Cloudflare WARP'),
     /* @tachyon-full-only:start */
     { value: 'warp_auto', label: 'Cloudflare WARP Auto', group: 'tunnel' },
     /* @tachyon-full-only:end */
     { value: 'fptn', label: tr('FPTN VPN (токен fptn://)', 'FPTN VPN (fptn:// token)'), group: 'tunnel' },
-    { value: 'vless', label: 'VLESS', group: 'direct' },
-    { value: 'trojan', label: 'Trojan', group: 'direct' },
-    { value: 'vmess', label: 'VMess', group: 'direct' },
-    { value: 'shadowsocks', label: 'Shadowsocks', group: 'direct' },
-    { value: 'hysteria2', label: 'Hysteria2', group: 'direct' },
-    { value: 'tuic', label: 'TUIC', group: 'direct' },
-    { value: 'anytls', label: 'AnyTLS', group: 'direct' },
-    { value: 'naive', label: 'NaiveProxy (HTTPS / QUIC)', group: 'direct' },
-    { value: 'mieru', label: 'Mieru', group: 'direct' },
-    { value: 'snell', label: 'Snell', group: 'direct' },
-    { value: 'masque', label: 'MASQUE (HTTP/3 QUIC)', group: 'tunnel' },
-    { value: 'openvpn', label: 'OpenVPN (.ovpn)', group: 'tunnel' },
-    { value: 'openconnect', label: 'OpenConnect (ocserv)', group: 'tunnel' },
+    ...groupChoices('direct', 'vless:VLESS;trojan:Trojan;vmess:VMess;shadowsocks:Shadowsocks;hysteria2:Hysteria2;tuic:TUIC;anytls:AnyTLS;naive:NaiveProxy (HTTPS / QUIC);mieru:Mieru;snell:Snell'),
+    ...groupChoices('tunnel', 'masque:MASQUE (HTTP/3 QUIC);openvpn:OpenVPN (.ovpn);openconnect:OpenConnect (ocserv)'),
     { value: 'shadowtls', label: 'ShadowTLS v3', group: 'direct' },
-    { value: 'trusttunnel', label: 'TrustTunnel', group: 'tunnel' },
-    { value: 'tewfai', label: 'TewFai', group: 'tunnel' },
-    { value: 'csqtt', label: 'CSQTT / WDTT v3', group: 'tunnel' },
-    { value: 'wdtt', label: 'WDTT (native)', group: 'tunnel' },
-    { value: 'tailscale', label: 'Tailscale Mesh VPN', group: 'tunnel' },
+    ...groupChoices('tunnel', 'trusttunnel:TrustTunnel;tewfai:TewFai;csqtt:CSQTT / WDTT v3;wdtt:WDTT (native);tailscale:Tailscale Mesh VPN'),
     { value: 'tor', label: tr('Tor (SOCKS5)', 'Tor Network (SOCKS5)'), group: 'other' },
     { value: 'mtproto', label: 'Telegram WS Proxy / MTProto', group: 'other' },
-    {
-      value: 'desync',
-      label: tr('Desync (фрагментация TCP/UDP)', 'Desync (TCP/UDP Fragmentation)'),
-      group: 'other',
-    },
-    {
-      value: 'interface',
-      label: tr('Сетевой интерфейс (TUN/WG)', 'Network Interface (TUN/WG)'),
-      group: 'other',
-    },
-    {
-      value: 'outbound_json',
-      label: tr('Tachyon Core Outbound JSON', 'Tachyon Core Outbound JSON'),
-      group: 'other',
-    },
+    { value: 'desync', label: tr('Desync (фрагментация TCP/UDP)', 'Desync (TCP/UDP Fragmentation)'), group: 'other' },
+    { value: 'interface', label: tr('Сетевой интерфейс (TUN/WG)', 'Network Interface (TUN/WG)'), group: 'other' },
+    { value: 'outbound_json', label: tr('Tachyon Core Outbound JSON', 'Tachyon Core Outbound JSON'), group: 'other' },
   ];
 }
 
@@ -305,61 +273,25 @@ export function getDesyncPresets() {
         'Adaptive 2.0 (auto-learning: ClientHello + RAW + cache.db)',
       ),
     },
-    { value: 'fake_split', label: 'Fake + Split (RAW Fake + MidSLD Split)' },
-    { value: 'fake_disorder', label: 'Fake + Disorder (RAW Fake + Out-of-order MidSLD)' },
-    { value: 'multi_disorder', label: 'Multi-Disorder (TLSRec + Fake + 3-way)' },
-    { value: 'multi_split', label: 'Multi-Split (3-way TLS Record + SNI + MidSLD)' },
-    { value: 'tlsrec', label: 'TLS Record Fragmentation (tlsrec, midsld)' },
-    { value: 'disorder', label: 'Disorder (Out-of-order TCP Split)' },
-    { value: 'split', label: 'TCP Split Only (midsld)' },
-    { value: 'fake', label: 'Fake Packet Injection Only (RAW/TTL)' },
-    { value: 'oob', label: 'TCP Urgent OOB Desync (midsld)' },
-    { value: 'gt1', label: 'GT1 — UDP Gaming (1 fake, 1-2)' },
-    { value: 'gt2', label: 'GT2 — UDP Gaming (5 fakes, 1-2)' },
-    { value: 'gt3', label: 'GT3 — UDP Gaming (5 fakes, 1-3)' },
-    { value: 'gt4', label: 'GT4 — UDP Gaming (10 fakes, 1-4)' },
+    ...mapPairs(
+      'fake_split:Fake + Split (RAW Fake + MidSLD Split);fake_disorder:Fake + Disorder (RAW Fake + Out-of-order MidSLD);multi_disorder:Multi-Disorder (TLSRec + Fake + 3-way);multi_split:Multi-Split (3-way TLS Record + SNI + MidSLD);tlsrec:TLS Record Fragmentation (tlsrec, midsld);disorder:Disorder (Out-of-order TCP Split);split:TCP Split Only (midsld);fake:Fake Packet Injection Only (RAW/TTL);oob:TCP Urgent OOB Desync (midsld);gt1:GT1 — UDP Gaming (1 fake, 1-2);gt2:GT2 — UDP Gaming (5 fakes, 1-2);gt3:GT3 — UDP Gaming (5 fakes, 1-3);gt4:GT4 — UDP Gaming (10 fakes, 1-4)',
+    ),
     { value: 'custom', label: tr('Свои параметры', 'Custom parameters') },
   ];
 }
 
 export function getDesyncModes() {
-  return [
-    { value: 'fake_split', label: 'fake_split' },
-    { value: 'fake_disorder', label: 'fake_disorder' },
-    { value: 'fakedsplit', label: 'fakedsplit (Deep SeqOvl)' },
-    { value: 'fakeddisorder', label: 'fakeddisorder (Deep SeqOvl)' },
-    { value: 'firstbyte', label: 'firstbyte (1B PSH=0)' },
-    { value: 'multi_disorder', label: 'multi_disorder' },
-    { value: 'multi_split', label: 'multi_split' },
-    { value: 'tlsrec', label: 'tlsrec' },
-    { value: 'disorder', label: 'disorder' },
-    { value: 'split', label: 'split' },
-    { value: 'fake', label: 'fake' },
-    { value: 'oob', label: 'oob' },
-    { value: 'disoob', label: 'disoob' },
-    { value: 'none', label: 'none (UDP only)' },
-  ];
+  return mapPairs(
+    'fake_split;fake_disorder;fakedsplit:fakedsplit (Deep SeqOvl);fakeddisorder:fakeddisorder (Deep SeqOvl);firstbyte:firstbyte (1B PSH=0);multi_disorder;multi_split;tlsrec;disorder;split;fake;oob;disoob;none:none (UDP only)',
+  );
 }
 
 export function getDesyncFoolingOptions() {
   return [
     { value: '', label: tr('По умолчанию (TCP MD5 / авто)', 'Default (TCP MD5 / Auto)') },
-    { value: 'md5', label: 'TCP MD5 (Option 19)' },
-    { value: 'md5_badack', label: 'TCP MD5 + BadAck + TS-Up' },
-    { value: 'badack', label: 'BadAck + TS-Up' },
-    { value: 'datanoack', label: 'datanoack (No ACK + MD5)' },
-    { value: 'autottl', label: 'Auto-TTL (RTT hops)' },
-    { value: 'timestamp', label: 'TCP Timestamp PAWS' },
-    { value: 'badseq', label: 'badseq' },
-    { value: 'badsum', label: 'badsum' },
-    { value: 'badseq_badack_badsum', label: 'badseq + badack + badsum' },
-    { value: 'pastseq', label: 'pastseq' },
-    { value: 'randseq', label: 'randseq' },
-    { value: 'tcbteardown', label: 'tcbteardown (RST + FIN|ACK)' },
-    { value: 'ip6routing', label: 'ip6routing (IPv6)' },
-    { value: 'ip6destopt', label: 'ip6destopt (IPv6)' },
-    { value: 'finrst', label: 'finrst' },
-    { value: 'hopbyhop', label: 'hopbyhop2 (IPv6)' },
+    ...mapPairs(
+      'md5:TCP MD5 (Option 19);md5_badack:TCP MD5 + BadAck + TS-Up;badack:BadAck + TS-Up;datanoack:datanoack (No ACK + MD5);autottl:Auto-TTL (RTT hops);timestamp:TCP Timestamp PAWS;badseq;badsum;badseq_badack_badsum:badseq + badack + badsum;pastseq;randseq;tcbteardown:tcbteardown (RST + FIN|ACK);ip6routing:ip6routing (IPv6);ip6destopt:ip6destopt (IPv6);finrst;hopbyhop:hopbyhop2 (IPv6)',
+    ),
   ];
 }
 
@@ -385,12 +317,79 @@ export function getBalancerModes() {
   ];
 }
 
-export const COMMON_COUNTRY_CHOICES = 'NL:Netherlands|DE:Germany|FI:Finland|FR:France|GB:United Kingdom|US:United States|SE:Sweden|PL:Poland|EE:Estonia|LV:Latvia|LT:Lithuania|CH:Switzerland|AT:Austria|CZ:Czechia|TR:Turkey|KZ:Kazakhstan|SG:Singapore|JP:Japan|HK:Hong Kong|RU:Russia|UA:Ukraine|BY:Belarus'
-  .split('|')
-  .map((e) => {
-    const [value, n] = e.split(':');
-    return { value, label: `${value} — ${n}` };
-  });
+export const COMMON_COUNTRY_CHOICES = Object.entries(COUNTRY_NAME_BY_CODE)
+  .filter(([c]) => c !== 'UK')
+  .map(([value, [, en]]) => ({ value, label: `${value} — ${en}` }));
+
+export const GEOIP_COUNTRY_CHOICES = COMMON_COUNTRY_CHOICES.map(({ value, label }) => ({
+  value: value.toLowerCase(),
+  label: `${label.slice(5)} (${value.toLowerCase()})`,
+}));
+
+export function getTrafficProtocolChoices() {
+  return mapPairs('bittorrent:BitTorrent / P2P;quic:QUIC (HTTP/3);stun:STUN;dns:DNS;http:HTTP;tls:TLS / HTTPS;ssh:SSH;rdp:RDP;tcp:TCP;udp:UDP;icmp:ICMP');
+}
+
+export function getGeoipModeOptions() {
+  return [
+    { value: 'include', label: tr('Включить выбранные страны', 'Include selected countries') },
+    { value: 'exclude', label: tr('Исключить выбранные страны', 'Exclude selected countries') },
+    { value: 'exclude_direct', label: tr('Исключить выбранные страны (напрямую)', 'Exclude selected countries (direct)') },
+    { value: 'include_all', label: tr('Включить выбранные страны и весь остальной трафик', 'Include selected countries and all other traffic') },
+  ];
+}
+
+export function getInboundServerChoices(store: StoreSnapshot | null | undefined) {
+  const raw = Array.isArray(store?.servers) ? store.servers : [];
+  return raw
+    .filter((s): s is JsonRecord => Boolean(s) && typeof s === 'object')
+    .map((s) => {
+      const id = entityId(s);
+      if (!id) return null;
+      const lbl = asString(s.name || s.label, id);
+      const proto = asString(s.protocol, 'vless').toUpperCase();
+      const port = asString(s.listen_port || s.port);
+      return { value: id, label: `${lbl} (${proto}${port ? ` :${port}` : ''}) [${id}]` };
+    })
+    .filter((x): x is { value: string; label: string } => Boolean(x));
+}
+
+export function getLanDeviceChoices(store: StoreSnapshot | null | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  const reg = asRecord((store as JsonRecord | null | undefined)?.device_registry);
+  for (const [ip, meta] of Object.entries(reg)) {
+    const m = asRecord(meta);
+    const name = asString(m.name || m.hostname);
+    if (ip) out[ip] = name ? `${name} (${ip})` : ip;
+  }
+  const devs = Array.isArray(store?.devices) ? store.devices : [];
+  for (const d of devs) {
+    if (!d || typeof d !== 'object') continue;
+    const rec = d as JsonRecord;
+    const ip = asString(rec.ip || rec.ip_address);
+    if (!ip || out[ip]) continue;
+    const name = asString(rec.name || rec.hostname);
+    out[ip] = name ? `${name} (${ip})` : ip;
+  }
+  return out;
+}
+
+export function getClashModeChoices(profiles?: Array<{ id: string; name?: string }>) {
+  const base = ['rule', 'global', 'direct'].map((v) => ({ value: v, label: v }));
+  const seen = new Set(['rule', 'global', 'direct']);
+  for (const p of profiles ?? []) {
+    if (!p.id || seen.has(p.id)) continue;
+    seen.add(p.id);
+    base.push({ value: p.id, label: p.name ? `${p.name} (${p.id})` : p.id });
+  }
+  return base;
+}
+
+export function isKeeneticHidden(): boolean {
+  const s = appStore.getState();
+  const plat = s.bootstrap?.platform ?? s.meta?.platform;
+  return Boolean(plat && !plat.is_keenetic);
+}
 
 export const PROTOCOL_FILTER_CHOICES = 'vless hysteria2 tuic trojan vmess shadowsocks anytls naive amneziawg wireguard openvpn fptn mieru trusttunnel masque openconnect shadowtls snell warp tewfai csqtt tailscale tor desync socks http direct'
   .split(' ')

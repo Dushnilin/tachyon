@@ -1793,11 +1793,11 @@ pub struct OutboundSource {
     pub desync_sni_pool: Vec<String>,
     #[serde(default)]
     pub desync_split_pos: String,
-    #[serde(default)]
+    #[serde(default, alias = "desync_fake_ttl")]
     pub desync_ttl: u8,
     #[serde(default)]
     pub desync_fooling: String,
-    #[serde(default)]
+    #[serde(default, alias = "desync_udp_fake")]
     pub desync_quic_fake: bool,
     #[serde(default)]
     pub desync_mode: String,

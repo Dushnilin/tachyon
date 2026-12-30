@@ -5,24 +5,23 @@ import { DynamicList } from '../../components/DynamicList';
 import { FormRow, SwitchRow } from '../../components/FormRow';
 import { IconSparkles } from '../../components/Icons';
 import { ModalActions } from '../../components/Modal';
+import { SearchableMultiSelect } from '../../components/SearchableMultiSelect';
 import { Select } from '../../components/Select';
 import { tr } from '../../i18n';
 import { showToast } from '../../store/toastStore';
 import { asBool, asNumber, asString } from '../dashboard/helpers';
 import { AmneziaPremiumPanel } from './AmneziaPremiumPanel';
-import { ClientHelloPreview } from './ClientHelloPreview';
+import { DesyncFields } from './DesyncFields';
 /* @tachyon-full-only:start */
-import { openStrategyFuzzerModal } from '../analytics/diagnostic/StrategyFuzzerModal';
 import { WarpAutoWizardPanel } from '../wizard/WarpAutoWizardPanel';
 import { createInitialWizardDraft } from '../wizard/wizardSteps';
 /* @tachyon-full-only:end */
 import {
+  PROTOCOL_FILTER_CHOICES,
   entityId,
-  getDesyncFoolingOptions,
-  getDesyncModes,
-  getDesyncPresets,
   getSourceTypeChoices,
   makeId,
+  mapPairs,
   normalizeKeepSocket,
   normalizeSourceType,
   parseLineList,
@@ -36,7 +35,7 @@ export interface OutboundModalProps {
 }
 
 const DIRECT_PROTOCOLS = new Set('vless trojan vmess shadowsocks hysteria2 tuic anytls naive mieru snell shadowtls trusttunnel tewfai'.split(' '));
-const DROPPED_KEYS = 'awg_server_address awg_server_port awg_local_address awg_private_key awg_peer_public_key awg_preshared_key awg_mtu awg_reserved openvpn_server openvpn_server_port openvpn_username openvpn_password warp_flow_uri tewfai_pqc_enabled tewfai_handover_enabled tewfai_fec_enabled desync_fake_ttl bypass_method preferred_server csqtt_vk_endpoint'.split(' ');
+const DROPPED_KEYS = 'awg_server_address awg_server_port awg_local_address awg_private_key awg_peer_public_key awg_preshared_key awg_mtu awg_reserved openvpn_server openvpn_server_port openvpn_username openvpn_password warp_flow_uri tewfai_pqc_enabled tewfai_handover_enabled tewfai_fec_enabled desync_fake_ttl desync_udp_fake bypass_method preferred_server csqtt_vk_endpoint'.split(' ');
 const CLAMP_16_KEYS = 'server_port wg_mtu warp_mtu warp_server_port openvpn_mtu tor_socks_port masque_mtu csqtt_server_port csqtt_raw_port csqtt_wg_port csqtt_local_port csqtt_workers csqtt_mtu desync_seqovl desync_wsize desync_udplen'.split(' ');
 
 /* @tachyon-full-only:start */
@@ -64,49 +63,11 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
     const base: JsonRecord = initial ? { ...initial } : {};
     const st = normalizeSourceType(base.source_type);
     const out: JsonRecord = { ...base };
-    for (const k of [
-      'name', 'subscription_update_interval', 'user_agent', 'hwid', 'node_prefix', 'amnezia_conf_text',
-      'amnezia_premium_key', 'amnezia_premium_endpoint', 'amnezia_premium_public_key', 'amnezia_premium_protocol',
-      'wg_endpoint', 'wg_local_address', 'wg_private_key', 'wg_peer_public_key', 'wg_preshared_key', 'awg_keepalive', 'awg_version',
-      'awg_h1', 'awg_h2', 'awg_h3', 'awg_h4', 'awg_i1', 'awg_i2', 'awg_i3', 'awg_i4', 'awg_i5',
-      'awg_j1', 'awg_j2', 'awg_j3', 'awg_header_protection_key',
-      'warp_reserved', 'warp_fake_packets', 'warp_fake_packets_size', 'warp_fake_packets_delay', 'warp_fake_packets_mode',
-      'node_prefix_bg', 'node_prefix_color', 'subscription_update_jitter', 'download_via_proxy_section',
-      'device_os', 'ver_os', 'device_model', 'device_locale', 'app_version', 'accept_language',
-      'urltest_idle_timeout', 'tls_fingerprint', 'tls_fragment_mode', 'tcp_fragment_length', 'tcp_fragment_delay',
-      'outbound_detour_section', 'bind_interface', 'domain_resolver_dns_type', 'domain_resolver_dns_server',
-      'desync_udp_fake_payload', 'desync_udp_out_range', 'desync_opts',
-      'openvpn_proto', 'openvpn_cipher', 'openvpn_auth', 'openvpn_ca', 'openvpn_cert', 'openvpn_key',
-      'openvpn_tls_auth', 'openvpn_tls_crypt', 'openvpn_key_direction', 'openvpn_config',
-      'warp_device_id', 'warp_private_key', 'warp_peer_public_key', 'warp_server', 'warp_local_address',
-      'fptn_access_token', 'fptn_sni', 'fptn_preferred_server',
-      'server', 'username', 'password', 'uuid', 'method', 'flow', 'transport', 'transport_path', 'transport_host',
-      'sni', 'reality_public_key', 'reality_short_id', 'openconnect_protocol', 'openconnect_authgroup', 'openconnect_servercert',
-      'masque_uri', 'masque_sni', 'csqtt_server', 'csqtt_password', 'csqtt_mode', 'csqtt_obfs', 'csqtt_uri',
-      'csqtt_turn_transport', 'csqtt_turn_username', 'csqtt_turn_password', 'csqtt_vk_auth_mode', 'csqtt_vk_cookie',
-      'csqtt_device_id', 'csqtt_wg_private_key', 'csqtt_wg_peer_public_key', 'csqtt_wg_address',
-      'tailscale_auth_key', 'tailscale_control_url', 'tailscale_hostname', 'tailscale_use_exit_node',
-      'mtproto_ws_path', 'mtproto_ws_fallback', 'mtproto_ws_dc_ips', 'mtproto_transport',
-      'desync_preset', 'desync_mode', 'desync_fooling', 'desync_split_pos', 'desync_fake_sni', 'interface_name', 'custom_json',
-    ]) out[k] = asString(base[k], '');
-    for (const k of [
-      'awg_jc', 'awg_jmin', 'awg_jmax', 'awg_s1', 'awg_s2', 'awg_s3', 'awg_s4', 'awg_itime',
-      'desync_repeats', 'desync_split_delay_ms', 'desync_seqovl', 'desync_wsize', 'desync_udplen',
-      'desync_udp_repeats', 'desync_udp_fake_ttl', 'openvpn_mtu', 'warp_server_port', 'masque_mtu',
-      'csqtt_server_port', 'csqtt_workers', 'csqtt_mtu',
-    ]) out[k] = asNumber(base[k], 0);
-    for (const k of [
-      'subscription_insecure', 'prefix_nodes', 'awg_random_trailers', 'awg_disable_cookies',
-      'download_via_proxy_enabled', 'custom_device_headers', 'include_urltest_groups', 'hide_urltest_group_outbounds',
-      'hide_detour_outbounds', 'tls_insecure', 'outbound_detour_enabled', 'hidden', 'vpn_disable_default_resolvers',
-      'domain_resolver_enabled', 'desync_tlsrec_first', 'desync_syndata', 'desync_ipfrag', 'insecure',
-      'openconnect_no_dtls', 'openconnect_hip_report', 'csqtt_chunk1', 'mtproto_telegram_ws', 'desync_auto_tune',
-    ]) out[k] = asBool(base[k], false);
-    for (const k of [
-      'subscription_urls', 'proxy_links', 'merged_subscription_ids', 'subscription_filter_include_keywords',
-      'subscription_filter_exclude_keywords', 'include_protocols', 'exclude_protocols', 'vpn_dns_domains',
-      'outbound_jsons', 'server_interfaces', 'csqtt_turn_urls', 'csqtt_vk_client_ids', 'tor_bridges',
-    ]) out[k] = parseStringList(base[k]);
+    for (const k of 'name subscription_update_interval user_agent hwid node_prefix amnezia_conf_text amnezia_premium_key amnezia_premium_endpoint amnezia_premium_public_key amnezia_premium_protocol wg_endpoint wg_local_address wg_private_key wg_peer_public_key wg_preshared_key awg_keepalive awg_version awg_h1 awg_h2 awg_h3 awg_h4 awg_i1 awg_i2 awg_i3 awg_i4 awg_i5 awg_j1 awg_j2 awg_j3 awg_header_protection_key warp_reserved warp_fake_packets warp_fake_packets_size warp_fake_packets_delay warp_fake_packets_mode node_prefix_bg node_prefix_color subscription_update_jitter download_via_proxy_section device_os ver_os device_model device_locale app_version accept_language urltest_idle_timeout tls_fingerprint tls_fragment_mode tcp_fragment_length tcp_fragment_delay outbound_detour_section bind_interface domain_resolver_dns_type domain_resolver_dns_server desync_fake_payload desync_udp_fake_payload desync_udp_out_range desync_opts openvpn_proto openvpn_cipher openvpn_auth openvpn_ca openvpn_cert openvpn_key openvpn_tls_auth openvpn_tls_crypt openvpn_key_direction openvpn_config warp_device_id warp_private_key warp_peer_public_key warp_server warp_local_address fptn_access_token fptn_sni fptn_preferred_server server username password uuid method flow transport transport_path transport_host sni reality_public_key reality_short_id openconnect_protocol openconnect_authgroup openconnect_servercert masque_uri masque_sni csqtt_server csqtt_password csqtt_mode csqtt_obfs csqtt_uri csqtt_turn_transport csqtt_turn_username csqtt_turn_password csqtt_vk_auth_mode csqtt_vk_cookie csqtt_device_id csqtt_wg_private_key csqtt_wg_peer_public_key csqtt_wg_address tailscale_auth_key tailscale_control_url tailscale_hostname tailscale_use_exit_node mtproto_ws_path mtproto_ws_fallback mtproto_ws_dc_ips mtproto_transport desync_preset desync_mode desync_fooling desync_split_pos desync_fake_sni interface_name custom_json'.split(' ')) out[k] = asString(base[k], '');
+    for (const k of 'awg_jc awg_jmin awg_jmax awg_s1 awg_s2 awg_s3 awg_s4 awg_itime desync_repeats desync_split_delay_ms desync_seqovl desync_wsize desync_udplen desync_udp_repeats desync_udp_fake_ttl openvpn_mtu warp_server_port masque_mtu csqtt_server_port csqtt_workers csqtt_mtu'.split(' ')) out[k] = asNumber(base[k], 0);
+    for (const k of 'subscription_insecure prefix_nodes awg_random_trailers awg_disable_cookies download_via_proxy_enabled custom_device_headers include_urltest_groups hide_urltest_group_outbounds hide_detour_outbounds tls_insecure outbound_detour_enabled hidden vpn_disable_default_resolvers domain_resolver_enabled desync_tlsrec_first desync_host_fake desync_syndata desync_ipfrag insecure openconnect_no_dtls openconnect_hip_report csqtt_chunk1 mtproto_telegram_ws'.split(' ')) out[k] = asBool(base[k], false);
+    for (const k of 'subscription_urls proxy_links merged_subscription_ids subscription_filter_include_keywords subscription_filter_exclude_keywords include_protocols exclude_protocols vpn_dns_domains outbound_jsons server_interfaces csqtt_turn_urls csqtt_vk_client_ids tor_bridges desync_sni_pool'.split(' ')) out[k] = parseStringList(base[k]);
+    const quicFakeRaw = base.desync_quic_fake ?? base.desync_udp_fake;
     return {
       ...out,
       id: entityId(base) || makeId('src'),
@@ -117,7 +78,10 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
       auto_user_agent: base.auto_user_agent === undefined ? true : asBool(base.auto_user_agent, true),
       auto_hwid: base.auto_hwid === undefined ? true : asBool(base.auto_hwid, true),
       show_dashboard_metadata: base.show_dashboard_metadata === undefined ? true : asBool(base.show_dashboard_metadata, true),
-      desync_udp_fake: base.desync_udp_fake === undefined ? true : asBool(base.desync_udp_fake, true),
+      desync_auto_tune: base.desync_auto_tune === undefined ? true : asBool(base.desync_auto_tune, true),
+      desync_quic_fake: quicFakeRaw === undefined ? true : asBool(quicFakeRaw, true),
+      desync_fake_payload: asString(base.desync_fake_payload || base.desync_fake_tls, ''),
+      desync_wscale: base.desync_wscale ?? null,
       desync_udp_keep_socket: normalizeKeepSocket(base.desync_udp_keep_socket),
       desync_ttl: asNumber(base.desync_ttl ?? base.desync_fake_ttl, 0),
       desync_preset: asString(base.desync_preset, 'auto'),
@@ -208,14 +172,8 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
     </FormRow>
   );
   const rowLst = (k: string, lbl: string, ph?: string) => (
-    <FormRow key={k} label={lbl}>
-      <input
-        type="text"
-        class="ty-input mono"
-        placeholder={ph}
-        value={parseStringList(draft[k]).join(', ')}
-        onInput={(e) => patch({ [k]: parseStringList((e.currentTarget as HTMLInputElement).value) })}
-      />
+    <FormRow key={k} label={lbl} dataField={k}>
+      <DynamicList values={parseStringList(draft[k])} placeholder={ph} onChange={(next) => patch({ [k]: next })} />
     </FormRow>
   );
   const rowArea = (k: string, lbl: string, rows = 3, ph?: string) => (
@@ -231,6 +189,27 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
   );
   const rowSw = (k: string, lbl: string, def = false) => (
     <SwitchRow key={k} label={lbl} checked={asBool(draft[k], def)} onChange={(n) => patch({ [k]: n })} />
+  );
+  const rowSel = (k: string, lbl: string, options: Array<{ value: string; label: string }>, def = '') => (
+    <FormRow key={k} label={lbl}>
+      <Select value={asString(draft[k], def)} onChange={(v) => patch({ [k]: v })} options={options} />
+    </FormRow>
+  );
+  const filePick = (lbl: string, accept: string, onText: (text: string) => void) => (
+    <label class="btn btn-sm" style={{ cursor: 'pointer' }}>
+      {lbl}
+      <input
+        type="file"
+        accept={accept}
+        hidden
+        onChange={(e) => {
+          const inp = e.currentTarget as HTMLInputElement;
+          const file = inp.files?.[0];
+          if (file) void file.text().then(onText);
+          inp.value = '';
+        }}
+      />
+    </label>
   );
 
   const handleWarpRegister = async () => {
@@ -308,6 +287,8 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
         naive_insecure_concurrency: Math.max(0, Math.floor(Number(draft.naive_insecure_concurrency) || 0)),
         custom_device_headers: asBool(draft.custom_device_headers, false),
         desync_udp_keep_socket: normalizeKeepSocket(draft.desync_udp_keep_socket),
+        desync_sni_pool: parseStringList(draft.desync_sni_pool),
+        desync_wscale: draft.desync_wscale === '' || draft.desync_wscale == null ? null : Math.min(14, Math.max(0, Math.floor(Number(draft.desync_wscale) || 0))),
         amnezia_premium_countries: parseStringList(draft.amnezia_premium_countries).slice(0, 3),
       };
       for (const k of CLAMP_16_KEYS) payload[k] = clamp(draft[k], 65535);
@@ -422,9 +403,15 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
               {rowSw('tls_insecure', tr('Пропускать проверку TLS', 'Allow insecure TLS'))}
             </>
           )}
-          {rowLst('include_protocols', tr('Включить протоколы', 'Include protocols'))}
-          {rowLst('exclude_protocols', tr('Исключить протоколы', 'Exclude protocols'))}
-          {rowLst('server_interfaces', tr('Интерфейсы', 'Interfaces'))}
+          {([
+            ['include_protocols', tr('Включить протоколы', 'Include protocols')],
+            ['exclude_protocols', tr('Исключить протоколы', 'Exclude protocols')],
+          ] as const).map(([k, lbl]) => (
+            <FormRow key={k} label={lbl} dataField={k}>
+              <SearchableMultiSelect values={parseStringList(draft[k])} choices={PROTOCOL_FILTER_CHOICES} allowCustom showChips onChange={(next) => patch({ [k]: next })} />
+            </FormRow>
+          ))}
+          {rowLst('server_interfaces', tr('Интерфейсы', 'Interfaces'), 'wg0 / awg0 / tun0')}
           {rowTxt('bind_interface', tr('Исходящий интерфейс', 'Bind interface'), undefined, 'mono')}
           {rowSw('hide_detour_outbounds', tr('Скрыть каскадные узлы', 'Hide cascade nodes'))}
           {rowSw('outbound_detour_enabled', tr('Каскадное подключение', 'Cascade connection'))}
@@ -445,15 +432,8 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
             </button>
           </FormRow>
           {/* @tachyon-full-only:start */}
-          {sourceType === 'warp_auto' && (
-            <FormRow label={tr('Свои IP / CIDR / host:port', 'Custom Endpoint IPs / CIDRs')}>
-              <DynamicList
-                values={parseStringList(draft.warp_auto_custom_targets)}
-                placeholder="188.114.96.0/24:2408"
-                onChange={(next) => patch({ warp_auto_custom_targets: next })}
-              />
-            </FormRow>
-          )}
+          {sourceType === 'warp_auto' &&
+            rowLst('warp_auto_custom_targets', tr('Свои IP / CIDR / host:port', 'Custom Endpoint IPs / CIDRs'), '188.114.96.0/24:2408')}
           {/* @tachyon-full-only:end */}
         </div>
       )}
@@ -480,9 +460,7 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
 
           {sourceType === 'subscription' && (
             <>
-              <FormRow label={tr('Ссылки подписок', 'Subscription URLs')}>
-                <DynamicList values={parseStringList(draft.subscription_urls)} placeholder="https://example.com/sub" onChange={(next) => patch({ subscription_urls: next })} />
-              </FormRow>
+              {rowLst('subscription_urls', tr('Ссылки подписок', 'Subscription URLs'), 'https://example.com/sub')}
               {rowTxt('subscription_update_interval', tr('Интервал обновления', 'Update interval'))}
               {rowSw('subscription_insecure', tr('Пропускать проверку TLS', 'Allow insecure TLS'))}
               {rowSw('auto_hwid', tr('Автоматический HWID', 'Auto HWID'), true)}
@@ -561,60 +539,36 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
             <div data-outbound-awg-block>
               <FormRow label={tr('Импорт / генерация', 'Import / generate')}>
                 <div class="ty-row" style={{ gap: '6px', flexWrap: 'wrap' }}>
-                  <label class="btn btn-sm" style={{ cursor: 'pointer' }}>
-                    {tr('Загрузить .conf', 'Load .conf')}
-                    <input
-                      type="file"
-                      accept=".conf,.txt"
-                      hidden
-                      onChange={(e) => {
-                        const inp = e.currentTarget as HTMLInputElement;
-                        const file = inp.files?.[0];
-                        if (!file) return;
-                        void file.text().then((t) => patch({ amnezia_conf_text: t }));
-                        inp.value = '';
-                      }}
-                    />
-                  </label>
+                  {filePick(tr('Загрузить .conf', 'Load .conf'), '.conf,.txt', (t) => patch({ amnezia_conf_text: t }))}
                   <button type="button" class="btn btn-sm" disabled={warpBusy} onClick={() => void handleWarpRegister()}>
                     {tr('Сгенерировать WARP', 'Generate WARP')}
                   </button>
                 </div>
               </FormRow>
-              {rowTxt('wg_endpoint', tr('Адрес и порт сервера', 'Server endpoint'), '1.2.3.4:51820', 'mono', 'text', 'wg_endpoint')}
-              {rowTxt('wg_local_address', tr('Локальный адрес туннеля', 'Tunnel local address'), '10.0.0.2/32', 'mono', 'text', 'wg_local_address')}
-              {rowTxt('wg_private_key', tr('Приватный ключ', 'Private key'), undefined, 'mono', 'text', 'wg_private_key')}
-              {rowTxt('wg_peer_public_key', tr('Публичный ключ пира', 'Peer public key'), undefined, 'mono', 'text', 'wg_peer_public_key')}
-              {rowTxt('wg_preshared_key', tr('Общий ключ (PSK)', 'PSK'), undefined, 'mono')}
-              {rowTxt('awg_keepalive', tr('Интервал Keepalive (сек)', 'Keepalive (s)'), '25', 'mono')}
-              {rowTxt('wg_reserved', 'Reserved', undefined, 'mono')}
+              {([
+                ['wg_endpoint', tr('Адрес и порт сервера', 'Server endpoint'), '1.2.3.4:51820', 'wg_endpoint'],
+                ['wg_local_address', tr('Локальный адрес туннеля', 'Tunnel local address'), '10.0.0.2/32', 'wg_local_address'],
+                ['wg_private_key', tr('Приватный ключ', 'Private key'), undefined, 'wg_private_key'],
+                ['wg_peer_public_key', tr('Публичный ключ пира', 'Peer public key'), undefined, 'wg_peer_public_key'],
+                ['wg_preshared_key', tr('Общий ключ (PSK)', 'PSK')],
+                ['awg_keepalive', tr('Интервал Keepalive (сек)', 'Keepalive (s)'), '25'],
+                ['wg_reserved', 'Reserved'],
+              ] as Array<[string, string, string?, string?]>).map(([k, l, ph, df]) => rowTxt(k, l, ph, 'mono', 'text', df))}
               {rowNum('wg_mtu', 'MTU', 65535)}
               {sourceType === 'awg' && (
                 <>
-                  <FormRow label={tr('Версия протокола AmneziaWG', 'AmneziaWG protocol version')}>
-                    <Select
-                      value={awgVersion}
-                      onChange={(v) => patch({ awg_version: v })}
-                      options={[
-                        { value: '2.0', label: 'AmneziaWG 2.0' },
-                        { value: '3.0', label: 'AmneziaWG 3.0' },
-                        { value: '3.1', label: 'AmneziaWG 3.1' },
-                      ]}
-                    />
-                  </FormRow>
+                  {rowSel('awg_version', tr('Версия протокола AmneziaWG', 'AmneziaWG protocol version'), ['2.0', '3.0', '3.1'].map((v) => ({ value: v, label: `AmneziaWG ${v}` })), '2.0')}
                   {rowSw('awg_random_trailers', tr('Случайные завершающие байты', 'Random packet trailers'))}
                   {rowSw('awg_disable_cookies', tr('Отключить обработку Cookie-пакетов', 'Disable cookie replies'))}
-                  {(['awg_jc', 'awg_jmin', 'awg_jmax', 'awg_s1', 'awg_s2', 'awg_s3', 'awg_s4'] as const).map((f) =>
-                    rowNum(f, `AmneziaWG ${f.slice(4).toUpperCase()}`),
-                  )}
-                  {(['awg_h1', 'awg_h2', 'awg_h3', 'awg_h4', 'awg_i1', 'awg_i2', 'awg_i3', 'awg_i4', 'awg_i5'] as const).map((f) =>
-                    rowTxt(f, `AmneziaWG ${f.slice(4).toUpperCase()}`, undefined, 'mono'),
-                  )}
+                  {'jc jmin jmax s1 s2 s3 s4'.split(' ').map((f) => rowNum(`awg_${f}`, `AmneziaWG ${f.toUpperCase()}`))}
+                  {'h1 h2 h3 h4 i1 i2 i3 i4 i5'.split(' ').map((f) => rowTxt(`awg_${f}`, `AmneziaWG ${f.toUpperCase()}`, undefined, 'mono'))}
                   {(awgVersion === '3.0' || awgVersion === '3.1') && (
                     <>
-                      {rowTxt('awg_j1', tr('Мусорный пакет J1', 'Junk packet J1'), undefined, 'mono')}
-                      {rowTxt('awg_j2', tr('Мусорный пакет J2', 'Junk packet J2'), undefined, 'mono')}
-                      {rowTxt('awg_j3', tr('Мусорный пакет J3', 'Junk packet J3'), undefined, 'mono')}
+                      {([
+                        ['awg_j1', tr('Мусорный пакет J1', 'Junk packet J1')],
+                        ['awg_j2', tr('Мусорный пакет J2', 'Junk packet J2')],
+                        ['awg_j3', tr('Мусорный пакет J3', 'Junk packet J3')],
+                      ] as const).map(([k, l]) => rowTxt(k, l, undefined, 'mono'))}
                       {rowNum('awg_itime', tr('Интервал I-пакетов (мс)', 'I-packet interval (ms)'), 65535)}
                       {rowTxt('awg_header_protection_key', tr('Ключ защиты заголовков', 'Header protection key'), undefined, 'mono')}
                     </>
@@ -635,11 +589,13 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
               {rowTxt('warp_device_id', 'Device ID')}
               {rowTxt('warp_server', tr('Сервер', 'Server'), 'engage.cloudflareclient.com')}
               {rowNum('warp_server_port', tr('Порт', 'Port'), 65535)}
-              {rowTxt('warp_reserved', 'Reserved', undefined, 'mono')}
-              {rowTxt('warp_fake_packets', tr('Подставные пакеты', 'Fake packets'), undefined, 'mono')}
-              {rowTxt('warp_fake_packets_size', tr('Размер пакетов', 'Packet size'), undefined, 'mono')}
-              {rowTxt('warp_fake_packets_delay', tr('Задержка пакетов', 'Packet delay'), undefined, 'mono')}
-              {rowTxt('warp_fake_packets_mode', tr('Режим пакетов', 'Packet mode'), undefined, 'mono')}
+              {([
+                ['warp_reserved', 'Reserved'],
+                ['warp_fake_packets', tr('Подставные пакеты', 'Fake packets')],
+                ['warp_fake_packets_size', tr('Размер пакетов', 'Packet size')],
+                ['warp_fake_packets_delay', tr('Задержка пакетов', 'Packet delay')],
+                ['warp_fake_packets_mode', tr('Режим пакетов', 'Packet mode')],
+              ] as const).map(([k, l]) => rowTxt(k, l, undefined, 'mono'))}
               {rowNum('warp_mtu', 'MTU', 65535)}
             </>
           )}
@@ -647,17 +603,11 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
           {/* @tachyon-full-only:start */}
           {sourceType === 'warp_auto' && (
             <>
-              <FormRow label={tr('Протокол WARP Auto', 'WARP Auto protocol')}>
-                <Select
-                  value={asString(draft.warp_auto_protocol, 'auto')}
-                  onChange={(val) => patch({ warp_auto_protocol: val })}
-                  options={[
-                    { value: 'auto', label: tr('Авто', 'Auto') },
-                    { value: 'awg', label: 'AmneziaWG' },
-                    { value: 'masque', label: 'MASQUE' },
-                  ]}
-                />
-              </FormRow>
+              {rowSel('warp_auto_protocol', tr('Протокол WARP Auto', 'WARP Auto protocol'), [
+                { value: 'auto', label: tr('Авто', 'Auto') },
+                { value: 'awg', label: 'AmneziaWG' },
+                { value: 'masque', label: 'MASQUE' },
+              ], 'auto')}
               {rowNum('warp_auto_count', tr('Количество слотов', 'Slot count'), 10)}
               <FormRow label={tr('Интервал проверки (мин)', 'Check interval (min)')} desc={tr('0 — вручную, либо 15–10080 мин', '0 = manual, or 15–10080 min')}>
                 <input
@@ -677,23 +627,19 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
                   }}
                 />
               </FormRow>
-              <FormRow label={tr('Режим совпадения', 'Match mode')}>
-                <Select
-                  value={asString(draft.warp_auto_match_mode, 'and').toLowerCase() === 'any' ? 'any' : 'and'}
-                  onChange={(val) => patch({ warp_auto_match_mode: val })}
-                  options={[
-                    { value: 'and', label: tr('Все сервисы', 'All services') },
-                    { value: 'any', label: tr('Любой сервис', 'Any service') },
-                  ]}
-                />
-              </FormRow>
+              {rowSel('warp_auto_match_mode', tr('Режим совпадения', 'Match mode'), [
+                { value: 'and', label: tr('Все сервисы', 'All services') },
+                { value: 'any', label: tr('Любой сервис', 'Any service') },
+              ], 'and')}
               {rowLst('warp_auto_services', tr('Проверяемые сервисы', 'Checked services'), 'youtube, discord, telegram')}
               {rowTxt('warp_auto_check_custom_url', tr('URL проверки', 'Probe URL'), 'https://www.gstatic.com/generate_204')}
-              {rowSw('warp_auto_check_youtube', 'YouTube')}
-              {rowSw('warp_auto_check_discord', 'Discord')}
-              {rowSw('warp_auto_check_telegram', 'Telegram')}
-              {rowSw('warp_auto_replace_degraded', tr('Заменять слабые слоты', 'Replace degraded'))}
-              {rowSw('warp_auto_conservative', tr('Консервативный режим', 'Conservative mode'))}
+              {([
+                ['warp_auto_check_youtube', 'YouTube'],
+                ['warp_auto_check_discord', 'Discord'],
+                ['warp_auto_check_telegram', 'Telegram'],
+                ['warp_auto_replace_degraded', tr('Заменять слабые слоты', 'Replace degraded')],
+                ['warp_auto_conservative', tr('Консервативный режим', 'Conservative mode')],
+              ] as const).map(([k, l]) => rowSw(k, l))}
               {rowTxt('warp_auto_resource_tier', tr('Профиль ресурсов', 'Resource tier'), undefined, 'mono')}
               {rowTxt('warp_auto_scanner', tr('Сканер', 'Scanner'), undefined, 'mono')}
               {rowNum('warp_auto_min_data_kb', tr('Мин. данные (КБ)', 'Min data (KB)'))}
@@ -731,17 +677,11 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
                 </button>
               </FormRow>
               {rowTxt('fptn_sni', 'FPTN SNI')}
-              <FormRow label={tr('Метод транспорта FPTN', 'FPTN transport method')}>
-                <Select
-                  value={asString(draft.fptn_bypass_method, 'obfuscation')}
-                  onChange={(val) => patch({ fptn_bypass_method: val })}
-                  options={[
-                    { value: 'obfuscation', label: tr('Обфускация', 'Obfuscation') },
-                    { value: 'sni_reality', label: 'SNI Reality' },
-                    { value: 'none', label: 'Direct TLS' },
-                  ]}
-                />
-              </FormRow>
+              {rowSel('fptn_bypass_method', tr('Метод транспорта FPTN', 'FPTN transport method'), [
+                { value: 'obfuscation', label: tr('Обфускация', 'Obfuscation') },
+                { value: 'sni_reality', label: 'SNI Reality' },
+                { value: 'none', label: 'Direct TLS' },
+              ], 'obfuscation')}
               {rowTxt('fptn_preferred_server', tr('Предпочитаемый сервер FPTN', 'Preferred FPTN server'), undefined, 'mono')}
               {fptnServers.length > 0 && (
                 <FormRow label={tr('Серверы из токена', 'Decoded servers')}>
@@ -777,19 +717,7 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
               {rowTxt('method', tr('Метод шифрования', 'Cipher method'), '2022-blake3-aes-128-gcm', '', 'text', 'method')}
               {rowTxt('flow', 'Flow', 'xtls-rprx-vision', '', 'text', 'flow')}
               {rowTxt('sni', 'SNI', undefined, '', 'text', 'sni')}
-              <FormRow label={tr('Транспорт', 'Transport')}>
-                <Select
-                  value={asString(draft.transport, 'tcp')}
-                  onChange={(val) => patch({ transport: val })}
-                  options={[
-                    { value: 'tcp', label: 'TCP' },
-                    { value: 'ws', label: 'WebSocket' },
-                    { value: 'grpc', label: 'gRPC' },
-                    { value: 'httpupgrade', label: 'HTTPUpgrade' },
-                    { value: 'xhttp', label: 'XHTTP' },
-                  ]}
-                />
-              </FormRow>
+              {rowSel('transport', tr('Транспорт', 'Transport'), mapPairs('tcp:TCP;ws:WebSocket;grpc:gRPC;httpupgrade:HTTPUpgrade;xhttp:XHTTP'), 'tcp')}
               {rowTxt('transport_path', tr('Путь транспорта', 'Transport path'), undefined, '', 'text', 'transport_path')}
               {rowTxt('transport_host', tr('Заголовок Host', 'Host header'), undefined, '', 'text', 'transport_host')}
               {rowTxt('reality_public_key', tr('Публичный ключ Reality', 'Reality public key'), undefined, 'mono', 'text', 'reality_public_key')}
@@ -849,20 +777,7 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
             <>
               {rowTxt('server', tr('Сервер', 'Server'), undefined, '', 'text', 'server')}
               {rowNum('server_port', tr('Порт', 'Port'), 65535)}
-              <FormRow label={tr('Протокол OpenConnect', 'OpenConnect protocol')}>
-                <Select
-                  value={asString(draft.openconnect_protocol, 'anyconnect')}
-                  onChange={(val) => patch({ openconnect_protocol: val })}
-                  options={[
-                    { value: 'anyconnect', label: 'AnyConnect' },
-                    { value: 'gp', label: 'GlobalProtect' },
-                    { value: 'nc', label: 'Juniper NC' },
-                    { value: 'pulse', label: 'Pulse Secure' },
-                    { value: 'f5', label: 'F5' },
-                    { value: 'fortinet', label: 'Fortinet' },
-                  ]}
-                />
-              </FormRow>
+              {rowSel('openconnect_protocol', tr('Протокол OpenConnect', 'OpenConnect protocol'), mapPairs('anyconnect:AnyConnect;gp:GlobalProtect;nc:Juniper NC;pulse:Pulse Secure;f5:F5;fortinet:Fortinet'), 'anyconnect')}
               {rowTxt('openconnect_authgroup', tr('Группа авторизации', 'Auth group'), undefined, '', 'text', 'openconnect_authgroup')}
               {rowTxt('username', tr('Логин', 'Username'))}
               {rowTxt('password', tr('Пароль', 'Password'), undefined, '', 'password')}
@@ -877,43 +792,33 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
               {rowTxt('csqtt_server', tr('Сервер', 'Server'), undefined, '', 'text', 'csqtt_server')}
               {rowNum('csqtt_server_port', tr('Порт', 'Port'), 65535)}
               {rowTxt('csqtt_password', tr('Пароль', 'Password'), undefined, '', 'password')}
-              {rowTxt('csqtt_mode', tr('Режим', 'Mode'))}
-              {rowTxt('csqtt_obfs', tr('Обфускация', 'Obfuscation'))}
-              {rowTxt('csqtt_uri', 'URI')}
+              {([
+                ['csqtt_mode', tr('Режим', 'Mode')],
+                ['csqtt_obfs', tr('Обфускация', 'Obfuscation')],
+                ['csqtt_uri', 'URI'],
+              ] as const).map(([k, l]) => rowTxt(k, l))}
               {rowNum('csqtt_workers', tr('Потоки', 'Workers'))}
               {rowNum('csqtt_mtu', 'MTU')}
-              {rowNum('csqtt_raw_port', tr('Локальный RAW-порт', 'RAW port'), 65535, 'csqtt_raw_port')}
-              {rowNum('csqtt_wg_port', tr('Порт WireGuard', 'WireGuard port'), 65535, 'csqtt_wg_port')}
-              {rowNum('csqtt_local_port', tr('Локальный порт', 'Local port'), 65535, 'csqtt_local_port')}
+              {([
+                ['csqtt_raw_port', tr('Локальный RAW-порт', 'RAW port')],
+                ['csqtt_wg_port', tr('Порт WireGuard', 'WireGuard port')],
+                ['csqtt_local_port', tr('Локальный порт', 'Local port')],
+              ] as const).map(([k, l]) => rowNum(k, l, 65535, k))}
               {rowLst('csqtt_hashes', tr('Хеши сессий', 'Session hashes'))}
               {rowTxt('csqtt_turn_server', tr('Сервер TURN', 'TURN server'), undefined, 'mono')}
-              <FormRow label={tr('Транспорт TURN', 'TURN transport')}>
-                <Select
-                  value={asString(draft.csqtt_turn_transport)}
-                  onChange={(v) => patch({ csqtt_turn_transport: v })}
-                  options={[{ value: '', label: tr('Авто / Нет', 'Auto / None') }, ...(['auto', 'tcp', 'udp', 'tcp_tls', 'tls'] as const).map((v) => ({ value: v, label: v }))]}
-                />
-              </FormRow>
-              <FormRow label={tr('Режим авторизации VK', 'VK auth mode')}>
-                <Select
-                  value={asString(draft.csqtt_vk_auth_mode)}
-                  onChange={(v) => patch({ csqtt_vk_auth_mode: v })}
-                  options={[{ value: '', label: tr('По умолчанию', 'Default') }, ...(['vkcalls', 'legacy', 'cookie'] as const).map((v) => ({ value: v, label: v }))]}
-                />
-              </FormRow>
-              {rowTxt('csqtt_turn_username', tr('Логин TURN', 'TURN username'), undefined, 'mono')}
-              {rowTxt('csqtt_turn_password', tr('Пароль TURN', 'TURN password'), undefined, 'mono', 'password')}
-              {rowTxt('csqtt_vk_cookie', 'VK Cookie', undefined, 'mono')}
-              {rowTxt('csqtt_device_id', 'Device ID', undefined, 'mono')}
-              {rowTxt('csqtt_wg_private_key', tr('Приватный ключ', 'Private key'), undefined, 'mono', 'password')}
-              {rowTxt('csqtt_wg_peer_public_key', tr('Публичный ключ', 'Public key'), undefined, 'mono')}
-              {rowTxt('csqtt_wg_address', tr('Адрес туннеля WG', 'WG address'), undefined, 'mono')}
-              <FormRow label={tr('URL TURN-серверов', 'TURN URLs')}>
-                <DynamicList values={parseStringList(draft.csqtt_turn_urls)} placeholder="turn:host:3478" onChange={(v) => patch({ csqtt_turn_urls: v })} />
-              </FormRow>
-              <FormRow label="VK Client ID">
-                <DynamicList values={parseStringList(draft.csqtt_vk_client_ids)} placeholder="client_id" onChange={(v) => patch({ csqtt_vk_client_ids: v })} />
-              </FormRow>
+              {rowSel('csqtt_turn_transport', tr('Транспорт TURN', 'TURN transport'), [{ value: '', label: tr('Авто / Нет', 'Auto / None') }, ...mapPairs('auto;tcp;udp;tcp_tls;tls')])}
+              {rowSel('csqtt_vk_auth_mode', tr('Режим авторизации VK', 'VK auth mode'), [{ value: '', label: tr('По умолчанию', 'Default') }, ...mapPairs('vkcalls;legacy;cookie')])}
+              {([
+                ['csqtt_turn_username', tr('Логин TURN', 'TURN username'), 'text'],
+                ['csqtt_turn_password', tr('Пароль TURN', 'TURN password'), 'password'],
+                ['csqtt_vk_cookie', 'VK Cookie', 'text'],
+                ['csqtt_device_id', 'Device ID', 'text'],
+                ['csqtt_wg_private_key', tr('Приватный ключ', 'Private key'), 'password'],
+                ['csqtt_wg_peer_public_key', tr('Публичный ключ', 'Public key'), 'text'],
+                ['csqtt_wg_address', tr('Адрес туннеля WG', 'WG address'), 'text'],
+              ] as const).map(([k, l, t]) => rowTxt(k, l, undefined, 'mono', t))}
+              {rowLst('csqtt_turn_urls', tr('URL TURN-серверов', 'TURN URLs'), 'turn:host:3478')}
+              {rowLst('csqtt_vk_client_ids', 'VK Client ID', 'client_id')}
               {rowSw('csqtt_chunk1', tr('Фрейминг Chunk1', 'Chunk1 framing'))}
             </>
           )}
@@ -934,21 +839,7 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
           {sourceType === 'openvpn' && (
             <>
               <FormRow label={tr('Импорт файла .ovpn', 'Import .ovpn file')}>
-                <label class="btn btn-sm" style={{ cursor: 'pointer' }}>
-                  {tr('Загрузить .ovpn', 'Load .ovpn')}
-                  <input
-                    type="file"
-                    accept=".ovpn,.conf,.txt"
-                    hidden
-                    onChange={(e) => {
-                      const inp = e.currentTarget as HTMLInputElement;
-                      const file = inp.files?.[0];
-                      if (!file) return;
-                      void file.text().then((t) => patch({ openvpn_config: t }));
-                      inp.value = '';
-                    }}
-                  />
-                </label>
+                {filePick(tr('Загрузить .ovpn', 'Load .ovpn'), '.ovpn,.conf,.txt', (t) => patch({ openvpn_config: t }))}
               </FormRow>
               {rowTxt('server', tr('Сервер', 'Server'), undefined, 'mono')}
               {rowNum('server_port', tr('Порт', 'Port'), 65535)}
@@ -959,20 +850,20 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
               {rowTxt('openvpn_auth', tr('Алгоритм HMAC', 'HMAC auth algorithm'), undefined, 'mono')}
               {rowTxt('openvpn_key_direction', tr('Направление ключа TLS', 'TLS key direction'), undefined, 'mono')}
               {rowNum('openvpn_mtu', 'MTU', 65535)}
-              {rowArea('openvpn_ca', 'CA (PEM)', 3)}
-              {rowArea('openvpn_cert', tr('Сертификат (PEM)', 'Cert (PEM)'), 3)}
-              {rowArea('openvpn_key', tr('Ключ (PEM)', 'Key (PEM)'), 3)}
-              {rowArea('openvpn_tls_auth', 'TLS Auth (PEM)', 3)}
-              {rowArea('openvpn_tls_crypt', 'TLS Crypt (PEM)', 3)}
-              {rowArea('openvpn_config', tr('Конфиг .ovpn', '.ovpn config'), 5)}
+              {([
+                ['openvpn_ca', 'CA (PEM)', 3],
+                ['openvpn_cert', tr('Сертификат (PEM)', 'Cert (PEM)'), 3],
+                ['openvpn_key', tr('Ключ (PEM)', 'Key (PEM)'), 3],
+                ['openvpn_tls_auth', 'TLS Auth (PEM)', 3],
+                ['openvpn_tls_crypt', 'TLS Crypt (PEM)', 3],
+                ['openvpn_config', tr('Конфиг .ovpn', '.ovpn config'), 5],
+              ] as const).map(([k, l, r]) => rowArea(k, l, r))}
             </>
           )}
 
           {(sourceType === 'openvpn' || sourceType === 'openconnect') && (
             <>
-              <FormRow label={tr('Домены корпоративного Split-DNS (VPN DNS)', 'VPN Split-DNS domains')}>
-                <DynamicList values={parseStringList(draft.vpn_dns_domains)} placeholder="corp.local" onChange={(next) => patch({ vpn_dns_domains: next })} />
-              </FormRow>
+              {rowLst('vpn_dns_domains', tr('Домены корпоративного Split-DNS (VPN DNS)', 'VPN Split-DNS domains'), 'corp.local')}
               {rowSw('vpn_disable_default_resolvers', tr('Отключить DNS-резолверы, выданные туннелем', 'Ignore tunnel-pushed default resolvers'))}
             </>
           )}
@@ -980,43 +871,31 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
           {sourceType === 'masque' && (
             <>
               <FormRow label={tr('Импорт конфигурации', 'Config import')}>
-                <label class="btn btn-sm" style={{ cursor: 'pointer' }}>
-                  {tr('Импорт usque JSON', 'Import usque JSON')}
-                  <input
-                    type="file"
-                    accept=".json,application/json"
-                    hidden
-                    onChange={(e) => {
-                      const inp = e.currentTarget as HTMLInputElement;
-                      const file = inp.files?.[0];
-                      if (!file) return;
-                      void file.text().then((t) => {
-                        try {
-                          const obj = JSON.parse(t) as Record<string, unknown>;
-                          patch({
-                            masque_private_key: asString(obj.private_key),
-                            masque_public_key: asString(obj.endpoint_pub_key || obj.public_key),
-                            masque_local_address: asString(obj.ipv4 || obj.local_address),
-                            masque_ipv6: asString(obj.ipv6),
-                          });
-                          showToast(tr('usque JSON импортирован', 'usque JSON imported'), 'success');
-                        } catch {
-                          showToast(tr('Некорректный JSON', 'Invalid JSON'), 'error');
-                        }
-                      });
-                      inp.value = '';
-                    }}
-                  />
-                </label>
+                {filePick(tr('Импорт usque JSON', 'Import usque JSON'), '.json,application/json', (t) => {
+                  try {
+                    const obj = JSON.parse(t) as Record<string, unknown>;
+                    patch({
+                      masque_private_key: asString(obj.private_key),
+                      masque_public_key: asString(obj.endpoint_pub_key || obj.public_key),
+                      masque_local_address: asString(obj.ipv4 || obj.local_address),
+                      masque_ipv6: asString(obj.ipv6),
+                    });
+                    showToast(tr('usque JSON импортирован', 'usque JSON imported'), 'success');
+                  } catch {
+                    showToast(tr('Некорректный JSON', 'Invalid JSON'), 'error');
+                  }
+                })}
               </FormRow>
-              {rowTxt('masque_uri', 'URI', undefined, 'mono')}
-              {rowTxt('masque_sni', 'SNI', undefined, 'mono')}
-              {rowTxt('masque_profile', tr('Профиль', 'Profile'), undefined, 'mono')}
-              {rowTxt('masque_vhttp_mode', tr('Режим HTTP/3', 'HTTP/3 mode'), undefined, 'mono')}
-              {rowTxt('masque_private_key', tr('Приватный ключ', 'Private key'), undefined, 'mono')}
-              {rowTxt('masque_public_key', tr('Публичный ключ', 'Public key'), undefined, 'mono')}
-              {rowTxt('masque_local_address', 'IPv4', undefined, 'mono')}
-              {rowTxt('masque_ipv6', 'IPv6', undefined, 'mono')}
+              {([
+                ['masque_uri', 'URI'],
+                ['masque_sni', 'SNI'],
+                ['masque_profile', tr('Профиль', 'Profile')],
+                ['masque_vhttp_mode', tr('Режим HTTP/3', 'HTTP/3 mode')],
+                ['masque_private_key', tr('Приватный ключ', 'Private key')],
+                ['masque_public_key', tr('Публичный ключ', 'Public key')],
+                ['masque_local_address', 'IPv4'],
+                ['masque_ipv6', 'IPv6'],
+              ] as const).map(([k, l]) => rowTxt(k, l, undefined, 'mono'))}
               {rowNum('masque_mtu', 'MTU', 65535)}
               <FormRow label={tr('Дополнительные конфиги MASQUE', 'Additional MASQUE configs')}>
                 <DynamicList
@@ -1043,67 +922,17 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
           {sourceType === 'tor' && (
             <>
               {rowNum('tor_socks_port', tr('Порт SOCKS5', 'SOCKS5 port'), 65535)}
-              <FormRow label={tr('Мосты Tor', 'Tor bridges')}>
-                <DynamicList values={parseStringList(draft.tor_bridges)} placeholder="obfs4 ..." onChange={(next) => patch({ tor_bridges: next })} />
-              </FormRow>
+              {rowLst('tor_bridges', tr('Мосты Tor', 'Tor bridges'), 'obfs4 ...')}
             </>
           )}
 
           {sourceType === 'desync' && (
-            <>
-              <FormRow label={tr('Пресет Desync', 'Desync preset')}>
-                <Select value={asString(draft.desync_preset)} onChange={(val) => patch({ desync_preset: val })} options={getDesyncPresets()} />
-              </FormRow>
-              <FormRow label={tr('Режим Desync', 'Desync mode')}>
-                <Select value={asString(draft.desync_mode)} onChange={(val) => patch({ desync_mode: val })} options={getDesyncModes()} />
-              </FormRow>
-              <FormRow label={tr('Модификация подставного пакета', 'Fake packet fooling')}>
-                <Select value={asString(draft.desync_fooling)} onChange={(val) => patch({ desync_fooling: val })} options={getDesyncFoolingOptions()} />
-              </FormRow>
-              {rowTxt('desync_split_pos', tr('Позиция разделения', 'Split position'), 'midsld')}
-              {rowNum('desync_ttl', tr('TTL подставного пакета', 'Fake packet TTL'), 64, 'desync_ttl')}
-              {rowTxt('desync_fake_sni', tr('SNI подставного пакета', 'Fake packet SNI'))}
-              {rowNum('desync_repeats', tr('Повторы подставного пакета', 'Fake packet repeats'))}
-              {rowNum('desync_split_delay_ms', tr('Задержка разделения (мс)', 'Split delay (ms)'))}
-              {rowNum('desync_seqovl', tr('Перекрытие SEQ (байт)', 'SEQ overlap (bytes)'))}
-              {rowNum('desync_wsize', tr('Размер окна TCP', 'TCP window size'))}
-              {rowNum('desync_udplen', tr('Дополнение длины UDP (байт)', 'UDP length padding (bytes)'))}
-              {rowNum('desync_udp_repeats', tr('Повторы UDP-пакета', 'UDP packet repeats'))}
-              {rowNum('desync_udp_fake_ttl', tr('TTL подставного UDP-пакета', 'Fake UDP packet TTL'))}
-              {rowTxt('desync_udp_fake_payload', tr('Полезная нагрузка UDP (HEX)', 'UDP fake payload (HEX)'), undefined, 'mono')}
-              {rowTxt('desync_udp_out_range', tr('Диапазон исходящих UDP-пакетов', 'Outbound UDP packet range'), undefined, 'mono')}
-              {rowTxt('desync_opts', tr('Дополнительные параметры стратегии', 'Extra strategy flags'), undefined, 'mono')}
-              {rowSw('desync_auto_tune', tr('Адаптивное автообучение', 'Adaptive auto-tune'))}
-              {rowSw('desync_tlsrec_first', tr('Сначала фрагментация TLS-записи', 'Split TLS record first'))}
-              {rowSw('desync_syndata', tr('Данные в SYN-пакете', 'Data in SYN packet'))}
-              {rowSw('desync_ipfrag', tr('Фрагментация IP-пакетов', 'IP packet fragmentation'))}
-              {rowSw('desync_udp_fake', tr('Подставные UDP-пакеты (QUIC / голос)', 'Fake UDP packets (QUIC / voice)'), true)}
-              <FormRow label={tr('Удерживать UDP-сокет', 'Keep UDP socket')}>
-                <Select
-                  value={draft.desync_udp_keep_socket === '1' || draft.desync_udp_keep_socket === '0' ? String(draft.desync_udp_keep_socket) : ''}
-                  onChange={(val) => patch({ desync_udp_keep_socket: val })}
-                  options={[
-                    { value: '', label: tr('По умолчанию', 'Default') },
-                    { value: '1', label: tr('Включено', 'Enabled') },
-                    { value: '0', label: tr('Выключено', 'Disabled') },
-                  ]}
-                />
-              </FormRow>
-              <div class="ty-form-row">
-                <ClientHelloPreview mode={asString(draft.desync_mode, 'fake_split')} splitPos={asString(draft.desync_split_pos, 'midsld')} seqovl={asNumber(draft.desync_seqovl, 0)} tlsrecFirst={asBool(draft.desync_tlsrec_first, false)} />
-                {/* @tachyon-full-only:start */}
-                <div style={{ marginTop: '6px' }}>
-                  <button
-                    type="button"
-                    class="btn btn-sm"
-                    onClick={() => openStrategyFuzzerModal()}
-                  >
-                    {tr('Открыть Strategy Fuzzer', 'Open Strategy Fuzzer')}
-                  </button>
-                </div>
-                {/* @tachyon-full-only:end */}
-              </div>
-            </>
+            <DesyncFields
+              draft={draft}
+              patch={patch}
+              ttlKey="desync_ttl"
+              udpFakeKey="desync_quic_fake"
+            />
           )}
 
           {sourceType === 'interface' && (
@@ -1112,18 +941,7 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
               {rowSw('domain_resolver_enabled', tr('Собственный DNS-резолвер для интерфейса', 'Custom domain resolver for interface'))}
               {asBool(draft.domain_resolver_enabled, false) && (
                 <>
-                  <FormRow label={tr('Протокол резолвера', 'Resolver protocol')}>
-                    <Select
-                      value={asString(draft.domain_resolver_dns_type, 'udp')}
-                      onChange={(v) => patch({ domain_resolver_dns_type: v })}
-                      options={[
-                        { value: 'udp', label: 'UDP' },
-                        { value: 'tcp', label: 'TCP' },
-                        { value: 'tls', label: 'DoT (TLS)' },
-                        { value: 'https', label: 'DoH (HTTPS)' },
-                      ]}
-                    />
-                  </FormRow>
+                  {rowSel('domain_resolver_dns_type', tr('Протокол резолвера', 'Resolver protocol'), mapPairs('udp:UDP;tcp:TCP;tls:DoT (TLS);https:DoH (HTTPS)'), 'udp')}
                   {rowTxt('domain_resolver_dns_server', tr('DNS-сервер резолвера', 'Resolver DNS server'), '1.1.1.1', 'mono')}
                 </>
               )}
@@ -1133,9 +951,7 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
           {sourceType === 'outbound_json' && (
             <>
               {rowArea('custom_json', 'Outbound JSON', 7, '{ "type": "socks", "server": "127.0.0.1", "server_port": 1080 }')}
-              <FormRow label={tr('JSON-объекты аутбаундов', 'Outbound JSON objects')}>
-                <DynamicList values={parseStringList(draft.outbound_jsons)} placeholder='{ "type": "socks", "tag": "extra" }' onChange={(next) => patch({ outbound_jsons: next })} />
-              </FormRow>
+              {rowLst('outbound_jsons', tr('JSON-объекты аутбаундов', 'Outbound JSON objects'), '{ "type": "socks", "tag": "extra" }')}
             </>
           )}
         </div>

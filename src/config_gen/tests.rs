@@ -12436,6 +12436,49 @@ PersistentKeepalive = 25
         let ob_off = &build_source_outbounds(&src_explicit_off)[0].1;
         assert_eq!(ob_off["auto_tune"], false);
         assert_eq!(ob_off["udp_fake"], false);
+
+        // Extra-flag-only desync_opts (e.g. "quic_mode=reject") must merge onto structured
+        // custom fields instead of discarding them and forcing preset="auto".
+        let src_extra_only = OutboundSource {
+            id: "CustomQuicReject".to_string(),
+            enabled: true,
+            source_type: "desync".to_string(),
+            desync_preset: "custom".to_string(),
+            desync_mode: "fake_split".to_string(),
+            desync_fooling: "badsum".to_string(),
+            desync_split_pos: "host+1".to_string(),
+            desync_fake_sni: "ya.ru".to_string(),
+            desync_tlsrec_first: true,
+            desync_wsize: 64,
+            desync_opts: "quic_mode=reject".to_string(),
+            ..Default::default()
+        };
+        let ob_extra = &build_source_outbounds(&src_extra_only)[0].1;
+        assert_eq!(ob_extra["mode"], "fake_split");
+        assert_eq!(ob_extra["fooling"], "badsum");
+        assert_eq!(ob_extra["split_pos"], "host+1");
+        assert_eq!(ob_extra["fake_sni"], "ya.ru");
+        assert_eq!(ob_extra["tlsrec_first"], true);
+        assert_eq!(ob_extra["wsize"], 64);
+        assert_eq!(ob_extra["quic_mode"], "reject");
+        assert!(
+            ob_extra.get("preset").is_none(),
+            "custom mode + extra-flag opts must not be overwritten with preset=auto: {ob_extra}"
+        );
+
+        // Legacy UI alias desync_udp_fake must deserialize into OutboundSource.desync_quic_fake.
+        let alias_src: OutboundSource = serde_json::from_value(json!({
+            "id": "AliasDesync",
+            "name": "AliasDesync",
+            "enabled": true,
+            "source_type": "desync",
+            "desync_preset": "auto",
+            "desync_udp_fake": true,
+            "desync_fake_ttl": 6
+        }))
+        .expect("deserialize OutboundSource with legacy aliases");
+        assert!(alias_src.desync_quic_fake);
+        assert_eq!(alias_src.desync_ttl, 6);
     }
 
     #[test]

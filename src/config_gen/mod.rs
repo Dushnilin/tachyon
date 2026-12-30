@@ -41,6 +41,7 @@ pub(crate) use amnezia_wg::{
     normalize_awg_tag_chain, normalize_wg_local_addresses, parse_awg_h_value, parse_wg_reserved,
     wg_h1_allows_reserved,
 };
+#[cfg(any(feature = "full", test))]
 #[allow(unused_imports)]
 pub use desync_outbounds::parse_desync_args_to_outbound;
 #[allow(unused_imports)]

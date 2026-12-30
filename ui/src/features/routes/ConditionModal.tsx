@@ -8,9 +8,23 @@ import { ModalActions } from '../../components/Modal';
 import { SearchableMultiSelect } from '../../components/SearchableMultiSelect';
 import { Select } from '../../components/Select';
 import { tr } from '../../i18n';
+import { appStore } from '../../store/appStore';
 import { showToast } from '../../store/toastStore';
 import { asBool, asNumber, asString } from '../dashboard/helpers';
-import { entityId, entityLabel, makeId, parseLineList, parseStringList } from './types';
+import {
+  GEOIP_COUNTRY_CHOICES,
+  entityId,
+  entityLabel,
+  getClashModeChoices,
+  getGeoipModeOptions,
+  getInboundServerChoices,
+  getLanDeviceChoices,
+  getTrafficProtocolChoices,
+  isKeeneticHidden,
+  makeId,
+  parseLineList,
+  parseStringList,
+} from './types';
 
 export interface ConditionModalProps {
   initial?: JsonRecord | null;
@@ -54,17 +68,7 @@ function detectCycle(
   return null;
 }
 
-const LEGACY_KEYS = [
-  'operator',
-  'ip_cidr',
-  'excluded_ips',
-  'geoip_country',
-  'source_ip_cidr',
-  'label',
-  'members',
-  'excluded_domains',
-  'ip_cidrs',
-] as const;
+const LEGACY_KEYS = 'operator ip_cidr excluded_ips geoip_country source_ip_cidr label members excluded_domains ip_cidrs'.split(' ');
 
 export function ConditionModal({
   initial,
@@ -81,51 +85,22 @@ export function ConditionModal({
 
   const [draft, setDraft] = useState<JsonRecord>(() => {
     const base: JsonRecord = initial ? { ...initial } : {};
+    const out: JsonRecord = { ...base };
+    for (const k of 'expression l4_proto time_window override_address udp_timeout'.split(' ')) out[k] = asString(base[k], '');
+    for (const k of 'community_lists domains user_domains exclude_domains remote_domain_lists remote_subnet_lists rule_set exclude_subnets asn_list geosite_codes client_ips exclude_client_ips source_macs source_hostnames source_inbounds ports source_ports exclude_ports dscp rule_set_with_subnets domain_ip_lists fully_routed_ips source_policies clash_modes protocol excluded_protocol'.split(' ')) out[k] = parseStringList(base[k]);
     return {
-      ...base,
+      ...out,
       id: entityId(base) || makeId('cond'),
       enabled: base.enabled === undefined ? true : asBool(base.enabled, true),
       name: asString(base.name || base.label, ''),
       condition_type: asString(base.condition_type || base.operator, 'atomic'),
       children: parseStringList(base.children ?? base.members),
-      expression: asString(base.expression, ''),
       invert: asBool(base.invert, false),
-      community_lists: parseStringList(base.community_lists),
-      community_subnets:
-        base.community_subnets === undefined ? true : asBool(base.community_subnets, true),
-      domains: parseStringList(base.domains),
-      user_domains: parseStringList(base.user_domains),
-      exclude_domains: parseStringList(base.exclude_domains),
-      remote_domain_lists: parseStringList(base.remote_domain_lists),
-      remote_subnet_lists: parseStringList(base.remote_subnet_lists),
-      rule_set: parseStringList(base.rule_set),
+      community_subnets: base.community_subnets === undefined ? true : asBool(base.community_subnets, true),
       user_subnets: parseStringList(base.user_subnets ?? base.ip_cidr),
-      exclude_subnets: parseStringList(base.exclude_subnets),
-      asn_list: parseStringList(base.asn_list),
       geoip_codes: parseStringList(base.geoip_codes ?? base.geoip_country),
-      geosite_codes: parseStringList(base.geosite_codes),
-      client_ips: parseStringList(base.client_ips),
-      exclude_client_ips: parseStringList(base.exclude_client_ips),
-      source_macs: parseStringList(base.source_macs),
-      source_hostnames: parseStringList(base.source_hostnames),
-      source_inbounds: parseStringList(base.source_inbounds),
-      ports: parseStringList(base.ports),
-      source_ports: parseStringList(base.source_ports),
-      exclude_ports: parseStringList(base.exclude_ports),
-      l4_proto: asString(base.l4_proto, ''),
-      dscp: parseStringList(base.dscp),
-      time_window: asString(base.time_window, ''),
-      rule_set_with_subnets: parseStringList(base.rule_set_with_subnets),
-      domain_ip_lists: parseStringList(base.domain_ip_lists),
-      fully_routed_ips: parseStringList(base.fully_routed_ips),
-      source_policies: parseStringList(base.source_policies),
-      clash_modes: parseStringList(base.clash_modes),
       use_inline_ruleset: asBool(base.use_inline_ruleset, false),
-      override_address: asString(base.override_address, ''),
       override_port: asNumber(base.override_port, 0),
-      udp_timeout: asString(base.udp_timeout, ''),
-      protocol: parseStringList(base.protocol),
-      excluded_protocol: parseStringList(base.excluded_protocol),
       geoip_mode: asString(base.geoip_mode, 'include'),
     };
   });
@@ -217,20 +192,22 @@ export function ConditionModal({
     ['user_subnets', tr('IP-адреса и подсети назначения (CIDR)', 'Destination IPs and subnets (CIDR)'), '1.1.1.0/24'],
   ];
 
-  const csvNetFields: Array<[string, string, string]> = [
+  const storeSnap = appStore.getState().store;
+  const inboundChoices = useMemo(() => getInboundServerChoices(storeSnap), [storeSnap]);
+  const lanChoices = useMemo(() => getLanDeviceChoices(storeSnap), [storeSnap]);
+  const trafficChoices = useMemo(() => getTrafficProtocolChoices(), []);
+  const clashChoices = useMemo(() => getClashModeChoices(), []);
+  const showKeenetic = !isKeeneticHidden() || parseStringList(draft.source_policies).length > 0;
+
+  const netListFields: Array<[string, string, string, boolean?]> = [
     ['ports', tr('Порты назначения', 'Destination ports'), '443, 8443'],
     ['source_ports', tr('Порты источника', 'Source ports'), '1024-65535'],
     ['exclude_ports', tr('Исключённые порты', 'Excluded ports'), '80'],
-    ['fully_routed_ips', tr('Полностью маршрутизируемые IP / хосты (напрямую в NFT)', 'Fully routed IPs / hosts (direct in NFT)'), '192.168.1.50'],
+    ['fully_routed_ips', tr('Полностью маршрутизируемые IP / хосты (напрямую в NFT)', 'Fully routed IPs / hosts (direct in NFT)'), '192.168.1.50', true],
     ['exclude_subnets', tr('Исключённые целевые подсети (CIDR)', 'Excluded destination subnets (CIDR)'), '10.0.0.0/8'],
-    ['exclude_client_ips', tr('Исключённые устройства-источники (IP / MAC клиента)', 'Excluded source devices (client IP / MAC)'), '192.168.1.10'],
-    ['source_hostnames', tr('Имена устройств-источников', 'Source device hostnames'), 'apple-tv'],
-    ['source_inbounds', tr('Входящие серверы (захват трафика)', 'Inbound servers (traffic capture)'), 'vless-in'],
-    ['dscp', tr('DSCP-метки (QoS)', 'DSCP tags (QoS)'), 'ef, af41'],
-    ['source_policies', tr('Политики Keenetic источника', 'Source Keenetic policies'), 'Policy0'],
-    ['clash_modes', tr('Режимы Clash', 'Clash modes'), 'rule, global'],
-    ['protocol', tr('Фильтр типа трафика', 'Traffic type filter'), 'tls, quic, http'],
-    ['excluded_protocol', tr('Исключить типы трафика', 'Exclude traffic types'), 'dns'],
+    ['exclude_client_ips', tr('Исключённые устройства-источники (IP / MAC клиента)', 'Excluded source devices (client IP / MAC)'), '192.168.1.10', true],
+    ['source_hostnames', tr('Имена устройств-источников', 'Source device hostnames'), 'workstation'],
+    ['dscp', tr('DSCP-метки (QoS)', 'DSCP tags (QoS)'), '46, 0x2e, 34'],
   ];
 
   const textNetFields: Array<[string, string, string]> = [
@@ -239,9 +216,8 @@ export function ConditionModal({
     ['udp_timeout', tr('UDP-таймаут для правила', 'UDP timeout for rule'), '5m'],
   ];
 
-  const geoCsvFields: Array<[string, string, string]> = [
-    ['geoip_codes', tr('Страны GeoIP (ISO)', 'GeoIP countries (ISO)'), 'ru, de'],
-    ['geosite_codes', tr('Категории GeoSite', 'GeoSite categories'), 'youtube, openai'],
+  const geoExtraLists: Array<[string, string, string]> = [
+    ['geosite_codes', tr('Категории GeoSite', 'GeoSite categories'), 'youtube'],
     ['asn_list', tr('Номера ASN', 'ASN list'), 'AS13335'],
   ];
 
@@ -256,6 +232,12 @@ export function ConditionModal({
     }
     patch({ domains: out });
   };
+
+  const rowLst = (k: string, lbl: string, ph?: string, choices?: Record<string, string>) => (
+    <FormRow key={k} label={lbl} dataField={k}>
+      <DynamicList values={parseStringList(draft[k])} choices={choices} placeholder={ph} onChange={(next) => patch({ [k]: next })} />
+    </FormRow>
+  );
 
   return (
     <div class="ty-stack">
@@ -385,15 +367,7 @@ export function ConditionModal({
               onInput={(e) => patch({ exclude_domains: parseLineList((e.currentTarget as HTMLTextAreaElement).value) })}
             />
           </FormRow>
-          {listFields.map(([key, label, ph]) => (
-            <FormRow key={key} label={label}>
-              <DynamicList
-                values={parseStringList(draft[key])}
-                placeholder={ph}
-                onChange={(next) => patch({ [key]: next })}
-              />
-            </FormRow>
-          ))}
+          {listFields.map(([key, label, ph]) => rowLst(key, label, ph))}
           <SwitchRow
             label={tr('Встроенный Rule-Set (type: inline)', 'Inline Rule-Set (type: inline)')}
             checked={asBool(draft.use_inline_ruleset, false)}
@@ -403,44 +377,26 @@ export function ConditionModal({
             <Select
               value={asString(draft.geoip_mode, 'include')}
               onChange={(val) => patch({ geoip_mode: val })}
-              options={[
-                { value: 'include', label: tr('Включить выбранные страны', 'Include selected countries') },
-                { value: 'exclude', label: tr('Исключить выбранные страны', 'Exclude selected countries') },
-                { value: 'exclude_direct', label: tr('Исключить выбранные страны (напрямую)', 'Exclude selected countries (direct)') },
-                { value: 'include_all', label: tr('Включить выбранные страны и весь остальной трафик', 'Include selected countries and all other traffic') },
-              ]}
+              options={getGeoipModeOptions()}
             />
           </FormRow>
-          {geoCsvFields.map(([key, label, ph]) => (
-            <FormRow key={key} label={label}>
-              <input
-                type="text"
-                class="ty-input"
-                value={parseStringList(draft[key]).join(', ')}
-                placeholder={ph}
-                onInput={(e) => patch({ [key]: parseStringList((e.currentTarget as HTMLInputElement).value) })}
-              />
-            </FormRow>
-          ))}
+          <FormRow label={tr('Коды GeoIP', 'GeoIP codes')} dataField="geoip_codes">
+            <SearchableMultiSelect
+              values={parseStringList(draft.geoip_codes)}
+              choices={GEOIP_COUNTRY_CHOICES}
+              allowCustom
+              showChips
+              onChange={(next) => patch({ geoip_codes: next })}
+            />
+          </FormRow>
+          {geoExtraLists.map(([key, label, ph]) => rowLst(key, label, ph))}
         </div>
       )}
 
       {tab === 'network' && (
         <div class="ty-schema-form">
-          <FormRow label={tr('IP-адреса и подсети устройств-источников', 'Source device IPs and subnets')}>
-            <DynamicList
-              values={parseStringList(draft.client_ips)}
-              placeholder="192.168.1.50"
-              onChange={(next) => patch({ client_ips: next })}
-            />
-          </FormRow>
-          <FormRow label={tr('MAC-адреса устройств-источников', 'Source device MAC addresses')}>
-            <DynamicList
-              values={parseStringList(draft.source_macs)}
-              placeholder="AA:BB:CC:11:22:33"
-              onChange={(next) => patch({ source_macs: next })}
-            />
-          </FormRow>
+          {rowLst('client_ips', tr('IP-адреса и подсети устройств-источников', 'Source device IPs and subnets'), '192.168.1.50', lanChoices)}
+          {rowLst('source_macs', tr('MAC-адреса устройств-источников', 'Source device MAC addresses'), 'AA:BB:CC:11:22:33')}
           <FormRow label={tr('Транспортный протокол', 'Transport protocol')}>
             <Select
               value={asString(draft.l4_proto)}
@@ -452,18 +408,24 @@ export function ConditionModal({
               ]}
             />
           </FormRow>
-          {csvNetFields.map(([key, label, ph]) => (
-            <FormRow key={key} label={label}>
-              <input
-                type="text"
-                class="ty-input mono"
-                data-field={key}
-                value={parseStringList(draft[key]).join(', ')}
-                placeholder={ph}
-                onInput={(e) => patch({ [key]: parseStringList((e.currentTarget as HTMLInputElement).value) })}
+          {netListFields.map(([key, label, ph, useLan]) => rowLst(key, label, ph, useLan ? lanChoices : undefined))}
+          {([
+            ['source_inbounds', tr('Входящие серверы', 'Inbound servers'), inboundChoices, true],
+            ['clash_modes', tr('Режимы Clash API', 'Clash API modes'), clashChoices, true],
+            ['protocol', tr('Типы трафика', 'Traffic types'), trafficChoices, false],
+            ['excluded_protocol', tr('Исключённые типы трафика', 'Excluded traffic types'), trafficChoices, false],
+          ] as const).map(([k, lbl, ch, custom]) => (
+            <FormRow key={k} label={lbl} dataField={k}>
+              <SearchableMultiSelect
+                values={parseStringList(draft[k])}
+                choices={ch}
+                allowCustom={custom}
+                showChips
+                onChange={(next) => patch({ [k]: next })}
               />
             </FormRow>
           ))}
+          {showKeenetic && rowLst('source_policies', tr('Политики Keenetic', 'Keenetic policies'), 'Policy0')}
           {textNetFields.map(([key, label, ph]) => (
             <FormRow key={key} label={label}>
               <input

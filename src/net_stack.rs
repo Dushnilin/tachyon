@@ -31,6 +31,7 @@ pub const CT_TPROXY_MARK_MASKED: &str = "0x20000000/0x20000000";
 pub const LEGACY_TPROXY_FWMARK: &str = "0x04000000";
 pub const ROUTER_TPROXY_FWMARK: &str = "0x10000000";
 pub const BYPASS_FWMARK: &str = "0x40000000";
+#[cfg(any(target_os = "linux", feature = "full", test))]
 pub const BYPASS_FWMARK_U32: u32 = 0x4000_0000;
 pub const EBPF_FRAG_TPROXY_MARK: &str = "0x80000000";
 pub const DIRECT_PROBE_SKGID: u32 = 65533;

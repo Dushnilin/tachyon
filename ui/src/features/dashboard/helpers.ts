@@ -1038,8 +1038,8 @@ const REGION_BY_COUNTRY: Record<string, string> = (() => {
   return m;
 })();
 
-const COUNTRY_NAME_BY_CODE: Record<string, [string, string]> = Object.fromEntries(
-  'DE:Германия:Germany|NL:Нидерланды:Netherlands|FI:Финляндия:Finland|SE:Швеция:Sweden|NO:Норвегия:Norway|PL:Польша:Poland|FR:Франция:France|GB:Великобритания:UK|UK:Великобритания:UK|CH:Швейцария:Switzerland|AT:Австрия:Austria|CZ:Чехия:Czechia|ES:Испания:Spain|IT:Италия:Italy|EE:Эстония:Estonia|LV:Латвия:Latvia|LT:Литва:Lithuania|RO:Румыния:Romania|US:США:USA|CA:Канада:Canada|TR:Турция:Turkey|AE:ОАЭ:UAE|IL:Израиль:Israel|JP:Япония:Japan|SG:Сингапур:Singapore|HK:Гонконг:Hong Kong|KR:Корея:Korea|KZ:Казахстан:Kazakhstan|RU:Россия:Russia|BY:Беларусь:Belarus|UA:Украина:Ukraine|MD:Молдова:Moldova|AM:Армения:Armenia|GE:Грузия:Georgia|AU:Австралия:Australia|BR:Бразилия:Brazil|IN:Индия:India'
+export const COUNTRY_NAME_BY_CODE: Record<string, [string, string]> = Object.fromEntries(
+  'DE:Германия:Germany|NL:Нидерланды:Netherlands|FI:Финляндия:Finland|SE:Швеция:Sweden|NO:Норвегия:Norway|PL:Польша:Poland|FR:Франция:France|GB:Великобритания:UK|UK:Великобритания:UK|CH:Швейцария:Switzerland|AT:Австрия:Austria|CZ:Чехия:Czechia|ES:Испания:Spain|IT:Италия:Italy|EE:Эстония:Estonia|LV:Латвия:Latvia|LT:Литва:Lithuania|RO:Румыния:Romania|US:США:USA|CA:Канада:Canada|TR:Турция:Turkey|AE:ОАЭ:UAE|IL:Израиль:Israel|JP:Япония:Japan|SG:Сингапур:Singapore|HK:Гонконг:Hong Kong|KR:Корея:Korea|KZ:Казахстан:Kazakhstan|RU:Россия:Russia|BY:Беларусь:Belarus|UA:Украина:Ukraine|MD:Молдова:Moldova|AM:Армения:Armenia|GE:Грузия:Georgia|AU:Австралия:Australia|BR:Бразилия:Brazil|IN:Индия:India|CN:Китай:China'
     .split('|')
     .map((e) => {
       const [c, ru, en] = e.split(':');
@@ -1048,6 +1048,10 @@ const COUNTRY_NAME_BY_CODE: Record<string, [string, string]> = Object.fromEntrie
 );
 
 const FLAG_PAIR_EXTRACT_RE = /([\u{1F1E6}-\u{1F1FF}]{2})/u;
+const COUNTRY_CODE_EXTRACT_RE = new RegExp(
+  `(?:^|[\\s[\\]()\\-_])(${Object.keys(COUNTRY_NAME_BY_CODE).join('|')})(?:$|[\\s[\\]()\\-_])`,
+  'i',
+);
 
 export function extractCountryFromLabel(label: string): string {
   const m = FLAG_PAIR_EXTRACT_RE.exec(label || '');
@@ -1061,7 +1065,7 @@ export function extractCountryFromLabel(label: string): string {
       }
     }
   }
-  const codeMatch = /(?:^|[\s[\]()\-_])(DE|NL|FI|SE|NO|PL|FR|GB|UK|CH|AT|CZ|ES|IT|EE|LV|LT|RO|US|CA|TR|AE|IL|JP|SG|HK|KR|KZ|RU|BY|UA|MD|AM|GE|AU|BR|IN)(?:$|[\s[\]()\-_])/i.exec(label || '');
+  const codeMatch = COUNTRY_CODE_EXTRACT_RE.exec(label || '');
   return codeMatch ? codeMatch[1].toUpperCase() : '';
 }
 

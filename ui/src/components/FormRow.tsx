@@ -6,12 +6,13 @@ export interface FormRowProps {
   desc?: string;
   htmlFor?: string;
   className?: string;
+  dataField?: string;
   children: ComponentChildren;
 }
 
-export function FormRow({ label, desc, htmlFor, className, children }: FormRowProps) {
+export function FormRow({ label, desc, htmlFor, className, dataField, children }: FormRowProps) {
   return (
-    <div class={className ? `ty-form-row ${className}` : 'ty-form-row'}>
+    <div class={className ? `ty-form-row ${className}` : 'ty-form-row'} data-field={dataField}>
       {htmlFor ? (
         <label class="ty-form-row__label" for={htmlFor}>
           {label}

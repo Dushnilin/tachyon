@@ -785,11 +785,14 @@ describe('Task 7: Маршруты (StudioDeck, SectionModal, AmneziaPremium, Ru
         name: 'MultiTest',
         source_type: 'desync',
         desync_ttl: 7,
+        desync_quic_fake: true,
+        desync_auto_tune: true,
         reality_public_key: 'pbk-demo',
         reality_short_id: 'abcd1234',
         flow: 'xtls-rprx-vision',
       }),
     );
+    expect('desync_udp_fake' in (saveSpy.mock.calls[0][0] as Record<string, unknown>)).toBe(false);
   });
 
   it('SectionModal displays dns_servers for action=dns and switches all 4 tabs', async () => {
