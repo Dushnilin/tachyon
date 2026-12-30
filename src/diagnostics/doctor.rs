@@ -647,12 +647,7 @@ pub(super) fn extract_quic_config_audit_snapshot(
             src_nodes.push((tag, st));
         }
 
-        let mut seen_raw_uris: HashSet<&str> = HashSet::new();
         for node in &src.cached_nodes {
-            let raw = node.raw_uri.trim();
-            if !raw.is_empty() {
-                seen_raw_uris.insert(raw);
-            }
             let fallback_proto = normalize_proto_label(&node.protocol);
             inspect_outbound_json_quic_fields(
                 &node.outbound_json,
@@ -661,29 +656,6 @@ pub(super) fn extract_quic_config_audit_snapshot(
                 &mut audit,
                 &mut src_nodes,
             );
-        }
-        for (idx, link) in src.proxy_links.iter().enumerate() {
-            let trimmed = link.trim();
-            if trimmed.is_empty() || seen_raw_uris.contains(trimmed) {
-                continue;
-            }
-            let lc = trimmed.to_ascii_lowercase();
-            if (lc.starts_with("hysteria2://")
-                || lc.starts_with("hy2://")
-                || lc.starts_with("tuic://")
-                || lc.starts_with("tuic5://")
-                || lc.starts_with("masque://"))
-                && let Some(node) = crate::config_gen::parse_proxy_uri(trimmed, idx)
-            {
-                let fallback_proto = normalize_proto_label(&node.protocol);
-                inspect_outbound_json_quic_fields(
-                    &node.outbound_json,
-                    node.tag.trim(),
-                    &fallback_proto,
-                    &mut audit,
-                    &mut src_nodes,
-                );
-            }
         }
         for (idx, raw_json) in src
             .outbound_jsons

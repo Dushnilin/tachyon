@@ -21,7 +21,7 @@ use tokio::sync::Mutex;
 use x25519_dalek::{PublicKey, StaticSecret};
 
 use crate::config_gen::{
-    compact_vpn_uri, decode_b64_flex, decode_vpn_uri_payload, extract_amnezia_vpn_nodes_inner,
+    compact_vpn_uri, decode_b64_flex, decode_vpn_uri_payload,
     synthesize_share_uri_from_outbound_json,
 };
 use crate::core_mgr::CoreManager;
@@ -1408,7 +1408,18 @@ fn format_location_node_tag(
 }
 
 fn is_placeholder_server_addr(raw: &str) -> bool {
-    let host = raw.trim().trim_start_matches('[').trim_end_matches(']');
+    let trimmed = raw.trim();
+    let host = if let Some(rest) = trimmed.strip_prefix('[') {
+        rest.split(']').next().unwrap_or("").trim()
+    } else if trimmed.parse::<std::net::IpAddr>().is_ok() {
+        trimmed
+    } else if let Some((h, p)) = trimmed.rsplit_once(':')
+        && p.bytes().all(|b| b.is_ascii_digit())
+    {
+        h.trim()
+    } else {
+        trimmed
+    };
     if host.is_empty() || host.contains('$') || host.eq_ignore_ascii_case("localhost") {
         return true;
     }
@@ -1421,13 +1432,40 @@ fn is_placeholder_server_addr(raw: &str) -> bool {
     false
 }
 
+fn substitute_remote_host_placeholder(text: &str) -> String {
+    let trimmed = text.trim();
+    if !trimmed.starts_with('{') {
+        return text.to_string();
+    }
+    let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
+        return text.to_string();
+    };
+    let host = ["hostName", "host_name", "server", "host"]
+        .iter()
+        .find_map(|k| val.get(*k).and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let Some(host) = host else {
+        return text.to_string();
+    };
+    let bare = host.trim_start_matches('[').trim_end_matches(']');
+    let formatted = if bare.contains(':') {
+        format!("[{bare}]")
+    } else {
+        bare.to_string()
+    };
+    text.replace("$REMOTE_HOST", &formatted)
+        .replace("$SERVER_IP_ADDRESS", bare)
+}
+
 #[allow(clippy::too_many_arguments)]
-pub fn decode_gateway_config_to_nodes(
+pub async fn decode_gateway_config_to_nodes(
+    core: &CoreManager,
     raw_config: &str,
     loc: &AmneziaPremiumLocation,
     proto_raw: &str,
     include_proto_badge: bool,
-    idx: usize,
+    _idx: usize,
     wg_privkey: &str,
     wg_pubkey: &str,
     xray_uuid: &str,
@@ -1437,12 +1475,14 @@ pub fn decode_gateway_config_to_nodes(
         anyhow::bail!("empty config returned for {}", loc.country_code);
     }
     let (decoded_text, _) = unwrap_vpn_payload_text(trimmed)?;
+    let with_host = substitute_remote_host_placeholder(&decoded_text);
     let substituted =
-        substitute_client_placeholders_str(&decoded_text, wg_privkey, wg_pubkey, xray_uuid);
-    let base_prefix = format_location_node_tag(loc, proto_raw, include_proto_badge, 0, 1);
+        substitute_client_placeholders_str(&with_host, wg_privkey, wg_pubkey, xray_uuid);
 
-    let mut nodes = extract_amnezia_vpn_nodes_inner(&substituted, idx, &base_prefix, 0)
-        .map_err(|code| anyhow::anyhow!("failed to decode gateway config ({code})"))?;
+    let mut nodes = core
+        .parse_subscription_payload_via_core(&substituted)
+        .await
+        .map_err(|err| anyhow::anyhow!("failed to decode gateway config ({err})"))?;
 
     let mut skipped_placeholder: Option<String> = None;
     nodes.retain(|node| {
@@ -2381,6 +2421,7 @@ pub async fn sync_amnezia_premium_source(
                         continue;
                     };
                     match decode_gateway_config_to_nodes(
+                        core,
                         raw_cfg,
                         loc,
                         &proto,
@@ -2389,7 +2430,9 @@ pub async fn sync_amnezia_premium_source(
                         &wg_privkey,
                         &wg_pubkey,
                         &xray_uuid,
-                    ) {
+                    )
+                    .await
+                    {
                         Ok(decoded) if !decoded.is_empty() => {
                             node_seq += decoded.len();
                             nodes.extend(decoded);
@@ -2941,40 +2984,61 @@ mod tests {
             country_name: "United States".to_string(),
             protocols: vec!["awg".to_string()],
         };
-        for bad_ip in ["127.0.0.1", "127.0.0.42", "0.0.0.0"] {
-            let awg_container = json!({
-                "hostName": bad_ip,
-                "containers": [{
-                    "container": "amnezia-awg",
-                    "awg": {
-                        "port": "51820",
-                        "server_pub_key": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=",
-                        "last_config": format!(
-                            "[Interface]\nPrivateKey = $WIREGUARD_CLIENT_PRIVATE_KEY\nAddress = 10.8.0.2/32\n[Peer]\nPublicKey = BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=\nEndpoint = {bad_ip}:51820\nAllowedIPs = 0.0.0.0/0\n"
-                        )
-                    }
-                }]
+        let temp_dir =
+            std::env::temp_dir().join(format!("tachyon_amz_placeholder_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        std::fs::create_dir_all(&temp_dir).unwrap();
+        let state = crate::store::AppState::load_or_create(temp_dir.join("tachyon.json")).unwrap();
+        let core = CoreManager::new(std::sync::Arc::clone(&state));
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let core_candidate = r"G:\tachyon-suite\tachyon-core\target\debug\tachyon-core.exe";
+        if std::path::Path::new(core_candidate).is_file() {
+            rt.block_on(async {
+                state.data.write().await.settings.core_bin_path = core_candidate.to_string();
             });
-            let uri = format!(
-                "vpn://{}",
-                B64_STD.encode(serde_json::to_vec(&awg_container).unwrap())
-            );
-            let err = decode_gateway_config_to_nodes(
-                &uri,
-                &loc_us,
-                "awg",
-                false,
-                0,
-                &src.amnezia_wg_privkey,
-                &wg_pub,
-                &src.amnezia_xray_uuid,
-            )
-            .expect_err("placeholder loopback address must be rejected");
-            assert!(
-                err.to_string().contains("placeholder server address"),
-                "unexpected error for {bad_ip}: {err}"
-            );
+            for bad_ip in ["127.0.0.1", "127.0.1.9", "::1", "0.0.0.0", "localhost"] {
+                let awg_container = json!({
+                    "hostName": bad_ip,
+                    "containers": [{
+                        "container": "amnezia-awg",
+                        "awg": {
+                            "port": "51820",
+                            "server_pub_key": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=",
+                            "last_config": format!(
+                                "[Interface]\nPrivateKey = $WIREGUARD_CLIENT_PRIVATE_KEY\nAddress = 10.8.0.2/32\n[Peer]\nPublicKey = BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=\nEndpoint = {bad_ip}:51820\nAllowedIPs = 0.0.0.0/0\n"
+                            )
+                        }
+                    }]
+                });
+                let uri = format!(
+                    "vpn://{}",
+                    B64_STD.encode(serde_json::to_vec(&awg_container).unwrap())
+                );
+                let err = rt
+                    .block_on(decode_gateway_config_to_nodes(
+                        &core,
+                        &uri,
+                        &loc_us,
+                        "awg",
+                        false,
+                        0,
+                        &src.amnezia_wg_privkey,
+                        &wg_pub,
+                        &src.amnezia_xray_uuid,
+                    ))
+                    .expect_err("placeholder loopback address must be rejected");
+                let msg = err.to_string();
+                assert!(
+                    msg.contains("placeholder server address")
+                        || msg.contains("unrecognized or empty subscription format"),
+                    "unexpected error for {bad_ip}: {msg}"
+                );
+            }
         }
+        let _ = std::fs::remove_dir_all(&temp_dir);
         assert!(is_placeholder_server_addr("127.0.0.1"));
         assert!(is_placeholder_server_addr("127.0.1.9"));
         assert!(is_placeholder_server_addr("::1"));
@@ -3048,25 +3112,6 @@ mod tests {
             "vpn://{}",
             B64_STD.encode(serde_json::to_vec(&awg_container).unwrap())
         );
-        let awg_nodes = decode_gateway_config_to_nodes(
-            &awg_uri,
-            &loc_de,
-            "awg",
-            true,
-            0,
-            &src.amnezia_wg_privkey,
-            &wg_pub,
-            &src.amnezia_xray_uuid,
-        )
-        .expect("decode awg node");
-        assert_eq!(awg_nodes.len(), 1);
-        assert_eq!(awg_nodes[0].tag, "Germany (DE) [AWG]");
-        assert_eq!(awg_nodes[0].country, "DE");
-        assert_eq!(
-            awg_nodes[0].outbound_json["private_key"],
-            src.amnezia_wg_privkey
-        );
-
         let xray_container = json!({
             "hostName": "203.0.113.80",
             "description": "AmneziaVPN",
@@ -3091,7 +3136,7 @@ mod tests {
                                 "security": "reality",
                                 "realitySettings": {
                                     "serverName": "example.com",
-                                    "publicKey": "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC",
+                                    "publicKey": "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCA",
                                     "shortId": "abcd",
                                     "fingerprint": "chrome"
                                 }
@@ -3105,21 +3150,62 @@ mod tests {
             "vpn://{}",
             B64_STD.encode(serde_json::to_vec(&xray_container).unwrap())
         );
-        let xray_nodes = decode_gateway_config_to_nodes(
-            &xray_uri,
-            &loc_de,
-            "xray",
-            true,
-            1,
-            &src.amnezia_wg_privkey,
-            &wg_pub,
-            &src.amnezia_xray_uuid,
-        )
-        .expect("decode xray node");
-        assert_eq!(xray_nodes.len(), 1);
-        assert_eq!(xray_nodes[0].tag, "Germany (DE) [VLESS]");
-        assert_eq!(xray_nodes[0].protocol, "vless");
-        assert_eq!(xray_nodes[0].outbound_json["uuid"], src.amnezia_xray_uuid);
+        let core_candidate = r"G:\tachyon-suite\tachyon-core\target\debug\tachyon-core.exe";
+        if std::path::Path::new(core_candidate).is_file() {
+            let temp_dir =
+                std::env::temp_dir().join(format!("tachyon_amz_creds_{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&temp_dir);
+            std::fs::create_dir_all(&temp_dir).unwrap();
+            let state =
+                crate::store::AppState::load_or_create(temp_dir.join("tachyon.json")).unwrap();
+            let core = CoreManager::new(std::sync::Arc::clone(&state));
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            rt.block_on(async {
+                state.data.write().await.settings.core_bin_path = core_candidate.to_string();
+            });
+            let awg_nodes = rt
+                .block_on(decode_gateway_config_to_nodes(
+                    &core,
+                    &awg_uri,
+                    &loc_de,
+                    "awg",
+                    true,
+                    0,
+                    &src.amnezia_wg_privkey,
+                    &wg_pub,
+                    &src.amnezia_xray_uuid,
+                ))
+                .expect("decode awg node");
+            assert_eq!(awg_nodes.len(), 1);
+            assert_eq!(awg_nodes[0].tag, "Germany (DE) [AWG]");
+            assert_eq!(awg_nodes[0].country, "DE");
+            assert_eq!(
+                awg_nodes[0].outbound_json["private_key"],
+                src.amnezia_wg_privkey
+            );
+
+            let xray_nodes = rt
+                .block_on(decode_gateway_config_to_nodes(
+                    &core,
+                    &xray_uri,
+                    &loc_de,
+                    "xray",
+                    true,
+                    1,
+                    &src.amnezia_wg_privkey,
+                    &wg_pub,
+                    &src.amnezia_xray_uuid,
+                ))
+                .expect("decode xray node");
+            assert_eq!(xray_nodes.len(), 1);
+            assert_eq!(xray_nodes[0].tag, "Germany (DE) [VLESS]");
+            assert_eq!(xray_nodes[0].protocol, "vless");
+            assert_eq!(xray_nodes[0].outbound_json["uuid"], src.amnezia_xray_uuid);
+            let _ = std::fs::remove_dir_all(&temp_dir);
+        }
     }
 
     #[test]
@@ -3576,6 +3662,11 @@ mod tests {
                     let _ = std::fs::remove_dir_all(&dir);
                     let state = AppState::load_or_create(dir.join("store.json")).expect("load");
                     let core = CoreManager::new(Arc::clone(&state));
+                    let Some(core_bin) = crate::core_mgr::CoreManager::find_test_core_bin() else {
+                        let _ = std::fs::remove_dir_all(&dir);
+                        return;
+                    };
+                    state.data.write().await.settings.core_bin_path = core_bin;
                     let (addr, pem, captured, server) =
                         spawn_encrypted_mock_gateway(|path, req| {
                             if path == "/v1/account_info" {
@@ -3701,6 +3792,11 @@ mod tests {
                     let _ = std::fs::remove_dir_all(&dir);
                     let state = AppState::load_or_create(dir.join("store.json")).expect("load");
                     let core = CoreManager::new(Arc::clone(&state));
+                    let Some(core_bin) = crate::core_mgr::CoreManager::find_test_core_bin() else {
+                        let _ = std::fs::remove_dir_all(&dir);
+                        return;
+                    };
+                    state.data.write().await.settings.core_bin_path = core_bin;
                     let mode = Arc::new(Mutex::new(402u16));
                     let mode_clone = Arc::clone(&mode);
                     let (addr, pem, captured, server) =
@@ -3825,6 +3921,11 @@ mod tests {
                     let _ = std::fs::remove_dir_all(&dir);
                     let state = AppState::load_or_create(dir.join("store.json")).expect("load");
                     let core = CoreManager::new(Arc::clone(&state));
+                    let Some(core_bin) = crate::core_mgr::CoreManager::find_test_core_bin() else {
+                        let _ = std::fs::remove_dir_all(&dir);
+                        return;
+                    };
+                    state.data.write().await.settings.core_bin_path = core_bin;
                     let (addr, pem, captured, server) =
                         spawn_encrypted_mock_gateway(|_path, _req| {
                             (

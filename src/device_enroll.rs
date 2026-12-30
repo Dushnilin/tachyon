@@ -2241,10 +2241,20 @@ fn sanitize_managed_source_id(sub_id: &str) -> String {
     }
 }
 
+#[cfg(test)]
 pub fn apply_router_device_profile(
     store: &mut RouterStoreData,
     profile: &Value,
     source_label: Option<&str>,
+) -> anyhow::Result<AppliedProfileSummary> {
+    apply_router_device_profile_with_nodes(store, profile, source_label, Vec::new())
+}
+
+pub fn apply_router_device_profile_with_nodes(
+    store: &mut RouterStoreData,
+    profile: &Value,
+    source_label: Option<&str>,
+    pre_parsed_uri_nodes: Vec<ParsedProxyNode>,
 ) -> anyhow::Result<AppliedProfileSummary> {
     let schema_version = profile
         .get("schema_version")
@@ -2290,13 +2300,11 @@ pub fn apply_router_device_profile(
         })
         .unwrap_or_default();
 
-    if !used_config_outbounds && !uri_list.is_empty() {
+    if !used_config_outbounds && !pre_parsed_uri_nodes.is_empty() {
         let mut taken_tags: HashSet<String> = HashSet::new();
-        for (idx, uri) in uri_list.iter().enumerate() {
-            if let Some(mut node) = config_gen::parse_proxy_uri(uri, idx) {
-                config_gen::assign_unique_node_tag(&mut node, &mut taken_tags);
-                extracted_nodes.push(node);
-            }
+        for mut node in pre_parsed_uri_nodes {
+            config_gen::assign_unique_node_tag(&mut node, &mut taken_tags);
+            extracted_nodes.push(node);
         }
     }
 

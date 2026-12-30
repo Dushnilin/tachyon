@@ -6142,6 +6142,21 @@ default dev pppoe-wan scope link
             proxy_links: vec![
                 "vless://11111111-2222-4333-8444-555555555555@127.0.0.1:20443?encryption=none#Leaf-Only".to_string(),
             ],
+            cached_nodes: vec![crate::store::ParsedProxyNode {
+                tag: "Leaf-Only".to_string(),
+                protocol: "vless".to_string(),
+                server: "127.0.0.1".to_string(),
+                server_port: 20443,
+                raw_uri: "vless://11111111-2222-4333-8444-555555555555@127.0.0.1:20443?encryption=none#Leaf-Only".to_string(),
+                outbound_json: serde_json::json!({
+                    "type": "vless",
+                    "tag": "Leaf-Only",
+                    "server": "127.0.0.1",
+                    "server_port": 20443,
+                    "uuid": "11111111-2222-4333-8444-555555555555"
+                }),
+                ..Default::default()
+            }],
             ..Default::default()
         });
         store.sections.push(crate::store::RoutingSection {

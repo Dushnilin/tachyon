@@ -1736,16 +1736,7 @@ impl CoreManager {
             );
             merge_sub_source_metadata(&mut sub_meta, &core_meta);
         } else {
-            let (fallback_nodes, _stubs, parse_skipped) =
-                Self::parse_subscription_payload_with_full_stats(trimmed);
-            skipped_count += parse_skipped;
-            skipped_count += Self::append_deduped_subscription_nodes_with_stats(
-                fallback_nodes,
-                &mut nodes,
-                &mut seen_node_keys,
-                &mut seen_hidden_keys,
-                &mut taken_tags,
-            );
+            skipped_count += 1;
         }
 
         if nodes.is_empty() && trimmed.contains('\n') {
@@ -1803,14 +1794,8 @@ impl CoreManager {
                     merge_sub_source_metadata(&mut sub_meta, &core_meta);
                     core_nodes
                 } else {
-                    let (fallback_nodes, _stubs, parse_skipped) =
-                        Self::parse_subscription_payload_with_full_stats(entry);
-                    if fallback_nodes.is_empty() {
-                        skipped_count += parse_skipped.max(1);
-                    } else {
-                        skipped_count += parse_skipped;
-                    }
-                    fallback_nodes
+                    skipped_count += 1;
+                    Vec::new()
                 };
                 skipped_count += Self::append_deduped_subscription_nodes_with_stats(
                     fetched_nodes,
@@ -2995,28 +2980,6 @@ pub(crate) struct CurlFetchError {
     pub message: String,
 }
 
-pub(super) fn decode_base64_flex_bytes(input: &str) -> Option<Vec<u8>> {
-    let mut normalized = String::with_capacity(input.len());
-    for ch in input.chars() {
-        if ch.is_ascii_whitespace() || ch == '=' {
-            continue;
-        }
-        match ch {
-            '-' => normalized.push('+'),
-            '_' => normalized.push('/'),
-            c if c.is_ascii_alphanumeric() || c == '+' || c == '/' => normalized.push(c),
-            _ => return None,
-        }
-    }
-    if normalized.is_empty() || normalized.len() % 4 == 1 {
-        return None;
-    }
-    while !normalized.len().is_multiple_of(4) {
-        normalized.push('=');
-    }
-    B64_STD.decode(&normalized).ok()
-}
-
 pub(super) fn decode_text_lossy_with_bom(bytes: &[u8]) -> String {
     if bytes.starts_with(&[0xFF, 0xFE]) {
         let u16s: Vec<u16> = bytes[2..]
@@ -3038,48 +3001,6 @@ pub(super) fn decode_text_lossy_with_bom(bytes: &[u8]) -> String {
     }
     let body = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
     String::from_utf8_lossy(body).into_owned()
-}
-
-pub(super) fn strip_subscription_comment_wrapper(raw: &str) -> &str {
-    let mut s = raw.trim_start_matches('\u{feff}').trim();
-    for _ in 0..64 {
-        if let Some(nl) = s.find('\n') {
-            let line = s[..nl].trim();
-            if line.is_empty() || line.starts_with('#') || line.starts_with("//") {
-                s = s[nl + 1..].trim_start();
-                continue;
-            }
-        }
-        break;
-    }
-    for _ in 0..32 {
-        if let Some(nl) = s.rfind('\n') {
-            let line = s[nl + 1..].trim();
-            if line.is_empty() || line.starts_with('#') || line.starts_with("//") {
-                s = s[..nl].trim_end();
-                continue;
-            }
-        }
-        break;
-    }
-    s.trim()
-}
-
-pub(super) fn looks_like_wireguard_ini_payload(raw: &str) -> bool {
-    let mut has_iface = false;
-    let mut has_peer = false;
-    for line in raw.lines().take(200) {
-        let t = line.trim();
-        if t.eq_ignore_ascii_case("[interface]") {
-            has_iface = true;
-        } else if t.eq_ignore_ascii_case("[peer]") {
-            has_peer = true;
-        }
-        if has_iface && has_peer {
-            return true;
-        }
-    }
-    false
 }
 
 pub(super) fn extract_http_header_value(headers: &str, name: &str) -> Option<String> {

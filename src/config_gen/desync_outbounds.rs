@@ -1118,142 +1118,64 @@ pub(super) fn build_source_outbounds_inner(src: &OutboundSource) -> Vec<(String,
         }
         "amnezia_config" => {
             let mut parsed_any = false;
-            let mut raw_blocks = src.amnezia_configs.clone();
-            if !src.amnezia_conf_text.trim().is_empty() {
-                raw_blocks.push(src.amnezia_conf_text.clone());
-            }
-            let mut texts: Vec<String> = Vec::new();
-            for block in raw_blocks {
-                let bt = block.trim();
-                if bt.is_empty() {
-                    continue;
-                }
-                let lower = bt.to_ascii_lowercase();
-                if bt.starts_with('{') || lower.contains("[interface]") || lower.contains("[peer]")
-                {
-                    texts.push(bt.to_string());
-                    continue;
-                }
-                if bt.starts_with("vpn://") {
-                    let mut current = String::new();
-                    for line in bt.lines() {
-                        let lt = line.trim();
-                        if lt.is_empty() {
-                            continue;
-                        }
-                        if lt.starts_with("vpn://")
-                            || lt.starts_with("awg://")
-                            || lt.starts_with("wg://")
-                            || lt.starts_with("phobos://")
-                        {
-                            if !current.is_empty() {
-                                texts.push(compact_vpn_uri(&current));
-                                current.clear();
-                            }
-                            current.push_str(lt);
-                        } else if current.starts_with("vpn://") {
-                            current.push_str(lt);
-                        } else {
-                            texts.push(lt.to_string());
-                        }
-                    }
-                    if !current.is_empty() {
-                        texts.push(compact_vpn_uri(&current));
-                    }
-                } else {
-                    texts.push(bt.to_string());
-                }
-            }
-            for (idx, conf_text) in texts.iter().enumerate() {
-                let trimmed = conf_text.trim();
-                let mut batch: Vec<(String, Value)> = Vec::new();
-                if trimmed.starts_with("vpn://") || trimmed.starts_with('{') {
-                    let def_prefix = if idx == 0 {
-                        format!("awgconf-{}", src.id)
-                    } else {
-                        format!("awgconf-{}-{idx}", src.id)
-                    };
-                    if let Ok(nodes) = extract_amnezia_vpn_nodes_inner(trimmed, idx, &def_prefix, 0)
-                        && !nodes.is_empty()
-                    {
-                        for node in nodes {
-                            batch.push((node.tag, node.outbound_json));
-                        }
-                        parsed_any = true;
+            for node in &src.cached_nodes {
+                let tag = node.tag.clone();
+                let val = node.outbound_json.clone();
+                if val.get("type").and_then(Value::as_str) == Some("wireguard") {
+                    let server = val
+                        .get("server")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim()
+                        .to_ascii_lowercase();
+                    let port = val.get("server_port").and_then(Value::as_u64).unwrap_or(0);
+                    let priv_key = val
+                        .get("private_key")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    let peer_pub = val
+                        .get("peer_public_key")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    let dup = !server.is_empty()
+                        && !priv_key.is_empty()
+                        && out.iter().any(|(_, existing)| {
+                            existing.get("type").and_then(Value::as_str) == Some("wireguard")
+                                && existing
+                                    .get("server")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("")
+                                    .trim()
+                                    .to_ascii_lowercase()
+                                    == server
+                                && existing
+                                    .get("server_port")
+                                    .and_then(Value::as_u64)
+                                    .unwrap_or(0)
+                                    == port
+                                && existing
+                                    .get("private_key")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("")
+                                    .trim()
+                                    == priv_key
+                                && existing
+                                    .get("peer_public_key")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("")
+                                    .trim()
+                                    == peer_pub
+                        });
+                    if dup {
+                        continue;
                     }
                 }
-                if batch.is_empty()
-                    && (trimmed.starts_with("awg://")
-                        || trimmed.starts_with("wg://")
-                        || trimmed.starts_with("phobos://"))
-                    && let Some(node) = parse_proxy_uri(trimmed, idx)
-                {
-                    batch.push((node.tag, node.outbound_json));
-                    parsed_any = true;
-                }
-                if batch.is_empty() {
-                    let peers = parse_amnezia_conf_outbounds(&src.id, idx, conf_text);
-                    if !peers.is_empty() {
-                        batch.extend(peers);
-                        parsed_any = true;
-                    }
-                }
-                for (tag, val) in batch {
-                    if val.get("type").and_then(Value::as_str) == Some("wireguard") {
-                        let server = val
-                            .get("server")
-                            .and_then(Value::as_str)
-                            .unwrap_or("")
-                            .trim()
-                            .to_ascii_lowercase();
-                        let port = val.get("server_port").and_then(Value::as_u64).unwrap_or(0);
-                        let priv_key = val
-                            .get("private_key")
-                            .and_then(Value::as_str)
-                            .unwrap_or("")
-                            .trim()
-                            .to_string();
-                        let peer_pub = val
-                            .get("peer_public_key")
-                            .and_then(Value::as_str)
-                            .unwrap_or("")
-                            .trim()
-                            .to_string();
-                        let dup = !server.is_empty()
-                            && !priv_key.is_empty()
-                            && out.iter().any(|(_, existing)| {
-                                existing.get("type").and_then(Value::as_str) == Some("wireguard")
-                                    && existing
-                                        .get("server")
-                                        .and_then(Value::as_str)
-                                        .unwrap_or("")
-                                        .trim()
-                                        .to_ascii_lowercase()
-                                        == server
-                                    && existing
-                                        .get("server_port")
-                                        .and_then(Value::as_u64)
-                                        .unwrap_or(0)
-                                        == port
-                                    && existing
-                                        .get("private_key")
-                                        .and_then(Value::as_str)
-                                        .unwrap_or("")
-                                        .trim()
-                                        == priv_key
-                                    && existing
-                                        .get("peer_public_key")
-                                        .and_then(Value::as_str)
-                                        .unwrap_or("")
-                                        .trim()
-                                        == peer_pub
-                            });
-                        if dup {
-                            continue;
-                        }
-                    }
-                    out.push((tag, val));
-                }
+                parsed_any = true;
+                out.push((tag, val));
             }
             if !parsed_any && !src.wg_private_key.is_empty() {
                 let tag = format!("awg-{}", src.id);
@@ -1377,19 +1299,17 @@ pub(super) fn build_source_outbounds_inner(src: &OutboundSource) -> Vec<(String,
                 turn_password: &src.csqtt_turn_password,
                 turn_transport: &src.csqtt_turn_transport,
             };
-            if !src.proxy_links.is_empty() {
-                for (idx, link) in src.proxy_links.iter().enumerate() {
-                    if let Some(mut node) = parse_proxy_uri(link, idx)
-                        && passes_source_filters(src, &node.tag, &node.country, &node.protocol)
-                        && !out.iter().any(|(t, _)| t == &node.tag)
+            for node in &src.cached_nodes {
+                if passes_source_filters(src, &node.tag, &node.country, &node.protocol)
+                    && !out.iter().any(|(t, _)| t == &node.tag)
+                {
+                    let mut val = node.outbound_json.clone();
+                    if let Some(obj) = val.as_object_mut()
+                        && obj.get("type").and_then(Value::as_str) == Some("wdtt")
                     {
-                        if let Some(obj) = node.outbound_json.as_object_mut()
-                            && obj.get("type").and_then(Value::as_str) == Some("wdtt")
-                        {
-                            apply_wdtt_uri_overrides(obj, &uri_overrides);
-                        }
-                        out.push((node.tag, node.outbound_json));
+                        apply_wdtt_uri_overrides(obj, &uri_overrides);
                     }
+                    out.push((node.tag.clone(), val));
                 }
             }
             if out.is_empty() {
@@ -1399,16 +1319,7 @@ pub(super) fn build_source_outbounds_inner(src: &OutboundSource) -> Vec<(String,
                 } else {
                     src.server.trim()
                 };
-                let uri = src.csqtt_uri.trim();
-                if direct_server.is_empty() && !uri.is_empty() {
-                    if let Some(mut node) = parse_proxy_uri(uri, 0)
-                        && let Some(obj) = node.outbound_json.as_object_mut()
-                    {
-                        obj.set_val("tag", json!(tag));
-                        apply_wdtt_uri_overrides(obj, &uri_overrides);
-                        out.push((tag, node.outbound_json));
-                    }
-                } else {
+                if !direct_server.is_empty() {
                     let server_port = if src.csqtt_server_port > 0 {
                         src.csqtt_server_port
                     } else {
@@ -1458,29 +1369,40 @@ pub(super) fn build_source_outbounds_inner(src: &OutboundSource) -> Vec<(String,
                 src.sni.trim()
             };
             let bypass_val = src.fptn_bypass_method.trim();
-            let pref_val = src.fptn_preferred_server.trim();
+            let pref_lc = src.fptn_preferred_server.trim().to_ascii_lowercase();
 
-            if !src.fptn_access_token.trim().is_empty() {
-                out.extend(expand_fptn_token_outbounds(
-                    &format!("fptn-{}", src.id),
-                    &src.fptn_access_token,
-                    sni_val,
-                    bypass_val,
-                    pref_val,
-                ));
+            let mut cached: Vec<&ParsedProxyNode> = src.cached_nodes.iter().collect();
+            if !pref_lc.is_empty() {
+                cached.sort_by_key(|n| {
+                    let tag_lc = n.tag.to_ascii_lowercase();
+                    let srv_lc = n.server.to_ascii_lowercase();
+                    if tag_lc == pref_lc
+                        || tag_lc.ends_with(&format!("/{pref_lc}"))
+                        || srv_lc == pref_lc
+                    {
+                        0usize
+                    } else {
+                        1usize
+                    }
+                });
             }
-            for (idx, link) in src.proxy_links.iter().enumerate() {
-                let expanded = expand_fptn_token_outbounds(
-                    &format!("fptn-{}-{idx}", src.id),
-                    link,
-                    sni_val,
-                    bypass_val,
-                    pref_val,
-                );
-                if !expanded.is_empty() {
-                    out.extend(expanded);
-                } else if let Some(node) = parse_proxy_uri(link, idx) {
-                    out.push((node.tag, node.outbound_json));
+            for node in cached {
+                if !passes_source_filters(src, &node.tag, &node.country, &node.protocol) {
+                    continue;
+                }
+                let mut val = node.outbound_json.clone();
+                if let Some(obj) = val.as_object_mut()
+                    && obj.get("type").and_then(Value::as_str) == Some("fptn")
+                {
+                    if !sni_val.is_empty() {
+                        obj.set_val("sni", json!(sni_val));
+                    }
+                    if !bypass_val.is_empty() {
+                        obj.set_val("bypass_method", json!(bypass_val));
+                    }
+                }
+                if !out.iter().any(|(t, _)| t == &node.tag) {
+                    out.push((node.tag.clone(), val));
                 }
             }
             if out.is_empty() && !src.fptn_access_token.trim().is_empty() {
@@ -2711,117 +2633,290 @@ pub(super) fn normalize_imported_tailscale_endpoint(
     )
 }
 
-pub(super) fn xray_duration_seconds(raw: &str) -> Option<f64> {
-    let text = raw.trim();
-    if text.is_empty() {
-        return None;
-    }
-    if text.bytes().all(|b| b.is_ascii_digit() || b == b'.')
-        && text != "."
-        && let Ok(v) = text.parse::<f64>()
-        && v.is_finite()
-    {
-        return Some(v);
-    }
-    let mut total = 0.0_f64;
-    let mut found = false;
-    let mut rest = text;
-    while !rest.is_empty() {
-        let num_end = rest
-            .find(|c: char| !c.is_ascii_digit() && c != '.')
-            .unwrap_or(rest.len());
-        if num_end == 0 {
-            return None;
-        }
-        let num_str = &rest[..num_end];
-        if num_str == "." {
-            return None;
-        }
-        let num: f64 = num_str.parse().ok()?;
-        if !num.is_finite() {
-            return None;
-        }
-        rest = &rest[num_end..];
-        let (unit_len, scale) = if rest.starts_with("ns") {
-            (2, 1e-9)
-        } else if rest.starts_with("us") {
-            (2, 1e-6)
-        } else if rest.starts_with("µs") {
-            ("µs".len(), 1e-6)
-        } else if rest.starts_with("μs") {
-            ("μs".len(), 1e-6)
-        } else if rest.starts_with("ms") {
-            (2, 1e-3)
-        } else if rest.starts_with('d') {
-            (1, 86_400.0)
-        } else if rest.starts_with('h') {
-            (1, 3_600.0)
-        } else if rest.starts_with('m') {
-            (1, 60.0)
-        } else if rest.starts_with('s') {
-            (1, 1.0)
-        } else {
-            return None;
-        };
-        total += num * scale;
-        found = true;
-        rest = &rest[unit_len..];
-    }
-    found.then_some(total)
-}
-
-pub(super) fn xray_clamp_probe_interval(raw: &str) -> String {
-    let trimmed = raw.trim();
-    if let Some(secs) = xray_duration_seconds(trimmed)
-        && secs < 30.0
-    {
-        return "30s".to_string();
-    }
-    trimmed.to_string()
-}
-
 pub(super) fn json_str_at<'a>(val: &'a Value, keys: &[&str]) -> Option<&'a str> {
     keys.iter()
         .find_map(|k| val.get(*k).and_then(Value::as_str).map(str::trim))
         .filter(|s| !s.is_empty())
 }
 
-pub(super) fn json_bool_at(val: &Value, keys: &[&str]) -> bool {
-    keys.iter().any(|k| {
-        val.get(*k).is_some_and(|v| {
-            v.as_bool() == Some(true)
-                || v.as_i64() == Some(1)
-                || v.as_str()
-                    .is_some_and(|s| matches!(s.trim().to_ascii_lowercase().as_str(), "1" | "true"))
-        })
-    })
-}
-
-pub(super) fn json_opt_bool_at(val: &Value, keys: &[&str]) -> Option<bool> {
-    keys.iter().find_map(|k| {
-        let v = val.get(*k)?;
-        if let Some(b) = v.as_bool() {
-            return Some(b);
-        }
-        if let Some(n) = v.as_i64() {
-            return Some(n != 0);
-        }
-        v.as_str()
-            .and_then(|s| match s.trim().to_ascii_lowercase().as_str() {
-                "1" | "true" | "yes" => Some(true),
-                "0" | "false" | "no" => Some(false),
-                _ => None,
-            })
-    })
-}
-
-pub(super) fn json_port_at(vals: &[Option<&Value>]) -> Option<u16> {
-    for v in vals.iter().flatten() {
-        if let Some(p) = parse_json_u16(v)
-            && p > 0
+pub(crate) fn url_decode_percent(s: &str) -> String {
+    let mut bytes = Vec::with_capacity(s.len());
+    let raw = s.as_bytes();
+    let mut i = 0;
+    while i < raw.len() {
+        if raw[i] == b'%'
+            && i + 2 < raw.len()
+            && let (Some(hi), Some(lo)) = (
+                (raw[i + 1] as char).to_digit(16),
+                (raw[i + 2] as char).to_digit(16),
+            )
         {
-            return Some(p);
+            bytes.push(((hi << 4) | lo) as u8);
+            i += 3;
+            continue;
+        }
+        bytes.push(raw[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+pub(crate) fn decode_b64_flex(s: &str) -> Option<Vec<u8>> {
+    let clean: String = s
+        .trim()
+        .trim_end_matches('/')
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    if clean.is_empty() {
+        return None;
+    }
+    let mut padded = clean.replace('-', "+").replace('_', "/");
+    while !padded.len().is_multiple_of(4) {
+        padded.push('=');
+    }
+    B64_STD
+        .decode(&padded)
+        .or_else(|_| B64_URL.decode(clean.trim_end_matches('=')))
+        .ok()
+}
+
+pub(super) fn parse_wdtt_port_val(raw: &str) -> Option<u16> {
+    let p: u16 = raw.trim().parse().ok()?;
+    (p >= 1).then_some(p)
+}
+
+pub(super) fn parse_json_u16(val: &Value) -> Option<u16> {
+    val.as_u64()
+        .and_then(|n| u16::try_from(n).ok())
+        .filter(|&p| p >= 1)
+        .or_else(|| val.as_str().and_then(parse_wdtt_port_val))
+}
+
+pub(super) fn strip_ipv6_brackets(host: &str) -> String {
+    let t = host.trim();
+    if t.starts_with('[') && t.ends_with(']') && t.len() >= 2 {
+        t[1..t.len() - 1].to_string()
+    } else {
+        t.to_string()
+    }
+}
+
+pub(super) struct WdttParams<'a> {
+    pub(super) server: &'a str,
+    pub(super) server_port: u16,
+    pub(super) password: &'a str,
+    pub(super) mode: &'a str,
+    pub(super) obfs: &'a str,
+    pub(super) raw_port: u16,
+    pub(super) wg_port: u16,
+    pub(super) local_port: u16,
+    pub(super) hashes: &'a [String],
+    pub(super) vk_auth_mode: &'a str,
+    pub(super) vk_cookie: &'a str,
+    pub(super) vk_client_ids: &'a [String],
+    pub(super) turn_server: &'a str,
+    pub(super) turn_urls: &'a [String],
+    pub(super) turn_username: &'a str,
+    pub(super) turn_password: &'a str,
+    pub(super) turn_transport: &'a str,
+    pub(super) workers: u16,
+    pub(super) device_id: &'a str,
+    pub(super) mtu: u16,
+    pub(super) chunk1: bool,
+    pub(super) wg_private_key: &'a str,
+    pub(super) wg_peer_public_key: &'a str,
+    pub(super) wg_address: &'a str,
+}
+
+pub(super) struct WdttUriOverrides<'a> {
+    pub(super) workers: u16,
+    pub(super) mtu: u16,
+    pub(super) device_id: &'a str,
+    pub(super) obfs: &'a str,
+    pub(super) hashes: &'a [String],
+    pub(super) vk_auth_mode: &'a str,
+    pub(super) vk_cookie: &'a str,
+    pub(super) vk_client_ids: &'a [String],
+    pub(super) turn_server: &'a str,
+    pub(super) turn_urls: &'a [String],
+    pub(super) turn_username: &'a str,
+    pub(super) turn_password: &'a str,
+    pub(super) turn_transport: &'a str,
+}
+
+pub(super) fn is_valid_wdtt_vk_auth_mode(mode: &str) -> bool {
+    matches!(
+        mode,
+        "vkcalls"
+            | "legacy"
+            | "cookie"
+            | "oneme"
+            | "max"
+            | "yandex"
+            | "telemost"
+            | "auto"
+            | "anonymous"
+            | "token"
+    )
+}
+
+pub(super) fn apply_wdtt_uri_overrides(obj: &mut Map<String, Value>, ov: &WdttUriOverrides<'_>) {
+    if (1..=126).contains(&ov.workers) {
+        obj.set_val("workers", json!(ov.workers));
+    }
+    if (576..=1500).contains(&ov.mtu) {
+        obj.set_val("mtu", json!(ov.mtu));
+    }
+    let did = ov.device_id.trim();
+    if !did.is_empty() && !obj.contains_key("device_id") {
+        obj.set_val("device_id", json!(did));
+    }
+    let obfs = ov.obfs.trim().to_ascii_lowercase();
+    if matches!(obfs.as_str(), "audio" | "video" | "unified") {
+        obj.set_val("obfs", json!(obfs));
+    }
+    if !ov.hashes.is_empty() {
+        let mut merged_hashes: Vec<String> = obj
+            .get("hashes")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        for h in parse_csqtt_hashes_tokens(ov.hashes.iter().map(String::as_str)) {
+            if !merged_hashes.iter().any(|existing| existing == &h) {
+                merged_hashes.push(h);
+            }
+        }
+        if !merged_hashes.is_empty() {
+            obj.set_val("hashes", json!(merged_hashes));
         }
     }
-    None
+    let vk_auth = ov.vk_auth_mode.trim().to_ascii_lowercase();
+    if is_valid_wdtt_vk_auth_mode(&vk_auth) {
+        obj.set_val("vk_auth_mode", json!(vk_auth));
+    }
+    if !ov.vk_cookie.is_empty() {
+        obj.set_val("vk_cookie", json!(ov.vk_cookie));
+    }
+    if !ov.vk_client_ids.is_empty() {
+        obj.set_val("vk_client_ids", json!(ov.vk_client_ids));
+    }
+    if !ov.turn_server.trim().is_empty() {
+        obj.set_val("turn_server", json!(ov.turn_server.trim()));
+    }
+    if !ov.turn_urls.is_empty() {
+        obj.set_val("turn_urls", json!(ov.turn_urls));
+    }
+    if !ov.turn_username.is_empty() {
+        obj.set_val("turn_username", json!(ov.turn_username));
+    }
+    if !ov.turn_password.is_empty() {
+        obj.set_val("turn_password", json!(ov.turn_password));
+    }
+    let turn_tr = ov.turn_transport.trim().to_ascii_lowercase();
+    if matches!(turn_tr.as_str(), "auto" | "tcp" | "udp" | "tcp_tls" | "tls") {
+        obj.set_val("turn_transport", json!(turn_tr));
+    }
+}
+
+pub(super) fn build_wdtt_outbound_value(tag: &str, p: &WdttParams<'_>) -> Option<Value> {
+    let server = p.server.trim();
+    if server.is_empty() || p.password.is_empty() {
+        return None;
+    }
+    let mode_lc = p.mode.trim().to_ascii_lowercase();
+    let mode = match mode_lc.as_str() {
+        "wg" | "raw" | "csqtt" | "csqtt_v1" => mode_lc.as_str(),
+        _ => "csqtt",
+    };
+    let default_port = if mode == "wg" || mode == "raw" {
+        56000
+    } else {
+        46000
+    };
+    let port = if p.server_port > 0 {
+        p.server_port
+    } else {
+        default_port
+    };
+
+    let mut obj = json_obj_typed("wdtt", tag);
+    obj.set_val("server", json!(server));
+    obj.set_val("server_port", json!(port));
+    obj.set_val("password", json!(p.password));
+    obj.set_val("mode", json!(mode));
+    if p.raw_port > 0 {
+        obj.set_val("raw_port", json!(p.raw_port));
+    }
+    if p.wg_port > 0 {
+        obj.set_val("wg_port", json!(p.wg_port));
+    }
+    if p.local_port > 0 {
+        obj.set_val("local_port", json!(p.local_port));
+    }
+    let obfs = p.obfs.trim().to_ascii_lowercase();
+    if matches!(obfs.as_str(), "audio" | "video" | "unified") {
+        obj.set_val("obfs", json!(obfs));
+    }
+    if !p.hashes.is_empty() {
+        obj.set_val("hashes", json!(p.hashes));
+    }
+    let vk_auth = p.vk_auth_mode.trim().to_ascii_lowercase();
+    if is_valid_wdtt_vk_auth_mode(&vk_auth) {
+        obj.set_val("vk_auth_mode", json!(vk_auth));
+    }
+    if !p.vk_cookie.is_empty() {
+        obj.set_val("vk_cookie", json!(p.vk_cookie));
+    }
+    if !p.vk_client_ids.is_empty() {
+        obj.set_val("vk_client_ids", json!(p.vk_client_ids));
+    }
+    if !p.turn_server.trim().is_empty() {
+        obj.set_val("turn_server", json!(p.turn_server.trim()));
+    }
+    if !p.turn_urls.is_empty() {
+        obj.set_val("turn_urls", json!(p.turn_urls));
+    }
+    if !p.turn_username.is_empty() {
+        obj.set_val("turn_username", json!(p.turn_username));
+    }
+    if !p.turn_password.is_empty() {
+        obj.set_val("turn_password", json!(p.turn_password));
+    }
+    let turn_tr = p.turn_transport.trim().to_ascii_lowercase();
+    if matches!(turn_tr.as_str(), "auto" | "tcp" | "udp" | "tcp_tls" | "tls") {
+        obj.set_val("turn_transport", json!(turn_tr));
+    }
+    if (1..=126).contains(&p.workers) {
+        obj.set_val("workers", json!(p.workers));
+    }
+    if !p.device_id.trim().is_empty() {
+        obj.set_val("device_id", json!(p.device_id.trim()));
+    }
+    if (576..=1500).contains(&p.mtu) {
+        obj.set_val("mtu", json!(p.mtu));
+    }
+    if p.chunk1 {
+        obj.set_bool("chunk1", true);
+    }
+    if !p.wg_private_key.trim().is_empty() {
+        obj.set_val("wg_private_key", json!(p.wg_private_key.trim()));
+    }
+    if !p.wg_peer_public_key.trim().is_empty() {
+        obj.insert(
+            "wg_peer_public_key".into(),
+            json!(p.wg_peer_public_key.trim()),
+        );
+    }
+    if !p.wg_address.trim().is_empty() {
+        obj.set_val("wg_address", json!(p.wg_address.trim()));
+    }
+    Some(Value::Object(obj))
 }

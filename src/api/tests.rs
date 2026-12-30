@@ -1476,6 +1476,27 @@ fn test_api_temp_overrides_routes_full_vs_light() {
                             "vless://11111111-2222-4333-8444-555555555555@198.51.100.10:443#Node-Base".to_string(),
                             "vless://11111111-2222-4333-8444-555555555555@198.51.100.11:443#Node-JP".to_string(),
                         ],
+                        cached_nodes: [
+                            ("Node-Base", "198.51.100.10"),
+                            ("Node-JP", "198.51.100.11"),
+                        ]
+                        .into_iter()
+                        .map(|(tag, ip)| crate::store::ParsedProxyNode {
+                            tag: tag.to_string(),
+                            protocol: "vless".to_string(),
+                            server: ip.to_string(),
+                            server_port: 443,
+                            raw_uri: format!("vless://11111111-2222-4333-8444-555555555555@{ip}:443#{tag}"),
+                            outbound_json: serde_json::json!({
+                                "type": "vless",
+                                "tag": tag,
+                                "server": ip,
+                                "server_port": 443,
+                                "uuid": "11111111-2222-4333-8444-555555555555"
+                            }),
+                            ..Default::default()
+                        })
+                        .collect(),
                         ..Default::default()
                     }];
                     d.sections = vec![crate::store::RoutingSection {

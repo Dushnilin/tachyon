@@ -1894,26 +1894,522 @@ pub fn build_client_wg_conf(
 }
 
 #[cfg(feature = "server-inbounds")]
-pub(super) fn router_sub_uri_for_server(
+fn scope_server_for_client(srv: &InboundServer, client: &InboundClient) -> InboundServer {
+    let mut scoped = srv.clone();
+    let cname = if client.name.trim().is_empty() {
+        client.id.trim()
+    } else {
+        client.name.trim()
+    };
+    if !cname.is_empty() {
+        scoped.label = format!("{} ({cname})", srv.label);
+        scoped.server_username = cname.to_string();
+    }
+    if !client.uuid.trim().is_empty() {
+        scoped.server_uuid = client.uuid.trim().to_string();
+        scoped.tewfai_uuid = client.uuid.trim().to_string();
+    }
+    if !client.password.is_empty() {
+        scoped.password = client.password.clone();
+        scoped.tewfai_password = client.password.clone();
+    }
+    if !client.flow.trim().is_empty() {
+        scoped.vless_flow = client.flow.trim().to_string();
+    }
+    if !client.wg_private_key.trim().is_empty() {
+        scoped.awg_client_private_key = client.wg_private_key.trim().to_string();
+    }
+    if !client.wg_client_ip.trim().is_empty() {
+        scoped.awg_client_address = client.wg_client_ip.trim().to_string();
+    }
+    scoped
+}
+
+#[cfg(feature = "server-inbounds")]
+fn router_sub_server_for_server(
     srv: &InboundServer,
     fallback_host: Option<&str>,
-) -> Option<String> {
+) -> Option<(InboundServer, Option<String>)> {
     let host_for_srv = if srv.public_host.trim().is_empty() {
-        fallback_host
+        fallback_host.map(String::from)
     } else {
         None
     };
     let active = active_inbound_clients(srv);
     if srv.clients_managed && !active.is_empty() {
         return match active.as_slice() {
-            [single] => Some(build_client_share_uri(srv, single, host_for_srv)),
+            [single] => Some((scope_server_for_client(srv, single), host_for_srv)),
             _ => None,
         };
     }
     if active.len() == 1 && srv.password.trim().is_empty() && srv.server_uuid.trim().is_empty() {
-        return Some(build_client_share_uri(srv, active[0], host_for_srv));
+        return Some((scope_server_for_client(srv, active[0]), host_for_srv));
     }
-    Some(build_server_share_uri(srv, host_for_srv))
+    Some((srv.clone(), host_for_srv))
+}
+
+#[cfg(feature = "server-inbounds")]
+fn inbound_server_to_client_outbound_json(
+    srv: &InboundServer,
+    host_override: Option<&str>,
+) -> Option<(String, String, String, u16, Value)> {
+    let raw_host = host_override
+        .map(str::trim)
+        .filter(|h| !h.is_empty())
+        .unwrap_or_else(|| {
+            if srv.public_host.trim().is_empty() {
+                "localhost"
+            } else {
+                srv.public_host.trim()
+            }
+        });
+    let bare_host_owned = extract_host_only(raw_host);
+    let bare_host = if bare_host_owned.is_empty() {
+        "localhost"
+    } else {
+        bare_host_owned.as_str()
+    };
+    let port = srv.effective_public_port();
+    let tag = srv.label.clone();
+    let sni = if srv.tls_server_name.is_empty() {
+        bare_host
+    } else {
+        &srv.tls_server_name
+    };
+    let user_or_label = if srv.server_username.is_empty() {
+        srv.label.as_str()
+    } else {
+        &srv.server_username
+    };
+
+    let (proto, mut obj) = match srv.protocol.as_str() {
+        "vless" => {
+            let mut m = json_obj_typed("vless", &tag);
+            m.set_val("server", json!(bare_host));
+            m.set_val("server_port", json!(port));
+            m.set_val("uuid", json!(srv.server_uuid));
+            let tr_lc = if srv.transport.is_empty() {
+                "tcp".to_string()
+            } else {
+                srv.transport.to_ascii_lowercase()
+            };
+            let effective_host = {
+                let direct = srv.transport_host.trim();
+                if !direct.is_empty() {
+                    Some(direct)
+                } else {
+                    srv.transport_hosts
+                        .iter()
+                        .map(|h| h.trim())
+                        .find(|h| !h.is_empty())
+                }
+            };
+            if srv.security == "reality" {
+                if !srv.vless_flow.is_empty() && srv.vless_flow != "none" {
+                    m.set_val("flow", json!(srv.vless_flow));
+                }
+                let sid = srv
+                    .reality_short_id
+                    .split([',', ' ', '\t', '\n', '\r'])
+                    .map(str::trim)
+                    .find(|s| !s.is_empty())
+                    .unwrap_or("");
+                let fp = if srv.client_fingerprint.is_empty() {
+                    "chrome"
+                } else {
+                    &srv.client_fingerprint
+                };
+                m.set_val(
+                    "tls",
+                    json!({
+                        "enabled": true,
+                        "server_name": sni,
+                        "utls": { "enabled": true, "fingerprint": fp },
+                        "reality": {
+                            "enabled": true,
+                            "public_key": srv.reality_public_key,
+                            "short_id": sid
+                        }
+                    }),
+                );
+            } else if !matches!(tr_lc.as_str(), "kcp" | "mkcp") || server_requires_tls(srv) {
+                let mut tls = json!({
+                    "enabled": true,
+                    "server_name": sni,
+                    "insecure": true
+                });
+                let clean_alpn: Vec<&str> = srv
+                    .tls_alpn
+                    .iter()
+                    .map(|s| s.trim())
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                if !clean_alpn.is_empty()
+                    && let Some(tm) = tls.as_object_mut()
+                {
+                    tm.set_val("alpn", json!(clean_alpn));
+                }
+                m.set_val("tls", tls);
+            }
+            match tr_lc.as_str() {
+                "xhttp" | "splithttp" => {
+                    let path = if srv.transport_path.trim().is_empty() {
+                        "/"
+                    } else {
+                        srv.transport_path.trim()
+                    };
+                    let mode = if srv.transport_xhttp_mode.trim().is_empty() {
+                        "auto"
+                    } else {
+                        srv.transport_xhttp_mode.trim()
+                    };
+                    let mut tr = json!({ "type": "xhttp", "path": path, "mode": mode });
+                    if let Some(h) = effective_host
+                        && let Some(tm) = tr.as_object_mut()
+                    {
+                        tm.set_val("host", json!(h));
+                    }
+                    m.set_val("transport", tr);
+                }
+                "ws" | "httpupgrade" | "http" | "h2" => {
+                    let mut tr = Map::new();
+                    tr.set_str("type", if tr_lc == "h2" { "http" } else { &tr_lc });
+                    if !srv.transport_path.trim().is_empty() {
+                        tr.set_val("path", json!(srv.transport_path.trim()));
+                    }
+                    if let Some(h) = effective_host {
+                        if tr_lc == "ws" {
+                            tr.set_val("headers", json!({ "Host": h }));
+                        } else {
+                            tr.set_val("host", json!(h));
+                        }
+                    }
+                    m.set_val("transport", Value::Object(tr));
+                }
+                "grpc" => {
+                    let mut tr = Map::new();
+                    tr.set_str("type", "grpc");
+                    if !srv.transport_service_name.trim().is_empty() {
+                        tr.set_val("service_name", json!(srv.transport_service_name.trim()));
+                    }
+                    m.set_val("transport", Value::Object(tr));
+                }
+                "kcp" | "mkcp" => {
+                    let mut tr = Map::new();
+                    tr.set_str("type", "kcp");
+                    if !srv.kcp_header_type.trim().is_empty()
+                        && !srv.kcp_header_type.eq_ignore_ascii_case("none")
+                    {
+                        tr.set_val("header_type", json!(srv.kcp_header_type.trim()));
+                    }
+                    if !srv.kcp_seed.trim().is_empty() {
+                        tr.set_val("seed", json!(srv.kcp_seed.trim()));
+                    }
+                    m.set_val("transport", Value::Object(tr));
+                }
+                _ => {}
+            }
+            ("vless".to_string(), m)
+        }
+        "vmess" => {
+            let mut m = json_obj_typed("vmess", &tag);
+            m.set_val("server", json!(bare_host));
+            m.set_val("server_port", json!(port));
+            m.set_val("uuid", json!(srv.server_uuid));
+            m.set_val("security", json!("auto"));
+            m.set_val("alter_id", json!(srv.vmess_alter_id));
+            if srv.security == "tls" {
+                m.set_val("tls", json!({ "enabled": true, "server_name": sni }));
+            }
+            ("vmess".to_string(), m)
+        }
+        "trojan" => {
+            let mut m = json_obj_typed("trojan", &tag);
+            m.set_val("server", json!(bare_host));
+            m.set_val("server_port", json!(port));
+            m.set_val("password", json!(srv.password));
+            m.set_val(
+                "tls",
+                json!({ "enabled": true, "server_name": sni, "insecure": true }),
+            );
+            ("trojan".to_string(), m)
+        }
+        "shadowsocks" | "ss" => {
+            let mut m = json_obj_typed("shadowsocks", &tag);
+            m.set_val("server", json!(bare_host));
+            m.set_val("server_port", json!(port));
+            m.set_val(
+                "method",
+                json!(if srv.method.is_empty() {
+                    "aes-128-gcm"
+                } else {
+                    &srv.method
+                }),
+            );
+            m.set_val("password", json!(srv.password));
+            if !srv.plugin.trim().is_empty() {
+                m.set_val("plugin", json!(srv.plugin.trim()));
+                if !srv.plugin_opts.trim().is_empty() {
+                    m.set_val("plugin_opts", json!(srv.plugin_opts.trim()));
+                }
+            }
+            ("shadowsocks".to_string(), m)
+        }
+        "hysteria2" => {
+            let mut m = json_obj_typed("hysteria2", &tag);
+            m.set_val("server", json!(bare_host));
+            m.set_val("server_port", json!(port));
+            m.set_val("password", json!(srv.password));
+            m.set_val(
+                "tls",
+                json!({ "enabled": true, "server_name": sni, "insecure": true }),
+            );
+            if !srv.hysteria2_obfs_type.is_empty() && !srv.hysteria2_obfs_password.is_empty() {
+                m.set_val(
+                    "obfs",
+                    json!({
+                        "type": srv.hysteria2_obfs_type,
+                        "password": srv.hysteria2_obfs_password
+                    }),
+                );
+            }
+            ("hysteria2".to_string(), m)
+        }
+        "tuic" => {
+            let mut m = json_obj_typed("tuic", &tag);
+            m.set_val("server", json!(bare_host));
+            m.set_val("server_port", json!(port));
+            m.set_val("uuid", json!(srv.server_uuid));
+            m.set_val("password", json!(srv.password));
+            m.set_val(
+                "congestion_control",
+                json!(if srv.tuic_congestion_control.is_empty() {
+                    "bbr"
+                } else {
+                    &srv.tuic_congestion_control
+                }),
+            );
+            m.set_val(
+                "tls",
+                json!({
+                    "enabled": true,
+                    "server_name": sni,
+                    "alpn": ["h3"],
+                    "insecure": true
+                }),
+            );
+            ("tuic".to_string(), m)
+        }
+        "anytls" => {
+            let mut m = json_obj_typed("anytls", &tag);
+            m.set_val("server", json!(bare_host));
+            m.set_val("server_port", json!(port));
+            m.set_val("password", json!(srv.password));
+            m.set_val(
+                "tls",
+                json!({ "enabled": true, "server_name": sni, "insecure": true }),
+            );
+            ("anytls".to_string(), m)
+        }
+        "shadowtls" => {
+            let handshake_sni = if srv.shadowtls_handshake_server.is_empty() {
+                sni
+            } else {
+                &srv.shadowtls_handshake_server
+            };
+            let mut m = json_obj_typed("shadowtls", &tag);
+            m.set_val("server", json!(bare_host));
+            m.set_val("server_port", json!(port));
+            m.set_val("version", json!(srv.shadowtls_version.max(3)));
+            m.set_val("password", json!(srv.password));
+            m.set_val(
+                "tls",
+                json!({ "enabled": true, "server_name": handshake_sni }),
+            );
+            ("shadowtls".to_string(), m)
+        }
+        "naive" => {
+            let mut m = json_obj_typed("naive", &tag);
+            m.set_val("server", json!(bare_host));
+            m.set_val("server_port", json!(port));
+            m.set_val("username", json!(user_or_label));
+            m.set_val("password", json!(srv.password));
+            if !sni.is_empty() {
+                m.set_val("tls", json!({ "enabled": true, "server_name": sni }));
+            }
+            ("naive".to_string(), m)
+        }
+        "mieru" => {
+            let transport = if srv.mieru_transport.trim().eq_ignore_ascii_case("UDP") {
+                "UDP"
+            } else {
+                "TCP"
+            };
+            let mut m = json_obj_typed("mieru", &tag);
+            m.set_val("server", json!(bare_host));
+            m.set_val("username", json!(user_or_label));
+            m.set_val("password", json!(srv.password));
+            m.set_val("transport", json!(transport));
+            let mut port_specs: Vec<String> = Vec::new();
+            if srv.public_port == 0 && !srv.listen_port_range.trim().is_empty() {
+                for tok in srv
+                    .listen_port_range
+                    .split(|c: char| c == ',' || c.is_whitespace())
+                {
+                    let norm = tok.trim().replace(':', "-");
+                    if !norm.is_empty() {
+                        port_specs.push(norm);
+                    }
+                }
+            }
+            if !port_specs.is_empty() {
+                m.set_val("server_ports", json!(port_specs));
+            } else if port > 0 {
+                m.set_val("server_port", json!(port));
+            }
+            ("mieru".to_string(), m)
+        }
+        "fptn" => {
+            let mut m = json_obj_typed("fptn", &tag);
+            m.set_val("server", json!(bare_host));
+            m.set_val("server_port", json!(port));
+            m.set_val("username", json!(user_or_label));
+            m.set_val("password", json!(srv.password));
+            if !sni.is_empty() {
+                m.set_val("sni", json!(sni));
+            }
+            ("fptn".to_string(), m)
+        }
+        "trusttunnel" => {
+            let mut m = json_obj_typed("trusttunnel", &tag);
+            m.set_val("server", json!(bare_host));
+            m.set_val("server_port", json!(port));
+            m.set_val("username", json!(user_or_label));
+            m.set_val("password", json!(srv.password));
+            if srv.trusttunnel_quic {
+                m.set_bool("quic", true);
+            }
+            if !sni.is_empty() {
+                m.set_val("tls", json!({ "enabled": true, "server_name": sni }));
+            }
+            ("trusttunnel".to_string(), m)
+        }
+        "snell" => {
+            let mut m = json_obj_typed("snell", &tag);
+            m.set_val("server", json!(bare_host));
+            m.set_val("server_port", json!(port));
+            m.set_val("psk", json!(srv.password));
+            m.set_val("version", json!(4));
+            ("snell".to_string(), m)
+        }
+        "masque" => {
+            let mut m = json_obj_typed("masque", &tag);
+            m.set_val("server", json!(bare_host));
+            m.set_val("server_port", json!(port));
+            m.set_val("mtu", json!(srv.masque_mtu.max(1400)));
+            m.set_val("tls", json!({ "enabled": true, "server_name": sni }));
+            ("masque".to_string(), m)
+        }
+        "awg" | "wireguard" => {
+            let mut m = json_obj_typed("wireguard", &tag);
+            m.set_val("server", json!(bare_host));
+            m.set_val("server_port", json!(port));
+            m.set_val("private_key", json!(srv.awg_client_private_key));
+            m.set_val("peer_public_key", json!(srv.awg_server_public_key));
+            let addr = if srv.awg_client_address.is_empty() {
+                "10.8.0.2/32"
+            } else {
+                &srv.awg_client_address
+            };
+            m.set_val(
+                "local_address",
+                json!(normalize_wg_local_addresses(
+                    &[addr.to_string()],
+                    "10.8.0.2/32"
+                )),
+            );
+            if srv.protocol == "awg" {
+                let ver = srv.awg_version.trim();
+                let allow_v3 = ver == "3.0" || ver == "3.1" || ver.is_empty();
+                let hpk = srv.awg_header_protection_key.trim();
+                let has_hpk = allow_v3 && !hpk.is_empty();
+                let bump_s = |val: u16| if has_hpk && val < 12 { 20 } else { val };
+                if srv.awg_jc > 0 {
+                    m.set_val("jc", json!(srv.awg_jc));
+                }
+                if srv.awg_jmin > 0 {
+                    m.set_val("jmin", json!(srv.awg_jmin));
+                }
+                if srv.awg_jmax > 0 {
+                    m.set_val("jmax", json!(srv.awg_jmax));
+                }
+                for (k, v) in [
+                    ("s1", bump_s(srv.awg_s1)),
+                    ("s2", bump_s(srv.awg_s2)),
+                    ("s3", bump_s(srv.awg_s3)),
+                    ("s4", bump_s(srv.awg_s4)),
+                ] {
+                    if v > 0 {
+                        m.set_val(k, json!(v));
+                    }
+                }
+                for (k, raw, def) in [
+                    ("h1", &srv.awg_h1, "1"),
+                    ("h2", &srv.awg_h2, "2"),
+                    ("h3", &srv.awg_h3, "3"),
+                    ("h4", &srv.awg_h4, "4"),
+                ] {
+                    let t = if raw.trim().is_empty() {
+                        def
+                    } else {
+                        raw.trim()
+                    };
+                    if let Some(hv) = parse_awg_h_value(t) {
+                        m.set_val(k, hv);
+                    }
+                }
+                if has_hpk {
+                    m.set_val("header_protection_key", json!(hpk));
+                }
+            }
+            ("wireguard".to_string(), m)
+        }
+        "socks" => {
+            let mut m = json_obj_typed("socks", &tag);
+            m.set_val("server", json!(bare_host));
+            m.set_val("server_port", json!(port));
+            if !srv.server_username.is_empty() {
+                m.set_val("username", json!(srv.server_username));
+                m.set_val("password", json!(srv.password));
+            }
+            ("socks".to_string(), m)
+        }
+        "http" | "mixed" => {
+            let mut m = json_obj_typed("http", &tag);
+            m.set_val("server", json!(bare_host));
+            m.set_val("server_port", json!(port));
+            if !srv.server_username.is_empty() {
+                m.set_val("username", json!(srv.server_username));
+                m.set_val("password", json!(srv.password));
+            }
+            if srv.security == "tls" {
+                m.set_val("tls", json!({ "enabled": true, "server_name": sni }));
+            }
+            ("http".to_string(), m)
+        }
+        "mtproto" => return None,
+        other => {
+            let mut m = json_obj_typed(other, &tag);
+            m.set_val("server", json!(bare_host));
+            m.set_val("server_port", json!(port));
+            if !srv.password.is_empty() {
+                m.set_val("password", json!(srv.password));
+            }
+            (other.to_string(), m)
+        }
+    };
+    obj.set_str("tag", &tag);
+    Some((tag, proto, bare_host.to_string(), port, Value::Object(obj)))
 }
 
 /// Build the router's universal subscription payload (`/sub/:token`) across all enabled `InboundServer`s.
@@ -1971,9 +2467,9 @@ pub fn build_router_subscription_payload(
         return build_server_wg_conf(wg_srv, host_for_wg);
     }
 
-    let uris: Vec<String> = enabled_servers
+    let sub_servers: Vec<(InboundServer, Option<String>)> = enabled_servers
         .iter()
-        .filter_map(|s| router_sub_uri_for_server(s, effective_host))
+        .filter_map(|s| router_sub_server_for_server(s, effective_host))
         .collect();
 
     if fmt == "clash" || fmt == "yaml" {
@@ -1981,15 +2477,14 @@ pub fn build_router_subscription_payload(
             "mixed-port: 7890\nallow-lan: true\nmode: rule\nlog-level: info\nproxies:\n",
         );
         let mut names = Vec::new();
-        for (i, u) in uris.iter().enumerate() {
-            if let Some(node) = parse_proxy_uri(u, i) {
-                names.push(format!("  - \"{}\"", node.tag.replace('"', "")));
+        for (srv, host_opt) in &sub_servers {
+            if let Some((tag, proto, server, port, _)) =
+                inbound_server_to_client_outbound_json(srv, host_opt.as_deref())
+            {
+                let safe_tag = tag.replace('"', "");
+                names.push(format!("  - \"{safe_tag}\""));
                 yaml.push_str(&format!(
-                    "  - name: \"{}\"\n    type: {}\n    server: {}\n    port: {}\n    udp: true\n",
-                    node.tag.replace('"', ""),
-                    node.protocol,
-                    node.server,
-                    node.server_port
+                    "  - name: \"{safe_tag}\"\n    type: {proto}\n    server: {server}\n    port: {port}\n    udp: true\n"
                 ));
             }
         }
@@ -2006,10 +2501,12 @@ pub fn build_router_subscription_payload(
     if fmt == "json" || fmt == "tachyon" || fmt == "hiddify" {
         let mut outs = Vec::new();
         let mut tags = Vec::new();
-        for (i, u) in uris.iter().enumerate() {
-            if let Some(node) = parse_proxy_uri(u, i) {
-                tags.push(node.tag);
-                outs.push(node.outbound_json);
+        for (srv, host_opt) in &sub_servers {
+            if let Some((tag, _, _, _, out_json)) =
+                inbound_server_to_client_outbound_json(srv, host_opt.as_deref())
+            {
+                tags.push(tag);
+                outs.push(out_json);
             }
         }
         outs.insert(
@@ -2028,6 +2525,10 @@ pub fn build_router_subscription_payload(
         .unwrap_or_default();
     }
 
+    let uris: Vec<String> = sub_servers
+        .iter()
+        .map(|(s, h)| build_server_share_uri(s, h.as_deref()))
+        .collect();
     let plain = uris.join("\n");
     if fmt == "plain" || fmt == "raw" {
         plain
@@ -2042,33 +2543,7 @@ pub fn build_client_share_uri(
     client: &InboundClient,
     host_override: Option<&str>,
 ) -> String {
-    let mut scoped = srv.clone();
-    let cname = if client.name.trim().is_empty() {
-        client.id.trim()
-    } else {
-        client.name.trim()
-    };
-    if !cname.is_empty() {
-        scoped.label = format!("{} ({cname})", srv.label);
-        scoped.server_username = cname.to_string();
-    }
-    if !client.uuid.trim().is_empty() {
-        scoped.server_uuid = client.uuid.trim().to_string();
-        scoped.tewfai_uuid = client.uuid.trim().to_string();
-    }
-    if !client.password.is_empty() {
-        scoped.password = client.password.clone();
-        scoped.tewfai_password = client.password.clone();
-    }
-    if !client.flow.trim().is_empty() {
-        scoped.vless_flow = client.flow.trim().to_string();
-    }
-    if !client.wg_private_key.trim().is_empty() {
-        scoped.awg_client_private_key = client.wg_private_key.trim().to_string();
-    }
-    if !client.wg_client_ip.trim().is_empty() {
-        scoped.awg_client_address = client.wg_client_ip.trim().to_string();
-    }
+    let scoped = scope_server_for_client(srv, client);
     build_server_share_uri(&scoped, host_override)
 }
 
@@ -2144,10 +2619,18 @@ pub fn build_client_subscription_payload(
     } else if fmt == "json" || fmt == "tachyon" || fmt == "hiddify" {
         let mut outs = Vec::new();
         let mut tags = Vec::new();
-        for (i, u) in uris.iter().enumerate() {
-            if let Some(node) = parse_proxy_uri(u, i) {
-                tags.push(node.tag);
-                outs.push(node.outbound_json);
+        for (srv, cli) in &matches {
+            let host_for_srv = if srv.public_host.trim().is_empty() {
+                effective_host
+            } else {
+                None
+            };
+            let scoped = scope_server_for_client(srv, cli);
+            if let Some((tag, _, _, _, out_json)) =
+                inbound_server_to_client_outbound_json(&scoped, host_for_srv)
+            {
+                tags.push(tag);
+                outs.push(out_json);
             }
         }
         outs.insert(

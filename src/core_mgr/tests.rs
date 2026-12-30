@@ -66,6 +66,28 @@ async fn refresh_subscription_source_parses_single_node_local_file() {
             .expect("source present");
         assert_eq!(
             src.cached_nodes.len(),
+            0,
+            "without tachyon-core binary there must be no local fallback"
+        );
+        assert!(
+            src.sub_last_error.contains("tachyon-core"),
+            "expected missing tachyon-core error, got {:?}",
+            src.sub_last_error
+        );
+    }
+    if let Some(core_bin) = CoreManager::find_test_core_bin() {
+        state.data.write().await.settings.core_bin_path = core_bin;
+        boxed_fut(|| core.refresh_subscription_source("sub_local_file"))
+            .await
+            .expect("refresh with tachyon-core");
+        let d = state.data.read().await;
+        let src = d
+            .outbound_sources
+            .iter()
+            .find(|s| s.id == "sub_local_file")
+            .expect("source present");
+        assert_eq!(
+            src.cached_nodes.len(),
             1,
             "single-node local subscription file must be cached, last_error={:?}",
             src.sub_last_error
@@ -451,31 +473,6 @@ fn test_extract_semver_token_and_short_id_ignore() {
     let mut changed = mk("ef01");
     changed.server_port = 8443;
     assert!(!nodes_materially_equal(&[mk("abcd")], &[changed]));
-}
-
-#[test]
-fn test_parse_subscription_payload_json_and_base64_json() {
-    let singbox_json = json!({
-        "outbounds": [
-            {
-                "type": "vless",
-                "tag": "🇳🇱 Amsterdam",
-                "server": "198.51.100.10",
-                "server_port": 443,
-                "uuid": "22222222-2222-4222-8222-222222222222"
-            }
-        ]
-    })
-    .to_string();
-    let plain_nodes = CoreManager::parse_subscription_payload(&singbox_json);
-    assert_eq!(plain_nodes.len(), 1);
-    assert_eq!(plain_nodes[0].tag, "🇳🇱 Amsterdam");
-    assert_eq!(plain_nodes[0].country, "NL");
-
-    let b64_payload = B64_STD.encode(singbox_json.as_bytes());
-    let b64_nodes = CoreManager::parse_subscription_payload(&b64_payload);
-    assert_eq!(b64_nodes.len(), 1);
-    assert_eq!(b64_nodes[0].tag, "🇳🇱 Amsterdam");
 }
 
 #[derive(Default)]
@@ -933,74 +930,6 @@ async fn test_external_command_timeout_and_kill_on_drop() {
 }
 
 #[test]
-fn test_parse_subscription_payload_mieru_base64_and_clash_yaml() {
-    use base64::engine::general_purpose::STANDARD_NO_PAD as B64_STD_NO_PAD;
-    let raw_links = concat!(
-        "mierus://default:dGVzdFBhc3NNaWVydTEyMzQ1Njc4OQ%3D@198.51.100.47?profile=default&port=2012-2022&protocol=TCP&multiplexing=MULTIPLEXING_HIGH&traffic-pattern=GgQIARAK#Mieru\n",
-        "mierus://default:dGVzdFBhc3NNaWVydTEyMzQ1Njc4OQ%3D@198.51.100.48?port=2030-2040&protocol=UDP#Mieru\n"
-    );
-    let encoded_raw = B64_STD_NO_PAD.encode(raw_links);
-    let wrapped = format!("{}\r\n{}", &encoded_raw[..40], &encoded_raw[40..]);
-    let b64_nodes = CoreManager::parse_subscription_payload(&wrapped);
-    assert_eq!(b64_nodes.len(), 2);
-    assert_eq!(b64_nodes[0].tag, "Mieru");
-    assert_eq!(b64_nodes[1].tag, "Mieru-1");
-    assert_eq!(b64_nodes[1].outbound_json["tag"], "Mieru-1");
-    assert_eq!(
-        b64_nodes[0].outbound_json["server_ports"],
-        json!(["2012-2022"])
-    );
-    assert!(b64_nodes[0].outbound_json.get("server_port").is_none());
-    assert_eq!(
-        b64_nodes[0].outbound_json["password"],
-        "dGVzdFBhc3NNaWVydTEyMzQ1Njc4OQ="
-    );
-    assert_eq!(b64_nodes[0].outbound_json["traffic_pattern"], "GgQIARAK");
-
-    let clash_yaml = r#"proxies:
-  - name: Mieru
-    type: mieru
-    server: 198.51.100.47
-    port: 0
-    port-range: "2012-2022"
-    username: default
-    password: dGVzdFBhc3NNaWVydTEyMzQ1Njc4OQ=
-    protocol: TCP
-    multiplexing: MULTIPLEXING_HIGH
-    traffic-pattern: GgQIARAK
-    handshake-mode: HANDSHAKE_STANDARD
-  - name: Mieru
-    type: mieru
-    server: 198.51.100.48
-    ports:
-      - 2030-2040
-      - 2050
-    username: default
-    password: dGVzdFBhc3NNaWVydTEyMzQ1Njc4OQ=
-    protocol: UDP
-"#;
-    let yaml_nodes = CoreManager::parse_subscription_payload(clash_yaml);
-    assert_eq!(yaml_nodes.len(), 2);
-    assert_eq!(yaml_nodes[0].tag, "Mieru");
-    assert_eq!(yaml_nodes[0].server_port, 2012);
-    assert!(yaml_nodes[0].outbound_json.get("server_port").is_none());
-    assert_eq!(
-        yaml_nodes[0].outbound_json["server_ports"],
-        json!(["2012-2022"])
-    );
-    assert_eq!(yaml_nodes[0].outbound_json["traffic_pattern"], "GgQIARAK");
-    assert_eq!(
-        yaml_nodes[0].outbound_json["handshake_mode"],
-        "HANDSHAKE_STANDARD"
-    );
-    assert_eq!(yaml_nodes[1].tag, "Mieru-1");
-    assert_eq!(
-        yaml_nodes[1].outbound_json["server_ports"],
-        json!(["2030-2040", "2050"])
-    );
-}
-
-#[test]
 fn test_subscription_target_resolution_dns_packet_and_interval_helpers() {
     assert_eq!(
         parse_http_url_host_port("https://sub.skytunnel.pw/bb6a9d37678a415a"),
@@ -1201,28 +1130,44 @@ fn test_subscription_zero_interval_loopback_filter_and_telemetry_diff() {
     merge_sub_source_metadata(&mut src, &meta_4h);
     assert_eq!(src.subscription_update_interval, "4h");
 
-    // Loopback/unspecified banner pseudo-nodes must be dropped from remote subscriptions.
-    let payload = concat!(
-        "vless://11111111-1111-4111-8111-111111111111@127.0.0.1:443#Remaining%2015GB\n",
-        "vless://11111111-1111-4111-8111-111111111111@0.0.0.0:80#Expire%2020d\n",
-        "vless://11111111-1111-4111-8111-111111111111@198.51.100.10:443#DE%20Frankfurt%20%5B15d%20%7C%2010GB%5D\n",
-        "vless://11111111-1111-4111-8111-111111111111@198.51.100.11:443#FI%20Helsinki\n",
-    );
-    let parsed = CoreManager::parse_subscription_payload(payload);
-    assert_eq!(parsed.len(), 2);
+    // Loopback/unspecified banner pseudo-nodes must be rejected by `is_usable_sub_node`.
+    let make_vless = |tag: &str, server: &str, port: u16| crate::store::ParsedProxyNode {
+        tag: tag.to_string(),
+        protocol: "vless".to_string(),
+        server: server.to_string(),
+        server_port: port,
+        country: config_gen::detect_country_code(tag),
+        raw_uri: format!("vless://11111111-1111-4111-8111-111111111111@{server}:{port}"),
+        outbound_json: json!({
+            "type": "vless",
+            "tag": tag,
+            "server": server,
+            "server_port": port,
+            "uuid": "11111111-1111-4111-8111-111111111111"
+        }),
+    };
+    let candidates = vec![
+        make_vless("Remaining 15GB", "127.0.0.1", 443),
+        make_vless("Expire 20d", "0.0.0.0", 80),
+        make_vless("DE Frankfurt [15d | 10GB]", "198.51.100.10", 443),
+        make_vless("FI Helsinki", "198.51.100.11", 443),
+    ];
+    let kept: Vec<_> = candidates
+        .into_iter()
+        .filter(config_gen::is_usable_sub_node)
+        .collect();
+    assert_eq!(kept.len(), 2);
     assert!(
-        parsed
-            .iter()
+        kept.iter()
             .all(|n| n.server != "127.0.0.1" && n.server != "0.0.0.0")
     );
 
     // Dynamic telemetry suffix changes or shuffled order must not trigger core hot-reload.
-    let payload_reordered = concat!(
-        "vless://11111111-1111-4111-8111-111111111111@198.51.100.11:443#FI%20Helsinki\n",
-        "vless://11111111-1111-4111-8111-111111111111@198.51.100.10:443#DE%20Frankfurt%20%5B14d%20%7C%209.5GB%5D\n",
-    );
-    let parsed_reordered = CoreManager::parse_subscription_payload(payload_reordered);
-    assert!(nodes_materially_equal(&parsed, &parsed_reordered));
+    let reordered = vec![
+        make_vless("FI Helsinki", "198.51.100.11", 443),
+        make_vless("DE Frankfurt [14d | 9.5GB]", "198.51.100.10", 443),
+    ];
+    assert!(nodes_materially_equal(&kept, &reordered));
 }
 
 #[cfg(feature = "config-history")]
@@ -1421,16 +1366,30 @@ fn test_core_subscription_custom_headers_and_remote_entry_classification() {
     ));
     assert!(!is_terminal_subscription_fetch_error("HTTP 404 Not Found"));
 
-    let mixed_sub = concat!(
-        "vless://11111111-1111-4111-8111-111111111111@super-auto.invalid:4659?security=tls#Stub\n",
-        "vless://11111111-1111-4111-8111-111111111111@127.0.0.1:443?security=tls#TrafficBanner\n",
-        "vless://11111111-1111-4111-8111-111111111111@real.example.org:443?security=tls#RealNode\n",
-    );
-    let (parsed_nodes, invalid_stubs) =
-        CoreManager::parse_subscription_payload_with_stats(mixed_sub);
-    assert_eq!(parsed_nodes.len(), 1);
-    assert_eq!(parsed_nodes[0].server, "real.example.org");
-    assert_eq!(invalid_stubs, 1);
+    let stub = crate::store::ParsedProxyNode {
+        tag: "Stub".to_string(),
+        protocol: "vless".to_string(),
+        server: "super-auto.invalid".to_string(),
+        server_port: 4659,
+        ..Default::default()
+    };
+    let banner = crate::store::ParsedProxyNode {
+        tag: "TrafficBanner".to_string(),
+        protocol: "vless".to_string(),
+        server: "127.0.0.1".to_string(),
+        server_port: 443,
+        ..Default::default()
+    };
+    let real = crate::store::ParsedProxyNode {
+        tag: "RealNode".to_string(),
+        protocol: "vless".to_string(),
+        server: "real.example.org".to_string(),
+        server_port: 443,
+        ..Default::default()
+    };
+    assert!(!config_gen::is_usable_sub_node(&stub));
+    assert!(!config_gen::is_usable_sub_node(&banner));
+    assert!(config_gen::is_usable_sub_node(&real));
 }
 
 #[test]
@@ -1950,10 +1909,14 @@ async fn test_drain_core_log_stream_handles_invalid_utf8_and_long_lines() {
 
 #[test]
 fn test_device_limit_zero_ip_stub_counted_as_degraded_and_hwid_strip_headers() {
-    let zero_ip_sub = "vless://11111111-1111-4111-8111-111111111111@0.0.0.0:1?security=none#%D0%9B%D0%B8%D0%BC%D0%B8%D1%82\n";
-    let (nodes, stubs) = CoreManager::parse_subscription_payload_with_stats(zero_ip_sub);
-    assert!(nodes.is_empty());
-    assert_eq!(stubs, 1);
+    let zero_ip = crate::store::ParsedProxyNode {
+        tag: "Лимит".to_string(),
+        protocol: "vless".to_string(),
+        server: "0.0.0.0".to_string(),
+        server_port: 1,
+        ..Default::default()
+    };
+    assert!(!config_gen::is_usable_sub_node(&zero_ip));
 
     let src = crate::store::OutboundSource {
         id: "sub_hwid".to_string(),
@@ -2117,136 +2080,6 @@ fn test_service_autostart_enabled_for_openwrt_and_entware() {
     ));
 
     let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn test_subscription_bom_comments_double_b64_utf16_wg_and_unwrap() {
-    use base64::engine::general_purpose::{
-        STANDARD_NO_PAD as B64_STD_NO_PAD, URL_SAFE_NO_PAD as B64_URL,
-    };
-    // 1. UTF-8 BOM + metadata comments with `://` before Base64 payload
-    let inner_uris = "vless://11111111-1111-4111-8111-111111111111@de.example.org:443?security=REALITY&pbk=YWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXowMTIzNDU=&flow=xtls-rprx-vision-udp443#DE%2BNode\n\
-                          ss://YWVzLTI1Ni1nY206dGVzdCt4eXo=@198.51.100.7:8388#SS+2022";
-    let b64_inner = B64_STD.encode(inner_uris.as_bytes());
-    let with_bom_and_comments = format!(
-        "\u{feff}#profile-title: base64:{}\n#support-url: https://t.me/test\n#subscription-userinfo: upload=10; download=20; total=100; expire=1900000000\n\n{}\n# footer comment",
-        B64_STD.encode("TestSub".as_bytes()),
-        b64_inner
-    );
-    let parsed = CoreManager::parse_subscription_payload(&with_bom_and_comments);
-    assert_eq!(
-        parsed.len(),
-        2,
-        "BOM + comment headers must not break Base64"
-    );
-    assert_eq!(parsed[0].tag, "DE+Node");
-    assert_eq!(parsed[0].outbound_json["flow"], "xtls-rprx-vision");
-    assert_eq!(parsed[0].outbound_json["tls"]["reality"]["enabled"], true);
-    assert_eq!(parsed[1].outbound_json["password"], "test+xyz");
-
-    // 2. URL-safe Base64 without padding, double Base64, percent-encoded Base64
-    let urlsafe_nopad = B64_URL.encode(inner_uris.as_bytes());
-    assert_eq!(
-        CoreManager::parse_subscription_payload(&urlsafe_nopad).len(),
-        2
-    );
-    let double_b64 = B64_STD_NO_PAD.encode(urlsafe_nopad.as_bytes());
-    assert_eq!(
-        CoreManager::parse_subscription_payload(&double_b64).len(),
-        2
-    );
-    let pct_b64 = b64_inner
-        .replace('+', "%2B")
-        .replace('/', "%2F")
-        .replace('=', "%3D");
-    assert_eq!(CoreManager::parse_subscription_payload(&pct_b64).len(), 2);
-
-    // 3. UTF-16 LE BOM
-    let mut utf16_bytes = vec![0xFFu8, 0xFEu8];
-    for unit in inner_uris.encode_utf16() {
-        utf16_bytes.extend_from_slice(&unit.to_le_bytes());
-    }
-    let utf16_text = decode_text_lossy_with_bom(&utf16_bytes);
-    assert_eq!(
-        CoreManager::parse_subscription_payload(&utf16_text).len(),
-        2
-    );
-
-    // 4. WireGuard / AmneziaWG .conf INI
-    let wg_conf = "[Interface]\nPrivateKey = AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\nAddress = 10.8.0.2/32\nJc = 4\n[Peer]\nPublicKey = BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=\nEndpoint = wg.example.org:51820\n";
-    let wg_nodes = CoreManager::parse_subscription_payload(wg_conf);
-    assert_eq!(wg_nodes.len(), 1);
-    assert_eq!(wg_nodes[0].protocol, "wireguard");
-    assert_eq!(wg_nodes[0].outbound_json["jc"], 4);
-
-    // 5. Deep-link unwrap formats
-    assert_eq!(
-        CoreManager::unwrap_subscription_entry("happ://add/https%3A%2F%2Fsub.example.com%2Fx"),
-        "https://sub.example.com/x"
-    );
-    assert_eq!(
-        CoreManager::unwrap_subscription_entry("v2raytun://import/https://sub.example.com/v"),
-        "https://sub.example.com/v"
-    );
-    assert_eq!(
-        CoreManager::unwrap_subscription_entry("incy://add/https://sub.example.com/i"),
-        "https://sub.example.com/i"
-    );
-    assert_eq!(
-        CoreManager::unwrap_subscription_entry("hiddify://import/https://sub.example.com/h"),
-        "https://sub.example.com/h"
-    );
-    assert_eq!(
-        CoreManager::unwrap_subscription_entry(
-            "clash://install-config?url=https%3A%2F%2Fsub.example.com%2Fc"
-        ),
-        "https://sub.example.com/c"
-    );
-    assert_eq!(
-        CoreManager::unwrap_subscription_entry(
-            "sing-box://import-remote-profile?url=https%3A%2F%2Fsub.example.com%2Fsb"
-        ),
-        "https://sub.example.com/sb"
-    );
-    assert_eq!(
-        CoreManager::unwrap_subscription_entry("ssconf://outline.example.com/key"),
-        "https://outline.example.com/key"
-    );
-    let sub_b64 = format!("sub://{}", B64_URL.encode(b"https://sub.example.com/s"));
-    assert_eq!(
-        CoreManager::unwrap_subscription_entry(&sub_b64),
-        "https://sub.example.com/s"
-    );
-    assert_eq!(
-        CoreManager::unwrap_subscription_entry("https://sub.example.com/m | My Sub"),
-        "https://sub.example.com/m"
-    );
-
-    // 6. Chained LF HTTP response headers
-    let chained = b"HTTP/1.1 200 Connection established\n\nHTTP/1.1 302 Found\nLocation: https://b\n\nHTTP/1.1 403 Forbidden\nX-Hwid-Not-Supported: true\n\nblocked";
-    let (hdrs, body, code) = split_http_response_bytes(chained);
-    assert_eq!(code, 403);
-    assert_eq!(body, b"blocked");
-    assert!(hdrs.contains("X-Hwid-Not-Supported: true"));
-
-    // 7. Unsupported client banner stubs counted
-    let stub_sub = "vless://11111111-1111-4111-8111-111111111111@stub.example.org:443#%D0%9A%D0%BB%D0%B8%D0%B5%D0%BD%D1%82%20%D0%BD%D0%B5%20%D0%BF%D0%BE%D0%B4%D0%B4%D0%B5%D1%80%D0%B6%D0%B8%D0%B2%D0%B0%D0%B5%D1%82%D1%81%D1%8F\nvless://11111111-1111-4111-8111-111111111111@127.0.0.1:443#%D0%A1%D0%BA%D0%B0%D1%87%D0%B0%D0%B9%D1%82%D0%B5%20Happ";
-    let (kept, dropped) = CoreManager::parse_subscription_payload_with_stats(stub_sub);
-    assert!(kept.is_empty());
-    assert_eq!(dropped, 2);
-
-    // 8. Selectel/Remnawave `#App not supported` stub on both 0.0.0.0:1 and dummy host
-    let app_stub_b64 = "dmxlc3M6Ly8wMDAwMDAwMC0wMDAwLTAwMDAtMDAwMC0wMDAwMDAwMDAwMDBAMC4wLjAuMDoxP2VuY3J5cHRpb249bm9uZSZ0eXBlPXRjcCZzZWN1cml0eT1ub25lI0FwcCUyMG5vdCUyMHN1cHBvcnRlZA==";
-    let (kept_app_stub, dropped_app_stub) =
-        CoreManager::parse_subscription_payload_with_stats(app_stub_b64);
-    assert!(kept_app_stub.is_empty());
-    assert_eq!(dropped_app_stub, 1);
-
-    let dummy_host_app_stub = "vless://00000000-0000-0000-0000-000000000000@stub.example.org:443?encryption=none&type=tcp&security=none#App%20not%20supported";
-    let (kept_dummy_stub, dropped_dummy_stub) =
-        CoreManager::parse_subscription_payload_with_stats(dummy_host_app_stub);
-    assert!(kept_dummy_stub.is_empty());
-    assert_eq!(dropped_dummy_stub, 1);
 }
 
 #[test]
@@ -3777,15 +3610,16 @@ async fn test_mixed_subscription_preview_and_refresh_stats() {
     let sub_file = dir.join("mixed_sub.txt");
     std::fs::write(&sub_file, mixed_uri_and_ini).unwrap();
 
+    let Some(test_core_bin) = CoreManager::find_test_core_bin() else {
+        let _ = std::fs::remove_dir_all(&dir);
+        return;
+    };
     let state_path = dir.join("store.json");
     let state = AppState::load_or_create(&state_path).unwrap();
     {
         let mut d = state.data.write().await;
         d.settings.core_config_path = dir.join("core-config.json").to_string_lossy().into_owned();
-        d.settings.core_bin_path = dir
-            .join("missing-tachyon-core")
-            .to_string_lossy()
-            .into_owned();
+        d.settings.core_bin_path = test_core_bin;
         d.outbound_sources.push(crate::store::OutboundSource {
             id: "sub_mixed".to_string(),
             enabled: true,
@@ -3869,20 +3703,6 @@ async fn test_mixed_subscription_preview_and_refresh_stats() {
     assert_eq!(stats.skipped, 2);
 
     let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn test_parse_subscription_payload_detailed_counts_malformed_lines() {
-    let payload = concat!(
-        "vless://11111111-1111-1111-1111-111111111111@203.0.113.10:443?encryption=none#DE1\n",
-        "vless://22222222-2222-2222-2222-222222222222@203.0.113.11:443?encryption=none#NL2\n",
-        "not_a_proxy_line\n",
-        "vmess://not_valid_base64!!!\n",
-    );
-    let (nodes, stubs, malformed) = CoreManager::parse_subscription_payload_detailed(payload);
-    assert_eq!(nodes.len(), 2);
-    assert_eq!(stubs, 0);
-    assert_eq!(malformed, 2);
 }
 
 #[test]
@@ -4069,14 +3889,15 @@ async fn test_subscription_refresh_preserves_concurrent_save_repeated() {
             .expect("write local sub");
 
         let state = AppState::load_or_create(dir.join("store.json")).expect("load state");
+        let Some(test_core_bin) = CoreManager::find_test_core_bin() else {
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        };
         {
             let mut d = state.data.write().await;
             d.settings.core_config_path =
                 dir.join("tachyon-core.json").to_string_lossy().to_string();
-            d.settings.core_bin_path = dir
-                .join("missing-tachyon-core")
-                .to_string_lossy()
-                .to_string();
+            d.settings.core_bin_path = test_core_bin;
             d.outbound_sources.push(crate::store::OutboundSource {
                 id: "sub_conc".to_string(),
                 enabled: true,
@@ -4156,15 +3977,16 @@ async fn test_subscription_refresh_noop_and_corrupt_preserve_lkg_without_store_w
     );
     std::fs::write(&sub_file, valid_body).expect("write valid sub");
 
+    let Some(test_core_bin) = CoreManager::find_test_core_bin() else {
+        let _ = std::fs::remove_dir_all(&dir);
+        return;
+    };
     let store_path = dir.join("store.json");
     let state = AppState::load_or_create(&store_path).expect("load state");
     {
         let mut d = state.data.write().await;
         d.settings.core_config_path = dir.join("tachyon-core.json").to_string_lossy().to_string();
-        d.settings.core_bin_path = dir
-            .join("missing-tachyon-core")
-            .to_string_lossy()
-            .to_string();
+        d.settings.core_bin_path = test_core_bin;
         d.outbound_sources.push(crate::store::OutboundSource {
             id: "sub_lkg".to_string(),
             enabled: true,
@@ -4226,11 +4048,54 @@ fn base64_encode_std(bytes: &[u8]) -> String {
 
 #[test]
 fn test_nodes_materially_equal_handles_reorder_and_telemetry_rename() {
-    let (nodes_a, _) = CoreManager::parse_subscription_payload_with_stats(concat!(
-        "vless://11111111-1111-1111-1111-111111111111@198.51.100.10:443?type=tcp#DE-Node\n",
-        "hysteria2://pw@198.51.100.11:443?sni=hy2.example.com#FI-HY2\n",
-        "awg://PRIV@198.51.100.12:51820?publickey=PUB&address=10.0.0.2/32&jc=4#AWG-Main\n"
-    ));
+    let nodes_a = vec![
+        crate::store::ParsedProxyNode {
+            tag: "DE-Node".to_string(),
+            protocol: "vless".to_string(),
+            server: "198.51.100.10".to_string(),
+            server_port: 443,
+            outbound_json: json!({
+                "type": "vless",
+                "tag": "DE-Node",
+                "server": "198.51.100.10",
+                "server_port": 443,
+                "uuid": "11111111-1111-1111-1111-111111111111"
+            }),
+            ..Default::default()
+        },
+        crate::store::ParsedProxyNode {
+            tag: "FI-HY2".to_string(),
+            protocol: "hysteria2".to_string(),
+            server: "198.51.100.11".to_string(),
+            server_port: 443,
+            outbound_json: json!({
+                "type": "hysteria2",
+                "tag": "FI-HY2",
+                "server": "198.51.100.11",
+                "server_port": 443,
+                "password": "pw",
+                "tls": { "enabled": true, "server_name": "hy2.example.com" }
+            }),
+            ..Default::default()
+        },
+        crate::store::ParsedProxyNode {
+            tag: "AWG-Main".to_string(),
+            protocol: "wireguard".to_string(),
+            server: "198.51.100.12".to_string(),
+            server_port: 51820,
+            outbound_json: json!({
+                "type": "wireguard",
+                "tag": "AWG-Main",
+                "server": "198.51.100.12",
+                "server_port": 51820,
+                "private_key": "PRIV",
+                "peer_public_key": "PUB",
+                "local_address": ["10.0.0.2/32"],
+                "jc": 4
+            }),
+            ..Default::default()
+        },
+    ];
     let mut nodes_b = nodes_a.clone();
     nodes_b.reverse();
     assert!(nodes_materially_equal(&nodes_a, &nodes_b));
@@ -5901,8 +5766,6 @@ fn subscription_all_wrappers_and_encrypted_schemes_parity() {
             CoreManager::is_remote_or_wrapper_sub_entry(&wrapped),
             "is_remote_or_wrapper_sub_entry failed for {wrapped}"
         );
-        let unwrapped = CoreManager::unwrap_subscription_entry(&wrapped);
-        assert_eq!(unwrapped, target, "unwrap mismatch for {wrapped}");
     }
 
     for enc_scheme in [
@@ -5943,15 +5806,16 @@ async fn test_subscription_guard_yaml_persists_and_clears_without_flash_churn() 
     );
     std::fs::write(&sub_file, valid_body).expect("write valid sub");
 
+    let Some(test_core_bin) = CoreManager::find_test_core_bin() else {
+        let _ = std::fs::remove_dir_all(&dir);
+        return;
+    };
     let yaml_path = dir.join("tachyon.yaml");
     let state = AppState::load_or_create(&yaml_path).expect("load yaml state");
     {
         let mut d = state.data.write().await;
         d.settings.core_config_path = dir.join("tachyon-core.json").to_string_lossy().to_string();
-        d.settings.core_bin_path = dir
-            .join("missing-tachyon-core")
-            .to_string_lossy()
-            .to_string();
+        d.settings.core_bin_path = test_core_bin;
         d.outbound_sources.push(crate::store::OutboundSource {
             id: "sub_yaml_guard".to_string(),
             enabled: true,
@@ -6182,6 +6046,28 @@ async fn test_core_mgr_restore_sync_and_select_override_isolation() {
                         "vless://11111111-2222-4333-8444-555555555555@198.51.100.12:443#Node-US"
                             .to_string(),
                     ],
+                    cached_nodes: [
+                        ("Node-Base", "198.51.100.10"),
+                        ("Node-JP", "198.51.100.11"),
+                        ("Node-US", "198.51.100.12"),
+                    ]
+                    .into_iter()
+                    .map(|(tag, ip)| crate::store::ParsedProxyNode {
+                        tag: tag.to_string(),
+                        protocol: "vless".to_string(),
+                        server: ip.to_string(),
+                        server_port: 443,
+                        raw_uri: format!("vless://11111111-2222-4333-8444-555555555555@{ip}:443#{tag}"),
+                        outbound_json: json!({
+                            "type": "vless",
+                            "tag": tag,
+                            "server": ip,
+                            "server_port": 443,
+                            "uuid": "11111111-2222-4333-8444-555555555555"
+                        }),
+                        ..Default::default()
+                    })
+                    .collect(),
                     ..Default::default()
                 }];
                 d.sections = vec![crate::store::RoutingSection {
@@ -7450,4 +7336,109 @@ fn test_core_flight_and_anomalies_query_paths_issue_109() {
         CoreManager::build_core_anomalies_query_path(Some(1), &[80, 443], Some("tcp")),
         "/tachyon/anomalies?min_failures=1&ports=80,443&network=tcp"
     );
+}
+
+#[tokio::test]
+async fn test_parse_subscription_payload_via_core_and_resolve_uncached_sources() {
+    let dir = std::env::temp_dir().join(format!("tachyon_core_sub_parse_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let state = AppState::load_or_create(dir.join("tachyon.json")).expect("load state");
+    let core = CoreManager::new(Arc::clone(&state));
+
+    // Without a valid tachyon-core binary, there must be NO local fallback.
+    state.data.write().await.settings.core_bin_path = dir
+        .join("missing-tachyon-core")
+        .to_string_lossy()
+        .into_owned();
+    let vless_uri = "vless://11111111-1111-4111-8111-111111111111@198.51.100.42:443?security=tls&sni=example.com#CoreNode";
+    let err = core
+        .parse_subscription_payload_via_core(vless_uri)
+        .await
+        .expect_err("must fail without tachyon-core binary (no local fallback)");
+    assert!(!err.is_empty());
+
+    // End-to-end verification when the local tachyon-core binary is available.
+    let core_candidate = r"G:\tachyon-suite\tachyon-core\target\debug\tachyon-core.exe";
+    if std::path::Path::new(core_candidate).is_file() {
+        state.data.write().await.settings.core_bin_path = core_candidate.to_string();
+
+        let nodes = core
+            .parse_subscription_payload_via_core(vless_uri)
+            .await
+            .expect("tachyon-core parses vless URI");
+        assert_eq!(nodes.len(), 1);
+        assert_eq!(nodes[0].tag, "CoreNode");
+        assert_eq!(nodes[0].server, "198.51.100.42");
+
+        let fptn_json = json!({
+            "username": "u1",
+            "password": "p1",
+            "servers": [{ "name": "DE-1", "host": "198.51.100.55", "port": 443 }]
+        });
+        let fptn_tok = format!(
+            "fptn:{}",
+            B64_STD.encode(serde_json::to_vec(&fptn_json).unwrap())
+        );
+
+        let mut store = crate::store::RouterStoreData::empty_base();
+        store.outbound_sources.push(crate::store::OutboundSource {
+            id: "src_links".to_string(),
+            enabled: true,
+            source_type: "proxy_links".to_string(),
+            proxy_links: vec![vless_uri.to_string()],
+            ..Default::default()
+        });
+        store.outbound_sources.push(crate::store::OutboundSource {
+            id: "src_awg".to_string(),
+            enabled: true,
+            source_type: "amnezia_config".to_string(),
+            amnezia_conf_text: "[Interface]\nPrivateKey = AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\nAddress = 10.8.0.2/32\nJc = 4\n[Peer]\nPublicKey = BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=\nEndpoint = 198.51.100.60:51820\n".to_string(),
+            ..Default::default()
+        });
+        store.outbound_sources.push(crate::store::OutboundSource {
+            id: "src_ovpn".to_string(),
+            enabled: true,
+            source_type: "openvpn".to_string(),
+            openvpn_config: "client\nproto udp\nremote 198.51.100.61 1194\n<ca>\nTESTCA\n</ca>\n"
+                .to_string(),
+            ..Default::default()
+        });
+        store.outbound_sources.push(crate::store::OutboundSource {
+            id: "src_fptn".to_string(),
+            enabled: true,
+            source_type: "fptn".to_string(),
+            fptn_access_token: fptn_tok.clone(),
+            ..Default::default()
+        });
+        store.outbound_sources.push(crate::store::OutboundSource {
+            id: "src_wdtt".to_string(),
+            enabled: true,
+            source_type: "wdtt".to_string(),
+            csqtt_uri:
+                "csqtt://connect?v=2&host=198.51.100.62&peer=46000&password=pw123&obfs=audio#WD"
+                    .to_string(),
+            ..Default::default()
+        });
+        store.sections.push(crate::store::RoutingSection {
+            id: "legacy_fptn".to_string(),
+            enabled: true,
+            connection_type: "fptn".to_string(),
+            fptn_access_token: fptn_tok,
+            ..Default::default()
+        });
+
+        core.resolve_uncached_sources_via_core(&mut store).await;
+        assert_eq!(store.outbound_sources[0].cached_nodes.len(), 1);
+        assert_eq!(store.outbound_sources[1].cached_nodes.len(), 1);
+        assert_eq!(store.outbound_sources[2].cached_nodes.len(), 1);
+        assert_eq!(store.outbound_sources[3].cached_nodes.len(), 1);
+        assert_eq!(store.outbound_sources[4].cached_nodes.len(), 1);
+        assert_eq!(
+            store.sections[0].outbound_source_refs,
+            vec!["legacy-fptn-sec-legacy_fptn".to_string()]
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
 }

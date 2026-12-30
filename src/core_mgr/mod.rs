@@ -3153,7 +3153,7 @@ impl CoreManager {
         }
         #[cfg(feature = "monitoring-full")]
         boxed_fut(|| self.reconcile_temp_overrides_before_compile()).await;
-        let store_snapshot = Box::new(self.state.data.read().await.clone());
+        let mut store_snapshot = Box::new(self.state.data.read().await.clone());
         let veto = boxed_fut(|| net_stack::hold_kill_switch(&store_snapshot)).await;
         boxed_fut(|| self.stop_locked()).await;
         boxed_fut(Self::stop_and_disable_stock_core_service).await;
@@ -3181,6 +3181,7 @@ impl CoreManager {
         let _ =
             boxed_fut(|| crate::updater::sync_missing_remote_plain_lists(self, &store_snapshot))
                 .await;
+        boxed_fut(|| self.resolve_uncached_sources_via_core(&mut store_snapshot)).await;
         let (cfg_val, seed_errors) = boxed_fut(|| {
             self.compile_or_safe_minimal_with_wan6(
                 &store_snapshot,
@@ -4136,12 +4137,13 @@ impl CoreManager {
         boxed_fut(|| self.sync_active_selectors_from_runtime()).await;
         #[cfg(feature = "monitoring-full")]
         boxed_fut(|| self.reconcile_temp_overrides_before_compile()).await;
-        let store_snapshot = Box::new(self.state.data.read().await.clone());
+        let mut store_snapshot = Box::new(self.state.data.read().await.clone());
         let reload_wan6 = crate::store::probe_wan6_runtime_state();
         boxed_fut(|| self.ensure_server_tls_certs(&store_snapshot)).await;
         let _ =
             boxed_fut(|| crate::updater::sync_missing_remote_plain_lists(self, &store_snapshot))
                 .await;
+        boxed_fut(|| self.resolve_uncached_sources_via_core(&mut store_snapshot)).await;
         let (cfg_val, seed_errors) = boxed_fut(|| {
             self.compile_or_safe_minimal_with_wan6(
                 &store_snapshot,

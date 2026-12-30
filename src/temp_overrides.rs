@@ -1233,6 +1233,31 @@ mod tests {
                 "vless://11111111-2222-4333-8444-555555555555@198.51.100.15:443#Node-Base"
                     .to_string(),
             ],
+            cached_nodes: [
+                ("Node-A", "198.51.100.10"),
+                ("Node-B", "198.51.100.11"),
+                ("Node-JP", "198.51.100.12"),
+                ("Node-US", "198.51.100.13"),
+                ("Node-FR", "198.51.100.14"),
+                ("Node-Base", "198.51.100.15"),
+            ]
+            .into_iter()
+            .map(|(tag, ip)| crate::store::ParsedProxyNode {
+                tag: tag.to_string(),
+                protocol: "vless".to_string(),
+                server: ip.to_string(),
+                server_port: 443,
+                raw_uri: format!("vless://11111111-2222-4333-8444-555555555555@{ip}:443#{tag}"),
+                outbound_json: serde_json::json!({
+                    "type": "vless",
+                    "tag": tag,
+                    "server": ip,
+                    "server_port": 443,
+                    "uuid": "11111111-2222-4333-8444-555555555555"
+                }),
+                ..Default::default()
+            })
+            .collect(),
             ..Default::default()
         }];
         d.sections = vec![RoutingSection {
@@ -1482,6 +1507,9 @@ mod tests {
         store.outbound_sources[0]
             .proxy_links
             .retain(|l| !l.contains("#Node-JP"));
+        store.outbound_sources[0]
+            .cached_nodes
+            .retain(|n| n.tag != "Node-JP");
         let actions = collect_expired_and_stale(&mut reg, &store, 1050);
         assert_eq!(
             actions,
@@ -1501,6 +1529,9 @@ mod tests {
         store.outbound_sources[0]
             .proxy_links
             .retain(|l| !l.contains("#Node-Base"));
+        store.outbound_sources[0]
+            .cached_nodes
+            .retain(|n| n.tag != "Node-Base");
         let alive = collect_expired_and_stale(&mut reg, &store, 2100);
         assert!(alive.is_empty());
         let expired = collect_expired_and_stale(&mut reg, &store, 2900);
@@ -1944,6 +1975,9 @@ mod tests {
                 d.outbound_sources[0]
                     .proxy_links
                     .retain(|l| !l.contains("#Node-JP"));
+                d.outbound_sources[0]
+                    .cached_nodes
+                    .retain(|n| n.tag != "Node-JP");
             }
             let drop_reverted = process_watchdog_sweep_in(&core, &dir, v_jp.created_at + 10).await;
             assert_eq!(drop_reverted, 1);
@@ -2205,6 +2239,10 @@ mod tests {
             let dir = make_test_dir("yaml_zero_flash");
             let sec_id = "ov_yaml_main";
             let mut store = Box::new(make_store_with_section(sec_id, "", false));
+            store.outbound_sources[0].cached_nodes.clear();
+            store.outbound_sources[0]
+                .proxy_links
+                .retain(|l| l.contains("#Node-JP"));
             store.outbound_sources[0]
                 .cached_nodes
                 .push(crate::store::ParsedProxyNode {
@@ -2216,6 +2254,21 @@ mod tests {
                         "type": "vless",
                         "tag": "Node-Cached",
                         "server": "198.51.100.55",
+                        "server_port": 443
+                    }),
+                    ..Default::default()
+                });
+            store.outbound_sources[0]
+                .cached_nodes
+                .push(crate::store::ParsedProxyNode {
+                    tag: "Node-JP".to_string(),
+                    protocol: "vless".to_string(),
+                    server: "198.51.100.12".to_string(),
+                    server_port: 443,
+                    outbound_json: serde_json::json!({
+                        "type": "vless",
+                        "tag": "Node-JP",
+                        "server": "198.51.100.12",
                         "server_port": 443
                     }),
                     ..Default::default()

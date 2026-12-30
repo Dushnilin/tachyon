@@ -3086,22 +3086,6 @@ fn build_outbound_metadata_and_links_with_prepared(
                     }
                 }
             }
-            for (idx, raw) in src.proxy_links.iter().enumerate() {
-                let trimmed = raw.trim();
-                if trimmed.is_empty() || trimmed.starts_with('#') {
-                    continue;
-                }
-                if let Some(parsed) = crate::config_gen::parse_proxy_uri(trimmed, idx) {
-                    uri_by_tag
-                        .entry(parsed.tag.clone())
-                        .or_insert_with(|| trimmed.to_string());
-                    if !src.node_prefix.trim().is_empty() {
-                        uri_by_tag
-                            .entry(format!("{}{}", src.node_prefix, parsed.tag))
-                            .or_insert_with(|| trimmed.to_string());
-                    }
-                }
-            }
         }
 
         for (tag, out_val, visible_in_selector) in
@@ -4724,15 +4708,6 @@ fn collect_store_section_leaf_tags(
                 let t = tag.trim();
                 if !t.is_empty() && seen.insert(t.to_string()) {
                     out.push(t.to_string());
-                }
-            }
-        } else if src.source_type == "proxy_links" {
-            for (idx, link) in src.proxy_links.iter().enumerate() {
-                if let Some(parsed) = config_gen::parse_proxy_uri(link, idx) {
-                    let t = parsed.tag.trim();
-                    if !t.is_empty() && seen.insert(t.to_string()) {
-                        out.push(t.to_string());
-                    }
                 }
             }
         } else if src.source_type != "desync" {

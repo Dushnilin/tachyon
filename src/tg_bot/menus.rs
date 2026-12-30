@@ -15,7 +15,7 @@ use crate::config_gen::{
 };
 use crate::config_gen::{
     compile_core_config, count_fptn_token_servers, decode_fptn_token_json_with_core_bin,
-    normalize_fptn_token_input, parse_proxy_uri,
+    normalize_fptn_token_input,
 };
 use crate::core_mgr::CoreManager;
 #[cfg(feature = "server-inbounds")]
@@ -4371,13 +4371,6 @@ fn render_sources_list_sync(d: &RouterStoreData, page: usize, notice: Option<Str
 
 fn collect_source_node_tags(src: &crate::store::OutboundSource) -> Vec<String> {
     let mut tags: Vec<String> = src.cached_nodes.iter().map(|n| n.tag.clone()).collect();
-    for (idx, link) in src.proxy_links.iter().enumerate() {
-        if let Some(n) = parse_proxy_uri(link, idx)
-            && !tags.contains(&n.tag)
-        {
-            tags.push(n.tag);
-        }
-    }
     for (tag, out_val, visible) in crate::config_gen::build_source_outbounds(src) {
         if visible
             && out_val.get("type").and_then(Value::as_str) != Some("urltest")
@@ -4997,7 +4990,11 @@ struct ParsedImportPayload {
 }
 
 #[inline(never)]
-fn parse_import_payload(trimmed: &str, core_bin: &str) -> ParsedImportPayload {
+async fn parse_import_payload(
+    trimmed: &str,
+    core_bin: &str,
+    core: &CoreManager,
+) -> ParsedImportPayload {
     let mut sub_urls: Vec<String> = Vec::new();
     let mut uri_lines: Vec<String> = Vec::new();
     let mut parsed_nodes: Vec<ParsedProxyNode> = Vec::new();
@@ -5019,7 +5016,7 @@ fn parse_import_payload(trimmed: &str, core_bin: &str) -> ParsedImportPayload {
         let norm = normalize_fptn_token_input(trimmed).unwrap_or_else(|| trimmed.to_string());
         fptn_tokens.push((norm, decoded));
     } else {
-        for (idx, raw_line) in trimmed.lines().enumerate() {
+        for raw_line in trimmed.lines() {
             let line = raw_line.trim();
             if line.is_empty() || line.starts_with('#') {
                 continue;
@@ -5041,19 +5038,29 @@ fn parse_import_payload(trimmed: &str, core_bin: &str) -> ParsedImportPayload {
                 fptn_tokens.push((norm, decoded));
                 continue;
             }
-            if let Some(node) = parse_proxy_uri(line, idx) {
+            if let Ok(nodes) = core.parse_subscription_payload_via_core(line).await
+                && !nodes.is_empty()
+            {
                 uri_lines.push(line.to_string());
-                if !parsed_nodes.iter().any(|n| n.tag == node.tag) {
-                    parsed_nodes.push(node);
+                for mut node in nodes {
+                    if !node.raw_uri.starts_with("json:") {
+                        node.raw_uri = line.to_string();
+                    }
+                    if !parsed_nodes.iter().any(|n| n.tag == node.tag) {
+                        parsed_nodes.push(node);
+                    }
                 }
             }
         }
     }
 
-    // Fallback: raw base64 subscription payload pasted directly
-    if sub_urls.is_empty() && parsed_nodes.is_empty() && fptn_tokens.is_empty() {
-        let b64_nodes = CoreManager::parse_subscription_payload(trimmed);
-        for n in b64_nodes {
+    // Raw base64, JSON, YAML, or INI payload pasted directly
+    if sub_urls.is_empty()
+        && parsed_nodes.is_empty()
+        && fptn_tokens.is_empty()
+        && let Ok(core_nodes) = core.parse_subscription_payload_via_core(trimmed).await
+    {
+        for n in core_nodes {
             if !n.raw_uri.is_empty() {
                 uri_lines.push(n.raw_uri.clone());
             }
@@ -5098,7 +5105,7 @@ async fn handle_import_subscription_or_uri(
         uri_lines,
         parsed_nodes,
         fptn_tokens,
-    } = parse_import_payload(trimmed, &core_bin);
+    } = parse_import_payload(trimmed, &core_bin, core).await;
 
     if sub_urls.is_empty() && parsed_nodes.is_empty() && fptn_tokens.is_empty() {
         set_chat_prompt(chat_id, PendingPromptKind::AddSubscriptionOrUri);

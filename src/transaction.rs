@@ -2865,6 +2865,21 @@ mod tests {
                 proxy_links: vec![
                     "vless://11111111-2222-4333-8444-555555555555@203.0.113.10:443?encryption=none#DE-N1".into(),
                 ],
+                cached_nodes: vec![crate::store::ParsedProxyNode {
+                    tag: "DE-N1".to_string(),
+                    protocol: "vless".to_string(),
+                    server: "203.0.113.10".to_string(),
+                    server_port: 443,
+                    country: "DE".to_string(),
+                    raw_uri: "vless://11111111-2222-4333-8444-555555555555@203.0.113.10:443?encryption=none#DE-N1".to_string(),
+                    outbound_json: serde_json::json!({
+                        "type": "vless",
+                        "tag": "DE-N1",
+                        "server": "203.0.113.10",
+                        "server_port": 443,
+                        "uuid": "11111111-2222-4333-8444-555555555555"
+                    }),
+                }],
                 ..Default::default()
             },
         ];

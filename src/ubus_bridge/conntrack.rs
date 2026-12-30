@@ -26,11 +26,7 @@ pub(crate) fn collect_infra_outbound_endpoints(
             push_infra_endpoint(&node.server, &mut ips, &mut hosts);
         }
         for link in &src.proxy_links {
-            if let Some(parsed) = crate::config_gen::parse_proxy_uri(link, 0) {
-                push_infra_endpoint(&parsed.server, &mut ips, &mut hosts);
-            } else {
-                push_infra_endpoint(link, &mut ips, &mut hosts);
-            }
+            push_infra_endpoint(link, &mut ips, &mut hosts);
         }
         for raw_conf in src
             .amnezia_configs

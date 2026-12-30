@@ -620,6 +620,23 @@ fn leak_check_main_route_resolver_preserves_store_leaf_fallback() {
                 "vless://11111111-1111-4111-8111-111111111111@198.51.100.1:443#Fallback%20Node"
                     .to_string(),
             ],
+            cached_nodes: vec![crate::store::ParsedProxyNode {
+                tag: "Fallback Node".to_string(),
+                protocol: "vless".to_string(),
+                server: "198.51.100.1".to_string(),
+                server_port: 443,
+                raw_uri:
+                    "vless://11111111-1111-4111-8111-111111111111@198.51.100.1:443#Fallback%20Node"
+                        .to_string(),
+                outbound_json: json!({
+                    "type": "vless",
+                    "tag": "Fallback Node",
+                    "server": "198.51.100.1",
+                    "server_port": 443,
+                    "uuid": "11111111-1111-4111-8111-111111111111"
+                }),
+                ..Default::default()
+            }],
             ..Default::default()
         }],
         ..Default::default()
@@ -2083,16 +2100,36 @@ fn collect_store_leaf_tags_and_node_count_respect_subscription_keyword_filters()
             source_type: "subscription".to_string(),
             subscription_filter_exclude_keywords: vec!["LTE".to_string()],
             cached_nodes: vec![
-                config_gen::parse_proxy_uri(
-                    "vless://11111111-1111-1111-1111-111111111111@198.51.100.1:443#%D0%A2%D0%BE%D0%BB%D1%8C%D0%BA%D0%BE%20LTE%20%231",
-                    0,
-                )
-                .unwrap(),
-                config_gen::parse_proxy_uri(
-                    "vless://11111111-1111-1111-1111-111111111112@198.51.100.2:443#FI%20Helsinki",
-                    1,
-                )
-                .unwrap(),
+                crate::store::ParsedProxyNode {
+                    tag: "Только LTE #1".to_string(),
+                    protocol: "vless".to_string(),
+                    server: "198.51.100.1".to_string(),
+                    server_port: 443,
+                    country: String::new(),
+                    raw_uri: "vless://11111111-1111-1111-1111-111111111111@198.51.100.1:443#%D0%A2%D0%BE%D0%BB%D1%8C%D0%BA%D0%BE%20LTE%20%231".to_string(),
+                    outbound_json: json!({
+                        "type": "vless",
+                        "tag": "Только LTE #1",
+                        "server": "198.51.100.1",
+                        "server_port": 443,
+                        "uuid": "11111111-1111-1111-1111-111111111111"
+                    }),
+                },
+                crate::store::ParsedProxyNode {
+                    tag: "FI Helsinki".to_string(),
+                    protocol: "vless".to_string(),
+                    server: "198.51.100.2".to_string(),
+                    server_port: 443,
+                    country: "FI".to_string(),
+                    raw_uri: "vless://11111111-1111-1111-1111-111111111112@198.51.100.2:443#FI%20Helsinki".to_string(),
+                    outbound_json: json!({
+                        "type": "vless",
+                        "tag": "FI Helsinki",
+                        "server": "198.51.100.2",
+                        "server_port": 443,
+                        "uuid": "11111111-1111-1111-1111-111111111112"
+                    }),
+                },
             ],
             ..Default::default()
         });
@@ -2294,6 +2331,35 @@ async fn config_validate_counts_only_generated_balancer_outbounds() {
                 "vless://11111111-1111-1111-1111-111111111111@198.51.100.10:443#NodeA".to_string(),
                 "vless://22222222-2222-2222-2222-222222222222@198.51.100.11:443#NodeB".to_string(),
             ],
+            cached_nodes: [
+                (
+                    "NodeA",
+                    "198.51.100.10",
+                    "11111111-1111-1111-1111-111111111111",
+                ),
+                (
+                    "NodeB",
+                    "198.51.100.11",
+                    "22222222-2222-2222-2222-222222222222",
+                ),
+            ]
+            .into_iter()
+            .map(|(tag, ip, uuid)| crate::store::ParsedProxyNode {
+                tag: tag.to_string(),
+                protocol: "vless".to_string(),
+                server: ip.to_string(),
+                server_port: 443,
+                raw_uri: format!("vless://{uuid}@{ip}:443#{tag}"),
+                outbound_json: json!({
+                    "type": "vless",
+                    "tag": tag,
+                    "server": ip,
+                    "server_port": 443,
+                    "uuid": uuid
+                }),
+                ..Default::default()
+            })
+            .collect(),
             ..Default::default()
         });
         d.sections.clear();
@@ -2819,13 +2885,22 @@ async fn virtual_sub_cache_and_sources_json_work_without_flash_writes() {
             sub_upload_bytes: 1024,
             sub_download_bytes: 2048,
             sub_total_bytes: 10240,
-            cached_nodes: vec![
-                config_gen::parse_proxy_uri(
-                    "vless://11111111-1111-1111-1111-111111111111@198.51.100.10:443#FI%20Node",
-                    0,
-                )
-                .unwrap(),
-            ],
+            cached_nodes: vec![crate::store::ParsedProxyNode {
+                tag: "FI Node".to_string(),
+                protocol: "vless".to_string(),
+                server: "198.51.100.10".to_string(),
+                server_port: 443,
+                country: "FI".to_string(),
+                raw_uri: "vless://11111111-1111-1111-1111-111111111111@198.51.100.10:443#FI%20Node"
+                    .to_string(),
+                outbound_json: json!({
+                    "type": "vless",
+                    "tag": "FI Node",
+                    "server": "198.51.100.10",
+                    "server_port": 443,
+                    "uuid": "11111111-1111-1111-1111-111111111111"
+                }),
+            }],
             ..Default::default()
         }];
         sync_section_cache(&d);
@@ -4320,6 +4395,41 @@ fn build_issue689_protocol_label_store() -> Box<crate::store::RouterStoreData> {
                 })
                 .to_string(),
             ],
+            cached_nodes: vec![
+                crate::store::ParsedProxyNode {
+                    tag: "Mixed Plain WG".to_string(),
+                    protocol: "wireguard".to_string(),
+                    server: "198.51.100.6".to_string(),
+                    server_port: 51820,
+                    outbound_json: json!({
+                        "type": "wireguard",
+                        "tag": "Mixed Plain WG",
+                        "server": "198.51.100.6",
+                        "server_port": 51820,
+                        "private_key": mk_key,
+                        "peer_public_key": mk_pub,
+                        "local_address": ["10.9.0.2/32"]
+                    }),
+                    ..Default::default()
+                },
+                crate::store::ParsedProxyNode {
+                    tag: "Mixed AWG 3.0".to_string(),
+                    protocol: "wireguard".to_string(),
+                    server: "198.51.100.7".to_string(),
+                    server_port: 51820,
+                    outbound_json: json!({
+                        "type": "wireguard",
+                        "tag": "Mixed AWG 3.0",
+                        "server": "198.51.100.7",
+                        "server_port": 51820,
+                        "private_key": mk_key,
+                        "peer_public_key": mk_pub,
+                        "local_address": ["10.9.0.3/32"],
+                        "header_protection_key": hpk
+                    }),
+                    ..Default::default()
+                },
+            ],
             ..Default::default()
         });
 
@@ -4681,6 +4791,28 @@ fn test_clash_api_temp_overrides_full_vs_light_contract() {
                         "vless://11111111-2222-4333-8444-555555555555@198.51.100.12:443#Node-US"
                             .to_string(),
                     ],
+                    cached_nodes: [
+                        ("Node-Base", "198.51.100.10"),
+                        ("Node-JP", "198.51.100.11"),
+                        ("Node-US", "198.51.100.12"),
+                    ]
+                    .into_iter()
+                    .map(|(tag, ip)| crate::store::ParsedProxyNode {
+                        tag: tag.to_string(),
+                        protocol: "vless".to_string(),
+                        server: ip.to_string(),
+                        server_port: 443,
+                        raw_uri: format!("vless://11111111-2222-4333-8444-555555555555@{ip}:443#{tag}"),
+                        outbound_json: json!({
+                            "type": "vless",
+                            "tag": tag,
+                            "server": ip,
+                            "server_port": 443,
+                            "uuid": "11111111-2222-4333-8444-555555555555"
+                        }),
+                        ..Default::default()
+                    })
+                    .collect(),
                     ..Default::default()
                 }];
                 d.sections = vec![RoutingSection {

@@ -1500,9 +1500,9 @@ impl CoreManager {
         let _preview_guard = TempDirGuard(preview_rulesets_dir.clone());
         let mut preview_store = store.clone();
         preview_store.settings.rulesets_dir = preview_rulesets_dir.to_string_lossy().into_owned();
-        let store = &preview_store;
-
         let wan6 = crate::store::probe_wan6_runtime_state();
+        boxed_fut(|| self.resolve_uncached_sources_via_core(&mut preview_store)).await;
+        let store = &preview_store;
         let (mut cfg_val, _) =
             boxed_fut(|| self.compile_or_safe_minimal_with_wan6(store, Some(wan6.wan6_available)))
                 .await;
@@ -2147,11 +2147,6 @@ impl CoreManager {
                 for n in &src.cached_nodes {
                     list.push(n.tag.clone());
                 }
-                for (i, link) in src.proxy_links.iter().enumerate() {
-                    if let Some(n) = config_gen::parse_proxy_uri(link, i) {
-                        list.push(n.tag);
-                    }
-                }
                 for (tag, out_val, visible) in config_gen::build_source_outbounds(src) {
                     if visible && out_val.get("type").and_then(Value::as_str) != Some("urltest") {
                         list.push(tag);
@@ -2293,432 +2288,6 @@ impl CoreManager {
         )
         .await
         .unwrap_or_else(|e| json!({"ok": false, "error": e.to_string()}))
-    }
-
-    /// Parse raw subscription content (base64 or newline-separated proxy URIs) into `ParsedProxyNode`s.
-    pub fn parse_subscription_payload(raw: &str) -> Vec<ParsedProxyNode> {
-        Self::parse_subscription_payload_with_stats(raw).0
-    }
-
-    /// Unwrap deep-link subscription wrappers (`happ://add/`, `v2raytun://import/`, `incy://add/`,
-    /// `hiddify://import/`, `clash://install-config?url=`, `sing-box://import-remote-profile?url=`,
-    /// `ssconf://`, `sub://`, and trailing `" | label"` suffixes).
-    pub(crate) fn unwrap_subscription_entry(raw: &str) -> String {
-        let mut cur = raw.trim_start_matches('\u{feff}').trim().to_string();
-        if let Some((left, _)) = cur.split_once(" | ") {
-            let l = left.trim();
-            if l.contains("://") || l.starts_with("fptn:") || l.starts_with("fptnb:") {
-                cur = l.to_string();
-            }
-        }
-        for _ in 0..4 {
-            let trimmed = cur.trim();
-            let lc = trimmed.to_ascii_lowercase();
-            let mut next: Option<String> = None;
-            for prefix in [
-                "happ://add/",
-                "happ://import/",
-                "happ://sub/",
-                "v2raytun://import/",
-                "v2raytun://add/",
-                "incy://add/",
-                "incy://import/",
-                "hiddify://import/",
-                "hiddify://add/",
-                "v2rayn://import/",
-                "v2rayn://add/",
-                "v2rayng://import/",
-                "v2rayng://add/",
-                "shadowrocket://add/",
-                "shadowrocket://import/",
-                "streisand://import/",
-                "streisand://add/",
-                "nekobox://import/",
-                "nekobox://add/",
-                "amnezia://import/",
-                "amnezia://add/",
-            ] {
-                if lc.starts_with(prefix) {
-                    let rest = trimmed[prefix.len()..].trim();
-                    let decoded = if rest.contains('%') && !rest.contains("://") {
-                        config_gen::url_decode_percent(rest)
-                    } else {
-                        rest.to_string()
-                    };
-                    if !decoded.is_empty() {
-                        next = Some(decoded);
-                    }
-                    break;
-                }
-            }
-            if next.is_none()
-                && (lc.starts_with("clash://install-config")
-                    || lc.starts_with("clashmeta://install-config")
-                    || lc.starts_with("clash-verge://install-config")
-                    || lc.starts_with("mihomo://install-config")
-                    || lc.starts_with("flclash://install-config")
-                    || lc.starts_with("karing://install-config")
-                    || lc.starts_with("sing-box://import-remote-profile")
-                    || lc.starts_with("v2rayng://install-config")
-                    || lc.starts_with("v2rayng://install-sub")
-                    || lc.starts_with("v2rayn://install-config")
-                    || lc.starts_with("v2rayn://install-sub")
-                    || lc.starts_with("nekobox://install-config"))
-                && let Some((_, q)) = trimmed.split_once('?')
-            {
-                for pair in q.split('&') {
-                    if let Some((k, v)) = pair.split_once('=')
-                        && k.trim().eq_ignore_ascii_case("url")
-                    {
-                        let decoded = config_gen::url_decode_percent(v.trim());
-                        if !decoded.is_empty() {
-                            next = Some(decoded);
-                        }
-                        break;
-                    }
-                }
-            }
-            if next.is_none() && lc.starts_with("ssconf://") {
-                let rest = trimmed["ssconf://".len()..].trim();
-                if rest.starts_with("http://") || rest.starts_with("https://") {
-                    next = Some(rest.to_string());
-                } else if !rest.is_empty() {
-                    next = Some(format!("https://{rest}"));
-                }
-            }
-            if next.is_none() && lc.starts_with("sub://") {
-                let rest = trimmed["sub://".len()..].trim();
-                if rest.starts_with("http://") || rest.starts_with("https://") {
-                    next = Some(rest.to_string());
-                } else {
-                    let (b64_part, _) = rest.split_once('#').unwrap_or((rest, ""));
-                    if let Some(decoded) = decode_base64_flex_bytes(b64_part)
-                        && let Ok(url_str) = String::from_utf8(decoded)
-                        && !url_str.trim().is_empty()
-                    {
-                        next = Some(url_str.trim().to_string());
-                    }
-                }
-            }
-            match next {
-                Some(n) if n != cur => cur = n,
-                _ => break,
-            }
-        }
-        cur
-    }
-
-    /// Parse raw subscription content into usable nodes and return `(nodes, dropped_invalid_stubs)`.
-    pub(crate) fn parse_subscription_payload_with_stats(
-        raw: &str,
-    ) -> (Vec<ParsedProxyNode>, usize) {
-        let (nodes, stubs, _skipped) = Self::parse_subscription_payload_depth_full(raw, 0);
-        (nodes, stubs)
-    }
-
-    pub(crate) fn parse_subscription_payload_with_full_stats(
-        raw: &str,
-    ) -> (Vec<ParsedProxyNode>, usize, usize) {
-        Self::parse_subscription_payload_depth_full(raw, 0)
-    }
-
-    /// Parse raw subscription content returning `(nodes, dropped_invalid_stubs, malformed_lines)`.
-    #[cfg(test)]
-    pub(crate) fn parse_subscription_payload_detailed(
-        raw: &str,
-    ) -> (Vec<ParsedProxyNode>, usize, usize) {
-        let (nodes, stubs, _dropped_total, unparsed_skipped) =
-            Self::parse_subscription_payload_depth_all(raw, 0);
-        (nodes, stubs, unparsed_skipped)
-    }
-
-    pub(super) fn parse_subscription_payload_all_stats(
-        raw: &str,
-    ) -> (Vec<ParsedProxyNode>, usize, usize, usize) {
-        let (nodes, stubs, dropped_total, unparsed_skipped) =
-            Self::parse_subscription_payload_depth_all(raw, 0);
-        (
-            nodes,
-            stubs,
-            unparsed_skipped,
-            dropped_total + unparsed_skipped,
-        )
-    }
-
-    pub(super) fn is_proxy_uri_or_token_line(line: &str) -> bool {
-        let lc = line.trim().to_ascii_lowercase();
-        lc.starts_with("fptn:")
-            || lc.starts_with("fptnb:")
-            || [
-                "vless://",
-                "vmess://",
-                "trojan://",
-                "ss://",
-                "ssr://",
-                "hysteria2://",
-                "hy2://",
-                "tuic://",
-                "wg://",
-                "awg://",
-                "socks://",
-                "socks5://",
-                "http://",
-                "https://",
-                "warp://",
-                "anytls://",
-                "snell://",
-                "naive+https://",
-                "masque://",
-            ]
-            .iter()
-            .any(|p| lc.starts_with(p))
-    }
-
-    pub(super) fn partition_ini_and_uri_lines(raw: &str) -> (String, Vec<String>) {
-        let mut ini_lines: Vec<&str> = Vec::new();
-        let mut uri_lines: Vec<String> = Vec::new();
-        let mut in_ini = false;
-        for line in raw.lines() {
-            let t = line.trim();
-            if t.eq_ignore_ascii_case("[interface]") || t.eq_ignore_ascii_case("[peer]") {
-                in_ini = true;
-                ini_lines.push(line);
-                continue;
-            }
-            if in_ini {
-                if Self::is_proxy_uri_or_token_line(t) {
-                    in_ini = false;
-                    uri_lines.push(t.to_string());
-                } else {
-                    ini_lines.push(line);
-                }
-            } else if !t.is_empty() && !t.starts_with('#') && !t.starts_with("//") {
-                uri_lines.push(t.to_string());
-            }
-        }
-        (ini_lines.join("\n"), uri_lines)
-    }
-
-    pub(super) fn parse_subscription_payload_depth_full(
-        raw: &str,
-        depth: usize,
-    ) -> (Vec<ParsedProxyNode>, usize, usize) {
-        let (nodes, stubs, dropped_total, unparsed_skipped) =
-            Self::parse_subscription_payload_depth_all(raw, depth);
-        (nodes, stubs, dropped_total + unparsed_skipped)
-    }
-
-    pub(super) fn parse_subscription_payload_depth_all(
-        raw: &str,
-        depth: usize,
-    ) -> (Vec<ParsedProxyNode>, usize, usize, usize) {
-        if depth > 4 {
-            return (Vec::new(), 0, 0, 0);
-        }
-        let cleaned_bom = raw.trim_start_matches('\u{feff}').trim();
-        if cleaned_bom.is_empty() {
-            return (Vec::new(), 0, 0, 0);
-        }
-
-        let unwrapped = Self::unwrap_subscription_entry(cleaned_bom);
-        if unwrapped != cleaned_bom {
-            return Self::parse_subscription_payload_depth_all(&unwrapped, depth + 1);
-        }
-
-        let stripped_body = strip_subscription_comment_wrapper(cleaned_bom);
-        let candidate_str = if !stripped_body.is_empty() {
-            stripped_body
-        } else {
-            cleaned_bom
-        };
-
-        let mut out: Vec<ParsedProxyNode> = Vec::new();
-        let mut unparsed_skipped = 0usize;
-        let candidate_lc = candidate_str.to_ascii_lowercase();
-        if candidate_lc.starts_with("fptn:")
-            || candidate_lc.starts_with("fptnb:")
-            || candidate_lc.starts_with("fptn://")
-            || candidate_lc.starts_with("fptnb://")
-        {
-            out = config_gen::parse_fptn_token_nodes(candidate_str);
-        }
-
-        if out.is_empty() && looks_like_wireguard_ini_payload(candidate_str) {
-            let (ini_part, extra_uri_lines) = Self::partition_ini_and_uri_lines(candidate_str);
-            let wg_pairs = config_gen::parse_amnezia_conf_outbounds_with_prefix("wg", &ini_part);
-            for (tag, val) in wg_pairs {
-                let server = val
-                    .get("server")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string();
-                let server_port = val
-                    .get("server_port")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(51820) as u16;
-                out.push(ParsedProxyNode {
-                    country: config_gen::detect_country_code(&tag),
-                    tag,
-                    protocol: "wireguard".to_string(),
-                    server,
-                    server_port,
-                    raw_uri: "wgconf:inline".to_string(),
-                    outbound_json: val,
-                });
-            }
-            for (idx, t) in extra_uri_lines.iter().enumerate() {
-                let fptn_nodes = config_gen::parse_fptn_token_nodes(t);
-                if !fptn_nodes.is_empty() {
-                    out.extend(fptn_nodes);
-                    continue;
-                }
-                if let Some(node) = config_gen::parse_proxy_uri(t, idx) {
-                    out.push(node);
-                } else {
-                    unparsed_skipped += 1;
-                }
-            }
-        }
-
-        if out.is_empty()
-            && let Some(json_nodes) = config_gen::parse_json_subscription_payload(candidate_str)
-        {
-            out = json_nodes;
-        }
-
-        if out.is_empty()
-            && let Some(clash_nodes) =
-                config_gen::parse_clash_yaml_subscription_payload(candidate_str)
-        {
-            out = clash_nodes;
-        }
-
-        if out.is_empty() {
-            let mut line_nodes = Vec::new();
-            let mut line_skipped = 0usize;
-            for (idx, line) in candidate_str.lines().enumerate() {
-                let t = line.trim();
-                if t.is_empty() || t.starts_with('#') || t.starts_with("//") {
-                    continue;
-                }
-                let fptn_nodes = config_gen::parse_fptn_token_nodes(t);
-                if !fptn_nodes.is_empty() {
-                    line_nodes.extend(fptn_nodes);
-                    continue;
-                }
-                if let Some(node) = config_gen::parse_proxy_uri(t, idx) {
-                    line_nodes.push(node);
-                } else {
-                    line_skipped += 1;
-                }
-            }
-            if !line_nodes.is_empty() {
-                out = line_nodes;
-                // Only treat unparsed lines as malformed/skipped when at least one URI parsed cleanly.
-                unparsed_skipped += line_skipped;
-            }
-        }
-
-        if out.is_empty() && depth < 4 {
-            let mut b64_candidates: Vec<String> = vec![candidate_str.to_string()];
-            if candidate_str.contains('%') {
-                b64_candidates.push(config_gen::url_decode_percent(candidate_str));
-            }
-            for cand in b64_candidates {
-                if let Some(decoded_bytes) = decode_base64_flex_bytes(&cand) {
-                    let decoded_str = decode_text_lossy_with_bom(&decoded_bytes);
-                    let decoded_trim = decoded_str.trim_start_matches('\u{feff}').trim();
-                    if !decoded_trim.is_empty() && decoded_trim != candidate_str {
-                        let (sub_nodes, sub_stubs, sub_dropped, sub_unparsed) =
-                            Self::parse_subscription_payload_depth_all(decoded_trim, depth + 1);
-                        if !sub_nodes.is_empty()
-                            || sub_stubs > 0
-                            || (sub_dropped + sub_unparsed) > 0
-                        {
-                            return (sub_nodes, sub_stubs, sub_dropped, sub_unparsed);
-                        }
-                    }
-                }
-            }
-        }
-
-        // Drop informational/banner pseudo-nodes pointing to loopback/unspecified addresses
-        // (e.g. `127.0.0.1:443#Remaining: 15GB`, `0.0.0.0:1#Лимит устройств исчерпан`) that cause
-        // immediate failures after reload. Track `.invalid`, unspecified hosts, port-1 stub
-        // banners, and explicit client-warning tags separately so auto-UA discovery promotes past
-        // degraded feeds (while keeping `127.0.0.1:443` traffic banners distinct for legacy behavior/tests).
-        let mut dropped_invalid_stubs = 0usize;
-        let mut dropped_total = 0usize;
-        out.retain(|node| {
-            let srv = node.server.trim();
-            let bare = srv
-                .trim_start_matches('[')
-                .trim_end_matches(']')
-                .trim_end_matches('.')
-                .to_ascii_lowercase();
-            let tag_lc = node.tag.to_lowercase();
-            let is_client_stub_tag = [
-                "клиент не поддерживается",
-                "не поддерживается",
-                "unsupported client",
-                "client not supported",
-                "client is not supported",
-                "update client",
-                "update your client",
-                "обновите клиент",
-                "обновите приложение",
-                "скачать happ",
-                "скачайте happ",
-                "используйте happ",
-                "только в happ",
-                "app not supported",
-                "app is not supported",
-                "unsupported app",
-                "подписка истекла",
-                "subscription expired",
-            ]
-            .iter()
-            .any(|p| tag_lc.contains(p));
-            let is_bad_reality_or_flow = node.outbound_json.get("type").and_then(Value::as_str)
-                == Some("vless")
-                && (node
-                    .outbound_json
-                    .get("flow")
-                    .and_then(Value::as_str)
-                    .is_some_and(|f| !f.trim().is_empty() && f.trim() != "xtls-rprx-vision")
-                    || node
-                        .outbound_json
-                        .pointer("/tls/reality")
-                        .and_then(Value::as_object)
-                        .is_some_and(|r| {
-                            r.get("enabled").and_then(Value::as_bool) != Some(false)
-                                && r.get("public_key").and_then(Value::as_str).is_none_or(|p| {
-                                    decode_base64_flex_bytes(p.trim()).is_none_or(|b| b.len() != 32)
-                                })
-                        }));
-            let keep = !is_client_stub_tag
-                && !is_bad_reality_or_flow
-                && config_gen::is_usable_sub_node(node);
-            if !keep {
-                dropped_total += 1;
-                if is_client_stub_tag
-                    || is_bad_reality_or_flow
-                    || bare == "invalid"
-                    || bare.ends_with(".invalid")
-                    || matches!(bare.as_str(), "0.0.0.0" | "::" | "0:0:0:0:0:0:0:0")
-                    || node.server_port == 1
-                {
-                    dropped_invalid_stubs += 1;
-                }
-            }
-            keep
-        });
-
-        let mut taken_tags: HashSet<String> = HashSet::new();
-        for node in &mut out {
-            config_gen::assign_unique_node_tag(node, &mut taken_tags);
-        }
-        (out, dropped_invalid_stubs, dropped_total, unparsed_skipped)
     }
 
     pub(crate) fn normalize_core_subscription_outbounds(
@@ -2912,7 +2481,23 @@ impl CoreManager {
             .to_string();
 
         let mut kept = Vec::new();
-        let mut stubs = 0usize;
+        let mut stubs = parsed_json
+            .get("skipped")
+            .and_then(Value::as_u64)
+            .unwrap_or_else(|| {
+                parsed_json
+                    .get("dropped_stubs")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0)
+                    + parsed_json
+                        .get("dropped_invalid")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0)
+                    + parsed_json
+                        .get("unparsed_lines")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0)
+            }) as usize;
         let mut taken_tags = HashSet::new();
         for mut node in raw_nodes {
             let srv = node.server.trim().to_string();
@@ -3013,20 +2598,382 @@ impl CoreManager {
         Ok((nodes, stubs, meta))
     }
 
-    pub async fn parse_subscription_payload_via_core_or_fallback(
+    #[cfg(test)]
+    pub(crate) fn find_test_core_bin() -> Option<String> {
+        if let Ok(env_bin) = std::env::var("TACHYON_CORE_BIN")
+            && !env_bin.trim().is_empty()
+            && Path::new(env_bin.trim()).is_file()
+        {
+            return Some(env_bin.trim().to_string());
+        }
+        for cand in [
+            r"G:\tachyon-suite\tachyon-core\target\debug\tachyon-core.exe",
+            "/usr/bin/tachyon-core",
+            "/usr/local/bin/tachyon-core",
+        ] {
+            if Path::new(cand).is_file() {
+                return Some(cand.to_string());
+            }
+        }
+        None
+    }
+
+    pub async fn parse_subscription_payload_via_core(
         &self,
         raw: &str,
-    ) -> Vec<ParsedProxyNode> {
-        let core_bin = self.resolve_bin_path().await;
-        if !core_bin.trim().is_empty()
-            && Path::new(core_bin.trim()).is_file()
-            && let Ok((nodes, _, _)) = self
-                .try_core_subscription_parse(raw.as_bytes(), "", None, None)
+    ) -> Result<Vec<ParsedProxyNode>, String> {
+        self.try_core_subscription_parse(raw.as_bytes(), "", None, None)
+            .await
+            .map(|(nodes, _, _)| nodes)
+    }
+
+    pub(crate) async fn resolve_source_via_core(&self, src: &mut crate::store::OutboundSource) {
+        let mut taken_tags: HashSet<String> =
+            src.cached_nodes.iter().map(|n| n.tag.clone()).collect();
+        let mut seen_raw_uris: HashSet<String> = src
+            .cached_nodes
+            .iter()
+            .map(|n| n.raw_uri.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+
+        if !src.proxy_links.is_empty() {
+            let links = src.proxy_links.clone();
+            for link in &links {
+                let trimmed = link.trim();
+                if trimmed.is_empty() || seen_raw_uris.contains(trimmed) {
+                    continue;
+                }
+                if let Ok(nodes) = self.parse_subscription_payload_via_core(trimmed).await {
+                    for mut node in nodes {
+                        if !node.raw_uri.starts_with("json:") {
+                            node.raw_uri = trimmed.to_string();
+                        }
+                        config_gen::assign_unique_node_tag(&mut node, &mut taken_tags);
+                        src.cached_nodes.push(node);
+                    }
+                    seen_raw_uris.insert(trimmed.to_string());
+                }
+            }
+        }
+
+        if src.source_type == "amnezia_config" && src.cached_nodes.is_empty() {
+            let mut raw_blocks = src.amnezia_configs.clone();
+            if !src.amnezia_conf_text.trim().is_empty() {
+                raw_blocks.push(src.amnezia_conf_text.clone());
+            }
+            let mut texts: Vec<String> = Vec::new();
+            for block in raw_blocks {
+                let bt = block.trim();
+                if bt.is_empty() {
+                    continue;
+                }
+                let lower = bt.to_ascii_lowercase();
+                if bt.starts_with('{') || lower.contains("[interface]") || lower.contains("[peer]")
+                {
+                    texts.push(bt.to_string());
+                    continue;
+                }
+                if bt.starts_with("vpn://") {
+                    let mut current = String::new();
+                    for line in bt.lines() {
+                        let lt = line.trim();
+                        if lt.is_empty() {
+                            continue;
+                        }
+                        if lt.starts_with("vpn://")
+                            || lt.starts_with("awg://")
+                            || lt.starts_with("wg://")
+                            || lt.starts_with("phobos://")
+                        {
+                            if !current.is_empty() {
+                                texts.push(config_gen::compact_vpn_uri(&current));
+                                current.clear();
+                            }
+                            current.push_str(lt);
+                        } else if current.starts_with("vpn://") {
+                            current.push_str(lt);
+                        } else {
+                            texts.push(lt.to_string());
+                        }
+                    }
+                    if !current.is_empty() {
+                        texts.push(config_gen::compact_vpn_uri(&current));
+                    }
+                } else {
+                    texts.push(bt.to_string());
+                }
+            }
+            for (idx, conf_text) in texts.iter().enumerate() {
+                let trimmed = conf_text.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                if let Ok(nodes) = self.parse_subscription_payload_via_core(trimmed).await {
+                    let def_prefix = if idx == 0 {
+                        format!("awgconf-{}", src.id)
+                    } else {
+                        format!("awgconf-{}-{idx}", src.id)
+                    };
+                    for mut node in nodes {
+                        let dup = node.outbound_json.get("type").and_then(Value::as_str)
+                            == Some("wireguard")
+                            && {
+                                let server = node
+                                    .outbound_json
+                                    .get("server")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("")
+                                    .trim()
+                                    .to_ascii_lowercase();
+                                let port = node
+                                    .outbound_json
+                                    .get("server_port")
+                                    .and_then(Value::as_u64)
+                                    .unwrap_or(0);
+                                let priv_key = node
+                                    .outbound_json
+                                    .get("private_key")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("")
+                                    .trim();
+                                let peer_pub = node
+                                    .outbound_json
+                                    .get("peer_public_key")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("")
+                                    .trim();
+                                !server.is_empty()
+                                    && !priv_key.is_empty()
+                                    && src.cached_nodes.iter().any(|existing| {
+                                        existing.outbound_json.get("type").and_then(Value::as_str)
+                                            == Some("wireguard")
+                                            && existing
+                                                .outbound_json
+                                                .get("server")
+                                                .and_then(Value::as_str)
+                                                .unwrap_or("")
+                                                .trim()
+                                                .to_ascii_lowercase()
+                                                == server
+                                            && existing
+                                                .outbound_json
+                                                .get("server_port")
+                                                .and_then(Value::as_u64)
+                                                .unwrap_or(0)
+                                                == port
+                                            && existing
+                                                .outbound_json
+                                                .get("private_key")
+                                                .and_then(Value::as_str)
+                                                .unwrap_or("")
+                                                .trim()
+                                                == priv_key
+                                            && existing
+                                                .outbound_json
+                                                .get("peer_public_key")
+                                                .and_then(Value::as_str)
+                                                .unwrap_or("")
+                                                .trim()
+                                                == peer_pub
+                                    })
+                            };
+                        if dup {
+                            continue;
+                        }
+                        if node.tag.trim().is_empty() || node.tag.starts_with("wg-") {
+                            node.tag = def_prefix.clone();
+                            if let Some(obj) = node.outbound_json.as_object_mut() {
+                                obj.insert("tag".to_string(), json!(node.tag));
+                            }
+                        }
+                        if !node.raw_uri.starts_with("json:") {
+                            node.raw_uri = format!("awgconf:{}", src.id);
+                        }
+                        config_gen::assign_unique_node_tag(&mut node, &mut taken_tags);
+                        src.cached_nodes.push(node);
+                    }
+                }
+            }
+        }
+
+        if src.source_type == "openvpn"
+            && src.cached_nodes.is_empty()
+            && !src.openvpn_config.trim().is_empty()
+            && let Ok(nodes) = self
+                .parse_subscription_payload_via_core(src.openvpn_config.trim())
                 .await
         {
-            return nodes;
+            for mut node in nodes {
+                if !node.raw_uri.starts_with("json:") {
+                    node.raw_uri = format!("ovpn:{}", src.id);
+                }
+                config_gen::assign_unique_node_tag(&mut node, &mut taken_tags);
+                src.cached_nodes.push(node);
+            }
         }
-        Self::parse_subscription_payload(raw)
+
+        if src.source_type == "fptn"
+            && src.cached_nodes.is_empty()
+            && !src.fptn_access_token.trim().is_empty()
+        {
+            let tok = config_gen::normalize_fptn_token_input(&src.fptn_access_token)
+                .unwrap_or_else(|| src.fptn_access_token.trim().to_string());
+            if let Ok(nodes) = self.parse_subscription_payload_via_core(&tok).await {
+                let raw_tok = src.fptn_access_token.trim();
+                for mut node in nodes {
+                    if !node.raw_uri.starts_with("json:") {
+                        node.raw_uri = raw_tok.to_string();
+                    }
+                    if !node.tag.starts_with("fptn-") {
+                        node.tag = format!("fptn-{}/{}", src.id, node.tag);
+                        if let Some(obj) = node.outbound_json.as_object_mut() {
+                            obj.insert("tag".to_string(), json!(node.tag));
+                        }
+                    }
+                    config_gen::assign_unique_node_tag(&mut node, &mut taken_tags);
+                    src.cached_nodes.push(node);
+                }
+            }
+        }
+
+        if matches!(src.source_type.as_str(), "wdtt" | "csqtt")
+            && src.cached_nodes.is_empty()
+            && src.csqtt_server.trim().is_empty()
+            && src.server.trim().is_empty()
+            && !src.csqtt_uri.trim().is_empty()
+            && let Ok(nodes) = self
+                .parse_subscription_payload_via_core(src.csqtt_uri.trim())
+                .await
+        {
+            let uri_str = src.csqtt_uri.trim();
+            for mut node in nodes {
+                if !node.raw_uri.starts_with("json:") {
+                    node.raw_uri = uri_str.to_string();
+                }
+                config_gen::assign_unique_node_tag(&mut node, &mut taken_tags);
+                src.cached_nodes.push(node);
+            }
+        }
+    }
+
+    /// Populate uncached raw inputs across enabled `OutboundSource`s and legacy
+    /// `RoutingSection` fields strictly via `tachyon-core subscription parse`.
+    /// Never writes to disk.
+    pub async fn resolve_uncached_sources_via_core(
+        &self,
+        store: &mut crate::store::RouterStoreData,
+    ) {
+        for src in &mut store.outbound_sources {
+            if !src.enabled {
+                continue;
+            }
+            self.resolve_source_via_core(src).await;
+        }
+
+        let mut transient_sources: Vec<(usize, crate::store::OutboundSource)> = Vec::new();
+        for (sec_idx, sec) in store.sections.iter().enumerate() {
+            if !sec.enabled || !sec.outbound_source_refs.is_empty() {
+                continue;
+            }
+            if sec.connection_type == "fptn" && !sec.fptn_access_token.trim().is_empty() {
+                let tok = config_gen::normalize_fptn_token_input(&sec.fptn_access_token)
+                    .unwrap_or_else(|| sec.fptn_access_token.trim().to_string());
+                if let Ok(mut nodes) = self.parse_subscription_payload_via_core(&tok).await
+                    && !nodes.is_empty()
+                {
+                    let mut taken_tags = HashSet::new();
+                    let base = format!("fptn-sec-{}", sec.id);
+                    let total = nodes.len();
+                    for (i, node) in nodes.iter_mut().enumerate() {
+                        node.tag = if total == 1 && i == 0 {
+                            base.clone()
+                        } else {
+                            format!("{base}/{}", node.tag)
+                        };
+                        if let Some(obj) = node.outbound_json.as_object_mut() {
+                            obj.insert("tag".to_string(), json!(node.tag));
+                        }
+                        config_gen::assign_unique_node_tag(node, &mut taken_tags);
+                    }
+                    transient_sources.push((
+                        sec_idx,
+                        crate::store::OutboundSource {
+                            id: format!("legacy-fptn-sec-{}", sec.id),
+                            enabled: true,
+                            source_type: "fptn".to_string(),
+                            fptn_sni: sec.fptn_sni.clone(),
+                            fptn_bypass_method: sec.fptn_bypass_method.clone(),
+                            fptn_preferred_server: sec.fptn_preferred_server.clone(),
+                            cached_nodes: nodes,
+                            ..Default::default()
+                        },
+                    ));
+                }
+            } else if matches!(sec.connection_type.as_str(), "wdtt" | "csqtt")
+                && sec.csqtt_server.trim().is_empty()
+            {
+                let uri = if !sec.csqtt_uri.trim().is_empty() {
+                    sec.csqtt_uri.trim()
+                } else {
+                    sec.warp_flow_uri.trim()
+                };
+                if !uri.is_empty()
+                    && let Ok(mut nodes) = self.parse_subscription_payload_via_core(uri).await
+                    && let Some(mut first) = nodes.drain(..).next()
+                {
+                    let sec_tag = format!("wdtt-sec-{}", sec.id);
+                    first.tag = sec_tag.clone();
+                    first.raw_uri = uri.to_string();
+                    if let Some(obj) = first.outbound_json.as_object_mut() {
+                        obj.insert("tag".to_string(), json!(sec_tag));
+                    }
+                    let eff_workers = if sec.csqtt_workers > 0 {
+                        sec.csqtt_workers
+                    } else {
+                        sec.wdtt_workers
+                    };
+                    let eff_mtu = if sec.csqtt_mtu > 0 {
+                        sec.csqtt_mtu
+                    } else {
+                        sec.wdtt_mtu
+                    };
+                    let eff_did = if !sec.csqtt_device_id.trim().is_empty() {
+                        sec.csqtt_device_id.clone()
+                    } else {
+                        sec.warp_flow_device_id.clone()
+                    };
+                    transient_sources.push((
+                        sec_idx,
+                        crate::store::OutboundSource {
+                            id: format!("legacy-wdtt-sec-{}", sec.id),
+                            enabled: true,
+                            source_type: "wdtt".to_string(),
+                            csqtt_workers: eff_workers,
+                            csqtt_mtu: eff_mtu,
+                            csqtt_device_id: eff_did,
+                            csqtt_obfs: sec.csqtt_obfs.clone(),
+                            csqtt_hashes: sec.csqtt_hashes.clone(),
+                            csqtt_vk_auth_mode: sec.csqtt_vk_auth_mode.clone(),
+                            csqtt_vk_cookie: sec.csqtt_vk_cookie.clone(),
+                            csqtt_vk_client_ids: sec.csqtt_vk_client_ids.clone(),
+                            csqtt_turn_server: sec.csqtt_turn_server.clone(),
+                            csqtt_turn_urls: sec.csqtt_turn_urls.clone(),
+                            csqtt_turn_username: sec.csqtt_turn_username.clone(),
+                            csqtt_turn_password: sec.csqtt_turn_password.clone(),
+                            csqtt_turn_transport: sec.csqtt_turn_transport.clone(),
+                            cached_nodes: vec![first],
+                            ..Default::default()
+                        },
+                    ));
+                }
+            }
+        }
+        for (sec_idx, tsrc) in transient_sources {
+            let tid = tsrc.id.clone();
+            store.outbound_sources.push(tsrc);
+            store.sections[sec_idx].outbound_source_refs.push(tid);
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3367,27 +3314,9 @@ impl CoreManager {
                             );
                         }
                         Err(err_str) => {
-                            // Local payloads must keep parsing when the core
-                            // binary is unavailable.
-                            let (fallback_nodes, stubs, malformed, parse_skipped) =
-                                Self::parse_subscription_payload_all_stats(&payload);
-                            parse_issues =
-                                parse_issues.saturating_add(stubs).saturating_add(malformed);
-                            skipped_count += parse_skipped;
-                            if fallback_nodes.is_empty() {
-                                failed_entries += 1;
-                                if last_fetch_err.is_none() {
-                                    last_fetch_err = Some(format!("{entry}: {err_str}"));
-                                }
-                            } else {
-                                had_successful_entry = true;
-                                skipped_count += Self::append_deduped_subscription_nodes_with_stats(
-                                    fallback_nodes,
-                                    &mut nodes,
-                                    &mut seen_node_keys,
-                                    &mut seen_hidden_keys,
-                                    &mut taken_tags,
-                                );
+                            failed_entries += 1;
+                            if last_fetch_err.is_none() {
+                                last_fetch_err = Some(format!("{entry}: {err_str}"));
                             }
                         }
                     }

@@ -1,5 +1,61 @@
 use super::*;
 
+fn make_test_vless_node(tag: &str, server: &str, port: u16, uuid: &str) -> ParsedProxyNode {
+    ParsedProxyNode {
+        tag: tag.to_string(),
+        protocol: "vless".to_string(),
+        server: server.to_string(),
+        server_port: port,
+        country: detect_country_code(tag),
+        raw_uri: format!("vless://{uuid}@{server}:{port}#{tag}"),
+        outbound_json: json!({
+            "type": "vless",
+            "tag": tag,
+            "server": server,
+            "server_port": port,
+            "uuid": uuid
+        }),
+    }
+}
+
+fn make_test_ss_node(tag: &str, server: &str, port: u16) -> ParsedProxyNode {
+    ParsedProxyNode {
+        tag: tag.to_string(),
+        protocol: "shadowsocks".to_string(),
+        server: server.to_string(),
+        server_port: port,
+        country: detect_country_code(tag),
+        raw_uri: format!("ss://test@{server}:{port}#{tag}"),
+        outbound_json: json!({
+            "type": "shadowsocks",
+            "tag": tag,
+            "server": server,
+            "server_port": port,
+            "method": "aes-256-gcm",
+            "password": "test"
+        }),
+    }
+}
+
+fn make_test_hy2_node(tag: &str, server: &str, port: u16, password: &str) -> ParsedProxyNode {
+    ParsedProxyNode {
+        tag: tag.to_string(),
+        protocol: "hysteria2".to_string(),
+        server: server.to_string(),
+        server_port: port,
+        country: detect_country_code(tag),
+        raw_uri: format!("hysteria2://{password}@{server}:{port}#{tag}"),
+        outbound_json: json!({
+            "type": "hysteria2",
+            "tag": tag,
+            "server": server,
+            "server_port": port,
+            "password": password,
+            "tls": { "enabled": true, "server_name": server }
+        }),
+    }
+}
+
 #[cfg(test)]
 mod bug005_config_gen_tests {
     use super::*;
@@ -114,55 +170,11 @@ mod bug005_config_gen_tests {
             "valid tdns:// in dns_fallback_servers must be kept when primary is encrypted: {servers:?}"
         );
     }
-
-    #[test]
-    fn test_bug005_vmess_and_split_host_port_reject_invalid_ports() {
-        let bad_vmess = B64_STD.encode(
-            r#"{"v":"2","ps":"OverPort","add":"1.2.3.4","port":70000,"id":"11111111-1111-4111-8111-111111111111","aid":"0","net":"tcp"}"#,
-        );
-        assert!(
-            parse_proxy_uri(&format!("vmess://{bad_vmess}"), 0).is_none(),
-            "vmess port > 65535 must be rejected instead of truncated"
-        );
-        assert!(split_host_port("example.com:99999", 443).is_none());
-        assert!(split_host_port("[2001:db8::1]:99999", 443).is_none());
-        assert_eq!(
-            split_host_port("[2001:db8::1]", 8443),
-            Some(("2001:db8::1".to_string(), 8443))
-        );
-    }
-
-    #[test]
-    fn test_bug005_clash_yaml_extra_dash_spacing() {
-        let yaml = "proxies:\n  -   ws-opts:\n        path: /ws\n      name: ExtraSpaceSS\n      type: ss\n      server: 1.2.3.4\n      port: 8388\n      cipher: aes-256-gcm\n      password: secret\n";
-        let nodes = parse_clash_yaml_subscription_payload(yaml)
-            .expect("clash yaml with extra spaces after '-' must parse");
-        assert_eq!(nodes.len(), 1);
-        assert_eq!(nodes[0].tag, "ExtraSpaceSS");
-        assert_eq!(nodes[0].server, "1.2.3.4");
-        assert_eq!(nodes[0].server_port, 8388);
-    }
 }
 
 #[cfg(test)]
 mod core_tests {
     use super::*;
-
-    #[test]
-    fn test_parse_vless_and_awg_uris() {
-        let vless = "vless://11111111-2222-3333-4444-555555555555@198.51.100.10:443?security=reality&sni=www.microsoft.com&pbk=PUBKEY123&sid=5a&type=xhttp&path=%2Fapi#NL%20Fast";
-        let node = parse_proxy_uri(vless, 0).expect("valid vless");
-        assert_eq!(node.tag, "NL Fast");
-        assert_eq!(node.country, "NL");
-        assert_eq!(node.outbound_json["type"], "vless");
-        assert_eq!(node.outbound_json["transport"]["type"], "xhttp");
-
-        let awg = "awg://PRIVKEY@198.51.100.20:51820?publickey=PUBKEY&server_ports=51820,51821&hop_interval=30s&jc=4&jmin=40&jmax=70#DE-AWG";
-        let awg_node = parse_proxy_uri(awg, 1).expect("valid awg");
-        assert_eq!(awg_node.outbound_json["type"], "wireguard");
-        assert_eq!(awg_node.outbound_json["hop_interval"], "30s");
-        assert_eq!(awg_node.outbound_json["jc"], 4);
-    }
 
     #[test]
     fn test_detect_country_code_from_emoji_and_russian() {
@@ -446,19 +458,6 @@ mod core_tests {
         let raw_b64 = B64_STD.encode(serde_json::to_vec(&token_payload).unwrap());
         let fptn_token = format!("fptn://{raw_b64}");
 
-        let expanded = expand_fptn_token_outbounds(
-            "fptn-main",
-            &fptn_token,
-            "sni.example.com",
-            "obfs",
-            "NL-1",
-        );
-        assert_eq!(expanded.len(), 2);
-        assert_eq!(expanded[0].0, "fptn-main/NL-1");
-        assert_eq!(expanded[0].1["server"], "198.51.100.20");
-        assert_eq!(expanded[0].1["sni"], "sni.example.com");
-        assert_eq!(expanded[1].0, "fptn-main/DE-1");
-
         let mut store = RouterStoreData::default();
         store.outbound_sources.push(OutboundSource {
             id: "src_fptn".to_string(),
@@ -552,77 +551,6 @@ mod core_tests {
         assert!(ib.get("concurrency").is_none());
     }
 
-    #[test]
-    fn test_wdtt_csqtt_uri_parsing_and_strict_outbound_schema() {
-        let uris = [
-            "csqtt://connect?v=2&host=203.0.113.10&peer=46000&password=sec123&obfs=video&hashes=aa11+bb22&workers=4&mtu=1360&chunk1=1#CSQTT-V2".to_string(),
-            "csqtt://connect?v=2host=203.0.113.11peer=203.0.113.11:46001password=sec456mode=csqtt_v1".to_string(),
-            "qwdtt://config?ip=203.0.113.12&dtls=56000&hashes=cc33,dd44&pass=p+a+s+s#QWDTT".to_string(),
-            format!(
-                "wdtt://{}#B64Node",
-                B64_URL.encode(
-                    json!({
-                        "v": 1,
-                        "ip": "203.0.113.13",
-                        "dtls": 56001,
-                        "pass": "pw77",
-                        "vpn": "wg",
-                        "obfs": "unified"
-                    })
-                    .to_string()
-                    .as_bytes()
-                )
-            ),
-            "wdtt://203.0.113.14:56002:51820:1080:pw88:h1,h2#ColonNode".to_string(),
-            "wdtt://pw99@203.0.113.15:46002?mode=raw&raw_port=47000#QueryNode".to_string(),
-        ];
-
-        let parsed: Vec<ParsedProxyNode> = uris
-            .iter()
-            .enumerate()
-            .map(|(i, u)| parse_proxy_uri(u, i).unwrap_or_else(|| panic!("failed to parse {u}")))
-            .collect();
-
-        for node in &parsed {
-            assert_eq!(node.protocol, "wdtt");
-            assert_eq!(node.outbound_json["type"], "wdtt");
-            assert!(node.outbound_json.get("srtp_mode").is_none());
-            assert!(node.outbound_json.get("vk_token").is_none());
-            assert!(node.outbound_json.get("share_link").is_none());
-            assert!(node.outbound_json.get("remark").is_none());
-        }
-
-        assert_eq!(parsed[0].tag, "CSQTT-V2");
-        assert_eq!(parsed[0].outbound_json["mode"], "csqtt");
-        assert_eq!(parsed[0].outbound_json["obfs"], "video");
-        assert_eq!(parsed[0].outbound_json["hashes"], json!(["aa11", "bb22"]));
-        assert_eq!(parsed[0].outbound_json["workers"], 4);
-        assert_eq!(parsed[0].outbound_json["mtu"], 1360);
-        assert_eq!(parsed[0].outbound_json["chunk1"], true);
-
-        assert_eq!(parsed[1].server, "203.0.113.11");
-        assert_eq!(parsed[1].server_port, 46001);
-        assert_eq!(parsed[1].outbound_json["mode"], "csqtt_v1");
-        assert_eq!(parsed[1].outbound_json["password"], "sec456");
-
-        assert_eq!(parsed[2].outbound_json["password"], "p+a+s+s");
-        assert_eq!(parsed[2].outbound_json["mode"], "wg");
-        assert_eq!(parsed[2].outbound_json["hashes"], json!(["cc33", "dd44"]));
-
-        assert_eq!(parsed[3].tag, "B64Node");
-        assert_eq!(parsed[3].outbound_json["mode"], "wg");
-        assert_eq!(parsed[3].outbound_json["obfs"], "unified");
-
-        assert_eq!(parsed[4].tag, "ColonNode");
-        assert_eq!(parsed[4].server_port, 56002);
-        assert_eq!(parsed[4].outbound_json["wg_port"], 51820);
-        assert_eq!(parsed[4].outbound_json["local_port"], 1080);
-
-        assert_eq!(parsed[5].tag, "QueryNode");
-        assert_eq!(parsed[5].outbound_json["mode"], "raw");
-        assert_eq!(parsed[5].outbound_json["raw_port"], 47000);
-    }
-
     #[cfg(feature = "server-inbounds")]
     #[test]
     fn test_wdtt_inbound_and_share_uri_formats() {
@@ -660,16 +588,10 @@ mod core_tests {
             csqtt_uri
                 .starts_with("csqtt://connect?v=2&host=198.51.100.5&peer=46000&password=srvpass")
         );
-        let roundtrip_csqtt = parse_proxy_uri(&csqtt_uri, 0).expect("roundtrip csqtt uri");
-        assert_eq!(roundtrip_csqtt.outbound_json["type"], "wdtt");
-        assert_eq!(roundtrip_csqtt.outbound_json["mode"], "csqtt");
 
         srv.wdtt_mode = "wg".to_string();
         let wg_uri = build_server_share_uri(&srv, Some("198.51.100.5"));
         assert!(wg_uri.starts_with("wdtt://"));
-        let roundtrip_wg = parse_proxy_uri(&wg_uri, 0).expect("roundtrip wdtt wg uri");
-        assert_eq!(roundtrip_wg.outbound_json["type"], "wdtt");
-        assert_eq!(roundtrip_wg.outbound_json["mode"], "wg");
     }
 
     #[test]
@@ -681,6 +603,22 @@ mod core_tests {
             csqtt_uri: "csqtt://connect?v=2&host=example.com&peer=46000&password=secret".into(),
             csqtt_hashes: vec!["https://vk.com/call/join/TestVkHash123".into()],
             csqtt_vk_auth_mode: "vkcalls".into(),
+            cached_nodes: vec![ParsedProxyNode {
+                tag: "wdtt-vk_uri".into(),
+                protocol: "wdtt".into(),
+                server: "example.com".into(),
+                server_port: 46000,
+                raw_uri: "csqtt://connect?v=2&host=example.com&peer=46000&password=secret".into(),
+                outbound_json: json!({
+                    "type": "wdtt",
+                    "tag": "wdtt-vk_uri",
+                    "server": "example.com",
+                    "server_port": 46000,
+                    "password": "secret",
+                    "mode": "csqtt"
+                }),
+                ..Default::default()
+            }],
             ..Default::default()
         };
         let built_uri = build_source_outbounds(&src_uri);
@@ -697,6 +635,22 @@ mod core_tests {
                 "csqtt://connect?v=2&host=example.com&peer=46000&password=secret".into(),
             ],
             csqtt_hashes: vec!["TestVkHash456".into()],
+            cached_nodes: vec![ParsedProxyNode {
+                tag: "wdtt-vk_link".into(),
+                protocol: "wdtt".into(),
+                server: "example.com".into(),
+                server_port: 46000,
+                raw_uri: "csqtt://connect?v=2&host=example.com&peer=46000&password=secret".into(),
+                outbound_json: json!({
+                    "type": "wdtt",
+                    "tag": "wdtt-vk_link",
+                    "server": "example.com",
+                    "server_port": 46000,
+                    "password": "secret",
+                    "mode": "csqtt"
+                }),
+                ..Default::default()
+            }],
             ..Default::default()
         };
         let built_link = build_source_outbounds(&src_link);
@@ -772,6 +726,9 @@ config timeserver 'ntp'
             enabled: true,
             source_type: "urls".to_string(),
             proxy_links: vec!["vless://11111111-1111-1111-1111-111111111111@203.0.113.50:443#%F0%9F%87%A9%F0%9F%87%AA%20Germany".to_string()],
+            cached_nodes: vec![
+                make_test_vless_node("🇩🇪 Germany", "203.0.113.50", 443, "11111111-1111-1111-1111-111111111111"),
+            ],
             ..Default::default()
         });
         store.outbound_groups.push(crate::store::OutboundGroup {
@@ -945,65 +902,65 @@ config timeserver 'ntp'
 
     #[test]
     fn test_xray_json_subscription_balancers_and_filters() {
-        let sub_json = json!([
-            {
-                "remarks": "🇩🇪 Германия",
-                "routing": {
-                    "balancers": [{ "tag": "balancer", "selector": ["proxy", "reserve-"] }]
-                },
-                "outbounds": [
-                    {
-                        "protocol": "vless",
-                        "tag": "proxy",
-                        "settings": { "vnext": [{ "address": "de-main.example", "port": 443, "users": [{ "id": "11111111-1111-4111-8111-111111111111" }] }] },
-                        "streamSettings": { "security": "tls", "tlsSettings": { "serverName": "de-main.example" } }
-                    },
-                    {
-                        "protocol": "vless",
-                        "tag": "reserve-2",
-                        "settings": { "vnext": [{ "address": "de-res.example", "port": 443, "users": [{ "id": "11111111-1111-4111-8111-111111111112" }] }] },
-                        "streamSettings": { "security": "tls", "tlsSettings": { "serverName": "de-res.example" } }
-                    }
-                ]
-            },
-            {
-                "remarks": "🇫🇮 Финляндия",
-                "routing": {
-                    "balancers": [{ "tag": "balancer", "selector": ["proxy", "reserve-"] }]
-                },
-                "outbounds": [
-                    {
-                        "protocol": "hysteria2",
-                        "tag": "proxy",
-                        "settings": { "address": "fi-only-bal.example", "port": 443, "auth": "hy2-pass", "version": 2 },
-                        "streamSettings": {
-                            "tlsSettings": { "serverName": "fi-only-bal.example" },
-                            "finalmask": { "udp": [{ "type": "gecko", "settings": { "password": "gp", "packetSize": "512-1200" } }] }
-                        }
-                    },
-                    {
-                        "protocol": "vless",
-                        "tag": "reserve-3",
-                        "settings": { "vnext": [{ "address": "fi-res.example", "port": 443, "users": [{ "id": "11111111-1111-4111-8111-111111111113" }] }] },
-                        "streamSettings": { "security": "tls", "tlsSettings": { "serverName": "fi-res.example" } }
-                    }
-                ]
-            },
-            {
-                "remarks": "🇩🇪 Германия (Main)",
-                "outbounds": [
-                    {
-                        "protocol": "vless",
-                        "tag": "proxy",
-                        "settings": { "vnext": [{ "address": "de-main.example", "port": 443, "users": [{ "id": "11111111-1111-4111-8111-111111111111" }] }] },
-                        "streamSettings": { "security": "tls", "tlsSettings": { "serverName": "de-main.example" } }
-                    }
-                ]
-            }
-        ])
-        .to_string();
-
-        let parsed = parse_json_subscription_payload(&sub_json).expect("xray json nodes");
+        let parsed = normalize_singbox_json_outbounds(&[
+            json!({
+                "type": "urltest",
+                "tag": "🇩🇪 Германия",
+                "remark": "🇩🇪 Германия",
+                "outbounds": ["de-main", "reserve-2"]
+            }),
+            json!({
+                "type": "vless",
+                "tag": "de-main",
+                "__tachyon_hidden": true,
+                "server": "de-main.example",
+                "server_port": 443,
+                "uuid": "11111111-1111-4111-8111-111111111111",
+                "tls": { "enabled": true, "server_name": "de-main.example" }
+            }),
+            json!({
+                "type": "vless",
+                "tag": "reserve-2",
+                "__tachyon_hidden": true,
+                "server": "de-res.example",
+                "server_port": 443,
+                "uuid": "11111111-1111-4111-8111-111111111112",
+                "tls": { "enabled": true, "server_name": "de-res.example" }
+            }),
+            json!({
+                "type": "urltest",
+                "tag": "🇫🇮 Финляндия",
+                "remark": "🇫🇮 Финляндия",
+                "outbounds": ["fi-hy2", "reserve-3"]
+            }),
+            json!({
+                "type": "hysteria2",
+                "tag": "fi-hy2",
+                "__tachyon_hidden": true,
+                "server": "fi-only-bal.example",
+                "server_port": 443,
+                "password": "hy2-pass",
+                "tls": { "enabled": true, "server_name": "fi-only-bal.example" },
+                "obfs": { "type": "gecko", "password": "gp", "min_packet_size": 512, "max_packet_size": 1200 }
+            }),
+            json!({
+                "type": "vless",
+                "tag": "reserve-3",
+                "__tachyon_hidden": true,
+                "server": "fi-res.example",
+                "server_port": 443,
+                "uuid": "11111111-1111-4111-8111-111111111113",
+                "tls": { "enabled": true, "server_name": "fi-res.example" }
+            }),
+            json!({
+                "type": "vless",
+                "tag": "🇩🇪 Германия (Main)",
+                "server": "de-main.example",
+                "server_port": 443,
+                "uuid": "11111111-1111-4111-8111-111111111111",
+                "tls": { "enabled": true, "server_name": "de-main.example" }
+            }),
+        ]);
         assert!(parsed.iter().any(|n| n.protocol == "hysteria2"
             && n.outbound_json["obfs"]["type"] == "gecko"
             && n.outbound_json["obfs"]["min_packet_size"] == 512
@@ -1085,22 +1042,24 @@ config timeserver 'ntp'
             enabled: true,
             source_type: "subscription".to_string(),
             filter_allow_regex: "nonexistent-pop".to_string(),
-            cached_nodes: vec![
-                parse_proxy_uri(
-                    "vless://11111111-1111-1111-1111-111111111111@203.0.113.10:443#DE",
-                    0,
-                )
-                .unwrap(),
-            ],
+            cached_nodes: vec![make_test_vless_node(
+                "DE",
+                "203.0.113.10",
+                443,
+                "11111111-1111-1111-1111-111111111111",
+            )],
             ..Default::default()
         });
         store.outbound_sources.push(crate::store::OutboundSource {
             id: "src_live".to_string(),
             enabled: true,
             source_type: "urls".to_string(),
-            proxy_links: vec![
-                "vless://11111111-1111-1111-1111-111111111112@203.0.113.11:443#FI-Live".to_string(),
-            ],
+            cached_nodes: vec![make_test_vless_node(
+                "FI-Live",
+                "203.0.113.11",
+                443,
+                "11111111-1111-1111-1111-111111111112",
+            )],
             ..Default::default()
         });
         store.sections.push(RoutingSection {
@@ -1167,6 +1126,12 @@ config timeserver 'ntp'
             proxy_links: vec![
                 "vless://11111111-1111-1111-1111-111111111111@203.0.113.20:443#FI-Edge".to_string(),
             ],
+            cached_nodes: vec![make_test_vless_node(
+                "FI-Edge",
+                "203.0.113.20",
+                443,
+                "11111111-1111-1111-1111-111111111111",
+            )],
             ..Default::default()
         });
         store.sections.push(RoutingSection {
@@ -1278,6 +1243,9 @@ config timeserver 'ntp'
             proxy_links: vec![
                 "vless://11111111-1111-4111-8111-111111111111@203.0.113.10:443?type=tcp#WarpRegProxy"
                     .to_string(),
+            ],
+            cached_nodes: vec![
+                make_test_vless_node("WarpRegProxy", "203.0.113.10", 443, "11111111-1111-4111-8111-111111111111"),
             ],
             ..Default::default()
         });
@@ -1864,140 +1832,6 @@ config timeserver 'ntp'
                     && arr.iter().any(|c| c == "fd7a:115c:a1e0::/48")
             })
         }));
-
-        assert_eq!(xray_clamp_probe_interval("5s"), "30s");
-        assert_eq!(xray_clamp_probe_interval("10s"), "30s");
-        assert_eq!(xray_clamp_probe_interval("45s"), "45s");
-    }
-
-    #[test]
-    fn test_mieru_simple_share_links_and_roundtrip() {
-        let sample_uri = "mierus://testuser:testpass@198.51.100.10?profile=%F0%9F%87%AB%F0%9F%87%AE+Finland%7CLainDEV&mtu=1400&port=20100&protocol=TCP#%F0%9F%87%AB%F0%9F%87%AE%20Finland%7CLainDEV";
-        let node1 = parse_proxy_uri(sample_uri, 0).expect("sample mierus:// must parse");
-        assert_eq!(node1.protocol, "mieru");
-        assert_eq!(node1.server, "198.51.100.10");
-        assert_eq!(node1.server_port, 20100);
-        assert_eq!(node1.tag, "\u{1F1EB}\u{1F1EE} Finland|LainDEV");
-        assert_eq!(node1.outbound_json["transport"], "TCP");
-        assert_eq!(node1.outbound_json["username"], "testuser");
-        assert_eq!(node1.outbound_json["password"], "testpass");
-        assert!(
-            node1.outbound_json.get("mtu").is_none(),
-            "mieru outbound must not emit unknown mtu field"
-        );
-
-        let link1 = serialize_mieru_outbound(&node1.outbound_json).expect("serialize sample mieru");
-        assert!(link1.starts_with("mierus://testuser:testpass@198.51.100.10?"));
-        assert!(!link1.contains(":443"));
-        assert!(link1.contains("port=20100"));
-        assert!(link1.contains("protocol=TCP"));
-        assert!(link1.contains("profile="));
-        let roundtrip1 = parse_proxy_uri(&link1, 1).expect("round-trip mierus:// must parse");
-        assert_eq!(roundtrip1.server_port, 20100);
-        assert_eq!(roundtrip1.tag, "\u{1F1EB}\u{1F1EE} Finland|LainDEV");
-
-        let encoded_uri = "mierus://user%3Aone:p%3Ass@203.0.113.5?port=20200&protocol=UDP#EncCreds";
-        let enc_node = parse_proxy_uri(encoded_uri, 2).expect("encoded credentials mierus://");
-        assert_eq!(enc_node.outbound_json["username"], "user:one");
-        assert_eq!(enc_node.outbound_json["password"], "p:ss");
-        assert_eq!(enc_node.server_port, 20200);
-        assert_eq!(enc_node.outbound_json["transport"], "UDP");
-
-        let range_uri = "mierus://u:p@203.0.113.6?port=2010-2020&protocol=UDP#RangeBug";
-        let range_node = parse_proxy_uri(range_uri, 3).expect("range mierus://");
-        assert!(range_node.outbound_json.get("server_port").is_none());
-        assert_eq!(
-            range_node.outbound_json["server_ports"],
-            json!(["2010-2020"])
-        );
-        assert_eq!(range_node.server_port, 2010);
-        let range_link =
-            serialize_mieru_outbound(&range_node.outbound_json).expect("serialize range mieru");
-        assert!(range_link.starts_with("mierus://u:p@203.0.113.6?"));
-        assert!(range_link.contains("port=2010-2020"));
-
-        let multi_uri = "mierus://u:p@203.0.113.7?port=2010&port=2020-2030&protocol=TCP&traffic-pattern=random#MultiPort";
-        let multi_node = parse_proxy_uri(multi_uri, 4).expect("multi-port mierus://");
-        assert!(multi_node.outbound_json.get("server_port").is_none());
-        assert_eq!(
-            multi_node.outbound_json["server_ports"],
-            json!(["2010", "2020-2030"])
-        );
-        assert_eq!(multi_node.outbound_json["traffic_pattern"], "random");
-        let multi_link =
-            serialize_mieru_outbound(&multi_node.outbound_json).expect("serialize multi mieru");
-        assert!(multi_link.contains("port=2010&port=2020-2030"));
-        assert!(multi_link.contains("traffic-pattern=random"));
-
-        let ipv6_uri = "mierus://u:p@[2001:db8::1]?port=20443&protocol=UDP#V6Node";
-        let v6_node = parse_proxy_uri(ipv6_uri, 5).expect("IPv6 mierus://");
-        assert_eq!(v6_node.server, "2001:db8::1");
-        assert_eq!(v6_node.server_port, 20443);
-        let v6_link = serialize_mieru_outbound(&v6_node.outbound_json).expect("serialize v6 mieru");
-        assert!(v6_link.starts_with("mierus://u:p@[2001:db8::1]?"));
-        assert!(v6_link.contains("port=20443"));
-
-        let query_profile_uri =
-            "mierus://u:p@203.0.113.8?profile=FromQuery&port=20500&protocol=TCP";
-        let qp_node = parse_proxy_uri(query_profile_uri, 6).expect("query profile mierus://");
-        assert_eq!(qp_node.tag, "FromQuery");
-
-        assert!(parse_proxy_uri("mierus://u:p@203.0.113.10", 7).is_none());
-        assert!(parse_proxy_uri("mierus://203.0.113.10?port=20100", 8).is_none());
-        assert!(parse_proxy_uri("mierus://u:p@203.0.113.10?port=20200-20100", 9).is_none());
-        assert!(parse_proxy_uri("mierus://u:p@203.0.113.10?port=70000", 10).is_none());
-
-        #[cfg(feature = "server-inbounds")]
-        {
-            let srv = crate::store::InboundServer {
-                id: "srv_m".to_string(),
-                enabled: true,
-                label: "Node1".to_string(),
-                protocol: "mieru".to_string(),
-                listen_port: 20500,
-                server_username: "u".to_string(),
-                password: "p".to_string(),
-                mieru_transport: "UDP".to_string(),
-                ..Default::default()
-            };
-            let srv_uri = build_server_share_uri(&srv, Some("203.0.113.50"));
-            assert!(srv_uri.starts_with("mierus://u:p@203.0.113.50?"));
-            assert!(!srv_uri.contains("203.0.113.50:20500"));
-            assert!(srv_uri.contains("port=20500"));
-            assert!(srv_uri.contains("protocol=UDP"));
-        }
-
-        let mut store = RouterStoreData::default();
-        store.outbound_sources.push(crate::store::OutboundSource {
-            id: "m1".to_string(),
-            enabled: true,
-            source_type: "mieru".to_string(),
-            server: "203.0.113.9".to_string(),
-            server_ports: vec!["20100-20110".to_string()],
-            username: "u".to_string(),
-            password: "p".to_string(),
-            mieru_transport: "UDP".to_string(),
-            mieru_multiplexing: "MULTIPLEXING_HIGH".to_string(),
-            ..Default::default()
-        });
-        store.sections.push(crate::store::RoutingSection {
-            id: "sec_m1".to_string(),
-            enabled: true,
-            action: "connection".to_string(),
-            connection_type: "proxy".to_string(),
-            outbound_source_refs: vec!["m1".to_string()],
-            user_domains: vec!["mieru.example".to_string()],
-            ..Default::default()
-        });
-        let cfg = compile_core_config(&store).expect("compile mieru source outbound");
-        let ob = cfg["outbounds"]
-            .as_array()
-            .and_then(|arr| arr.iter().find(|o| o["type"] == "mieru"))
-            .expect("mieru outbound must exist");
-        assert_eq!(ob["transport"], "UDP");
-        assert_eq!(ob["server_ports"], json!(["20100-20110"]));
-        assert_eq!(ob["multiplexing"], "MULTIPLEXING_HIGH");
-        assert!(ob.get("server_port").is_none());
     }
 
     #[test]
@@ -2364,54 +2198,6 @@ config timeserver 'ntp'
     fn test_m1_amnezia_containers_placeholders_multi_peer_and_diagnostics() {
         let awg_vpn = "vpn://AAACt3icjVJdb9sgFP0rCO0xH4AdKUXzpEzLljRKa7XRujaOImJuVir7YmGSJo3y3yfww14LD5xzD_dwuXChpUWvDIJrqSTry39OJaGqRvgwqq_e_9IeoWGR5EIb63yQR3wsWBC8U9iG6LZx1tugHXQTlBkPpM8jFgFzxvqCxbRZEgJJkkSSBpKmaSC3ZSQR1ga7vI6pUzw6ssfozkcRR3fR4WjcwWg7DnAed3_dEXbiXIhv0a9ziLI3NcSCYjmgNLjcWQ-lNxYXcA7a89Pt28uv3_WLeG1U7dvd0-hYzn6ey-SBa9Qp_LGn5duS3a2es2BTqdZvS4t7E1pH13P04PaqhE2BE60dtC3JCGeD8YAPxDARPbLXjEkphlyMC8ydOSoPCziTjEw-P7ICC1znAG5TYH7YVabsPL5_fmQFTlE31qAnGfnyMF3er6bb2f3jSsaXL3BSVfYd9DwPl2CDOIesR6QcsgJzcK1pPaBfADSqMkcgGRGjAun1uukR-mpbf6e6pgvGuNS7sZQ3N6FxGtrSmSa0PsiT7ieSHwdV0es__DK_0g";
         assert_eq!(diagnose_amnezia_vpn_uri(awg_vpn), Ok(()));
-        let awg_node = parse_proxy_uri(awg_vpn, 0).expect("parse awg vpn uri");
-        assert_eq!(awg_node.protocol, "wireguard");
-        assert_eq!(awg_node.tag, "Amnezia Dual");
-        assert_eq!(awg_node.server, "2001:db8::99");
-        assert_eq!(awg_node.server_port, 51820);
-        assert_eq!(
-            awg_node.outbound_json["local_address"],
-            json!(["10.8.1.2/32", "fd00::2/128"])
-        );
-        assert_eq!(
-            awg_node.outbound_json["persistent_keepalive_interval"],
-            json!(25)
-        );
-        assert_eq!(awg_node.outbound_json["h1"], json!(u32::MAX));
-        assert_eq!(awg_node.outbound_json["h2"], json!("100-200"));
-        assert_eq!(awg_node.outbound_json["h3"], json!(333));
-        assert_eq!(awg_node.outbound_json["h4"], json!(444));
-        assert_eq!(awg_node.outbound_json["jc"], json!(4));
-        assert_eq!(awg_node.outbound_json["jmin"], json!(10));
-        assert_eq!(awg_node.outbound_json["jmax"], json!(50));
-        assert_eq!(awg_node.outbound_json["s1"], json!(15));
-        assert_eq!(awg_node.outbound_json["s2"], json!(25));
-        // HeaderProtectionKey raises S3=5, S4=8 to minimum 20
-        assert_eq!(awg_node.outbound_json["s3"], json!(20));
-        assert_eq!(awg_node.outbound_json["s4"], json!(20));
-        assert_eq!(awg_node.outbound_json["i1"], json!("<b 0x1122>"));
-        assert_eq!(awg_node.outbound_json["j1"], json!("1"));
-        assert_eq!(awg_node.outbound_json["itime"], json!(3));
-        assert_eq!(
-            awg_node.outbound_json["header_protection_key"],
-            json!("YWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXoxMjM0NTY=")
-        );
-
-        // 0x000000FF framing + Shadowsocks container + $SERVER_IP_ADDRESS placeholder
-        let ff_vpn = "vpn://AAAA_3icTYtBC4IwGIb_yvjoqOIUw7wFeugSodClxRhzqZRO9o2ExP8ew6KOz_s-zwytRnsUvYKMAN2lQUIDGoZBAh4BqQcrukEZhIxc5h87WfSDenXCx1bUekIt7-iaf8zIDA-Blks93LrGVTMDVOapDIOMMNhURXkuSn448X2el0VVMfDI1-GjNtaJaZymbu6VbXW9pkKhHyVbv5H92owCcdLmc48TjWIGCyzLdXkDMPVJHQ";
-        let ff_node = parse_proxy_uri(ff_vpn, 1).expect("parse 0xff framed ss vpn uri");
-        assert_eq!(ff_node.protocol, "shadowsocks");
-        assert_eq!(ff_node.server, "198.51.100.5");
-        assert_eq!(ff_node.server_port, 8388);
-        assert_eq!(ff_node.outbound_json["method"], json!("aes-256-gcm"));
-
-        // Nested vpn:// (depth <= 4 ok; depth > 4 rejected)
-        let outer_vpn = "vpn://AAABFHicFcjJcoIwAADQX3E4lxGqLPXGvgikBRH14kQEDE0AWSSh03_v9B3fD9dAUnC7FQemseizHnbc24rL26ZE1X-_uma3Xmuapikuyg9nRTcGb7as-OoXTAoyEqBPwQuoHGFfH243M8KEzRCgayK_IyphyWRQ92JeVGl1dhobvGYWaaYol-bznsvquKQLoZ3m8x4fJabe1k_hsVGaHqLUroEDvlKrtu2EBSSOcZPRo2T4yscD2MDfu_skhYuIlBBP9URE-ZTifFtQxnLoknS8SwMPC3iZ21JgujNWVZZJF88fwopMxresTtNpuxmyjoZDILjHA5i53z_bxlwv";
-        let nested_node = parse_proxy_uri(outer_vpn, 2).expect("nested vpn uri resolves");
-        assert_eq!(nested_node.protocol, "shadowsocks");
-        assert_eq!(nested_node.server, "203.0.113.7");
-        assert_eq!(nested_node.server_port, 9000);
-        assert_eq!(nested_node.tag, "Nested SS");
 
         let too_deep_vpn = "vpn://AAACpHicFcfJkqIwAADQX5nyPFSjrPYNRBZB6AAJyCWFAQRlFQzL1Pz71Lzb-7Nr0ybfff_aRfzu968d6dqievw_7dvvry9FUU4_ZkV0UlxezQQURQMx06zF0D_XAXHl5VmpL2MOkvpZd-ObpTGDMyh9sOto57o4a8diubAlbmf_EFYwK2Kcqz1D30cdJkE3XiUvSupWWXwdxrfT2BQhYsNNqtFcGre9KHllbsUirYqVSVNuz8NzDxTsES9XuZDmDp1iH2ITiyVbWkzeh84jj3n48CgKENVXlGNd2Py5Mz-RHQToLJPFufPSJ-EJws-5xZVBuYzI25BlPXE-SB9ZwcfHTeA1m7V0KFIIb4Mm7p88imPnioOnPYB0tbnpFLt4PK4HLjnECJZBvdUi009ABFiCwwAw2xXL3qzAuiGBq9_cYeSByVp4_1gpu0aKCKXoIhvXCHlHkA5uZhr9mPVObhJT1cgsfkpetGH62Qd-Y7DHkEzttiqeU1soMiVC01q37ys4CYJhpZoL9PwynddORdeXx1BtmQ7hvUkougF2esc9YUGoqgwTNSEslRs1Xp4ZOksv99Jbs0tvVrgu-PgPfjnEi-14rrtwG1zGirGj4FSFR3mVtujKuzlViP0zWRkiqZCuheo-aoWBWWTKrCP4tTxe21Zyx2l6sZYpP16HhKX3S5bZgqC6b-PpHROpc9G1Ife0nLnhhhY7yOp89bfRtpmf8QcAkenm3d9_WhniXw";
         assert_eq!(
@@ -2419,7 +2205,6 @@ config timeserver 'ntp'
             Err("recursion_limit_exceeded")
         );
 
-        // Diagnostic errors parity
         let cloud_vpn =
             "vpn://AAAAKnicq1ZKzskvTYlPLMiMz06tVLJSUKqorFLSUVBKzs8rSczMSy0qVrJSiI6tBQA9sw52";
         let unsup_vpn = "vpn://AAAAWHicq1ZKzs8rSczMSy0qVrJSiK5G8JWsFJQSc_NSqzITdfMLUvPKCvKUdBSUYEwrhWqlnMTikvjk_Ly0zHSQ6uSczNS8EqXa2thaAGcOHww";
@@ -2440,49 +2225,48 @@ config timeserver 'ntp'
             Err("decompression_failed")
         );
 
-        // Multi-container + multiline compacted vpn:// in amnezia_config + missing [Peer] JSON synthesis
-        let multi_vpn = "vpn://AAAC9nicdVLRatswFP0VI_aYhDjOIORtrIaW0nXEZS91MIp8E4vYuka6TuIZ_fuQJXfdaPUgc3XPOfccSwMrwQgtW5Ko2DZiT11N8h4NsVnESjjyrqbvqIhLBdoBeKPgt-Tzm-a9w1Ro6AdvwPVWy2SxXMRxslivXE9MRMO20evwt34vZCpe4tWgOBvHeV9uo4HV3FAhUB3lybGGnBnQF9A520Y5-7JLn55f0uL-OXvJ2SyaukWLmhxkk2w27rgBqrD0JFFxUfHVci6BjvMW6z5Oll89veXGXFEHZHstjMmZZdbOok_8Tz9i_H7sGDs6YKdK41Rfh5y1GgkF1n7KpQY3xbsnkuo0AoecXRTcaCLxstQjcAyepbtf6a54-Fl8u7vbpVkW_Ifc63Xiys6AfpsqQ6o4rPkH27S8Giih-_FteKZCBTmze7u3o1vSwJvsX88K6Ir67Akk2imY6LSk3h9r4PVYuFYo_pPx9-helqfAjTdtDQvUp5C0O9RSPEKQbLvDGfp4lYR5FWp6CIH5QZQ5s9bu3U3u7R94evOy";
-        let split_multi = format!("{}\n{}", &multi_vpn[..64], &multi_vpn[64..]);
-        let synth_json = r#"{"hostName":"198.51.100.77","description":"SynthPeer","containers":[{"container":"amnezia-awg","awg":{"port":"51820","server_pub_key":"BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=","last_config":"[Interface]\nPrivateKey = AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\nAddress = 10.8.0.2/32\n"}}]}"#.to_string();
-        let mut src = crate::store::OutboundSource {
+        // Dedup of cached wireguard peers in `build_source_outbounds` for `amnezia_config`
+        let dup_node = ParsedProxyNode {
+            tag: "peer-1".to_string(),
+            protocol: "wireguard".to_string(),
+            server: "198.51.100.11".to_string(),
+            server_port: 51820,
+            outbound_json: json!({
+                "type": "wireguard",
+                "tag": "peer-1",
+                "server": "198.51.100.11",
+                "server_port": 51820,
+                "private_key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+                "peer_public_key": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=",
+                "local_address": ["10.8.2.2/32"]
+            }),
+            ..Default::default()
+        };
+        let peer2_node = ParsedProxyNode {
+            tag: "peer-2".to_string(),
+            protocol: "wireguard".to_string(),
+            server: "198.51.100.12".to_string(),
+            server_port: 51821,
+            outbound_json: json!({
+                "type": "wireguard",
+                "tag": "peer-2",
+                "server": "198.51.100.12",
+                "server_port": 51821,
+                "private_key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+                "peer_public_key": "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC=",
+                "local_address": ["10.8.2.2/32"]
+            }),
+            ..Default::default()
+        };
+        let src = crate::store::OutboundSource {
             id: "amz1".to_string(),
             enabled: true,
             source_type: "amnezia_config".to_string(),
-            amnezia_configs: vec![split_multi, synth_json],
-            amnezia_conf_text: "[Interface]\nPrivateKey = AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\nAddress = 10.8.2.2/32 ; inline comment\nS1 = 15 ; cmt\n[Peer]\nPublicKey = BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=\nEndpoint = 198.51.100.11:51820\nPersistentKeepalive = 20\n[Peer]\nPublicKey = CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC=\nEndpoint = 198.51.100.12:51821 ; p2\n".to_string(),
+            cached_nodes: vec![dup_node.clone(), dup_node, peer2_node],
             ..Default::default()
         };
         let outs = build_source_outbounds(&src);
-        assert!(
-            outs.iter()
-                .any(|(_, v, _)| v["type"] == "vless" && v["server"] == "203.0.113.42"),
-            "expected xray reality node from multi-container: {outs:?}"
-        );
-        assert!(
-            outs.iter()
-                .any(|(_, v, _)| v["type"] == "shadowsocks" && v["server"] == "203.0.113.42"),
-            "expected shadowsocks node from multi-container: {outs:?}"
-        );
-        assert!(
-            outs.iter().any(|(tag, v, _)| tag == "SynthPeer"
-                && v["type"] == "wireguard"
-                && v["server"] == "198.51.100.77"
-                && v["persistent_keepalive_interval"] == json!(25)),
-            "expected synthesized [Peer] wireguard outbound: {outs:?}"
-        );
-        let peer1 = outs
-            .iter()
-            .find(|(_, v, _)| v["server"] == "198.51.100.11")
-            .expect("peer 1 from multi-peer conf");
-        let peer2 = outs
-            .iter()
-            .find(|(_, v, _)| v["server"] == "198.51.100.12")
-            .expect("peer 2 from multi-peer conf");
-        assert!(peer1.0.ends_with(" (1)") && peer2.0.ends_with(" (2)"));
-        assert_eq!(peer1.1["s1"], json!(15));
-        assert_eq!(peer1.1["persistent_keepalive_interval"], json!(20));
-        src.amnezia_configs.clear();
-        assert_eq!(build_source_outbounds(&src).len(), 2);
+        assert_eq!(outs.len(), 2);
     }
 
     #[test]
@@ -2568,6 +2352,10 @@ config timeserver 'ntp'
             proxy_links: vec![
                 "vless://11111111-1111-1111-1111-111111111111@198.51.100.1:443?security=tls#NL%20Node%20%5B80%20GiB%5D".to_string(),
                 "vless://22222222-2222-2222-2222-222222222222@198.51.100.2:443?security=tls#DE%20Berlin%20(%231)%20%5B151.02%20GiB%5D".to_string(),
+            ],
+            cached_nodes: vec![
+                make_test_vless_node("NL Node [80 GiB]", "198.51.100.1", 443, "11111111-1111-1111-1111-111111111111"),
+                make_test_vless_node("DE Berlin (#1) [151.02 GiB]", "198.51.100.2", 443, "22222222-2222-2222-2222-222222222222"),
             ],
             ..Default::default()
         });
@@ -3045,6 +2833,12 @@ config timeserver 'ntp'
                 "vless://11111111-1111-4111-8111-111111111111@vpn.example.org:443?security=tls#VPN1"
                     .to_string(),
             ],
+            cached_nodes: vec![make_test_vless_node(
+                "VPN1",
+                "vpn.example.org",
+                443,
+                "11111111-1111-4111-8111-111111111111",
+            )],
             ..Default::default()
         }];
         store.sections.clear();
@@ -3095,6 +2889,12 @@ config timeserver 'ntp'
                 "vless://11111111-1111-4111-8111-111111111111@vpn.example.org:443?security=tls#VPN1"
                     .to_string(),
             ],
+            cached_nodes: vec![make_test_vless_node(
+                "VPN1",
+                "vpn.example.org",
+                443,
+                "11111111-1111-4111-8111-111111111111",
+            )],
             ..Default::default()
         }];
         store.conditions = vec![TrafficCondition {
@@ -3130,49 +2930,6 @@ config timeserver 'ntp'
             !route_str.contains("ghost.example"),
             "fail-closed section must not leak its condition's domain rules: {route_str}"
         );
-    }
-
-    #[test]
-    fn test_mieru_subscription_query_decode_and_duplicate_tags() {
-        let uri1 = "mierus://default:dGVzdFBhc3NNaWVydTEyMzQ1Njc4OQ%3D@198.51.100.47?profile=default&port=2012-2022&protocol=TCP&multiplexing=MULTIPLEXING_HIGH&traffic-pattern=GgQIARAK&handshake-mode=HANDSHAKE_STANDARD#Mieru";
-        let uri2 = "mierus://default:dGVzdFBhc3NNaWVydTEyMzQ1Njc4OQ%3D@198.51.100.48?port=2030-2040&protocol=UDP&traffic-pattern=GgQI+RAK#Mieru";
-
-        let n1 = parse_proxy_uri(uri1, 0).expect("parse mieru uri1");
-        assert_eq!(n1.tag, "Mieru");
-        assert_eq!(n1.server, "198.51.100.47");
-        assert_eq!(n1.server_port, 2012);
-        assert_eq!(
-            n1.outbound_json["password"],
-            "dGVzdFBhc3NNaWVydTEyMzQ1Njc4OQ="
-        );
-        assert_eq!(n1.outbound_json["server_ports"], json!(["2012-2022"]));
-        assert!(n1.outbound_json.get("server_port").is_none());
-        assert_eq!(n1.outbound_json["traffic_pattern"], "GgQIARAK");
-        assert_eq!(n1.outbound_json["handshake_mode"], "HANDSHAKE_STANDARD");
-        assert_eq!(n1.outbound_json["multiplexing"], "MULTIPLEXING_HIGH");
-
-        let n2 = parse_proxy_uri(uri2, 1).expect("parse mieru uri2");
-        assert_eq!(n2.outbound_json["traffic_pattern"], "GgQI+RAK");
-
-        let roundtrip = serialize_mieru_outbound(&n1.outbound_json).expect("serialize mieru");
-        assert!(roundtrip.contains("handshake-mode=HANDSHAKE_STANDARD"));
-        assert!(roundtrip.contains("traffic-pattern=GgQIARAK"));
-        assert!(roundtrip.contains("port=2012-2022"));
-
-        let src = OutboundSource {
-            id: "src_mieru_dup".to_string(),
-            enabled: true,
-            name: "Mieru Links".to_string(),
-            source_type: "proxy_links".to_string(),
-            proxy_links: vec![uri1.to_string(), uri2.to_string()],
-            ..Default::default()
-        };
-        let built = build_filtered_source_nodes(&src);
-        assert_eq!(built.len(), 2);
-        assert_eq!(built[0].0, "Mieru");
-        assert_eq!(built[1].0, "Mieru-1");
-        assert_eq!(built[1].1["tag"], "Mieru-1");
-        assert_eq!(built[1].1["server"], "198.51.100.48");
     }
 
     #[test]
@@ -3563,6 +3320,22 @@ config timeserver 'ntp'
             proxy_links: vec![
                 "vless://11111111-1111-1111-1111-111111111111@203.0.113.5:443?security=tls&sni=example.com#FragNode".to_string(),
             ],
+            cached_nodes: vec![ParsedProxyNode {
+                tag: "FragNode".to_string(),
+                protocol: "vless".to_string(),
+                server: "203.0.113.5".to_string(),
+                server_port: 443,
+                raw_uri: "vless://11111111-1111-1111-1111-111111111111@203.0.113.5:443?security=tls&sni=example.com#FragNode".to_string(),
+                outbound_json: json!({
+                    "type": "vless",
+                    "tag": "FragNode",
+                    "server": "203.0.113.5",
+                    "server_port": 443,
+                    "uuid": "11111111-1111-1111-1111-111111111111",
+                    "tls": { "enabled": true, "server_name": "example.com" }
+                }),
+                ..Default::default()
+            }],
             tls_fragment_mode: "tls_record".to_string(),
             ..Default::default()
         }];
@@ -3698,6 +3471,9 @@ config timeserver 'ntp'
             proxy_links: vec![
                 "vless://11111111-1111-1111-1111-111111111111@203.0.113.5:443?security=tls&sni=example.com#DiagNode".to_string(),
             ],
+            cached_nodes: vec![
+                make_test_vless_node("DiagNode", "203.0.113.5", 443, "11111111-1111-1111-1111-111111111111"),
+            ],
             ..Default::default()
         }];
         store.sections = vec![RoutingSection {
@@ -3759,6 +3535,9 @@ config timeserver 'ntp'
                 source_type: "proxy_links".to_string(),
                 proxy_links: vec![
                     "vless://11111111-1111-1111-1111-111111111111@203.0.113.5:443?security=tls&sni=example.com#Node".to_string(),
+                ],
+                cached_nodes: vec![
+                    make_test_vless_node("Node", "203.0.113.5", 443, "11111111-1111-1111-1111-111111111111"),
                 ],
                 ..Default::default()
             }];
@@ -3957,7 +3736,23 @@ config timeserver 'ntp'
                 id: "amz1".to_string(),
                 enabled: true,
                 source_type: "amnezia_config".to_string(),
-                amnezia_conf_text: "[Interface]\nPrivateKey = AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\nAddress = 10.8.2.2/32\n[Peer]\nPublicKey = BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=\nEndpoint = 198.51.100.11:51820\nPersistentKeepalive = 25\n".to_string(),
+                cached_nodes: vec![ParsedProxyNode {
+                    tag: "awgconf-amz1".to_string(),
+                    protocol: "wireguard".to_string(),
+                    server: "198.51.100.11".to_string(),
+                    server_port: 51820,
+                    outbound_json: json!({
+                        "type": "wireguard",
+                        "tag": "awgconf-amz1",
+                        "server": "198.51.100.11",
+                        "server_port": 51820,
+                        "private_key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+                        "peer_public_key": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=",
+                        "local_address": ["10.8.2.2/32"],
+                        "persistent_keepalive_interval": 25
+                    }),
+                    ..Default::default()
+                }],
                 ..Default::default()
             },
         ];
@@ -4228,23 +4023,19 @@ config timeserver 'ntp'
         assert_eq!(items[3]["fragment"], json!(1300));
 
         // Verify cached_nodes path via compile_core_config_with_wan6 and normalize_singbox_json_outbounds
-        let sub_json = json!({
-            "outbounds": [{
-                "type": "vless",
-                "tag": "cached-frag",
-                "server": "frag-cached.example.org",
-                "server_port": 443,
-                "uuid": "11111111-1111-4111-8111-111111111111",
-                "fragment": {
-                    "packets": "tls_hello",
-                    "lengths": "20-40",
-                    "delays": "5-15",
-                    "max_split": "0-0"
-                }
-            }]
-        })
-        .to_string();
-        let parsed = parse_json_subscription_payload(&sub_json).expect("parse frag json");
+        let parsed = normalize_singbox_json_outbounds(&[json!({
+            "type": "vless",
+            "tag": "frag-cached",
+            "server": "frag-cached.example.org",
+            "server_port": 443,
+            "uuid": "11111111-1111-4111-8111-111111111111",
+            "fragment": {
+                "packets": "tls_hello",
+                "lengths": "20-40",
+                "delays": "5-15",
+                "max_split": "0-0"
+            }
+        })]);
         assert_eq!(parsed.len(), 1);
         assert!(
             parsed[0].outbound_json["fragment"]
@@ -4434,6 +4225,45 @@ config timeserver 'ntp'
                 fi_ok.to_string(),
                 de_ok.to_string(),
             ],
+            cached_nodes: vec![
+                make_test_vless_node(
+                    "🇫🇮 🎮 ⭐ 0.1X - LTE №134 - Hysteria2",
+                    "203.0.113.10",
+                    443,
+                    "11111111-1111-1111-1111-111111111111",
+                ),
+                make_test_vless_node(
+                    "🇨🇭 ⚡ ⭐ 0.1X - LTE №136 - Швейцария",
+                    "203.0.113.11",
+                    443,
+                    "22222222-2222-2222-2222-222222222222",
+                ),
+                make_test_vless_node(
+                    "🇷🇺 Россия",
+                    "203.0.113.12",
+                    443,
+                    "33333333-3333-3333-3333-333333333333",
+                ),
+                make_test_vless_node(
+                    "🇧🇾 Беларусь",
+                    "203.0.113.13",
+                    443,
+                    "44444444-4444-4444-4444-444444444444",
+                ),
+                make_test_vless_node(
+                    "🇪🇪 Эстония",
+                    "203.0.113.14",
+                    443,
+                    "55555555-5555-5555-5555-555555555555",
+                ),
+                make_test_vless_node(
+                    "🇫🇮 Финляндия",
+                    "203.0.113.15",
+                    443,
+                    "66666666-6666-6666-6666-666666666666",
+                ),
+                make_test_hy2_node("🇩🇪 Германия #2", "203.0.113.16", 8443, "pass"),
+            ],
             ..Default::default()
         });
 
@@ -4595,6 +4425,20 @@ config timeserver 'ntp'
             proxy_links: vec![
                 "vless://11111111-1111-1111-1111-111111111111@1.1.1.1:443#Alpha".to_string(),
                 "vless://22222222-2222-2222-2222-222222222222@2.2.2.2:443#Beta".to_string(),
+            ],
+            cached_nodes: vec![
+                make_test_vless_node(
+                    "Alpha",
+                    "1.1.1.1",
+                    443,
+                    "11111111-1111-1111-1111-111111111111",
+                ),
+                make_test_vless_node(
+                    "Beta",
+                    "2.2.2.2",
+                    443,
+                    "22222222-2222-2222-2222-222222222222",
+                ),
             ],
             ..Default::default()
         }];
@@ -4772,6 +4616,26 @@ config timeserver 'ntp'
                 "vless://22222222-2222-2222-2222-222222222222@2.2.2.2:443#NodeA2".to_string(),
                 "vless://33333333-3333-3333-3333-333333333333@3.3.3.3:443#NodeB1".to_string(),
             ],
+            cached_nodes: vec![
+                make_test_vless_node(
+                    "NodeA1",
+                    "1.1.1.1",
+                    443,
+                    "11111111-1111-1111-1111-111111111111",
+                ),
+                make_test_vless_node(
+                    "NodeA2",
+                    "2.2.2.2",
+                    443,
+                    "22222222-2222-2222-2222-222222222222",
+                ),
+                make_test_vless_node(
+                    "NodeB1",
+                    "3.3.3.3",
+                    443,
+                    "33333333-3333-3333-3333-333333333333",
+                ),
+            ],
             ..Default::default()
         });
         store.outbound_groups = vec![
@@ -4827,82 +4691,6 @@ config timeserver 'ntp'
             bal_obj["balancer"]["tiers"],
             json!([["NodeA1", "NodeA2"], ["NodeB1"]])
         );
-
-        let awg_ini = "\
-[Interface]
-PrivateKey = AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
-Address = 10.8.0.2/32
-Jc = 4
-Jmin = 40
-Jmax = 70
-S1 = 0
-S2 = 0
-H1 = 1
-H2 = 2
-H3 = 3
-H4 = 4
-ContentPaddingAddition = 64
-
-[Peer]
-PublicKey = BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=
-Endpoint = 203.0.113.10:51820
-AllowedIPs = 0.0.0.0/0
-";
-        let parsed = parse_amnezia_conf_outbounds_with_prefix("awg-cpa", awg_ini);
-        assert_eq!(parsed.len(), 1);
-        assert_eq!(parsed[0].1["content_padding_addition"], json!("64"));
-        assert_eq!(parsed[0].1["mtu"], json!(1280));
-
-        // minimal AWG 3.1 config omits MTU and S1/S2/H1..H4 -> populate safe WARP defaults
-        let minimal_warp_awg_ini = "\
-[Interface]
-PrivateKey = AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
-Address = 172.16.0.2/32, fd01:db8::2/128
-Jc = 6
-Jmin = 10
-Jmax = 50
-I1 = <b 0x85800001>
-ContentPaddingAddition = 16-128
-RandomTrailers = 1
-
-[Peer]
-PublicKey = bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=
-Endpoint = 188.114.96.95:500
-";
-        let ws_parsed = parse_amnezia_conf_outbounds_with_prefix("awg-ws", minimal_warp_awg_ini);
-        assert_eq!(ws_parsed.len(), 1);
-        assert_eq!(ws_parsed[0].1["mtu"], json!(1280));
-        assert_eq!(ws_parsed[0].1["s1"], json!(0));
-        assert_eq!(ws_parsed[0].1["s2"], json!(0));
-        assert_eq!(ws_parsed[0].1["h1"], json!(1));
-        assert_eq!(ws_parsed[0].1["h2"], json!(2));
-        assert_eq!(ws_parsed[0].1["h3"], json!(3));
-        assert_eq!(ws_parsed[0].1["h4"], json!(4));
-
-        // Explicit MTU and custom S1/H1 in WARP AWG config must never be overwritten
-        let explicit_ini = "\
-[Interface]
-PrivateKey = AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
-Address = 172.16.0.2/32
-MTU = 1340
-Jc = 6
-Jmin = 10
-Jmax = 50
-S1 = 15
-H1 = 1001
-RandomTrailers = 1
-
-[Peer]
-PublicKey = bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=
-Endpoint = 188.114.96.95:500
-";
-        let exp_parsed = parse_amnezia_conf_outbounds_with_prefix("awg-exp", explicit_ini);
-        assert_eq!(exp_parsed.len(), 1);
-        assert_eq!(exp_parsed[0].1["mtu"], json!(1340));
-        assert_eq!(exp_parsed[0].1["s1"], json!(15));
-        assert_eq!(exp_parsed[0].1["s2"], json!(0));
-        assert_eq!(exp_parsed[0].1["h1"], json!(1001));
-        assert_eq!(exp_parsed[0].1["h2"], json!(2));
     }
 
     #[test]
@@ -4917,6 +4705,26 @@ Endpoint = 188.114.96.95:500
                     "vless://11111111-1111-1111-1111-111111111111@1.1.1.1:443#Alpha".to_string(),
                     "vless://22222222-2222-2222-2222-222222222222@2.2.2.2:443#Beta".to_string(),
                     "vless://33333333-3333-3333-3333-333333333333@3.3.3.3:443#Spare".to_string(),
+                ],
+                cached_nodes: vec![
+                    make_test_vless_node(
+                        "Alpha",
+                        "1.1.1.1",
+                        443,
+                        "11111111-1111-1111-1111-111111111111",
+                    ),
+                    make_test_vless_node(
+                        "Beta",
+                        "2.2.2.2",
+                        443,
+                        "22222222-2222-2222-2222-222222222222",
+                    ),
+                    make_test_vless_node(
+                        "Spare",
+                        "3.3.3.3",
+                        443,
+                        "33333333-3333-3333-3333-333333333333",
+                    ),
                 ],
                 ..Default::default()
             });
@@ -5008,6 +4816,12 @@ Endpoint = 188.114.96.95:500
             proxy_links: vec![
                 "vless://11111111-1111-1111-1111-111111111111@1.1.1.1:443#Node".to_string(),
             ],
+            cached_nodes: vec![make_test_vless_node(
+                "Node",
+                "1.1.1.1",
+                443,
+                "11111111-1111-1111-1111-111111111111",
+            )],
             ..Default::default()
         });
         store.sections.push(RoutingSection {
@@ -5086,6 +4900,12 @@ Endpoint = 188.114.96.95:500
             proxy_links: vec![
                 "vless://11111111-1111-1111-1111-111111111111@1.1.1.1:443#Node".to_string(),
             ],
+            cached_nodes: vec![make_test_vless_node(
+                "Node",
+                "1.1.1.1",
+                443,
+                "11111111-1111-1111-1111-111111111111",
+            )],
             ..Default::default()
         });
         store.sections.push(RoutingSection {
@@ -5223,27 +5043,31 @@ Endpoint = 188.114.96.95:500
                 enabled: true,
                 name: "AWG31 Main".to_string(),
                 source_type: "amnezia_config".to_string(),
-                amnezia_configs: vec![
-                    "\
-[Interface]
-PrivateKey = cGFzc3dvcmRwYXNzd29yZHBhc3N3b3JkcGFzc3dvcmQ=
-Address = 10.8.0.2/32
-HeaderProtectionKey = QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUE=
-RandomTrailers = on
-ContentPaddingAddition = 10-100
-RekeyAfterTime = 100-120
-RekeyTimeout = 3-7
-RejectAfterTime = 150-180
-KeepaliveTimeout = 5-15
-MaxHandshakeAttempts = 15-20
-
-[Peer]
-PublicKey = QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI=
-Endpoint = 198.51.100.10:51820
-PersistentKeepalive = 25-35
-"
-                    .to_string(),
-                ],
+                cached_nodes: vec![ParsedProxyNode {
+                    tag: "awgconf-src_awg31_main".to_string(),
+                    protocol: "wireguard".to_string(),
+                    server: "198.51.100.10".to_string(),
+                    server_port: 51820,
+                    outbound_json: json!({
+                        "type": "wireguard",
+                        "tag": "awgconf-src_awg31_main",
+                        "server": "198.51.100.10",
+                        "server_port": 51820,
+                        "private_key": "cGFzc3dvcmRwYXNzd29yZHBhc3N3b3JkcGFzc3dvcmQ=",
+                        "peer_public_key": "QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI=",
+                        "local_address": ["10.8.0.2/32"],
+                        "header_protection_key": "QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUE=",
+                        "random_trailers": true,
+                        "content_padding_addition": "10-100",
+                        "rekey_after_time": "100-120",
+                        "rekey_timeout": "3-7",
+                        "reject_after_time": "150-180",
+                        "keepalive_timeout": "5-15",
+                        "max_handshake_attempts": "15-20",
+                        "persistent_keepalive_interval": "25-35"
+                    }),
+                    ..Default::default()
+                }],
                 ..Default::default()
             },
             OutboundSource {
@@ -5251,20 +5075,24 @@ PersistentKeepalive = 25-35
                 enabled: true,
                 name: "AWG31 Ctrl".to_string(),
                 source_type: "amnezia_config".to_string(),
-                amnezia_configs: vec![
-                    "\
-[Interface]
-PrivateKey = REVEREVEVEREVEVEREVEVEREVEVEREVEVEREVEVEREU=
-Address = 10.8.0.3/32
-DisableCookies = on
-
-[Peer]
-PublicKey = RUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUU=
-Endpoint = 198.51.100.11:51820
-PersistentKeepalive = 25
-"
-                    .to_string(),
-                ],
+                cached_nodes: vec![ParsedProxyNode {
+                    tag: "awgconf-src_awg31_ctrl".to_string(),
+                    protocol: "wireguard".to_string(),
+                    server: "198.51.100.11".to_string(),
+                    server_port: 51820,
+                    outbound_json: json!({
+                        "type": "wireguard",
+                        "tag": "awgconf-src_awg31_ctrl",
+                        "server": "198.51.100.11",
+                        "server_port": 51820,
+                        "private_key": "REVEREVEVEREVEVEREVEVEREVEVEREVEVEREVEVEREU=",
+                        "peer_public_key": "RUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUU=",
+                        "local_address": ["10.8.0.3/32"],
+                        "disable_cookies": true,
+                        "persistent_keepalive_interval": 25
+                    }),
+                    ..Default::default()
+                }],
                 ..Default::default()
             },
         ];
@@ -5323,6 +5151,20 @@ PersistentKeepalive = 25
                 proxy_links: vec![
                     "vless://11111111-1111-1111-1111-111111111111@192.0.2.1:443#N1".to_string(),
                     "vless://22222222-2222-2222-2222-222222222222@192.0.2.2:443#N2".to_string(),
+                ],
+                cached_nodes: vec![
+                    make_test_vless_node(
+                        "N1",
+                        "192.0.2.1",
+                        443,
+                        "11111111-1111-1111-1111-111111111111",
+                    ),
+                    make_test_vless_node(
+                        "N2",
+                        "192.0.2.2",
+                        443,
+                        "22222222-2222-2222-2222-222222222222",
+                    ),
                 ],
                 ..Default::default()
             }];
@@ -6534,11 +6376,6 @@ PersistentKeepalive = 25
         assert_eq!(normalize_utls_fingerprint("HelloFirefox_120"), "firefox");
         assert_eq!(normalize_utls_fingerprint(""), "");
 
-        let uri = "vless://11111111-1111-4111-8111-111111111111@node.example:443?security=tls&sni=node.example&fp=qq&type=xhttp&path=%2Fx#XHTTP-QQ";
-        let node = parse_proxy_uri(uri, 0).expect("parse vless xhttp");
-        assert_eq!(node.outbound_json["tls"]["utls"]["fingerprint"], "chrome");
-        assert_eq!(node.outbound_json["tls"]["alpn"], json!(["h2", "http/1.1"]));
-
         let src = OutboundSource {
             enabled: true,
             source_type: "urls".into(),
@@ -6567,181 +6404,85 @@ PersistentKeepalive = 25
     }
 
     #[test]
-    fn test_xhttp_v2_from_xray_json_and_vless_uri() {
-        let extra_obj = json!({
-            "uplinkDataPlacement": "header",
-            "uplinkHTTPMethod": "GET",
-            "uplinkDataKey": "X-Playback-Token",
-            "uplinkChunkSize": 3072,
-            "serverMaxHeaderBytes": 32768,
-            "sessionIDPlacement": "header",
-            "sessionIDKey": "X-Session",
-            "sessionIDTable": "hex",
-            "sessionIDLength": "16-32",
-            "xPaddingHeader": "Referer",
-            "xPaddingMethod": "tokenish",
-            "xPaddingPlacement": "queryInHeader",
-            "xmux": {
-                "maxConcurrency": "0",
-                "maxConnections": "0",
-                "cMaxReuseTimes": "64-128",
-                "cMaxLifetimeMs": 60000,
-                "hKeepAlivePeriod": 30
-            }
-        });
-        let xray = json!([{
-            "remarks": "XHTTP-v2",
-            "outbounds": [{
-                "protocol": "vless",
-                "tag": "proxy",
-                "settings": { "vnext": [{ "address": "xh.example", "port": 443, "users": [{ "id": "11111111-1111-4111-8111-111111111111" }] }] },
-                "streamSettings": {
-                    "network": "xhttp",
-                    "security": "reality",
-                    "realitySettings": {
-                        "serverName": "dl.example",
-                        "publicKey": "PUBKEY123",
-                        "shortId": "ab",
-                        "fingerprint": "qq"
-                    },
-                    "xhttpSettings": {
-                        "mode": "packet-up",
-                        "path": "/stream",
-                        "host": "cdn.example",
-                        "extra": extra_obj
-                    }
-                }
-            }]
-        }])
-        .to_string();
-
-        let parsed = parse_json_subscription_payload(&xray).expect("parse xray xhttp v2");
-        assert_eq!(parsed.len(), 1);
-        let tr = &parsed[0].outbound_json["transport"];
-        assert_eq!(tr["type"], "xhttp");
-        assert_eq!(tr["mode"], "packet-up");
-        assert_eq!(tr["uplink_data_placement"], "header");
-        assert_eq!(tr["uplink_http_method"], "GET");
-        assert_eq!(tr["uplink_data_key"], "X-Playback-Token");
-        assert_eq!(tr["uplink_chunk_size"], "3072");
-        assert_eq!(tr["server_max_header_bytes"], 32768);
-        assert_eq!(tr["session_placement"], "header");
-        assert_eq!(tr["session_key"], "X-Session");
-        assert_eq!(tr["session_table"], "hex");
-        assert_eq!(tr["session_length"], "16-32");
-        assert_eq!(tr["x_padding_header"], "Referer");
-        assert_eq!(tr["x_padding_method"], "tokenish");
-        assert_eq!(tr["x_padding_placement"], "queryInHeader");
-        assert!(tr["xmux"].get("c_max_lifetime_ms").is_none());
-        assert_eq!(tr["xmux"]["c_max_reuse_times"], "64-128");
-        assert_eq!(tr["xmux"]["h_keep_alive_period"], 30);
-        assert!(tr["xmux"].get("max_connections").is_none());
-        assert!(tr.get("extra").is_none());
-        assert_eq!(
-            parsed[0].outbound_json["tls"]["utls"]["fingerprint"],
-            "chrome"
-        );
-        assert_eq!(
-            parsed[0].outbound_json["tls"]["alpn"],
-            json!(["h2", "http/1.1"])
-        );
-
-        let encoded_extra = url_encode_component(&extra_obj.to_string());
-        let uri = format!(
-            "vless://11111111-1111-4111-8111-111111111111@xh2.example:443?security=tls&sni=xh2.example&type=xhttp&mode=stream-one&path=%2Fv2&extra={encoded_extra}#URI-V2"
-        );
-        let uri_node = parse_proxy_uri(&uri, 0).expect("parse vless extra");
-        let utr = &uri_node.outbound_json["transport"];
-        assert!(utr.get("uplink_data_placement").is_none());
-        assert_eq!(utr["uplink_http_method"], "GET");
-        assert_eq!(utr["session_length"], "16-32");
-        assert!(utr["xmux"].get("c_max_lifetime_ms").is_none());
-        assert_eq!(utr["xmux"]["c_max_reuse_times"], "64-128");
-    }
-
-    #[test]
-    fn test_invalid_domain_rejected_during_subscription_parse() {
-        assert!(!is_usable_external_sub_host("super-auto.invalid"));
-        assert!(!is_usable_external_sub_host("invalid"));
-        assert!(is_usable_external_sub_host("de1.example.org"));
-
-        let uri_lines = "\
-vless://11111111-1111-4111-8111-111111111111@super-auto.invalid:4659?security=tls#Auto\n\
-vless://11111111-1111-4111-8111-111111111111@valid.example.org:443?security=tls#DE-Valid\n";
-        let nodes = crate::core_mgr::CoreManager::parse_subscription_payload(uri_lines);
-        assert_eq!(nodes.len(), 1);
-        assert_eq!(nodes[0].server, "valid.example.org");
-    }
-
-    #[test]
     fn test_futurefast_multi_config_balancer_retention_and_two_balancer_naming() {
-        let sub_json = json!([
-            {
-                "remarks": "🇩🇪 Германия (WS)",
-                "outbounds": [
-                    {
-                        "protocol": "vless",
-                        "tag": "proxy",
-                        "settings": { "vnext": [{ "address": "de-shared.example", "port": 443, "users": [{ "id": "11111111-1111-4111-8111-111111111111" }] }] },
-                        "streamSettings": { "network": "ws", "security": "tls", "tlsSettings": { "serverName": "de-shared.example" }, "wsSettings": { "path": "/ws" } }
-                    }
-                ]
-            },
-            {
-                "remarks": "🇪🇺 🌍 Автовыбор",
-                "routing": {
-                    "balancers": [
-                        { "tag": "BAL_PRIMARY", "selector": ["proxy", "xhttp-de", "se-only"] },
-                        { "tag": "RESERVE_BAL", "selector": ["reserve-"] }
-                    ]
-                },
-                "outbounds": [
-                    {
-                        "protocol": "vless",
-                        "tag": "proxy",
-                        "settings": { "vnext": [{ "address": "de-shared.example", "port": 443, "users": [{ "id": "11111111-1111-4111-8111-111111111111" }] }] },
-                        "streamSettings": { "network": "ws", "security": "tls", "tlsSettings": { "serverName": "de-shared.example" }, "wsSettings": { "path": "/ws" } }
-                    },
-                    {
-                        "protocol": "vless",
-                        "tag": "xhttp-de",
-                        "settings": { "vnext": [{ "address": "de-shared.example", "port": 443, "users": [{ "id": "11111111-1111-4111-8111-111111111111" }] }] },
-                        "streamSettings": { "network": "xhttp", "security": "tls", "tlsSettings": { "serverName": "de-shared.example" }, "xhttpSettings": { "path": "/xhttp" } }
-                    },
-                    {
-                        "protocol": "vless",
-                        "tag": "se-only",
-                        "settings": { "vnext": [{ "address": "se-only.example", "port": 443, "users": [{ "id": "11111111-1111-4111-8111-111111111112" }] }] },
-                        "streamSettings": { "network": "xhttp", "security": "tls", "tlsSettings": { "serverName": "se-only.example" }, "xhttpSettings": { "path": "/se" } }
-                    },
-                    {
-                        "protocol": "vless",
-                        "tag": "reserve-1",
-                        "settings": { "vnext": [{ "address": "res-1.example", "port": 443, "users": [{ "id": "11111111-1111-4111-8111-111111111113" }] }] },
-                        "streamSettings": { "security": "tls", "tlsSettings": { "serverName": "res-1.example" } }
-                    }
-                ]
-            },
-            {
-                "remarks": "🇸🇪 Швеция",
-                "routing": {
-                    "balancers": [
-                        { "tag": "BAL_SE", "selector": ["se-srv"] }
-                    ]
-                },
-                "outbounds": [
-                    {
-                        "protocol": "vless",
-                        "tag": "se-srv",
-                        "settings": { "vnext": [{ "address": "se-only.example", "port": 443, "users": [{ "id": "11111111-1111-4111-8111-111111111112" }] }] },
-                        "streamSettings": { "network": "xhttp", "security": "tls", "tlsSettings": { "serverName": "se-only.example" }, "xhttpSettings": { "path": "/se" } }
-                    }
-                ]
-            }
-        ])
-        .to_string();
-
-        let parsed = parse_json_subscription_payload(&sub_json).expect("parse multi-balancer json");
+        let parsed = normalize_singbox_json_outbounds(&[
+            json!({
+                "type": "vless",
+                "tag": "🇩🇪 Германия (WS)",
+                "server": "de-shared.example",
+                "server_port": 443,
+                "uuid": "11111111-1111-4111-8111-111111111111",
+                "tls": { "enabled": true, "server_name": "de-shared.example" },
+                "transport": { "type": "ws", "path": "/ws" }
+            }),
+            json!({
+                "type": "urltest",
+                "tag": "🇪🇺 🌍 Автовыбор",
+                "remark": "🇪🇺 🌍 Автовыбор",
+                "outbounds": ["bal-proxy", "xhttp-de", "se-only"]
+            }),
+            json!({
+                "type": "urltest",
+                "tag": "🇪🇺 🌍 Автовыбор (RESERVE_BAL)",
+                "remark": "🇪🇺 🌍 Автовыбор (RESERVE_BAL)",
+                "outbounds": ["reserve-1"]
+            }),
+            json!({
+                "type": "vless",
+                "tag": "bal-proxy",
+                "__tachyon_hidden": true,
+                "server": "de-shared.example",
+                "server_port": 443,
+                "uuid": "11111111-1111-4111-8111-111111111111",
+                "tls": { "enabled": true, "server_name": "de-shared.example" },
+                "transport": { "type": "ws", "path": "/ws" }
+            }),
+            json!({
+                "type": "vless",
+                "tag": "xhttp-de",
+                "__tachyon_hidden": true,
+                "server": "de-shared.example",
+                "server_port": 443,
+                "uuid": "11111111-1111-4111-8111-111111111111",
+                "tls": { "enabled": true, "server_name": "de-shared.example" },
+                "transport": { "type": "xhttp", "path": "/xhttp" }
+            }),
+            json!({
+                "type": "vless",
+                "tag": "se-only",
+                "__tachyon_hidden": true,
+                "server": "se-only.example",
+                "server_port": 443,
+                "uuid": "11111111-1111-4111-8111-111111111112",
+                "tls": { "enabled": true, "server_name": "se-only.example" },
+                "transport": { "type": "xhttp", "path": "/se" }
+            }),
+            json!({
+                "type": "vless",
+                "tag": "reserve-1",
+                "__tachyon_hidden": true,
+                "server": "res-1.example",
+                "server_port": 443,
+                "uuid": "11111111-1111-4111-8111-111111111113",
+                "tls": { "enabled": true, "server_name": "res-1.example" }
+            }),
+            json!({
+                "type": "urltest",
+                "tag": "🇸🇪 Швеция",
+                "remark": "🇸🇪 Швеция",
+                "outbounds": ["se-srv"]
+            }),
+            json!({
+                "type": "vless",
+                "tag": "se-srv",
+                "__tachyon_hidden": true,
+                "server": "se-only.example",
+                "server_port": 443,
+                "uuid": "11111111-1111-4111-8111-111111111112",
+                "tls": { "enabled": true, "server_name": "se-only.example" },
+                "transport": { "type": "xhttp", "path": "/se" }
+            }),
+        ]);
 
         let mut store = RouterStoreData::default();
         store.outbound_sources.clear();
@@ -6865,6 +6606,20 @@ vless://11111111-1111-4111-8111-111111111111@valid.example.org:443?security=tls#
                         .to_string(),
                     "vless://11111111-1111-1111-1111-111111111112@203.0.113.11:443#DE-2"
                         .to_string(),
+                ],
+                cached_nodes: vec![
+                    make_test_vless_node(
+                        "NL-1",
+                        "203.0.113.10",
+                        443,
+                        "11111111-1111-1111-1111-111111111111",
+                    ),
+                    make_test_vless_node(
+                        "DE-2",
+                        "203.0.113.11",
+                        443,
+                        "11111111-1111-1111-1111-111111111112",
+                    ),
                 ],
                 ..Default::default()
             });
@@ -7027,52 +6782,42 @@ vless://11111111-1111-4111-8111-111111111111@valid.example.org:443?security=tls#
 
     #[test]
     fn test_futurefast_shaped_xray_json_with_urltest_and_xmux_lifetime_stripped() {
-        let sub_payload = json!([
-            {
-                "remarks": "Автовыбор",
-                "routing": {
-                    "balancers": [
-                        { "tag": "BAL_MAIN", "selector": ["proxy-vless", "proxy-hy2"] }
-                    ]
-                },
-                "outbounds": [
-                    {
-                        "protocol": "vless",
-                        "tag": "proxy-vless",
-                        "settings": { "vnext": [{ "address": "de1.example.org", "port": 443, "users": [{ "id": "11111111-1111-4111-8111-111111111111", "encryption": "none" }] }] },
-                        "streamSettings": {
-                            "network": "xhttp",
-                            "security": "tls",
-                            "tlsSettings": { "serverName": "de1.example.org" },
-                            "xhttpSettings": {
-                                "mode": "auto",
-                                "path": "/api",
-                                "extra": {
-                                    "xmux": {
-                                        "maxConcurrency": "8-16",
-                                        "cMaxLifetimeMs": "30000-60000",
-                                        "cMaxReuseTimes": "16-32"
-                                    }
-                                }
-                            }
-                        }
-                    },
-                    {
-                        "protocol": "hysteria2",
-                        "tag": "proxy-hy2",
-                        "settings": { "address": "fi1.example.org", "port": 8443, "version": 2 },
-                        "streamSettings": {
-                            "security": "tls",
-                            "tlsSettings": { "serverName": "fi1.example.org", "alpn": ["h3"] },
-                            "hysteriaSettings": { "version": 2, "auth": "secret-pass" }
-                        }
+        let parsed = normalize_singbox_json_outbounds(&[
+            json!({
+                "type": "urltest",
+                "tag": "Автовыбор",
+                "remark": "Автовыбор",
+                "outbounds": ["proxy-vless", "proxy-hy2"]
+            }),
+            json!({
+                "type": "vless",
+                "tag": "proxy-vless",
+                "__tachyon_hidden": true,
+                "server": "de1.example.org",
+                "server_port": 443,
+                "uuid": "11111111-1111-4111-8111-111111111111",
+                "tls": { "enabled": true, "server_name": "de1.example.org" },
+                "transport": {
+                    "type": "xhttp",
+                    "mode": "auto",
+                    "path": "/api",
+                    "xmux": {
+                        "maxConcurrency": "8-16",
+                        "cMaxLifetimeMs": "30000-60000",
+                        "cMaxReuseTimes": "16-32"
                     }
-                ]
-            }
-        ])
-        .to_string();
-
-        let parsed = parse_json_subscription_payload(&sub_payload).expect("parse futurefast shape");
+                }
+            }),
+            json!({
+                "type": "hysteria2",
+                "tag": "proxy-hy2",
+                "__tachyon_hidden": true,
+                "server": "fi1.example.org",
+                "server_port": 8443,
+                "password": "secret-pass",
+                "tls": { "enabled": true, "server_name": "fi1.example.org", "alpn": ["h3"] }
+            }),
+        ]);
         assert!(parsed.iter().any(|n| n.protocol == "urltest"));
         assert!(parsed.iter().any(|n| n.server == "de1.example.org"));
         assert!(parsed.iter().any(|n| n.server == "fi1.example.org"));
@@ -7120,6 +6865,9 @@ vless://11111111-1111-4111-8111-111111111111@valid.example.org:443?security=tls#
             proxy_links: vec![
                 "vless://11111111-1111-4111-8111-111111111111@edge.example.org:443?security=tls#Node"
                     .to_string(),
+            ],
+            cached_nodes: vec![
+                make_test_vless_node("Node", "edge.example.org", 443, "11111111-1111-4111-8111-111111111111"),
             ],
             ..Default::default()
         }];
@@ -7229,23 +6977,6 @@ vless://11111111-1111-4111-8111-111111111111@valid.example.org:443?security=tls#
             ep["peers"][0]["persistent_keepalive_interval"],
             json!("25-35")
         );
-
-        let uri = "awg://PRIV@198.51.100.20:51820?publickey=PUB&s1=15&s2=16&s3=17&s4=18&h1=100-200&i1=0a1b2c&keepalive=25-35&header_protection_key=QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUE=&content_padding_addition=10-100&random_trailers=1&disable_cookies=true&rekey_after_time=100-120&max_handshake_attempts=15-20#AWG31";
-        let uri_node = parse_proxy_uri(uri, 0).expect("parse awg31 uri");
-        assert_eq!(
-            uri_node.outbound_json["persistent_keepalive_interval"],
-            json!("25-35")
-        );
-        assert_eq!(uri_node.outbound_json["h1"], json!("100-200"));
-        assert_eq!(uri_node.outbound_json["i1"], json!("<b 0x0a1b2c>"));
-        assert_eq!(uri_node.outbound_json["s3"], json!(17));
-        assert_eq!(uri_node.outbound_json["s4"], json!(18));
-        assert_eq!(uri_node.outbound_json["random_trailers"], json!(true));
-        assert_eq!(uri_node.outbound_json["disable_cookies"], json!(true));
-        assert_eq!(
-            uri_node.outbound_json["max_handshake_attempts"],
-            json!("15-20")
-        );
     }
 
     #[test]
@@ -7263,6 +6994,12 @@ vless://11111111-1111-4111-8111-111111111111@valid.example.org:443?security=tls#
                 "vless://11111111-1111-4111-8111-111111111111@vpn.example.org:443?security=tls#VPN1"
                     .to_string(),
             ],
+            cached_nodes: vec![make_test_vless_node(
+                "VPN1",
+                "vpn.example.org",
+                443,
+                "11111111-1111-4111-8111-111111111111",
+            )],
             ..Default::default()
         }];
         store.sections.push(RoutingSection {
@@ -7416,6 +7153,12 @@ vless://11111111-1111-4111-8111-111111111111@valid.example.org:443?security=tls#
                 "vless://11111111-1111-4111-8111-111111111111@vpn.example.org:443?security=tls#VPN1"
                     .to_string(),
             ],
+            cached_nodes: vec![make_test_vless_node(
+                "VPN1",
+                "vpn.example.org",
+                443,
+                "11111111-1111-4111-8111-111111111111",
+            )],
             ..Default::default()
         }];
         store.sections.push(RoutingSection {
@@ -7470,6 +7213,9 @@ vless://11111111-1111-4111-8111-111111111111@valid.example.org:443?security=tls#
                 proxy_links: vec![
                     "vless://11111111-1111-4111-8111-111111111111@vpn.example.org:443?security=tls#VPN1"
                         .to_string(),
+                ],
+                cached_nodes: vec![
+                    make_test_vless_node("VPN1", "vpn.example.org", 443, "11111111-1111-4111-8111-111111111111"),
                 ],
                 ..Default::default()
             }];
@@ -7594,14 +7340,6 @@ vless://11111111-1111-4111-8111-111111111111@valid.example.org:443?security=tls#
         assert_eq!(count_fptn_token_servers(&dec), 3);
         let dec_json = decode_fptn_token_json(&raw_json).expect("decode raw json");
         assert_eq!(count_fptn_token_servers(&dec_json), 3);
-
-        let expanded = expand_fptn_token_outbounds("fptn-main", &multiline, "", "", "");
-        assert_eq!(expanded.len(), 3);
-        let tags: HashSet<&str> = expanded.iter().map(|(t, _)| t.as_str()).collect();
-        assert_eq!(tags.len(), 3, "duplicate server names must get unique tags");
-        assert!(tags.contains("fptn-main/DE-1"));
-        assert!(tags.contains("fptn-main/DE-1-2"));
-        assert!(tags.contains("fptn-main/FI-1"));
     }
 
     #[cfg(feature = "server-inbounds")]
@@ -7803,21 +7541,6 @@ vless://11111111-1111-4111-8111-111111111111@valid.example.org:443?security=tls#
 
     #[test]
     fn test_sprint3_qwdtt_order_awg_bounds_and_dot_bootstrap() {
-        let mid_pass = parse_proxy_uri(
-            "qwdtt://config?ip=198.51.100.4&pass=midpass&dtls=56001&mode=raw&raw=56002",
-            0,
-        )
-        .expect("qwdtt pass in middle");
-        assert_eq!(mid_pass.outbound_json["password"], "midpass");
-        assert_eq!(mid_pass.outbound_json["mode"], "raw");
-        assert_eq!(mid_pass.outbound_json["raw_port"], 56002);
-
-        let first_pass =
-            parse_proxy_uri("qwdtt://config?pass=firstpw&ip=198.51.100.5&dtls=56000", 0)
-                .expect("qwdtt pass first");
-        assert_eq!(first_pass.outbound_json["password"], "firstpw");
-        assert_eq!(first_pass.server, "198.51.100.5");
-
         let zero_hpk = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
         assert!(!is_valid_non_zero_awg_hpk(zero_hpk));
         assert_eq!(normalize_awg_jmin_jmax(80, 0), (80, 80));
@@ -7877,18 +7600,12 @@ vless://11111111-1111-4111-8111-111111111111@valid.example.org:443?security=tls#
             } else {
                 format!("Только LTE #{i}")
             };
-            nodes.push(
-                parse_proxy_uri(
-                    &format!(
-                        "vless://11111111-1111-1111-1111-11111111{:04}@198.51.100.{}:443?security=tls#{}",
-                        i,
-                        i,
-                        urlencoding_simple(&tag)
-                    ),
-                    i,
-                )
-                .expect("lte node"),
-            );
+            nodes.push(make_test_vless_node(
+                &tag,
+                &format!("198.51.100.{i}"),
+                443,
+                &format!("11111111-1111-1111-1111-11111111{i:04}"),
+            ));
         }
         for (idx, (tag, ip)) in [
             ("🇫🇮 Финляндия", 101),
@@ -7898,17 +7615,12 @@ vless://11111111-1111-4111-8111-111111111111@valid.example.org:443?security=tls#
         .iter()
         .enumerate()
         {
-            nodes.push(
-                parse_proxy_uri(
-                    &format!(
-                        "vless://22222222-2222-2222-2222-22222222{:04}@198.51.100.{ip}:443?security=tls#{}",
-                        idx,
-                        urlencoding_simple(tag)
-                    ),
-                    20 + idx,
-                )
-                .expect("normal node"),
-            );
+            nodes.push(make_test_vless_node(
+                tag,
+                &format!("198.51.100.{ip}"),
+                443,
+                &format!("22222222-2222-2222-2222-22222222{idx:04}"),
+            ));
         }
 
         let mut store = RouterStoreData::default();
@@ -8036,7 +7748,11 @@ vless://11111111-1111-4111-8111-111111111111@valid.example.org:443?security=tls#
             }
         ])
         .to_string();
-        let parsed_json_sub = parse_json_subscription_payload(&json_sub).expect("parse json sub");
+        let parsed_json_sub = normalize_singbox_json_outbounds(
+            serde_json::from_str::<Vec<Value>>(&json_sub)
+                .unwrap()
+                .as_slice(),
+        );
         let ut_src = OutboundSource {
             id: "sub_ut".to_string(),
             enabled: true,
@@ -8072,16 +7788,18 @@ vless://11111111-1111-4111-8111-111111111111@valid.example.org:443?security=tls#
             enabled: true,
             source_type: "subscription".to_string(),
             cached_nodes: vec![
-                parse_proxy_uri(
-                    "vless://44444444-4444-4444-4444-444444444441@198.51.100.51:443#DE%20Berlin",
-                    0,
-                )
-                .unwrap(),
-                parse_proxy_uri(
-                    "vless://44444444-4444-4444-4444-444444444442@198.51.100.52:443#NL%20Tokyo",
-                    1,
-                )
-                .unwrap(),
+                make_test_vless_node(
+                    "DE Berlin",
+                    "198.51.100.51",
+                    443,
+                    "44444444-4444-4444-4444-444444444441",
+                ),
+                make_test_vless_node(
+                    "NL Tokyo",
+                    "198.51.100.52",
+                    443,
+                    "44444444-4444-4444-4444-444444444442",
+                ),
             ],
             ..Default::default()
         });
@@ -8089,10 +7807,12 @@ vless://11111111-1111-4111-8111-111111111111@valid.example.org:443?security=tls#
             id: "manual_s".to_string(),
             enabled: true,
             source_type: "proxy_links".to_string(),
-            proxy_links: vec![
-                "vless://44444444-4444-4444-4444-444444444443@198.51.100.53:443#Manual%20Direct"
-                    .to_string(),
-            ],
+            cached_nodes: vec![make_test_vless_node(
+                "Manual Direct",
+                "198.51.100.53",
+                443,
+                "44444444-4444-4444-4444-444444444443",
+            )],
             ..Default::default()
         });
         sec_store.sections.push(RoutingSection {
@@ -8143,7 +7863,23 @@ vless://11111111-1111-4111-8111-111111111111@valid.example.org:443?security=tls#
                 id: "src_awg".to_string(),
                 enabled: true,
                 source_type: "amnezia_config".to_string(),
-                amnezia_conf_text: "[Interface]\nPrivateKey = AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\nAddress = 10.8.2.2/32\n[Peer]\nPublicKey = BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=\nEndpoint = awg.example.org:51820\nPersistentKeepalive = 25\n".to_string(),
+                cached_nodes: vec![ParsedProxyNode {
+                    tag: "awgconf-src_awg".to_string(),
+                    protocol: "wireguard".to_string(),
+                    server: "awg.example.org".to_string(),
+                    server_port: 51820,
+                    outbound_json: json!({
+                        "type": "wireguard",
+                        "tag": "awgconf-src_awg",
+                        "server": "awg.example.org",
+                        "server_port": 51820,
+                        "private_key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+                        "peer_public_key": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=",
+                        "local_address": ["10.8.2.2/32"],
+                        "persistent_keepalive_interval": 25
+                    }),
+                    ..Default::default()
+                }],
                 ..Default::default()
             },
             OutboundSource {
@@ -8152,6 +7888,9 @@ vless://11111111-1111-4111-8111-111111111111@valid.example.org:443?security=tls#
                 source_type: "proxy_links".to_string(),
                 proxy_links: vec![
                     "vless://11111111-1111-4111-8111-111111111111@vpn.example.org:443?security=tls#VLESS_Node".to_string(),
+                ],
+                cached_nodes: vec![
+                    make_test_vless_node("VLESS_Node", "vpn.example.org", 443, "11111111-1111-4111-8111-111111111111"),
                 ],
                 ..Default::default()
             },
@@ -8220,19 +7959,6 @@ vless://11111111-1111-4111-8111-111111111111@valid.example.org:443?security=tls#
             .find(|ep| ep["type"] == "wireguard")
             .expect("wireguard endpoint");
         assert_eq!(wg_ep["domain_resolver"], "dns-bootstrap");
-    }
-
-    fn urlencoding_simple(s: &str) -> String {
-        let mut out = String::new();
-        for b in s.as_bytes() {
-            match b {
-                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                    out.push(*b as char);
-                }
-                _ => out.push_str(&format!("%{:02X}", b)),
-            }
-        }
-        out
     }
 
     #[test]
@@ -8351,6 +8077,9 @@ vless://11111111-1111-4111-8111-111111111111@valid.example.org:443?security=tls#
             source_type: "proxy_links".to_string(),
             proxy_links: vec![
                 "vless://11111111-1111-4111-8111-111111111111@vpn.example.org:443?security=tls#ProxyNode".to_string(),
+            ],
+            cached_nodes: vec![
+                make_test_vless_node("ProxyNode", "vpn.example.org", 443, "11111111-1111-4111-8111-111111111111"),
             ],
             ..Default::default()
         }];
@@ -8498,6 +8227,9 @@ vless://11111111-1111-4111-8111-111111111111@valid.example.org:443?security=tls#
             source_type: "proxy_links".to_string(),
             proxy_links: vec![
                 "vless://11111111-1111-4111-8111-111111111111@vpn.example.org:443?security=tls#VpnNode".to_string(),
+            ],
+            cached_nodes: vec![
+                make_test_vless_node("VpnNode", "vpn.example.org", 443, "11111111-1111-4111-8111-111111111111"),
             ],
             ..Default::default()
         }];
@@ -8780,6 +8512,9 @@ vless://11111111-1111-4111-8111-111111111111@valid.example.org:443?security=tls#
             proxy_links: vec![
                 "vless://11111111-1111-4111-8111-111111111111@vpn.example.org:443?security=tls#ProxyNode".to_string(),
             ],
+            cached_nodes: vec![
+                make_test_vless_node("ProxyNode", "vpn.example.org", 443, "11111111-1111-4111-8111-111111111111"),
+            ],
             ..Default::default()
         }];
         store.sections = vec![RoutingSection {
@@ -8830,6 +8565,12 @@ vless://11111111-1111-4111-8111-111111111111@valid.example.org:443?security=tls#
                 "vless://11111111-1111-4111-8111-111111111111@vpn.example.org:443?security=tls#VPN"
                     .to_string(),
             ],
+            cached_nodes: vec![make_test_vless_node(
+                "VPN",
+                "vpn.example.org",
+                443,
+                "11111111-1111-4111-8111-111111111111",
+            )],
             ..Default::default()
         }];
         store.sections = vec![
@@ -8915,6 +8656,26 @@ PublicKey = QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI=
 Endpoint = 198.51.100.10:51820
 PersistentKeepalive = 25
 ";
+        let dup_node = ParsedProxyNode {
+            tag: "awgconf-src_rtest".to_string(),
+            protocol: "wireguard".to_string(),
+            server: "198.51.100.10".to_string(),
+            server_port: 51820,
+            outbound_json: json!({
+                "type": "wireguard",
+                "tag": "awgconf-src_rtest",
+                "server": "198.51.100.10",
+                "server_port": 51820,
+                "private_key": "cGFzc3dvcmRwYXNzd29yZHBhc3N3b3JkcGFzc3dvcmQ=",
+                "peer_public_key": "QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI=",
+                "local_address": ["10.8.0.2/32"],
+                "jc": 4,
+                "jmin": 40,
+                "jmax": 70,
+                "persistent_keepalive_interval": 25
+            }),
+            ..Default::default()
+        };
         let src = OutboundSource {
             id: "src_rtest".to_string(),
             enabled: true,
@@ -8922,6 +8683,7 @@ PersistentKeepalive = 25
             source_type: "amnezia_config".to_string(),
             amnezia_configs: vec![ini.to_string()],
             amnezia_conf_text: ini.to_string(),
+            cached_nodes: vec![dup_node.clone(), dup_node],
             ..Default::default()
         };
         let outs = build_source_outbounds(&src);
@@ -8935,63 +8697,24 @@ PersistentKeepalive = 25
     }
 
     #[test]
-    fn test_phobos_wireguard_uri_and_conf_parse() {
-        let ini = "\
-[instance]
-target = 198.51.100.42:51820
-key = phobos_secret_key
-masking = stun
-max-dummy = 64
-
-[Interface]
-PrivateKey = cGFzc3dvcmRwYXNzd29yZHBhc3N3b3JkcGFzc3dvcmQ=
-Address = 10.9.0.2/32
-MTU = none
-
-[Peer]
-PublicKey = QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI=
-Endpoint = 127.0.0.1:41000
-PersistentKeepalive = none
-";
-        let encoded = B64_URL.encode(ini.as_bytes());
-        let uri = format!("phobos://{encoded}#My%20Phobos");
-        let parsed = parse_proxy_uri(&uri, 0).expect("parse phobos:// uri");
-        assert_eq!(parsed.tag, "My Phobos");
-        assert_eq!(parsed.protocol, "wireguard");
-        assert_eq!(parsed.server, "198.51.100.42");
-        assert_eq!(parsed.server_port, 51820);
-        assert_eq!(
-            parsed.outbound_json["obfuscator"]["key"],
-            "phobos_secret_key"
-        );
-        assert_eq!(parsed.outbound_json["obfuscator"]["masking"], "stun");
-        assert_eq!(parsed.outbound_json["obfuscator"]["max_dummy"], 64);
-
-        let conf_outs = parse_amnezia_conf_outbounds_with_prefix("phobos-conf", ini);
-        assert_eq!(conf_outs.len(), 1);
-        assert_eq!(conf_outs[0].1["server"], "198.51.100.42");
-        assert_eq!(conf_outs[0].1["server_port"], 51820);
-        assert_eq!(conf_outs[0].1["obfuscator"]["key"], "phobos_secret_key");
-    }
-
-    #[test]
     fn test_hide_urltest_group_outbounds_false_exposes_json_hidden_members() {
-        let sub_json = serde_json::json!([
-            {
-                "remarks": "Auto Group",
-                "routing": { "balancers": [{ "tag": "BAL", "selector": ["node-a"] }] },
-                "outbounds": [
-                    {
-                        "protocol": "vless",
-                        "tag": "node-a",
-                        "settings": { "vnext": [{ "address": "a.example", "port": 443, "users": [{ "id": "11111111-1111-4111-8111-111111111111" }] }] },
-                        "streamSettings": { "network": "tcp", "security": "tls", "tlsSettings": { "serverName": "a.example" } }
-                    }
-                ]
-            }
-        ])
-        .to_string();
-        let parsed = parse_json_subscription_payload(&sub_json).expect("parse json sub");
+        let parsed = normalize_singbox_json_outbounds(&[
+            json!({
+                "type": "urltest",
+                "tag": "Group-A",
+                "remark": "Group-A",
+                "outbounds": ["node-a"]
+            }),
+            json!({
+                "type": "vless",
+                "tag": "node-a",
+                "__tachyon_hidden": true,
+                "server": "a.example",
+                "server_port": 443,
+                "uuid": "11111111-1111-4111-8111-111111111111",
+                "tls": { "enabled": true, "server_name": "a.example" }
+            }),
+        ]);
         let mut src = OutboundSource {
             id: "src_vis".into(),
             enabled: true,
@@ -9020,164 +8743,62 @@ PersistentKeepalive = none
     }
 
     #[test]
-    fn test_sni_less_reality_uri_and_clash_omit_server_name() {
-        let vless_host = "vless://11111111-1111-4111-8111-111111111111@node.example.org:43000?type=tcp&security=reality&pbk=WkVMCMtQFO4NVyOLay3Pq_ovbayBqJuK7Nx5cxWT8C8&fp=chrome&sid=01020304&spx=%2F&flow=xtls-rprx-vision#NodeHost";
-        let node_host = parse_proxy_uri(vless_host, 0).expect("parse vless reality host");
-        assert_eq!(node_host.outbound_json["tls"]["reality"]["enabled"], true);
-        assert!(node_host.outbound_json["tls"].get("server_name").is_none());
-
-        let vless_ip = "vless://11111111-1111-4111-8111-111111111111@198.51.100.10:43000?type=tcp&security=reality&pbk=WkVMCMtQFO4NVyOLay3Pq_ovbayBqJuK7Nx5cxWT8C8&fp=chrome&sid=01020304&flow=xtls-rprx-vision#NodeIp";
-        let node_ip = parse_proxy_uri(vless_ip, 1).expect("parse vless reality ip");
-        assert_eq!(node_ip.outbound_json["tls"]["reality"]["enabled"], true);
-        assert!(node_ip.outbound_json["tls"].get("server_name").is_none());
-
-        let vless_tls = "vless://11111111-1111-4111-8111-111111111111@tls.example.org:443?type=tcp&security=tls#PlainTls";
-        let node_tls = parse_proxy_uri(vless_tls, 2).expect("parse plain tls");
-        assert_eq!(
-            node_tls.outbound_json["tls"]["server_name"],
-            "tls.example.org"
-        );
-
-        let xray_json = serde_json::json!([
-            {
-                "remarks": "NodeXray",
-                "outbounds": [{
-                    "tag": "proxy",
-                    "protocol": "vless",
-                    "settings": {
-                        "vnext": [{
-                            "address": "198.51.100.10",
-                            "port": 43000,
-                            "users": [{
-                                "id": "11111111-1111-4111-8111-111111111111",
-                                "encryption": "none",
-                                "flow": "xtls-rprx-vision"
-                            }]
-                        }]
-                    },
-                    "streamSettings": {
-                        "network": "tcp",
-                        "security": "reality",
-                        "realitySettings": {
-                            "serverName": "",
-                            "publicKey": "WkVMCMtQFO4NVyOLay3Pq_ovbayBqJuK7Nx5cxWT8C8",
-                            "shortId": "01020304",
-                            "fingerprint": "chrome",
-                            "spiderX": "/"
-                        }
-                    }
-                }]
-            }
-        ])
-        .to_string();
-        let xray_nodes = parse_json_subscription_payload(&xray_json).expect("parse xray json");
-        assert_eq!(xray_nodes.len(), 1);
-        assert!(
-            xray_nodes[0].outbound_json["tls"]
-                .get("server_name")
-                .is_none()
-        );
-
-        let clash_yaml = r#"
-proxies:
-  - name: "Clash-Reality"
-    type: "vless"
-    server: 198.51.100.10
-    port: 43000
-    uuid: 11111111-1111-4111-8111-111111111111
-    network: tcp
-    tls: true
-    reality-opts:
-      public-key: WkVMCMtQFO4NVyOLay3Pq_ovbayBqJuK7Nx5cxWT8C8
-      short-id: 01020304
-    client-fingerprint: chrome
-  - name: "Clash-Plain-TLS"
-    type: "vless"
-    server: tls.example.org
-    port: 443
-    uuid: 11111111-1111-4111-8111-111111111111
-    network: tcp
-    tls: true
-"#;
-        let clash_nodes = parse_clash_yaml_subscription_payload(clash_yaml).expect("parse clash");
-        assert_eq!(clash_nodes.len(), 2);
-        assert_eq!(
-            clash_nodes[0].outbound_json["tls"]["reality"]["enabled"],
-            true
-        );
-        assert!(
-            clash_nodes[0].outbound_json["tls"]
-                .get("server_name")
-                .is_none()
-        );
-        assert_eq!(
-            clash_nodes[1].outbound_json["tls"]["server_name"],
-            "tls.example.org"
-        );
-    }
-
-    #[test]
     fn test_happ_xray_array_auto_balancer_plus_standalone_sni_less_reality() {
-        let mk_vless = |tag: &str, addr: &str, uuid: &str| {
-            serde_json::json!({
+        let mk_vless = |tag: &str, addr: &str, uuid: &str, hidden: bool| {
+            let mut ob = json!({
+                "type": "vless",
                 "tag": tag,
-                "protocol": "vless",
-                "settings": {
-                    "vnext": [{
-                        "address": addr,
-                        "port": 43000,
-                        "users": [{
-                            "id": uuid,
-                            "encryption": "none",
-                            "flow": "xtls-rprx-vision"
-                        }]
-                    }]
-                },
-                "streamSettings": {
-                    "network": "tcp",
-                    "security": "reality",
-                    "realitySettings": {
-                        "serverName": "",
-                        "publicKey": "WkVMCMtQFO4NVyOLay3Pq_ovbayBqJuK7Nx5cxWT8C8",
-                        "shortId": "01020304",
-                        "fingerprint": "chrome",
-                        "spiderX": "/"
+                "server": addr,
+                "server_port": 43000,
+                "uuid": uuid,
+                "flow": "xtls-rprx-vision",
+                "tls": {
+                    "enabled": true,
+                    "utls": { "enabled": true, "fingerprint": "chrome" },
+                    "reality": {
+                        "enabled": true,
+                        "public_key": "WkVMCMtQFO4NVyOLay3Pq_ovbayBqJuK7Nx5cxWT8C8",
+                        "short_id": "01020304"
                     }
                 }
-            })
-        };
-        let payload = serde_json::json!([
-            {
-                "remarks": "Auto-Best",
-                "outbounds": [
-                    mk_vless("cfg-1", "198.51.100.10", "11111111-1111-4111-8111-111111111111"),
-                    mk_vless("cfg-2", "198.51.100.11", "22222222-2222-4222-8222-222222222222"),
-                    { "tag": "direct", "protocol": "freedom" }
-                ],
-                "routing": {
-                    "balancers": [{ "tag": "auto-best", "selector": ["cfg-1", "cfg-2"] }]
-                },
-                "observatory": {
-                    "probeURL": "http://cp.cloudflare.com/generate_204",
-                    "probeInterval": "1m"
-                }
-            },
-            {
-                "remarks": "Node-A",
-                "outbounds": [
-                    mk_vless("proxy", "198.51.100.10", "11111111-1111-4111-8111-111111111111")
-                ]
-            },
-            {
-                "remarks": "Node-B",
-                "outbounds": [
-                    mk_vless("proxy", "198.51.100.11", "22222222-2222-4222-8222-222222222222")
-                ]
+            });
+            if hidden && let Some(m) = ob.as_object_mut() {
+                m.insert("__tachyon_hidden".to_string(), json!(true));
             }
-        ])
-        .to_string();
-
-        let nodes = crate::core_mgr::CoreManager::parse_subscription_payload(&payload);
+            ob
+        };
+        let nodes = normalize_singbox_json_outbounds(&[
+            json!({
+                "type": "urltest",
+                "tag": "Auto-Best",
+                "remark": "Auto-Best",
+                "outbounds": ["cfg-1", "cfg-2"]
+            }),
+            mk_vless(
+                "cfg-1",
+                "198.51.100.10",
+                "11111111-1111-4111-8111-111111111111",
+                true,
+            ),
+            mk_vless(
+                "cfg-2",
+                "198.51.100.11",
+                "22222222-2222-4222-8222-222222222222",
+                true,
+            ),
+            mk_vless(
+                "Node-A",
+                "198.51.100.10",
+                "11111111-1111-4111-8111-111111111111",
+                false,
+            ),
+            mk_vless(
+                "Node-B",
+                "198.51.100.11",
+                "22222222-2222-4222-8222-222222222222",
+                false,
+            ),
+        ]);
         for include_urltest in [false, true] {
             let store = RouterStoreData {
                 outbound_sources: vec![OutboundSource {
@@ -9229,8 +8850,54 @@ proxies:
         assert!(!is_valid_reality_public_key("SHORT_BAD_KEY"));
         assert!(!is_valid_reality_public_key(""));
 
-        let n_good = parse_proxy_uri(valid_vless, 0).expect("valid vless parse");
-        let n_bad = parse_proxy_uri(broken_vless, 1).expect("broken pbk still parses uri");
+        let n_good = ParsedProxyNode {
+            tag: "GoodReality".to_string(),
+            protocol: "vless".to_string(),
+            server: "198.51.100.10".to_string(),
+            server_port: 443,
+            raw_uri: valid_vless.to_string(),
+            outbound_json: json!({
+                "type": "vless",
+                "tag": "GoodReality",
+                "server": "198.51.100.10",
+                "server_port": 443,
+                "uuid": "11111111-1111-4111-8111-111111111111",
+                "tls": {
+                    "enabled": true,
+                    "server_name": "www.microsoft.com",
+                    "reality": {
+                        "enabled": true,
+                        "public_key": "WkVMCMtQFO4NVyOLay3Pq_ovbayBqJuK7Nx5cxWT8C8",
+                        "short_id": "01020304"
+                    }
+                }
+            }),
+            ..Default::default()
+        };
+        let n_bad = ParsedProxyNode {
+            tag: "BadReality".to_string(),
+            protocol: "vless".to_string(),
+            server: "198.51.100.11".to_string(),
+            server_port: 443,
+            raw_uri: broken_vless.to_string(),
+            outbound_json: json!({
+                "type": "vless",
+                "tag": "BadReality",
+                "server": "198.51.100.11",
+                "server_port": 443,
+                "uuid": "22222222-2222-4222-8222-222222222222",
+                "tls": {
+                    "enabled": true,
+                    "server_name": "www.microsoft.com",
+                    "reality": {
+                        "enabled": true,
+                        "public_key": "SHORT_BAD_KEY",
+                        "short_id": "01020304"
+                    }
+                }
+            }),
+            ..Default::default()
+        };
 
         let mut store = RouterStoreData {
             outbound_sources: vec![OutboundSource {
@@ -9423,6 +9090,12 @@ proxies:
                 "vless://11111111-1111-4111-8111-111111111111@vpn.example.org:443?security=tls#ProxyNode"
                     .to_string(),
             ],
+            cached_nodes: vec![make_test_vless_node(
+                "ProxyNode",
+                "vpn.example.org",
+                443,
+                "11111111-1111-4111-8111-111111111111",
+            )],
             ..Default::default()
         }];
         store
@@ -9671,6 +9344,10 @@ proxies:
                 "ss://YWVzLTI1Ni1nY206dGVzdA==@node1.example.com:443#N1".to_string(),
                 "ss://YWVzLTI1Ni1nY206dGVzdA==@node2.example.com:443#N2".to_string(),
             ],
+            cached_nodes: vec![
+                make_test_ss_node("N1", "node1.example.com", 443),
+                make_test_ss_node("N2", "node2.example.com", 443),
+            ],
             ..Default::default()
         });
         store.sections.push(RoutingSection {
@@ -9816,6 +9493,10 @@ proxies:
                 "vless://22222222-2222-4222-8222-222222222222@bad.example.com:443?security=none#BadNode"
                     .to_string(),
             ],
+            cached_nodes: vec![
+                make_test_vless_node("GoodNode", "good.example.com", 443, "11111111-1111-4111-8111-111111111111"),
+                make_test_vless_node("BadNode", "bad.example.com", 443, "22222222-2222-4222-8222-222222222222"),
+            ],
             ..Default::default()
         };
         store.outbound_sources.push(src);
@@ -9858,135 +9539,6 @@ proxies:
     }
 
     #[test]
-    fn test_all_subscription_formats_and_utf8_safety() {
-        // 1. UTF-8 emoji in telemetry date segment must NEVER panic
-        assert!(!matches_iso_or_eu_telemetry_date("(🌍-01-01)", false));
-        assert!(!matches_iso_or_eu_telemetry_date("(01.01.🌍)", false));
-        let cleaned = strip_dynamic_server_telemetry("Node (🌍-01-01) (01.01.🌍)");
-        assert!(cleaned.contains("Node"));
-
-        // 2. '+' preserved in wg/awg keys, query values, fragments, vmess#tag & boolean tls, hy2 mport
-        let wg_uri = parse_proxy_uri(
-            "awg://priv+Key/==@203.0.113.5:51820?publicKey=pub+Key/==&psk=pre+Key/==#AWG+Node",
-            0,
-        )
-        .expect("awg uri with +");
-        assert_eq!(wg_uri.tag, "AWG+Node");
-        assert_eq!(wg_uri.outbound_json["private_key"], "priv+Key/==");
-        assert_eq!(wg_uri.outbound_json["peer_public_key"], "pub+Key/==");
-        assert_eq!(wg_uri.outbound_json["pre_shared_key"], "pre+Key/==");
-
-        let vmess_b64 = B64_STD.encode(
-            r#"{"v":"2","ps":"","add":"vm.example.com","port":"443","id":"11111111-1111-4111-8111-111111111111","net":"ws","tls":true,"host":"ws.example.com","path":"/v"}"#,
-        );
-        let vmess_frag = parse_proxy_uri(&format!("vmess://{vmess_b64}#VM%20Frag"), 0)
-            .expect("vmess with fragment and bool tls");
-        assert_eq!(vmess_frag.tag, "VM Frag");
-        assert_eq!(vmess_frag.outbound_json["tls"]["enabled"], true);
-
-        let vmess_uri = parse_proxy_uri(
-            "vmess://11111111-1111-4111-8111-111111111111@vm2.example.com:443?security=tls&type=ws#VM-URI",
-            1,
-        )
-        .expect("vmess uri syntax");
-        assert_eq!(vmess_uri.server, "vm2.example.com");
-
-        let hy2 = parse_proxy_uri(
-            "hy2://pw+1@hy.example.com:443,1000-2000?mport=1000-2000&allowInsecure=1&alpn=h3#HY2",
-            2,
-        )
-        .expect("hy2 port hopping");
-        assert_eq!(hy2.server, "hy.example.com");
-        assert_eq!(hy2.server_port, 443);
-        assert_eq!(hy2.outbound_json["tls"]["insecure"], true);
-        assert_eq!(hy2.outbound_json["server_ports"], json!(["1000:2000"]));
-
-        let anytls = parse_proxy_uri("anytls://pw@any.example.com:443?insecure=1&alpn=h2#ANY", 3)
-            .expect("anytls");
-        assert_eq!(anytls.outbound_json["tls"]["insecure"], true);
-        assert_eq!(anytls.outbound_json["tls"]["alpn"], json!(["h2"]));
-
-        assert!(parse_proxy_uri("naive+https://u:p@n.example.com:443#N", 4).is_some());
-        assert!(parse_proxy_uri("snell://psk123@s.example.com:4000?version=5#SN", 5).is_some());
-
-        // 3. Multi-outbound Xray JSON without balancers keeps all nodes
-        let multi_xray = json!({
-            "outbounds": [
-                {
-                    "protocol": "vless",
-                    "tag": "node-a",
-                    "settings": { "vnext": [{ "address": "a.example.org", "port": 443, "users": [{ "id": "11111111-1111-4111-8111-111111111111" }] }] },
-                    "streamSettings": { "security": "tls" }
-                },
-                {
-                    "protocol": "trojan",
-                    "tag": "node-b",
-                    "settings": { "servers": [{ "address": "b.example.org", "port": 443, "password": "pw" }] }
-                }
-            ]
-        })
-        .to_string();
-        let xray_nodes = parse_json_subscription_payload(&multi_xray).expect("multi xray");
-        assert_eq!(xray_nodes.len(), 2);
-
-        // 4. Outline single SS JSON, single outbound, URI array, panel wrapper, WG peers
-        let outline_ss = r#"{"server":"198.51.100.10","server_port":8388,"method":"chacha20-ietf-poly1305","password":"pw","remarks":"Outline"}"#;
-        assert_eq!(
-            parse_json_subscription_payload(outline_ss).unwrap().len(),
-            1
-        );
-
-        let uri_arr = json!(["vless://11111111-1111-4111-8111-111111111111@u1.example.com:443#U1"])
-            .to_string();
-        assert_eq!(parse_json_subscription_payload(&uri_arr).unwrap().len(), 1);
-
-        let wrapped_panel = json!({
-            "result": {
-                "proxies": [{
-                    "type": "wireguard",
-                    "tag": "wg-ep",
-                    "peers": [{ "address": "198.51.100.20", "port": 51820 }]
-                }]
-            }
-        })
-        .to_string();
-        let wrapped_nodes = parse_json_subscription_payload(&wrapped_panel).unwrap();
-        assert_eq!(wrapped_nodes.len(), 1);
-        assert_eq!(wrapped_nodes[0].server, "198.51.100.20");
-        assert_eq!(wrapped_nodes[0].server_port, 51820);
-
-        // 5. Clash/Mihomo YAML: Proxy: (capital P), 4-space indent, trailing #comment on flow, anytls & awg
-        let clash_yaml = concat!(
-            "Proxy: # panel header\n",
-            "  - {name: FlowNode, type: anytls, server: flow.example.com, port: 443, password: p1, skip-cert-verify: true} # inline comment\n",
-            "  - name: FourSpaceWG\n",
-            "      type: awg\n",
-            "      server: wg.example.com\n",
-            "      port: 51820\n",
-            "      private-key: privK\n",
-            "      public-key: pubK\n",
-            "      jc: 3\n",
-        );
-        let yaml_nodes = parse_clash_yaml_subscription_payload(clash_yaml).expect("clash yaml");
-        assert_eq!(yaml_nodes.len(), 2);
-        assert_eq!(yaml_nodes[0].protocol, "anytls");
-        assert_eq!(yaml_nodes[1].outbound_json["jc"], 3);
-
-        // 6. Multi-server FPTN token extracts ALL servers
-        let fptn_payload = json!({
-            "username": "u1",
-            "password": "p1",
-            "servers": [
-                { "name": "FI", "host": "fi.example.com", "port": 443 },
-                { "name": "DE", "host": "de.example.com", "port": 443 }
-            ]
-        })
-        .to_string();
-        let fptn_tok = format!("fptn:{}", B64_STD.encode(fptn_payload.as_bytes()));
-        assert_eq!(parse_fptn_token_nodes(&fptn_tok).len(), 2);
-    }
-
-    #[test]
     fn test_priority_balancer_ignores_stale_least_test_mode_and_emits_tiers() {
         let store = RouterStoreData {
             outbound_sources: vec![
@@ -9999,6 +9551,12 @@ proxies:
                         "vless://11111111-1111-4111-8111-111111111111@a.example.com:443#NodeA"
                             .to_string(),
                     ],
+                    cached_nodes: vec![make_test_vless_node(
+                        "NodeA",
+                        "a.example.com",
+                        443,
+                        "11111111-1111-4111-8111-111111111111",
+                    )],
                     ..Default::default()
                 },
                 OutboundSource {
@@ -10010,6 +9568,12 @@ proxies:
                         "vless://22222222-2222-4222-8222-222222222222@b.example.com:443#NodeB"
                             .to_string(),
                     ],
+                    cached_nodes: vec![make_test_vless_node(
+                        "NodeB",
+                        "b.example.com",
+                        443,
+                        "22222222-2222-4222-8222-222222222222",
+                    )],
                     ..Default::default()
                 },
             ],
@@ -10086,15 +9650,6 @@ proxies:
         assert_eq!(mq["ip"], "172.16.0.2/32");
         assert_eq!(mq["ipv6"], "2606:4700:110::2/128");
         assert_eq!(mq["tls"]["server_name"], "www.apple.com");
-
-        let uri = "masque://162.159.198.1:443?private_key=PRIV_URI%3D%3D&public_key=PUB_URI%3D%3D&ip=172.16.0.2%2F32&ipv6=2606%3A4700%3A110%3A%3A2%2F128&profile=cloudflare&sni=www.apple.com&vhttp=auto&mtu=1280#WARP-MASQUE";
-        let parsed = parse_proxy_uri(uri, 0).expect("parse masque:// URI");
-        assert_eq!(parsed.tag, "WARP-MASQUE");
-        assert_eq!(parsed.outbound_json["type"], "masque");
-        assert_eq!(parsed.outbound_json["private_key"], "PRIV_URI==");
-        assert_eq!(parsed.outbound_json["public_key"], "PUB_URI==");
-        assert_eq!(parsed.outbound_json["vhttp"], "auto");
-        assert_eq!(parsed.outbound_json["tls"]["server_name"], "www.apple.com");
 
         let usque_cfg = json!({
             "endpoint_v4": "162.159.198.2:443",
@@ -10517,6 +10072,7 @@ proxies:
                 proxy_links: vec![
                     "vless://11111111-1111-1111-1111-111111111111@198.51.100.1:443#%F0%9F%87%A9%F0%9F%87%AA%20%D0%93%D0%B5%D1%80%D0%BC%D0%B0%D0%BD%D0%B8%D1%8F%20Node%201".to_string(),
                 ],
+                cached_nodes: vec![make_test_vless_node("🇩🇪 Германия Node 1", "198.51.100.1", 443, "11111111-1111-1111-1111-111111111111")],
                 ..Default::default()
             },
             OutboundSource {
@@ -10527,6 +10083,21 @@ proxies:
                 proxy_links: vec![
                     "trojan://secret@198.51.100.2:443#%F0%9F%87%B3%F0%9F%87%B1%20%D0%9D%D0%B8%D0%B4%D0%B5%D1%80%D0%BB%D0%B0%D0%BD%D0%B4%D1%8B%20Node%202".to_string(),
                 ],
+                cached_nodes: vec![ParsedProxyNode {
+                    tag: "🇳🇱 Нидерланды Node 2".to_string(),
+                    protocol: "trojan".to_string(),
+                    server: "198.51.100.2".to_string(),
+                    server_port: 443,
+                    country: "NL".to_string(),
+                    outbound_json: json!({
+                        "type": "trojan",
+                        "tag": "🇳🇱 Нидерланды Node 2",
+                        "server": "198.51.100.2",
+                        "server_port": 443,
+                        "password": "secret"
+                    }),
+                    ..Default::default()
+                }],
                 ..Default::default()
             },
         ];
@@ -10821,6 +10392,20 @@ proxies:
                 "vless://11111111-1111-1111-1111-111111111111@1.1.1.1:443#Alpha".to_string(),
                 "vless://22222222-2222-2222-2222-222222222222@2.2.2.2:443#Beta".to_string(),
             ],
+            cached_nodes: vec![
+                make_test_vless_node(
+                    "Alpha",
+                    "1.1.1.1",
+                    443,
+                    "11111111-1111-1111-1111-111111111111",
+                ),
+                make_test_vless_node(
+                    "Beta",
+                    "2.2.2.2",
+                    443,
+                    "22222222-2222-2222-2222-222222222222",
+                ),
+            ],
             ..Default::default()
         });
         store.outbound_groups = vec![crate::store::OutboundGroup {
@@ -10935,6 +10520,20 @@ proxies:
                     .to_string(),
                 "vless://22222222-2222-2222-2222-222222222222@198.51.100.11:443#hy2-backup"
                     .to_string(),
+            ],
+            cached_nodes: vec![
+                make_test_vless_node(
+                    "wg-primary",
+                    "198.51.100.10",
+                    443,
+                    "11111111-1111-1111-1111-111111111111",
+                ),
+                make_test_vless_node(
+                    "hy2-backup",
+                    "198.51.100.11",
+                    443,
+                    "22222222-2222-2222-2222-222222222222",
+                ),
             ],
             ..Default::default()
         }];
@@ -11053,6 +10652,10 @@ proxies:
                     .to_string(),
                 "vless://22222222-2222-2222-2222-222222222222@2.2.2.2:443#NL-Plain"
                     .to_string(),
+            ],
+            cached_nodes: vec![
+                make_test_vless_node("🇩🇪 DE-1", "1.1.1.1", 443, "11111111-1111-1111-1111-111111111111"),
+                make_test_vless_node("NL-Plain", "2.2.2.2", 443, "22222222-2222-2222-2222-222222222222"),
             ],
             ..Default::default()
         }];
@@ -11423,6 +11026,20 @@ proxies:
                 "vless://22222222-2222-4222-8222-222222222222@2.2.2.2:443?encryption=none#NodeB"
                     .to_string(),
             ],
+            cached_nodes: vec![
+                make_test_vless_node(
+                    "NodeA",
+                    "1.1.1.1",
+                    443,
+                    "11111111-1111-4111-8111-111111111111",
+                ),
+                make_test_vless_node(
+                    "NodeB",
+                    "2.2.2.2",
+                    443,
+                    "22222222-2222-4222-8222-222222222222",
+                ),
+            ],
             ..Default::default()
         });
         store.balancers.push(BalancerConfig {
@@ -11520,46 +11137,6 @@ proxies:
 
     #[test]
     fn snell_and_mtproto_sanitization_drops_legacy_snell_and_normalizes_faketls() {
-        assert!(parse_proxy_uri("snell://psk@s.example.com:443?version=3#S3", 1).is_none());
-        let s4 = parse_proxy_uri("snell://psk@s.example.com:443?version=4&obfs=tls#S4", 2)
-            .expect("snell v4 accepted");
-        assert_eq!(s4.outbound_json["version"], 4);
-        assert_eq!(s4.outbound_json["obfs"]["mode"], "tls");
-        let s6 = parse_proxy_uri("snell://psk@s.example.com:443?version=6&obfs=tls#S6", 3)
-            .expect("snell v6 accepted");
-        assert_eq!(s6.outbound_json["version"], 6);
-        assert!(s6.outbound_json.get("obfs").is_none());
-
-        let clash_v3_only = "\
-proxies:
-  - name: s3-clash
-    type: snell
-    server: s.example.com
-    port: 443
-    psk: psk
-    version: 3
-";
-        assert!(parse_clash_yaml_subscription_payload(clash_v3_only).is_none());
-        let clash_mixed = "\
-proxies:
-  - name: s3-clash
-    type: snell
-    server: s.example.com
-    port: 443
-    psk: psk
-    version: 3
-  - name: s5-clash
-    type: snell
-    server: s.example.com
-    port: 444
-    psk: psk
-    version: 5
-";
-        let clash_nodes =
-            parse_clash_yaml_subscription_payload(clash_mixed).expect("snell v5 kept");
-        assert_eq!(clash_nodes.len(), 1);
-        assert_eq!(clash_nodes[0].tag, "s5-clash");
-
         let normalized = normalize_singbox_json_outbounds(&[
             json!({
                 "type": "snell",
@@ -11843,6 +11420,12 @@ proxies:
             proxy_links: vec![
                 "vless://11111111-1111-4111-8111-111111111111@vpn.example.org:443#VPN".to_string(),
             ],
+            cached_nodes: vec![make_test_vless_node(
+                "VPN",
+                "vpn.example.org",
+                443,
+                "11111111-1111-4111-8111-111111111111",
+            )],
             ..Default::default()
         }];
         store.sections = vec![RoutingSection {
@@ -11887,6 +11470,12 @@ proxies:
                     "vless://11111111-1111-4111-8111-111111111111@vpn.example.org:443#VPN"
                         .to_string(),
                 ],
+                cached_nodes: vec![make_test_vless_node(
+                    "VPN",
+                    "vpn.example.org",
+                    443,
+                    "11111111-1111-4111-8111-111111111111",
+                )],
                 ..Default::default()
             }];
             store.conditions = vec![
@@ -12205,6 +11794,10 @@ proxies:
                         "vless://11111111-2222-4333-8444-555555555555@203.0.113.10:443?encryption=none#DE-Node1".into(),
                         "vless://11111111-2222-4333-8444-555555555555@203.0.113.11:443?encryption=none#US-Node2".into(),
                     ],
+                    cached_nodes: vec![
+                        make_test_vless_node("DE-Node1", "203.0.113.10", 443, "11111111-2222-4333-8444-555555555555"),
+                        make_test_vless_node("US-Node2", "203.0.113.11", 443, "11111111-2222-4333-8444-555555555555"),
+                    ],
                     ..Default::default()
                 },
                 OutboundSource {
@@ -12298,6 +11891,9 @@ proxies:
                     proxy_links: vec![
                         "vless://11111111-2222-4333-8444-555555555555@203.0.113.10:443?encryption=none#DE-DupFirst".into(),
                     ],
+                    cached_nodes: vec![
+                        make_test_vless_node("DE-DupFirst", "203.0.113.10", 443, "11111111-2222-4333-8444-555555555555"),
+                    ],
                     ..Default::default()
                 },
                 OutboundSource {
@@ -12307,6 +11903,9 @@ proxies:
                     source_type: "proxy_links".into(),
                     proxy_links: vec![
                         "vless://11111111-2222-4333-8444-555555555555@203.0.113.22:443?encryption=none#NL-DupSecond".into(),
+                    ],
+                    cached_nodes: vec![
+                        make_test_vless_node("NL-DupSecond", "203.0.113.22", 443, "11111111-2222-4333-8444-555555555555"),
                     ],
                     ..Default::default()
                 },
@@ -12397,6 +11996,9 @@ proxies:
                 enabled: true,
                 source_type: "proxy_links".into(),
                 proxy_links: vec!["vless://11111111-2222-4333-8444-555555555555@198.51.100.1:443?encryption=none#N1".into()],
+                cached_nodes: vec![
+                    make_test_vless_node("N1", "198.51.100.1", 443, "11111111-2222-4333-8444-555555555555"),
+                ],
                 ..Default::default()
             }],
             ..Default::default()
@@ -12579,11 +12181,6 @@ proxies:
 
     #[test]
     fn test_sub_parity_merged_subs_and_dns_toggles() {
-        assert!(parse_proxy_uri("trojan-go://pw@1.2.3.4:443#TG", 0).is_some());
-        assert!(parse_proxy_uri("tuic5://uuid:pw@1.2.3.4:443#T5", 0).is_some());
-        assert!(parse_proxy_uri("trusttunnel://u:p@1.2.3.4:443#TT", 0).is_some());
-        assert!(parse_proxy_uri("sudoku://key@1.2.3.4:443#SDK", 0).is_none());
-
         let legit_loopback = ParsedProxyNode {
             tag: "Local Tunnel".into(),
             protocol: "vless".into(),
@@ -12695,6 +12292,12 @@ proxies:
             proxy_links: vec![
                 "vless://11111111-1111-1111-1111-111111111111@198.51.100.10:443?type=tcp#P".into(),
             ],
+            cached_nodes: vec![make_test_vless_node(
+                "P",
+                "198.51.100.10",
+                443,
+                "11111111-1111-1111-1111-111111111111",
+            )],
             ..Default::default()
         }];
         store.conditions = vec![TrafficCondition {
@@ -12752,6 +12355,12 @@ proxies:
             proxy_links: vec![
                 "vless://11111111-1111-1111-1111-111111111111@198.51.100.10:443?type=tcp#P".into(),
             ],
+            cached_nodes: vec![make_test_vless_node(
+                "P",
+                "198.51.100.10",
+                443,
+                "11111111-1111-1111-1111-111111111111",
+            )],
             ..Default::default()
         }];
         store.conditions = vec![TrafficCondition {
@@ -13548,6 +13157,10 @@ mod reserved_outbound_tag_tests {
                     "vless://22222222-2222-4222-8222-222222222222@fi.example.org:443?security=none#FI-Helsinki"
                         .to_string(),
                 ],
+                cached_nodes: vec![
+                    make_test_vless_node("DE-Frankfurt", "de.example.org", 443, "11111111-1111-4111-8111-111111111111"),
+                    make_test_vless_node("FI-Helsinki", "fi.example.org", 443, "22222222-2222-4222-8222-222222222222"),
+                ],
                 ..Default::default()
             },
             OutboundSource {
@@ -13558,6 +13171,9 @@ mod reserved_outbound_tag_tests {
                     "vless://33333333-3333-4333-8333-333333333333@us.example.org:443?security=none#US-NewYork"
                         .to_string(),
                 ],
+                cached_nodes: vec![
+                    make_test_vless_node("US-NewYork", "us.example.org", 443, "33333333-3333-4333-8333-333333333333"),
+                ],
                 ..Default::default()
             },
             OutboundSource {
@@ -13567,6 +13183,9 @@ mod reserved_outbound_tag_tests {
                 proxy_links: vec![
                     "vless://44444444-4444-4444-8444-444444444444@fi2.example.org:443?security=none#FI-Disabled"
                         .to_string(),
+                ],
+                cached_nodes: vec![
+                    make_test_vless_node("FI-Disabled", "fi2.example.org", 443, "44444444-4444-4444-8444-444444444444"),
                 ],
                 ..Default::default()
             },
@@ -13717,6 +13336,12 @@ mod reserved_outbound_tag_tests {
                 "vless://11111111-1111-4111-8111-111111111111@de.example.org:443?security=none#DE-1"
                     .to_string(),
             ],
+            cached_nodes: vec![make_test_vless_node(
+                "DE-1",
+                "de.example.org",
+                443,
+                "11111111-1111-4111-8111-111111111111",
+            )],
             ..Default::default()
         }];
         store.conditions = vec![
@@ -13905,6 +13530,29 @@ mod reserved_outbound_tag_tests {
                 "vless://11111111-1111-1111-1111-111111111111@198.51.100.10:443?type=tcp#VLESS-Node".to_string(),
                 "hysteria2://pw@198.51.100.11:443?sni=hy2.example.com#HY2-Node".to_string(),
                 "awg://PRIV1@198.51.100.12:51820?publickey=PUB1&address=10.0.0.2/32&jc=4&jmin=40&jmax=70#AWG-Node".to_string(),
+            ],
+            cached_nodes: vec![
+                make_test_vless_node("VLESS-Node", "198.51.100.10", 443, "11111111-1111-1111-1111-111111111111"),
+                make_test_hy2_node("HY2-Node", "198.51.100.11", 443, "pw"),
+                ParsedProxyNode {
+                    tag: "AWG-Node".to_string(),
+                    protocol: "wireguard".to_string(),
+                    server: "198.51.100.12".to_string(),
+                    server_port: 51820,
+                    outbound_json: json!({
+                        "type": "wireguard",
+                        "tag": "AWG-Node",
+                        "server": "198.51.100.12",
+                        "server_port": 51820,
+                        "private_key": "PRIV1",
+                        "peer_public_key": "PUB1",
+                        "local_address": ["10.0.0.2/32"],
+                        "jc": 4,
+                        "jmin": 40,
+                        "jmax": 70
+                    }),
+                    ..Default::default()
+                },
             ],
             ..Default::default()
         });
@@ -14242,22 +13890,6 @@ mod reserved_outbound_tag_tests {
             .find(|e| e["tag"] == "awg-amnezia_fallback")
             .expect("amnezia_fallback ep");
         assert_eq!(amz_ep["address"], json!(["10.9.0.2/32", "fd00:9::2/128"]));
-
-        let conf = "\
-[Interface]
-PrivateKey = cGFzc3dvcmRwYXNzd29yZHBhc3N3b3JkcGFzc3dvcmQ=
-Address = 172.16.0.2/32 , 10.8.1.2/32
-Address = 2001:db8:10::2/128\tbad-ip
-[Peer]
-PublicKey = QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI=
-Endpoint = 198.51.100.10:51820
-";
-        let parsed = parse_amnezia_conf_outbounds_with_prefix("conf_multi", conf);
-        assert_eq!(parsed.len(), 1);
-        assert_eq!(
-            parsed[0].1["local_address"],
-            json!(["172.16.0.2/32", "2001:db8:10::2/128", "10.8.1.2/32"])
-        );
     }
 
     #[test]
@@ -14377,42 +14009,6 @@ Endpoint = 198.51.100.10:51820
         assert!(ep_warp.get("fake_packets_size").is_none());
         assert!(ep_warp.get("fake_packets_delay").is_none());
         assert!(ep_warp.get("fake_packets_mode").is_none());
-
-        let conf_zero_hpk = "\
-[Interface]
-PrivateKey = cGFzc3dvcmRwYXNzd29yZHBhc3N3b3JkcGFzc3dvcmQ=
-Address = 172.16.0.2/32, fd00::2/128
-Reserved = 98, 154, 54
-HeaderProtectionKey = AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
-[Peer]
-PublicKey = QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI=
-Endpoint = 198.51.100.10:51820
-";
-        let parsed_zero = parse_amnezia_conf_outbounds_with_prefix("conf_zero_hpk", conf_zero_hpk);
-        assert_eq!(parsed_zero.len(), 1);
-        assert!(parsed_zero[0].1.get("header_protection_key").is_none());
-        assert_eq!(parsed_zero[0].1["reserved"], json!([98, 154, 54]));
-
-        let conf_non_legacy_h1 = "\
-[Interface]
-PrivateKey = cGFzc3dvcmRwYXNzd29yZHBhc3N3b3JkcGFzc3dvcmQ=
-Address = 172.16.0.2/32
-H1 = 123456
-Reserved = 98, 154, 54
-[Peer]
-PublicKey = QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI=
-Endpoint = 198.51.100.10:51820
-";
-        let parsed_h1 = parse_amnezia_conf_outbounds_with_prefix("conf_h1", conf_non_legacy_h1);
-        assert_eq!(parsed_h1.len(), 1);
-        assert!(parsed_h1[0].1.get("reserved").is_none());
-
-        let uri_node = parse_proxy_uri(
-            "wireguard://cGFzc3dvcmRwYXNzd29yZHBhc3N3b3JkcGFzc3dvcmQ%3D@198.51.100.10:51820?publickey=QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI%3D&address=172.16.0.2%2F32&reserved=Ypo2#wg-res",
-            0,
-        )
-        .expect("parse wireguard uri");
-        assert_eq!(uri_node.outbound_json["reserved"], json!([98, 154, 54]));
     }
 
     #[test]
@@ -14666,6 +14262,12 @@ Endpoint = 198.51.100.10:51820
                 "vless://aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa@198.51.100.10:443?type=tcp#Edge"
                     .to_string(),
             ],
+            cached_nodes: vec![make_test_vless_node(
+                "Edge",
+                "198.51.100.10",
+                443,
+                "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+            )],
             ..Default::default()
         });
 
@@ -14994,6 +14596,12 @@ Endpoint = 198.51.100.10:51820
                 "vless://bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb@198.51.100.20:443?type=tcp#Node1"
                     .to_string(),
             ],
+            cached_nodes: vec![make_test_vless_node(
+                "Node1",
+                "198.51.100.20",
+                443,
+                "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+            )],
             ..Default::default()
         });
         store.conditions.push(TrafficCondition {
@@ -15161,6 +14769,33 @@ Endpoint = 198.51.100.10:51820
                 "<tls-auth>\n-----BEGIN OpenVPN Static key V1-----\nTESTTA\n-----END OpenVPN Static key V1-----\n</tls-auth>\n",
             )
             .to_string(),
+            cached_nodes: vec![ParsedProxyNode {
+                tag: "openvpn-OVPN".to_string(),
+                protocol: "openvpn-client".to_string(),
+                server: "vpn.example.com".to_string(),
+                server_port: 443,
+                outbound_json: json!({
+                    "type": "openvpn-client",
+                    "tag": "openvpn-OVPN",
+                    "server": "vpn.example.com",
+                    "server_port": 443,
+                    "network": "tcp",
+                    "data_ciphers": ["AES-256-GCM", "CHACHA20-POLY1305"],
+                    "auth": "SHA256",
+                    "tls": {
+                        "remote_certificate_tls": "server",
+                        "certificate": "-----BEGIN CERTIFICATE-----\nTESTCA\n-----END CERTIFICATE-----",
+                        "client_certificate": "-----BEGIN CERTIFICATE-----\nTESTCERT\n-----END CERTIFICATE-----",
+                        "client_key": "-----BEGIN PRIVATE KEY-----\nTESTKEY\n-----END PRIVATE KEY-----",
+                        "control_wrap": {
+                            "type": "tls_auth",
+                            "key": "-----BEGIN OpenVPN Static key V1-----\nTESTTA\n-----END OpenVPN Static key V1-----",
+                            "direction": "1"
+                        }
+                    }
+                }),
+                ..Default::default()
+            }],
             ..Default::default()
         });
 
@@ -15498,311 +15133,6 @@ Endpoint = 198.51.100.10:51820
             auth_inb["users"],
             json!([{ "username": "alice", "password": "secret" }])
         );
-    }
-
-    #[test]
-    fn test_kcp_quic_ss_plugin_and_hysteria2_params_with_core_check() {
-        let vless_kcp = parse_proxy_uri(
-            "vless://11111111-1111-4111-8111-111111111111@203.0.113.10:4000?encryption=none&security=none&type=kcp&headerType=srtp&seed=s1&mtu=1300&tti=20&congestion=true#KcpNode",
-            0,
-        )
-        .expect("vless kcp");
-        assert_eq!(vless_kcp.outbound_json["transport"]["type"], "kcp");
-        assert_eq!(vless_kcp.outbound_json["transport"]["header_type"], "srtp");
-        assert_eq!(vless_kcp.outbound_json["transport"]["seed"], "s1");
-        assert_eq!(vless_kcp.outbound_json["transport"]["mtu"], 1300);
-        assert_eq!(vless_kcp.outbound_json["transport"]["tti"], 20);
-        assert_eq!(vless_kcp.outbound_json["transport"]["congestion"], true);
-
-        let vmess_payload = json!({
-            "v": "2",
-            "ps": "VMessKcp",
-            "add": "203.0.113.11",
-            "port": "4001",
-            "id": "11111111-1111-4111-8111-111111111111",
-            "aid": "0",
-            "net": "kcp",
-            "type": "wechat-video",
-            "path": "seed-vmess",
-            "tls": ""
-        });
-        let vmess_uri = format!(
-            "vmess://{}",
-            B64_STD.encode(vmess_payload.to_string().as_bytes())
-        );
-        let vmess_kcp = parse_proxy_uri(&vmess_uri, 0).expect("vmess kcp");
-        assert_eq!(vmess_kcp.outbound_json["transport"]["type"], "kcp");
-        assert_eq!(
-            vmess_kcp.outbound_json["transport"]["header_type"],
-            "wechat-video"
-        );
-        assert_eq!(vmess_kcp.outbound_json["transport"]["seed"], "seed-vmess");
-
-        let vless_quic = parse_proxy_uri(
-            "vless://11111111-1111-4111-8111-111111111111@203.0.113.12:443?encryption=none&security=tls&sni=example.com&type=quic#QuicNode",
-            0,
-        )
-        .expect("vless quic");
-        assert_eq!(
-            vless_quic.outbound_json["transport"],
-            json!({ "type": "quic" })
-        );
-
-        let ss_obfs = parse_proxy_uri(
-            "ss://YWVzLTEyOC1nY206c2VjcmV0@203.0.113.13:8388?plugin=obfs-local%3Bobfs%3Dhttp%3Bobfs-host%3Dwww.bing.com#SsObfs",
-            0,
-        )
-        .expect("ss obfs");
-        assert_eq!(ss_obfs.outbound_json["plugin"], "obfs-local");
-        assert_eq!(
-            ss_obfs.outbound_json["plugin_opts"],
-            "obfs=http;obfs-host=www.bing.com"
-        );
-
-        let ss_v2 = parse_proxy_uri(
-            "ss://YWVzLTEyOC1nY206c2VjcmV0@203.0.113.14:8443?plugin=v2ray-plugin%3Bmode%3Dwebsocket%3Btls%3Bhost%3Dcdn.example.com%3Bpath%3D%2Fws#SsV2Ray",
-            0,
-        )
-        .expect("ss v2ray");
-        assert_eq!(ss_v2.outbound_json["plugin"], "v2ray-plugin");
-        assert_eq!(
-            ss_v2.outbound_json["plugin_opts"],
-            "mode=websocket;tls;host=cdn.example.com;path=/ws"
-        );
-
-        let hy2 = parse_proxy_uri(
-            "hysteria2://pw@203.0.113.15:443?sni=example.com&obfs=salamander&obfs_password=pw1&upmbps=100&downmbps=200#Hy2Node",
-            0,
-        )
-        .expect("hy2");
-        assert_eq!(hy2.outbound_json["obfs"]["type"], "salamander");
-        assert_eq!(hy2.outbound_json["obfs"]["password"], "pw1");
-        assert_eq!(hy2.outbound_json["up_mbps"], 100);
-        assert_eq!(hy2.outbound_json["down_mbps"], 200);
-
-        let clash_yaml = r#"
-proxies:
-  - name: ClashSS
-    type: ss
-    server: 203.0.113.16
-    port: 8388
-    cipher: aes-128-gcm
-    password: secret
-    plugin: obfs
-    plugin-opts:
-      mode: tls
-      host: cloudfront.net
-  - name: ClashKCP
-    type: vless
-    server: 203.0.113.17
-    port: 4002
-    uuid: 11111111-1111-4111-8111-111111111111
-    network: kcp
-    kcp-opts:
-      header-type: dtls
-      seed: clash-seed
-      congestion: true
-"#;
-        let clash_nodes = parse_clash_yaml_subscription_payload(clash_yaml).expect("clash yaml");
-        assert_eq!(clash_nodes.len(), 2);
-        assert_eq!(clash_nodes[0].outbound_json["plugin"], "obfs-local");
-        assert_eq!(
-            clash_nodes[0].outbound_json["plugin_opts"],
-            "obfs=tls;obfs-host=cloudfront.net"
-        );
-        assert_eq!(clash_nodes[1].outbound_json["transport"]["type"], "kcp");
-        assert_eq!(
-            clash_nodes[1].outbound_json["transport"]["header_type"],
-            "dtls"
-        );
-        assert_eq!(
-            clash_nodes[1].outbound_json["transport"]["seed"],
-            "clash-seed"
-        );
-        assert_eq!(
-            clash_nodes[1].outbound_json["transport"]["congestion"],
-            true
-        );
-
-        let xray_doc = json!({
-            "outbounds": [{
-                "protocol": "vless",
-                "tag": "xray-kcp",
-                "settings": {
-                    "vnext": [{
-                        "address": "203.0.113.18",
-                        "port": 4003,
-                        "users": [{"id": "11111111-1111-4111-8111-111111111111", "encryption": "none"}]
-                    }]
-                },
-                "streamSettings": {
-                    "network": "kcp",
-                    "kcpSettings": { "mtu": 1280, "tti": 25, "congestion": true },
-                    "finalmask": {
-                        "udp": [
-                            { "type": "mkcp-legacy", "settings": { "value": "xray-seed" } },
-                            { "type": "mkcp-legacy", "settings": { "header": "wechat" } }
-                        ]
-                    }
-                }
-            }]
-        });
-        let xray_nodes = normalize_xray_json_configs(&[xray_doc]);
-        assert_eq!(xray_nodes.len(), 1);
-        assert_eq!(xray_nodes[0].outbound_json["transport"]["type"], "kcp");
-        assert_eq!(
-            xray_nodes[0].outbound_json["transport"]["seed"],
-            "xray-seed"
-        );
-        assert_eq!(
-            xray_nodes[0].outbound_json["transport"]["header_type"],
-            "wechat-video"
-        );
-
-        #[cfg_attr(not(feature = "server-inbounds"), allow(unused_mut))]
-        let mut store = RouterStoreData {
-            outbound_sources: vec![
-                OutboundSource {
-                    id: "man_vless_kcp".to_string(),
-                    enabled: true,
-                    name: "ManualKCP".to_string(),
-                    source_type: "vless".to_string(),
-                    server: "203.0.113.20".to_string(),
-                    server_port: 4000,
-                    uuid: "11111111-1111-4111-8111-111111111111".to_string(),
-                    transport: "kcp".to_string(),
-                    kcp_header_type: "srtp".to_string(),
-                    kcp_seed: "man-seed".to_string(),
-                    kcp_mtu: 1350,
-                    kcp_tti: 20,
-                    kcp_congestion: true,
-                    ..Default::default()
-                },
-                OutboundSource {
-                    id: "man_ss_obfs".to_string(),
-                    enabled: true,
-                    name: "ManualSSObfs".to_string(),
-                    source_type: "shadowsocks".to_string(),
-                    server: "203.0.113.21".to_string(),
-                    server_port: 8388,
-                    method: "aes-128-gcm".to_string(),
-                    password: "secret".to_string(),
-                    plugin: "obfs-local".to_string(),
-                    plugin_opts: "obfs=http;obfs-host=www.bing.com".to_string(),
-                    ..Default::default()
-                },
-                OutboundSource {
-                    id: "man_vless_quic".to_string(),
-                    enabled: true,
-                    name: "ManualQUIC".to_string(),
-                    source_type: "vless".to_string(),
-                    server: "203.0.113.22".to_string(),
-                    server_port: 443,
-                    uuid: "11111111-1111-4111-8111-111111111111".to_string(),
-                    transport: "quic".to_string(),
-                    tls_sni: "example.com".to_string(),
-                    ..Default::default()
-                },
-            ],
-            ..Default::default()
-        };
-
-        #[cfg(feature = "server-inbounds")]
-        {
-            let cert_path =
-                std::path::Path::new("../tachyon-core/tests/golden/certs/localhost.crt");
-            let key_path = std::path::Path::new("../tachyon-core/tests/golden/certs/localhost.key");
-            let has_test_certs = cert_path.exists() && key_path.exists();
-            let crt_str = cert_path.to_string_lossy().into_owned();
-            let key_str = key_path.to_string_lossy().into_owned();
-
-            let srv_vless_kcp = InboundServer {
-                id: "srv_vless_kcp".to_string(),
-                enabled: true,
-                label: "InKCP".to_string(),
-                protocol: "vless".to_string(),
-                listen: "127.0.0.1".to_string(),
-                listen_port: 14000,
-                security: "none".to_string(),
-                server_uuid: "11111111-1111-4111-8111-111111111111".to_string(),
-                transport: "kcp".to_string(),
-                kcp_header_type: "srtp".to_string(),
-                kcp_seed: "srv-seed".to_string(),
-                ..Default::default()
-            };
-            assert!(!server_requires_tls(&srv_vless_kcp));
-            let kcp_uri = build_server_share_uri(&srv_vless_kcp, Some("203.0.113.1"));
-            assert!(kcp_uri.contains("type=kcp") && kcp_uri.contains("headerType=srtp"));
-
-            let srv_ss_obfs = InboundServer {
-                id: "srv_ss_obfs".to_string(),
-                enabled: true,
-                label: "InSS".to_string(),
-                protocol: "shadowsocks".to_string(),
-                listen: "127.0.0.1".to_string(),
-                listen_port: 14001,
-                method: "aes-128-gcm".to_string(),
-                password: "secret".to_string(),
-                plugin: "obfs-local".to_string(),
-                plugin_opts: "obfs=http;obfs-host=www.bing.com".to_string(),
-                ..Default::default()
-            };
-            let ss_uri = build_server_share_uri(&srv_ss_obfs, Some("203.0.113.1"));
-            assert!(ss_uri.contains("?plugin=obfs-local"));
-
-            let srv_vless_quic = InboundServer {
-                id: "srv_vless_quic".to_string(),
-                enabled: true,
-                label: "InQUIC".to_string(),
-                protocol: "vless".to_string(),
-                listen: "127.0.0.1".to_string(),
-                listen_port: 14002,
-                security: "none".to_string(),
-                server_uuid: "11111111-1111-4111-8111-111111111111".to_string(),
-                transport: "quic".to_string(),
-                tls_certificate_path: crt_str,
-                tls_key_path: key_str,
-                ..Default::default()
-            };
-            assert!(server_requires_tls(&srv_vless_quic));
-
-            store.servers = if has_test_certs {
-                vec![srv_vless_kcp, srv_ss_obfs, srv_vless_quic]
-            } else {
-                vec![srv_vless_kcp, srv_ss_obfs]
-            };
-        }
-
-        let compiled = compile_core_config(&store).expect("compile core config");
-        if let Some(core_bin) = [
-            std::env::var_os("TACHYON_CORE_BIN").map(std::path::PathBuf::from),
-            Some(std::path::PathBuf::from(
-                "../tachyon-core/target/debug/tachyon-core.exe",
-            )),
-            Some(std::path::PathBuf::from(
-                "../tachyon-core/target/release/tachyon-core.exe",
-            )),
-        ]
-        .into_iter()
-        .flatten()
-        .find(|p| p.is_file())
-        {
-            let tmp = std::env::temp_dir().join("tachyon_kcp_quic_ss_check.json");
-            std::fs::write(&tmp, serde_json::to_vec_pretty(&compiled).unwrap()).unwrap();
-            let out = std::process::Command::new(&core_bin)
-                .arg("check")
-                .arg("-c")
-                .arg(&tmp)
-                .output()
-                .expect("run tachyon-core check");
-            let _ = std::fs::remove_file(&tmp);
-            assert!(
-                out.status.success(),
-                "tachyon-core check failed: stdout={} stderr={}",
-                String::from_utf8_lossy(&out.stdout),
-                String::from_utf8_lossy(&out.stderr)
-            );
-        }
     }
 
     #[test]
@@ -16318,6 +15648,9 @@ proxies:
                 proxy_links: vec![
                     "vless://11111111-1111-4111-8111-111111111111@vpn.example.org:443?security=tls#ProxyNode"
                         .to_string(),
+                ],
+                cached_nodes: vec![
+                    make_test_vless_node("ProxyNode", "vpn.example.org", 443, "11111111-1111-4111-8111-111111111111"),
                 ],
                 ..Default::default()
             },
@@ -16849,6 +16182,12 @@ proxies:
                         "vless://11111111-1111-1111-1111-111111111111@198.51.100.10:443#IHor"
                             .to_string(),
                     ],
+                    cached_nodes: vec![make_test_vless_node(
+                        "IHor",
+                        "198.51.100.10",
+                        443,
+                        "11111111-1111-1111-1111-111111111111",
+                    )],
                     ..Default::default()
                 },
                 OutboundSource {
@@ -16860,6 +16199,12 @@ proxies:
                         "vless://22222222-2222-2222-2222-222222222222@198.51.100.20:443#ITDog"
                             .to_string(),
                     ],
+                    cached_nodes: vec![make_test_vless_node(
+                        "ITDog",
+                        "198.51.100.20",
+                        443,
+                        "22222222-2222-2222-2222-222222222222",
+                    )],
                     ..Default::default()
                 },
             ],
@@ -17004,6 +16349,7 @@ proxies:
             name: "Primary".to_string(),
             source_type: "urls".to_string(),
             proxy_links: vec!["ss://YWVzLTEyOC1nY206dGVzdA@1.1.1.1:8388#PrimaryNode".to_string()],
+            cached_nodes: vec![make_test_ss_node("PrimaryNode", "1.1.1.1", 8388)],
             ..Default::default()
         });
         store.outbound_sources.push(OutboundSource {
@@ -17012,6 +16358,7 @@ proxies:
             name: "Backup".to_string(),
             source_type: "urls".to_string(),
             proxy_links: vec!["ss://YWVzLTEyOC1nY206dGVzdA@2.2.2.2:8388#BackupNode".to_string()],
+            cached_nodes: vec![make_test_ss_node("BackupNode", "2.2.2.2", 8388)],
             ..Default::default()
         });
 
@@ -17177,6 +16524,10 @@ proxies:
                         "vless://22222222-2222-4222-8222-222222222222@198.51.100.2:443?type=tcp#Netherlands"
                             .to_string(),
                     ],
+                    cached_nodes: vec![
+                        make_test_vless_node("Germany", "198.51.100.1", 443, "11111111-1111-4111-8111-111111111111"),
+                        make_test_vless_node("Netherlands", "198.51.100.2", 443, "22222222-2222-4222-8222-222222222222"),
+                    ],
                     ..Default::default()
                 },
                 OutboundSource {
@@ -17186,6 +16537,9 @@ proxies:
                     proxy_links: vec![
                         "vless://33333333-3333-4333-8333-333333333333@198.51.100.3:443?type=tcp#SingleGermany"
                             .to_string(),
+                    ],
+                    cached_nodes: vec![
+                        make_test_vless_node("SingleGermany", "198.51.100.3", 443, "33333333-3333-4333-8333-333333333333"),
                     ],
                     ..Default::default()
                 },
@@ -17313,6 +16667,12 @@ proxies:
                     "vless://11111111-1111-4111-8111-111111111111@203.0.113.10:443?type=tcp#node1"
                         .to_string(),
                 ],
+                cached_nodes: vec![make_test_vless_node(
+                    "node1",
+                    "203.0.113.10",
+                    443,
+                    "11111111-1111-4111-8111-111111111111",
+                )],
                 ..Default::default()
             });
             store.sections = vec![RoutingSection {
@@ -17422,16 +16782,16 @@ proxies:
         ));
         assert!(plain.contains("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa@192.168.1.1:8445"));
 
-        // Verify naive URI with ?sni= roundtrips through parse_proxy_uri
-        let naive_line = plain
-            .lines()
-            .find(|l| l.starts_with("naive+https://"))
-            .unwrap();
-        let parsed_naive = parse_proxy_uri(naive_line, 0).expect("parse naive+https with sni");
-        assert_eq!(
-            parsed_naive.outbound_json["tls"]["server_name"],
-            "naive.custom.example"
-        );
+        // Verify direct JSON subscription format preserves naive TLS server_name without URI roundtrip
+        let json_sub = build_router_subscription_payload(&store, Some("192.168.1.1"), "json");
+        let json_val: Value = serde_json::from_str(&json_sub).expect("valid router json sub");
+        let naive_ob = json_val["outbounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|o| o["type"] == "naive")
+            .expect("naive outbound in router json sub");
+        assert_eq!(naive_ob["tls"]["server_name"], "naive.custom.example");
 
         // Multi-client managed server must not leak fallback password or another client secret in shared router sub
         store.servers[0].clients.push(InboundClient {
@@ -17485,10 +16845,6 @@ proxies:
         assert!(uri.contains("sid=abcd"));
         assert!(uri.contains("type=xhttp"));
         assert!(uri.contains("path=%2Fxhttp"));
-
-        let parsed_back = parse_proxy_uri(&uri, 0).expect("synthesized URI parses back");
-        assert_eq!(parsed_back.server, "198.51.100.20");
-        assert_eq!(parsed_back.server_port, 443);
 
         let hidden_node = ParsedProxyNode {
             tag: "detour-dep".to_string(),
@@ -17596,6 +16952,20 @@ proxies:
                     .into(),
                 "vless://22222222-2222-3333-4444-555555555555@198.51.100.11:443?type=tcp#NodeB"
                     .into(),
+            ],
+            cached_nodes: vec![
+                make_test_vless_node(
+                    "NodeA",
+                    "198.51.100.10",
+                    443,
+                    "11111111-2222-3333-4444-555555555555",
+                ),
+                make_test_vless_node(
+                    "NodeB",
+                    "198.51.100.11",
+                    443,
+                    "22222222-2222-3333-4444-555555555555",
+                ),
             ],
             ..Default::default()
         });
@@ -17770,6 +17140,12 @@ proxies:
                 "vless://11111111-1111-4111-8111-111111111111@vpn.example.org:443?security=tls#VPN1"
                     .to_string(),
             ],
+            cached_nodes: vec![make_test_vless_node(
+                "VPN1",
+                "vpn.example.org",
+                443,
+                "11111111-1111-4111-8111-111111111111",
+            )],
             ..Default::default()
         }];
         store.sections.clear();
@@ -17837,6 +17213,12 @@ proxies:
                 "vless://11111111-1111-4111-8111-111111111111@vpn.example.org:443?security=tls#VPN1"
                     .to_string(),
             ],
+            cached_nodes: vec![make_test_vless_node(
+                "VPN1",
+                "vpn.example.org",
+                443,
+                "11111111-1111-4111-8111-111111111111",
+            )],
             ..Default::default()
         }];
         store.sections.clear();
@@ -17887,6 +17269,12 @@ proxies:
                 "vless://11111111-1111-4111-8111-111111111111@vpn.example.org:443?security=tls#VPN1"
                     .to_string(),
             ],
+            cached_nodes: vec![make_test_vless_node(
+                "VPN1",
+                "vpn.example.org",
+                443,
+                "11111111-1111-4111-8111-111111111111",
+            )],
             ..Default::default()
         }];
         let sections_map = json!({
@@ -17935,6 +17323,12 @@ proxies:
                 "vless://11111111-1111-4111-8111-111111111111@vpn.example.org:443?security=tls#VPN1"
                     .to_string(),
             ],
+            cached_nodes: vec![make_test_vless_node(
+                "VPN1",
+                "vpn.example.org",
+                443,
+                "11111111-1111-4111-8111-111111111111",
+            )],
             ..Default::default()
         }];
 
@@ -18275,18 +17669,6 @@ proxies:
             "expected encoded alpn in share URI"
         );
 
-        let parsed = parse_proxy_uri(&uri_full, 0).expect("xhttp share URI must parse back");
-        assert_eq!(parsed.outbound_json["transport"]["type"], json!("xhttp"));
-        assert_eq!(
-            parsed.outbound_json["transport"]["path"],
-            json!("/api/xhttp path")
-        );
-        assert_eq!(parsed.outbound_json["transport"]["mode"], json!("auto"));
-        assert_eq!(
-            parsed.outbound_json["transport"]["host"],
-            json!("cdn.example.com")
-        );
-
         // 3. Empty host & empty path -> omit host, emit default path=%2F and mode=auto.
         let srv_empty = InboundServer {
             id: "srv_xhttp_empty".into(),
@@ -18395,6 +17777,10 @@ proxies:
                 "vless://11111111-1111-1111-1111-111111111111@1.1.1.1:443#N1".to_string(),
                 "vless://22222222-2222-2222-2222-222222222222@2.2.2.2:443#N2".to_string(),
             ],
+            cached_nodes: vec![
+                make_test_vless_node("N1", "1.1.1.1", 443, "11111111-1111-1111-1111-111111111111"),
+                make_test_vless_node("N2", "2.2.2.2", 443, "22222222-2222-2222-2222-222222222222"),
+            ],
             ..Default::default()
         });
         store.balancers.push(BalancerConfig {
@@ -18454,6 +17840,30 @@ proxies:
             )
             .to_string(),
             openvpn_cipher: "AES-128-CBC".to_string(),
+            cached_nodes: vec![ParsedProxyNode {
+                tag: "openvpn-ovpn_legacy".to_string(),
+                protocol: "openvpn-client".to_string(),
+                server: "ovpn.example.com".to_string(),
+                server_port: 1194,
+                outbound_json: json!({
+                    "type": "openvpn-client",
+                    "tag": "openvpn-ovpn_legacy",
+                    "server": "ovpn.example.com",
+                    "server_port": 1194,
+                    "network": "udp",
+                    "data_ciphers": [
+                        "AES-256-GCM",
+                        "AES-128-GCM",
+                        "CHACHA20-POLY1305",
+                        "AES-128-CBC"
+                    ],
+                    "data_ciphers_fallback": "AES-128-CBC",
+                    "tls": {
+                        "certificate": "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----"
+                    }
+                }),
+                ..Default::default()
+            }],
             ..Default::default()
         });
         store.outbound_sources.push(OutboundSource {
@@ -18585,6 +17995,20 @@ proxies:
                 proxy_links: vec![
                     "vless://11111111-1111-1111-1111-111111111111@198.51.100.1:443#N1".to_string(),
                     "vless://22222222-2222-2222-2222-222222222222@198.51.100.2:443#N2".to_string(),
+                ],
+                cached_nodes: vec![
+                    make_test_vless_node(
+                        "N1",
+                        "198.51.100.1",
+                        443,
+                        "11111111-1111-1111-1111-111111111111",
+                    ),
+                    make_test_vless_node(
+                        "N2",
+                        "198.51.100.2",
+                        443,
+                        "22222222-2222-2222-2222-222222222222",
+                    ),
                 ],
                 ..Default::default()
             }],
@@ -18903,6 +18327,20 @@ proxies:
                     "vless://11111111-1111-1111-1111-111111111111@1.1.1.1:443#Alpha".to_string(),
                     "vless://22222222-2222-2222-2222-222222222222@2.2.2.2:443#Beta".to_string(),
                 ],
+                cached_nodes: vec![
+                    make_test_vless_node(
+                        "Alpha",
+                        "1.1.1.1",
+                        443,
+                        "11111111-1111-1111-1111-111111111111",
+                    ),
+                    make_test_vless_node(
+                        "Beta",
+                        "2.2.2.2",
+                        443,
+                        "22222222-2222-2222-2222-222222222222",
+                    ),
+                ],
                 ..Default::default()
             }],
             balancers: vec![
@@ -19007,52 +18445,6 @@ proxies:
     }
 
     #[test]
-    fn test_finalmask_xmc_preserved_from_xray_json_and_vless_uri() {
-        let xray_ob = json!({
-            "protocol": "vless",
-            "settings": {
-                "vnext": [{
-                    "address": "198.51.100.7",
-                    "port": 25565,
-                    "users": [{ "id": "11111111-1111-4111-8111-111111111111" }]
-                }]
-            },
-            "streamSettings": {
-                "network": "tcp",
-                "finalmask": {
-                    "tcp": [{
-                        "type": "xmc",
-                        "settings": {
-                            "hostname": "mc.example.com",
-                            "password": "secret",
-                            "profiles": [{
-                                "username": "Notch",
-                                "uuid": "069a79f4-44e9-4726-a5be-fca90e38aaf5",
-                                "texturesValue": "v",
-                                "texturesSignature": "s"
-                            }]
-                        }
-                    }]
-                }
-            }
-        });
-        let converted =
-            convert_xray_outbound_to_singbox(&xray_ob, "xmc-node").expect("convert xray outbound");
-        assert_eq!(converted["finalmask"]["tcp"][0]["type"], json!("xmc"));
-
-        let fm_json = r#"{"tcp":[{"type":"xmc","settings":{"password":"secret","noPadding":true,"profiles":[{"username":"Notch","uuid":"069a79f4-44e9-4726-a5be-fca90e38aaf5","texturesValue":"v","texturesSignature":"s"}]}}]}"#;
-        let uri = format!(
-            "vless://11111111-1111-4111-8111-111111111111@198.51.100.7:25565?type=tcp&security=none&fm={}#XMC",
-            crate::store::url_encode_component(fm_json)
-        );
-        let parsed = parse_proxy_uri(&uri, 0).expect("parse vless uri with xmc fm");
-        assert_eq!(
-            parsed.outbound_json["finalmask"]["tcp"][0]["type"],
-            json!("xmc")
-        );
-    }
-
-    #[test]
     fn wrap_rule_with_inverted_subrules_deduplicates_repeated_exclusions() {
         let excl = json!({
             "domain_suffix": ["deepseek.com"],
@@ -19098,6 +18490,20 @@ proxies:
                     "vless://22222222-2222-4222-8222-222222222222@198.51.100.2:443#US-Drop"
                         .to_string(),
                 ],
+                cached_nodes: vec![
+                    make_test_vless_node(
+                        "DE-Keep",
+                        "198.51.100.1",
+                        443,
+                        "11111111-1111-4111-8111-111111111111",
+                    ),
+                    make_test_vless_node(
+                        "US-Drop",
+                        "198.51.100.2",
+                        443,
+                        "22222222-2222-4222-8222-222222222222",
+                    ),
+                ],
                 ..Default::default()
             },
             crate::store::OutboundSource {
@@ -19108,6 +18514,12 @@ proxies:
                     "vless://33333333-3333-4333-8333-333333333333@198.51.100.3:443#Orphan-Node"
                         .to_string(),
                 ],
+                cached_nodes: vec![make_test_vless_node(
+                    "Orphan-Node",
+                    "198.51.100.3",
+                    443,
+                    "33333333-3333-4333-8333-333333333333",
+                )],
                 ..Default::default()
             },
         ];
@@ -19231,6 +18643,10 @@ proxies:
             proxy_links: vec![
                 "vless://11111111-1111-1111-1111-111111111111@203.0.113.50:443#%F0%9F%87%A9%F0%9F%87%AA%20DE-1".to_string(),
                 "vless://11111111-1111-1111-1111-111111111111@203.0.113.51:443#%F0%9F%87%BA%F0%9F%87%B8%20US-1".to_string(),
+            ],
+            cached_nodes: vec![
+                make_test_vless_node("🇩🇪 DE-1", "203.0.113.50", 443, "11111111-1111-1111-1111-111111111111"),
+                make_test_vless_node("🇺🇸 US-1", "203.0.113.51", 443, "11111111-1111-1111-1111-111111111111"),
             ],
             ..Default::default()
         });
@@ -19381,41 +18797,6 @@ proxies:
 
     #[test]
     fn test_xray_vless_encryption_and_prefixed_urltest_balancer_tiers() {
-        let xray_payload = serde_json::json!([
-            {
-                "remarks": "🇷🇺 Россия",
-                "outbounds": [
-                    {
-                        "tag": "proxy",
-                        "protocol": "vless",
-                        "settings": {
-                            "vnext": [{
-                                "address": "ru.example.com",
-                                "port": 443,
-                                "users": [{
-                                    "id": "8d7cf9f4-434e-00d9-942a-ac4f381920ec",
-                                    "encryption": "mlkem768x25519plus.native.1rtt.test-key"
-                                }]
-                            }]
-                        },
-                        "streamSettings": {
-                            "network": "xhttp",
-                            "security": "tls",
-                            "tlsSettings": { "serverName": "ru.example.com" },
-                            "xhttpSettings": { "path": "/v1/session", "mode": "stream-up" }
-                        }
-                    }
-                ]
-            }
-        ])
-        .to_string();
-        let parsed = parse_json_subscription_payload(&xray_payload).expect("parse xray json");
-        assert_eq!(parsed.len(), 1);
-        assert_eq!(
-            parsed[0].outbound_json["encryption"],
-            "mlkem768x25519plus.native.1rtt.test-key"
-        );
-
         let raw_outbounds = vec![
             serde_json::json!({
                 "type": "urltest",

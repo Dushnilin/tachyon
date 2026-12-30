@@ -1110,9 +1110,35 @@ pub(super) fn apply_and_reload_device_profile_boxed<'a>(
     >,
 > {
     Box::pin(async move {
+        let has_config_outbounds = profile
+            .pointer("/config/outbounds")
+            .and_then(Value::as_array)
+            .is_some_and(|arr| !arr.is_empty());
+        let mut pre_parsed_nodes = Vec::new();
+        if !has_config_outbounds && let Some(uris) = profile.get("uris").and_then(Value::as_array) {
+            for uri in uris
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                if let Ok(nodes) = core.parse_subscription_payload_via_core(uri).await {
+                    for mut node in nodes {
+                        if !node.raw_uri.starts_with("json:") {
+                            node.raw_uri = uri.to_string();
+                        }
+                        pre_parsed_nodes.push(node);
+                    }
+                }
+            }
+        }
         let mut candidate = Box::new(state.data.read().await.clone());
-        let summary =
-            device_enroll::apply_router_device_profile(&mut candidate, profile, source_label)?;
+        let summary = device_enroll::apply_router_device_profile_with_nodes(
+            &mut candidate,
+            profile,
+            source_label,
+            pre_parsed_nodes,
+        )?;
         let _plan =
             transaction::commit_transaction_with_source(state, *candidate, "device_enroll").await?;
         {

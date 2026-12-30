@@ -1836,6 +1836,47 @@ config priority_level 'pl_direct'
         .expect("synthesized links source");
     assert_eq!(src.source_type, "links");
     assert_eq!(src.proxy_links.len(), 3);
+    // Populate cached_nodes as CoreManager::resolve_uncached_sources_via_core does at runtime.
+    let mut cached = Vec::new();
+    for (tag, host, uuid) in [
+        (
+            "Alpha",
+            "alpha.example",
+            "00000000-0000-4000-8000-000000000001",
+        ),
+        (
+            "Beta",
+            "beta.example",
+            "00000000-0000-4000-8000-000000000002",
+        ),
+        (
+            "Gamma",
+            "gamma.example",
+            "00000000-0000-4000-8000-000000000003",
+        ),
+    ] {
+        cached.push(crate::store::ParsedProxyNode {
+            tag: tag.to_string(),
+            protocol: "vless".to_string(),
+            server: host.to_string(),
+            server_port: 443,
+            outbound_json: serde_json::json!({
+                "type": "vless",
+                "tag": tag,
+                "server": host,
+                "server_port": 443,
+                "uuid": uuid,
+                "tls": { "enabled": true, "server_name": host }
+            }),
+            ..Default::default()
+        });
+    }
+    store
+        .outbound_sources
+        .iter_mut()
+        .find(|s| s.id == "src_proxy_links")
+        .unwrap()
+        .cached_nodes = cached;
 
     let pg = store
         .balancers

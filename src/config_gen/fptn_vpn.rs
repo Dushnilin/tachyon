@@ -158,108 +158,6 @@ pub fn decode_fptn_token_json(raw_token: &str) -> Option<Value> {
     decode_fptn_token_json_with_core_bin(raw_token, None)
 }
 
-/// Expands an `fptn://` access token into per-server `tachyon-core` FPTN outbounds,
-/// sorting `preferred_server` to the front when specified.
-pub fn expand_fptn_token_outbounds(
-    base_tag: &str,
-    raw_token: &str,
-    sni_override: &str,
-    bypass_method: &str,
-    preferred_server: &str,
-) -> Vec<(String, Value)> {
-    let Some(decoded) = decode_fptn_token_json(raw_token) else {
-        return Vec::new();
-    };
-    let username = decoded
-        .get("username")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
-    let password = decoded
-        .get("password")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
-    if username.is_empty() || password.is_empty() {
-        return Vec::new();
-    }
-    let mut servers = collect_fptn_token_servers(&decoded);
-    if servers.is_empty() {
-        return Vec::new();
-    }
-    let pref_lc = preferred_server.trim().to_ascii_lowercase();
-    if !pref_lc.is_empty() {
-        servers.sort_by_key(|srv| {
-            let nm = srv
-                .get("name")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_ascii_lowercase();
-            let h = srv
-                .get("host")
-                .or_else(|| srv.get("ip"))
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_ascii_lowercase();
-            if nm == pref_lc || h == pref_lc {
-                0usize
-            } else {
-                1usize
-            }
-        });
-    }
-    let mut out = Vec::new();
-    let mut used_tags: HashSet<String> = HashSet::new();
-    for (idx, srv) in servers.iter().enumerate() {
-        let host = srv
-            .get("host")
-            .or_else(|| srv.get("ip"))
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .trim();
-        if host.is_empty() {
-            continue;
-        }
-        let port = srv.get("port").and_then(Value::as_u64).unwrap_or(443) as u16;
-        let name = srv
-            .get("name")
-            .and_then(Value::as_str)
-            .unwrap_or(host)
-            .trim();
-        let base_member_tag = if servers.len() == 1 && idx == 0 {
-            base_tag.to_string()
-        } else {
-            format!("{base_tag}/{name}")
-        };
-        let mut member_tag = base_member_tag.clone();
-        let mut dup_n = 2usize;
-        while !used_tags.insert(member_tag.clone()) {
-            member_tag = format!("{base_member_tag}-{dup_n}");
-            dup_n += 1;
-        }
-        let mut obj = json_obj_typed("fptn", &member_tag);
-        obj.set_val("server", json!(host));
-        obj.set_val("server_port", json!(port));
-        obj.set_val("username", json!(username));
-        obj.set_val("password", json!(password));
-        if let Some(fp) = srv
-            .get("md5_fingerprint")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-        {
-            obj.set_val("md5_fingerprint", json!(fp));
-        }
-        if !sni_override.is_empty() {
-            obj.set_val("sni", json!(sni_override));
-        }
-        if !bypass_method.is_empty() {
-            obj.set_val("bypass_method", json!(bypass_method));
-        }
-        out.push((member_tag, Value::Object(obj)));
-    }
-    out
-}
-
 /// Extracts all IPv4 FPTN server addresses across enabled outbound sources and sections
 /// so `net_stack` can exclude them from TProxy self-interception.
 pub fn extract_fptn_server_ips(store: &RouterStoreData) -> Vec<String> {
@@ -298,14 +196,14 @@ pub fn extract_fptn_server_ips(store: &RouterStoreData) -> Vec<String> {
         if !src.server.is_empty() {
             push_ip(&mut ips, &src.server);
         }
+        for node in &src.cached_nodes {
+            push_ip(&mut ips, &node.server);
+        }
         if !src.fptn_access_token.is_empty() {
             inspect_token(&mut ips, &src.fptn_access_token);
         }
         for link in &src.proxy_links {
             inspect_token(&mut ips, link);
-            if let Some(node) = parse_proxy_uri(link, 0) {
-                push_ip(&mut ips, &node.server);
-            }
         }
     }
     for sec in &store.sections {
@@ -784,373 +682,86 @@ pub(crate) fn decode_vpn_uri_payload(uri: &str) -> Result<(String, String), &'st
     Ok((text, sanitize_amnezia_label(&raw_tag)))
 }
 
-pub(super) fn substitute_amnezia_placeholders(text: &str, remote_host: &str) -> String {
-    let host = remote_host.trim();
-    if host.is_empty() {
-        return text.to_string();
-    }
-    let clean_host = strip_ipv6_brackets(host);
-    let host_for_port = format_uri_host_only(&clean_host);
-    let mut out = text.to_string();
-    for placeholder in ["$REMOTE_HOST", "$SERVER_IP_ADDRESS"] {
-        let with_colon = format!("{placeholder}:");
-        if clean_host.contains(':') && out.contains(&with_colon) {
-            out = out.replace(&with_colon, &format!("{host_for_port}:"));
-        }
-        out = out.replace(placeholder, &clean_host);
-    }
-    out
-}
-
-pub(super) fn replace_placeholders_in_json(val: &mut Value, remote_host: &str) {
-    match val {
-        Value::String(s) => {
-            if s.contains("$REMOTE_HOST") || s.contains("$SERVER_IP_ADDRESS") {
-                *s = substitute_amnezia_placeholders(s, remote_host);
-            }
-        }
-        Value::Array(arr) => {
-            for item in arr {
-                replace_placeholders_in_json(item, remote_host);
-            }
-        }
-        Value::Object(map) => {
-            for v in map.values_mut() {
-                replace_placeholders_in_json(v, remote_host);
-            }
-        }
-        _ => {}
-    }
-}
-
-pub(super) fn lookup_json_scalar_str(
-    maps: &[&Map<String, Value>],
-    keys: &[&str],
-) -> Option<String> {
-    for map in maps {
-        for &k in keys {
-            if let Some(v) = map.get(k) {
-                match v {
-                    Value::String(s) => {
-                        let t = s.trim();
-                        if !t.is_empty() && !t.starts_with('$') {
-                            return Some(t.to_string());
-                        }
-                    }
-                    Value::Number(n) => return Some(n.to_string()),
-                    Value::Bool(b) => return Some(b.to_string()),
-                    _ => {}
-                }
-            }
+pub(super) fn parse_fptn_prefix(trimmed: &str) -> Option<(bool, &str)> {
+    let lower = trimmed.to_ascii_lowercase();
+    for (prefix, is_brotli) in [
+        ("fptnb://", true),
+        ("fptnb//", true),
+        ("fptnb:", true),
+        ("fptn://", false),
+        ("fptn//", false),
+        ("fptn:", false),
+    ] {
+        if lower.starts_with(prefix) {
+            let rest = trimmed[prefix.len()..].trim_start_matches('/');
+            return Some((is_brotli, rest));
         }
     }
     None
 }
 
-pub(super) fn format_amnezia_endpoint(host: &str, port: &str) -> String {
-    let h = strip_ipv6_brackets(host.trim());
-    let p = port.trim();
-    if h.is_empty() {
-        return String::new();
-    }
-    if p.is_empty() {
-        return h;
-    }
-    format!("{}:{p}", format_uri_host_only(&h))
+pub(super) fn is_valid_fptn_payload_object(val: &Value) -> bool {
+    let Some(obj) = val.as_object() else {
+        return false;
+    };
+    let has_creds = obj
+        .get("username")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty())
+        && obj
+            .get("password")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty());
+    let has_srv_arr = [
+        "servers",
+        "censorship_zone_servers",
+        "censored_zone_servers",
+    ]
+    .into_iter()
+    .any(|k| obj.get(k).is_some_and(Value::is_array));
+    has_creds && (has_srv_arr || count_fptn_token_servers(val) > 0)
 }
 
-pub(super) fn finalize_amnezia_wg_conf(
-    raw_conf: &str,
-    meta_maps: &[&Map<String, Value>],
-    remote_host: &str,
-) -> String {
-    let substituted = substitute_amnezia_placeholders(raw_conf, remote_host);
-    let mut lines: Vec<String> = substituted
-        .lines()
-        .map(|l| l.trim_end_matches('\r').to_string())
-        .collect();
-    let has_interface = lines
-        .iter()
-        .any(|l| l.trim().eq_ignore_ascii_case("[interface]"));
-    if !has_interface {
-        return String::new();
-    }
-
-    let mut present_keys: HashSet<String> = HashSet::new();
-    let mut iface_idx: Option<usize> = None;
-    let mut has_peer = false;
-    for (idx, line) in lines.iter().enumerate() {
-        let t = line.trim();
-        if t.eq_ignore_ascii_case("[interface]") && iface_idx.is_none() {
-            iface_idx = Some(idx);
-        } else if t.eq_ignore_ascii_case("[peer]") {
-            has_peer = true;
-        } else if !t.is_empty()
-            && !t.starts_with('#')
-            && !t.starts_with(';')
-            && let Some((k, _)) = t.split_once('=')
-        {
-            present_keys.insert(k.trim().to_ascii_lowercase());
-        }
-    }
-
-    const AWG_JSON_TO_INI: &[(&[&str], &str)] = &[
-        (&["Jc", "jc"], "Jc"),
-        (&["Jmin", "jmin"], "Jmin"),
-        (&["Jmax", "jmax"], "Jmax"),
-        (&["S1", "s1"], "S1"),
-        (&["S2", "s2"], "S2"),
-        (&["S3", "s3"], "S3"),
-        (&["S4", "s4"], "S4"),
-        (&["H1", "h1"], "H1"),
-        (&["H2", "h2"], "H2"),
-        (&["H3", "h3"], "H3"),
-        (&["H4", "h4"], "H4"),
-        (&["I1", "i1"], "I1"),
-        (&["I2", "i2"], "I2"),
-        (&["I3", "i3"], "I3"),
-        (&["I4", "i4"], "I4"),
-        (&["I5", "i5"], "I5"),
-        (&["J1", "j1"], "J1"),
-        (&["J2", "j2"], "J2"),
-        (&["J3", "j3"], "J3"),
-        (&["Itime", "itime"], "Itime"),
-        (
-            &[
-                "HeaderProtectionKey",
-                "header_protection_key",
-                "headerProtectionKey",
-            ],
-            "HeaderProtectionKey",
-        ),
-        (
-            &["ContentPaddingAddition", "content_padding_addition"],
-            "ContentPaddingAddition",
-        ),
-        (
-            &["RandomTrailers", "random_trailers", "randomTrailers"],
-            "RandomTrailers",
-        ),
-        (
-            &["DisableCookies", "disable_cookies", "disableCookies"],
-            "DisableCookies",
-        ),
-        (
-            &["RekeyAfterTime", "rekey_after_time", "rekeyAfterTime"],
-            "RekeyAfterTime",
-        ),
-        (
-            &["RekeyTimeout", "rekey_timeout", "rekeyTimeout"],
-            "RekeyTimeout",
-        ),
-        (
-            &["RejectAfterTime", "reject_after_time", "rejectAfterTime"],
-            "RejectAfterTime",
-        ),
-        (
-            &["KeepaliveTimeout", "keepalive_timeout", "keepaliveTimeout"],
-            "KeepaliveTimeout",
-        ),
-        (
-            &[
-                "MaxHandshakeAttempts",
-                "max_handshake_attempts",
-                "maxHandshakeAttempts",
-            ],
-            "MaxHandshakeAttempts",
-        ),
-        (&["mtu", "MTU"], "MTU"),
-    ];
-
-    let mut inject_lines = Vec::new();
-    for &(json_keys, ini_name) in AWG_JSON_TO_INI {
-        let ini_lower = ini_name.to_ascii_lowercase();
-        if present_keys.contains(&ini_lower) {
-            continue;
-        }
-        if let Some(val) = lookup_json_scalar_str(meta_maps, json_keys) {
-            inject_lines.push(format!("{ini_name} = {val}"));
-        }
-    }
-    if !present_keys.contains("address")
-        && let Some(addr) =
-            lookup_json_scalar_str(meta_maps, &["client_ip", "address", "local_address"])
-    {
-        let formatted = normalize_wg_local_addresses(&[addr], "10.8.0.2/32").join(", ");
-        inject_lines.push(format!("Address = {formatted}"));
-    }
-    if !inject_lines.is_empty()
-        && let Some(iidx) = iface_idx
-    {
-        let mut insert_at = iidx + 1;
-        while insert_at < lines.len() {
-            let t = lines[insert_at].trim();
-            if t.starts_with('[') && t.ends_with(']') {
-                break;
-            }
-            insert_at += 1;
-        }
-        for (off, line) in inject_lines.into_iter().enumerate() {
-            lines.insert(insert_at + off, line);
-        }
-    }
-
-    if !has_peer {
-        let peer_pub = lookup_json_scalar_str(
-            meta_maps,
-            &[
-                "server_pub_key",
-                "peer_public_key",
-                "public_key",
-                "publicKey",
-            ],
-        );
-        let psk = lookup_json_scalar_str(
-            meta_maps,
-            &["psk_key", "pre_shared_key", "preshared_key", "presharedKey"],
-        );
-        let allowed = lookup_json_scalar_str(meta_maps, &["allowed_ips", "allowedIps"])
-            .unwrap_or_else(|| "0.0.0.0/0, ::/0".to_string());
-        let port = lookup_json_scalar_str(meta_maps, &["port", "server_port"])
-            .unwrap_or_else(|| "51820".to_string());
-        let host = lookup_json_scalar_str(meta_maps, &["hostName", "host_name", "server", "host"])
-            .filter(|h| !h.is_empty())
-            .unwrap_or_else(|| remote_host.trim().to_string());
-        let endpoint = format_amnezia_endpoint(&host, &port);
-        let keepalive = lookup_json_scalar_str(
-            meta_maps,
-            &["persistent_keepalive", "persistentKeepalive", "keepalive"],
-        )
-        .unwrap_or_else(|| "25".to_string());
-        if let Some(pk) = peer_pub
-            && !endpoint.is_empty()
-        {
-            lines.push(String::new());
-            lines.push("[Peer]".to_string());
-            lines.push(format!("PublicKey = {pk}"));
-            if let Some(psk_val) = psk {
-                lines.push(format!("PresharedKey = {psk_val}"));
-            }
-            lines.push(format!("AllowedIPs = {allowed}"));
-            lines.push(format!("Endpoint = {endpoint}"));
-            if keepalive != "0" {
-                lines.push(format!("PersistentKeepalive = {keepalive}"));
-            }
-        }
-    }
-
-    lines.join("\n")
-}
-
-pub(super) fn synthesize_wg_conf_from_maps(
-    meta_maps: &[&Map<String, Value>],
-    remote_host: &str,
-) -> Option<String> {
-    let priv_key =
-        lookup_json_scalar_str(meta_maps, &["client_priv_key", "private_key", "privateKey"])?;
-    let addr = lookup_json_scalar_str(meta_maps, &["client_ip", "address", "local_address"])
-        .unwrap_or_else(|| "10.8.0.2/32".to_string());
-    let addr_cidr = normalize_wg_local_addresses(&[addr], "10.8.0.2/32").join(", ");
-    let mut conf = format!("[Interface]\nPrivateKey = {priv_key}\nAddress = {addr_cidr}\n");
-    if let Some(dns1) = lookup_json_scalar_str(meta_maps, &["dns1", "dns"]) {
-        conf.push_str(&format!("DNS = {dns1}\n"));
-    }
-    Some(finalize_amnezia_wg_conf(&conf, meta_maps, remote_host))
-}
-
-pub(super) fn extract_amnezia_shadowsocks_node(
-    meta_maps: &[&Map<String, Value>],
-    remote_host: &str,
-    tag_name: &str,
-    raw_uri: &str,
-) -> Result<ParsedProxyNode, &'static str> {
-    let server = lookup_json_scalar_str(
-        meta_maps,
-        &["server", "hostName", "host_name", "host", "address"],
-    )
-    .map(|s| substitute_amnezia_placeholders(&s, remote_host))
-    .filter(|s| !s.trim().is_empty())
-    .unwrap_or_else(|| strip_ipv6_brackets(remote_host));
-    let port_raw = lookup_json_scalar_str(
-        meta_maps,
-        &["server_port", "port", "remote_port", "local_port"],
-    )
-    .unwrap_or_default();
-    let server_port = port_raw.trim().parse::<u16>().unwrap_or(0);
-    let method =
-        lookup_json_scalar_str(meta_maps, &["method", "cipher", "encryption"]).unwrap_or_default();
-    let password = lookup_json_scalar_str(meta_maps, &["password", "pass"]).unwrap_or_default();
-    if server.is_empty() || server_port == 0 || method.is_empty() || password.is_empty() {
-        return Err("incomplete_container");
-    }
-    let clean_server = strip_ipv6_brackets(&server);
-    let mut obj = json_obj_typed("shadowsocks", tag_name);
-    obj.set_val("server", json!(clean_server));
-    obj.set_val("server_port", json!(server_port));
-    obj.set_val("method", json!(method));
-    obj.set_val("password", json!(password));
-    if let Some(plugin) = lookup_json_scalar_str(meta_maps, &["plugin"]) {
-        obj.set_val("plugin", json!(plugin));
-    }
-    if let Some(plugin_opts) = lookup_json_scalar_str(meta_maps, &["plugin_opts", "pluginOpts"]) {
-        obj.set_val("plugin_opts", json!(plugin_opts));
-    }
-    let country = detect_country_code(tag_name);
-    Ok(ParsedProxyNode {
-        tag: tag_name.to_string(),
-        protocol: "shadowsocks".to_string(),
-        server: clean_server,
-        server_port,
-        country,
-        raw_uri: raw_uri.to_string(),
-        outbound_json: Value::Object(obj),
+pub(super) fn first_port_from_specs(specs: &[String]) -> Option<u16> {
+    specs.iter().find_map(|spec| {
+        let first = spec.split(['-', ':']).next()?.trim();
+        first.parse::<u16>().ok().filter(|&p| p >= 1)
     })
 }
 
-pub(super) fn is_amnezia_generic_tag(tag: &str) -> bool {
-    let tl = tag.trim().to_ascii_lowercase();
-    tl.is_empty()
-        || tl == "proxy"
-        || tl == "outbound"
-        || tl.starts_with("xray-")
-        || tl.starts_with("singbox-")
-        || tl.starts_with("vless-")
-        || tl.starts_with("vmess-")
-        || tl.starts_with("trojan-")
-}
-
-pub(super) fn retag_parsed_node(node: &mut ParsedProxyNode, desired_tag: &str) {
-    if desired_tag.trim().is_empty() {
-        return;
-    }
-    node.tag = desired_tag.trim().to_string();
-    node.country = detect_country_code(&node.tag);
-    if let Some(obj) = node.outbound_json.as_object_mut() {
-        obj.set_val("tag", json!(node.tag));
-    }
-}
-
-pub(super) fn extract_amnezia_container_nodes(
-    container: &Map<String, Value>,
-    outer_host: &str,
-    base_tag: &str,
-    idx: usize,
-    raw_uri: &str,
-    depth: usize,
-) -> Result<Vec<ParsedProxyNode>, &'static str> {
-    if depth >= MAX_AMNEZIA_DEPTH {
-        return Err("recursion_limit_exceeded");
-    }
+fn diagnose_amnezia_container_obj(container: &Map<String, Value>) -> Result<(), &'static str> {
     let kind = container
         .get("container")
         .and_then(Value::as_str)
         .map(|s| s.trim().to_ascii_lowercase())
         .unwrap_or_default();
-    let local_host =
-        lookup_json_scalar_str(&[container], &["hostName", "host_name", "server", "host"])
-            .unwrap_or_else(|| outer_host.to_string());
+    let is_wg = matches!(
+        kind.as_str(),
+        "amnezia-awg" | "amnezia-awg2" | "amnezia-wireguard" | "wireguard" | "awg" | "awg2" | "wg"
+    ) || (kind.is_empty()
+        && (container.contains_key("awg")
+            || container.contains_key("amnezia-awg")
+            || container.contains_key("wireguard")
+            || container.contains_key("amnezia-wireguard")
+            || container.contains_key("wg_config")
+            || container.contains_key("awg_config")));
+    let is_xray = matches!(
+        kind.as_str(),
+        "amnezia-xray" | "xray" | "xray-reality" | "amnezia-ssxray" | "ssxray"
+    ) || (kind.is_empty()
+        && (container.contains_key("xray") || container.contains_key("amnezia-xray")));
+    let is_ss = matches!(
+        kind.as_str(),
+        "amnezia-shadowsocks" | "shadowsocks" | "amnezia-ss" | "ss"
+    ) || (kind.is_empty()
+        && (container.contains_key("shadowsocks")
+            || container.contains_key("amnezia-shadowsocks")));
 
-    let sub_obj: Option<&Map<String, Value>> = [
+    if !is_wg && !is_xray && !is_ss {
+        return Err("unsupported_container");
+    }
+
+    let sub_obj = [
         kind.as_str(),
         "awg",
         "amnezia-awg",
@@ -1171,265 +782,61 @@ pub(super) fn extract_amnezia_container_nodes(
     .filter(|k| !k.is_empty())
     .find_map(|k| container.get(k).and_then(Value::as_object));
 
-    let lc_val: Option<Value> = sub_obj
+    let has_last_cfg = sub_obj
         .and_then(|s| s.get("last_config"))
         .or_else(|| container.get("last_config"))
-        .and_then(|v| match v {
-            Value::String(s) => {
-                let subst = substitute_amnezia_placeholders(s, &local_host);
-                let tr = subst.trim();
-                if tr.starts_with('{') {
-                    serde_json::from_str::<Value>(tr).ok()
-                } else {
-                    None
-                }
-            }
-            Value::Object(_) => {
-                let mut cloned = v.clone();
-                replace_placeholders_in_json(&mut cloned, &local_host);
-                Some(cloned)
-            }
-            _ => None,
+        .is_some_and(|v| match v {
+            Value::String(s) => !s.trim().is_empty(),
+            Value::Object(m) => !m.is_empty(),
+            _ => false,
         });
-    let lc_map = lc_val.as_ref().and_then(Value::as_object);
-
-    let is_wg_kind = matches!(
-        kind.as_str(),
-        "amnezia-awg" | "amnezia-awg2" | "amnezia-wireguard" | "wireguard" | "awg" | "awg2" | "wg"
-    ) || (kind.is_empty()
-        && (container.contains_key("awg")
-            || container.contains_key("amnezia-awg")
-            || container.contains_key("wireguard")
-            || container.contains_key("amnezia-wireguard")
-            || container.contains_key("wg_config")
-            || container.contains_key("awg_config")));
-
-    let is_xray_kind = matches!(
-        kind.as_str(),
-        "amnezia-xray" | "xray" | "xray-reality" | "amnezia-ssxray" | "ssxray"
-    ) || (kind.is_empty()
-        && (container.contains_key("xray")
-            || container.contains_key("amnezia-xray")
-            || container.contains_key("xray-reality")
-            || container.contains_key("amnezia-ssxray")
-            || container.contains_key("ssxray")));
-
-    let is_ss_kind = matches!(
-        kind.as_str(),
-        "amnezia-shadowsocks" | "shadowsocks" | "amnezia-ss" | "ss"
-    ) || (kind.is_empty()
-        && (container.contains_key("shadowsocks")
-            || container.contains_key("amnezia-shadowsocks")
-            || container.contains_key("ss")));
-
-    if is_wg_kind {
-        let mut meta_maps: Vec<&Map<String, Value>> = Vec::new();
-        if let Some(m) = lc_map {
-            meta_maps.push(m);
-        }
-        if let Some(m) = sub_obj {
-            meta_maps.push(m);
-        }
-        meta_maps.push(container);
-
-        let raw_conf = meta_maps.iter().find_map(|m| {
-            ["config", "wg_config", "awg_config", "last_config"]
-                .iter()
-                .find_map(|k| m.get(*k).and_then(Value::as_str))
-                .map(str::trim)
-                .filter(|s| !s.is_empty() && !s.starts_with('{'))
-        });
-
-        let conf_text = if let Some(raw_str) = raw_conf {
-            if raw_str.starts_with("vpn://") {
-                return extract_amnezia_vpn_nodes_inner(raw_str, idx, base_tag, depth + 1);
-            }
-            finalize_amnezia_wg_conf(raw_str, &meta_maps, &local_host)
-        } else if let Some(synthesized) = synthesize_wg_conf_from_maps(&meta_maps, &local_host) {
-            synthesized
-        } else {
-            return Err("incomplete_container");
-        };
-
-        let peers = parse_amnezia_conf_outbounds_with_prefix(base_tag, &conf_text);
-        if peers.is_empty() {
-            return Err("incomplete_container");
-        }
-        return Ok(peers
-            .into_iter()
-            .map(|(tag, val)| {
-                let server = val
-                    .get("server")
-                    .and_then(Value::as_str)
-                    .unwrap_or("127.0.0.1")
-                    .to_string();
-                let server_port = val
-                    .get("server_port")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(51820) as u16;
-                let country = detect_country_code(&tag);
-                ParsedProxyNode {
-                    tag,
-                    protocol: "wireguard".to_string(),
-                    server,
-                    server_port,
-                    country,
-                    raw_uri: raw_uri.to_string(),
-                    outbound_json: val,
-                }
-            })
-            .collect());
+    let has_raw_wg = container
+        .get("wg_config")
+        .or_else(|| container.get("awg_config"))
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty());
+    let has_sub_fields = sub_obj.is_some_and(|m| !m.is_empty());
+    if has_last_cfg || has_raw_wg || has_sub_fields {
+        Ok(())
+    } else {
+        Err("incomplete_container")
     }
-
-    if is_xray_kind {
-        let Some(xc) = lc_val.as_ref().or_else(|| {
-            sub_obj
-                .and_then(|s| s.get("config"))
-                .or_else(|| container.get("config"))
-        }) else {
-            return Err("incomplete_container");
-        };
-        let mut xc_owned = xc.clone();
-        replace_placeholders_in_json(&mut xc_owned, &local_host);
-        let (xray_cfg, raw_outbounds): (Value, Vec<Value>) =
-            if let Some(arr) = xc_owned.get("outbounds").and_then(Value::as_array) {
-                let items = arr.clone();
-                (xc_owned, items)
-            } else if xc_owned.get("protocol").and_then(Value::as_str).is_some()
-                || xc_owned.get("type").and_then(Value::as_str).is_some()
-            {
-                let items = vec![xc_owned];
-                (json!({ "outbounds": &items }), items)
-            } else {
-                return Err("incomplete_container");
-            };
-        let mut nodes = normalize_xray_json_configs(&[xray_cfg]);
-        if nodes.is_empty() {
-            nodes = normalize_singbox_json_outbounds(&raw_outbounds);
-        }
-        if nodes.is_empty() {
-            return Err("incomplete_container");
-        }
-        let multi = nodes.len() > 1;
-        for (nidx, n) in nodes.iter_mut().enumerate() {
-            n.raw_uri = raw_uri.to_string();
-            if is_amnezia_generic_tag(&n.tag) && !base_tag.trim().is_empty() {
-                let desired = if multi {
-                    format!("{base_tag} ({})", nidx + 1)
-                } else {
-                    base_tag.to_string()
-                };
-                retag_parsed_node(n, &desired);
-            }
-        }
-        return Ok(nodes);
-    }
-
-    if is_ss_kind {
-        let mut meta_maps: Vec<&Map<String, Value>> = Vec::new();
-        if let Some(m) = lc_map {
-            meta_maps.push(m);
-        }
-        if let Some(m) = sub_obj {
-            meta_maps.push(m);
-        }
-        meta_maps.push(container);
-        let node = extract_amnezia_shadowsocks_node(&meta_maps, &local_host, base_tag, raw_uri)?;
-        return Ok(vec![node]);
-    }
-
-    Err("unsupported_container")
 }
 
-pub(crate) fn extract_amnezia_vpn_nodes_inner(
-    raw_input: &str,
-    idx: usize,
-    default_tag_prefix: &str,
-    depth: usize,
-) -> Result<Vec<ParsedProxyNode>, &'static str> {
+fn diagnose_amnezia_payload(raw_input: &str, depth: usize) -> Result<(), &'static str> {
     if depth >= MAX_AMNEZIA_DEPTH {
         return Err("recursion_limit_exceeded");
     }
     let trimmed = raw_input.trim();
-    let (payload, frag_tag, orig_uri) = if trimmed.starts_with("vpn://") {
+    let payload = if trimmed.starts_with("vpn://") {
         let compact = compact_vpn_uri(trimmed);
-        let (text, frag) = decode_vpn_uri_payload(&compact)?;
-        (text, frag, compact)
+        let (text, _) = decode_vpn_uri_payload(&compact)?;
+        text
     } else {
-        (trimmed.to_string(), String::new(), trimmed.to_string())
+        trimmed.to_string()
     };
-
     let ptrim = payload.trim();
     if ptrim.starts_with("vpn://") {
-        let inner = extract_amnezia_vpn_nodes_inner(ptrim, idx, default_tag_prefix, depth + 1)?;
-        if !frag_tag.is_empty() && inner.len() == 1 {
-            let mut single = inner;
-            retag_parsed_node(&mut single[0], &frag_tag);
-            return Ok(single);
-        }
-        return Ok(inner);
+        return diagnose_amnezia_payload(ptrim, depth + 1);
     }
-
     if ptrim.starts_with('{') {
-        let Ok(root) = serde_json::from_str::<Value>(ptrim) else {
-            return Err("invalid_json");
-        };
-        let Some(root_obj) = root.as_object() else {
-            return Err("invalid_json");
-        };
+        let root: Value = serde_json::from_str(ptrim).map_err(|_| "invalid_json")?;
+        let root_obj = root.as_object().ok_or("invalid_json")?;
 
-        // Named .conf import wrapper: `{ "name": "...", "config": "..." }`
-        if let (Some(named), Some(inner_cfg)) = (
+        if let (Some(_), Some(inner_cfg)) = (
             root_obj.get("name").and_then(Value::as_str),
             root_obj.get("config").and_then(Value::as_str),
         ) {
-            let clean_name = sanitize_amnezia_label(named);
-            let effective_prefix = if !frag_tag.is_empty() {
-                frag_tag
-            } else if !clean_name.is_empty() {
-                clean_name
-            } else if !default_tag_prefix.trim().is_empty() {
-                default_tag_prefix.trim().to_string()
-            } else {
-                format!("vpn-{idx}")
-            };
             let cfg_trim = inner_cfg.trim();
             if cfg_trim.starts_with("vpn://") {
-                return extract_amnezia_vpn_nodes_inner(
-                    cfg_trim,
-                    idx,
-                    &effective_prefix,
-                    depth + 1,
-                );
+                return diagnose_amnezia_payload(cfg_trim, depth + 1);
             }
-            let peers = parse_amnezia_conf_outbounds_with_prefix(&effective_prefix, inner_cfg);
-            if peers.is_empty() {
-                return Err("incomplete_container");
-            }
-            return Ok(peers
-                .into_iter()
-                .map(|(tag, val)| {
-                    let server = val
-                        .get("server")
-                        .and_then(Value::as_str)
-                        .unwrap_or("127.0.0.1")
-                        .to_string();
-                    let server_port = val
-                        .get("server_port")
-                        .and_then(Value::as_u64)
-                        .unwrap_or(51820) as u16;
-                    let country = detect_country_code(&tag);
-                    ParsedProxyNode {
-                        tag,
-                        protocol: "wireguard".to_string(),
-                        server,
-                        server_port,
-                        country,
-                        raw_uri: orig_uri.clone(),
-                        outbound_json: val,
-                    }
-                })
-                .collect());
+            let lc = cfg_trim.to_ascii_lowercase();
+            return if lc.contains("[interface]") && lc.contains("[peer]") {
+                Ok(())
+            } else {
+                Err("incomplete_container")
+            };
         }
 
         if root_obj.contains_key("cloud_api_key") || root_obj.contains_key("api_key") {
@@ -1447,96 +854,30 @@ pub(crate) fn extract_amnezia_vpn_nodes_inner(
         {
             return Err("cloud_api_key");
         }
-        if let Some(proto) = root_obj.get("protocol").and_then(Value::as_str)
-            && proto.to_ascii_lowercase().contains("cloud")
+        if root_obj
+            .get("protocol")
+            .and_then(Value::as_str)
+            .is_some_and(|p| p.to_ascii_lowercase().contains("cloud"))
         {
             return Err("cloud_api_key");
         }
-
-        let outer_host =
-            lookup_json_scalar_str(&[root_obj], &["hostName", "host_name", "server", "host"])
-                .unwrap_or_default();
-        let outer_name = lookup_json_scalar_str(&[root_obj], &["description", "name"])
-            .map(|s| sanitize_amnezia_label(&s))
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| sanitize_amnezia_label(&outer_host));
-
-        let base_tag = if !frag_tag.is_empty() {
-            frag_tag
-        } else if !outer_name.is_empty() {
-            outer_name
-        } else if !default_tag_prefix.trim().is_empty() {
-            default_tag_prefix.trim().to_string()
-        } else {
-            format!("vpn-{idx}")
-        };
 
         if let Some(containers) = root_obj.get("containers").and_then(Value::as_array) {
             if containers.is_empty() || containers.len() > 32 {
                 return Err("incomplete_container");
             }
-            let def_kind = root_obj
-                .get("defaultContainer")
-                .and_then(Value::as_str)
-                .map(|s| s.trim().to_ascii_lowercase())
-                .unwrap_or_default();
-            let mut ordered: Vec<&Map<String, Value>> = Vec::with_capacity(containers.len());
+            let mut last_err = None;
             for c in containers {
-                if let Some(m) = c.as_object()
-                    && m.get("container")
-                        .and_then(Value::as_str)
-                        .is_some_and(|k| k.trim().eq_ignore_ascii_case(&def_kind))
-                {
-                    ordered.push(m);
-                }
-            }
-            for c in containers {
-                if let Some(m) = c.as_object()
-                    && !m
-                        .get("container")
-                        .and_then(Value::as_str)
-                        .is_some_and(|k| k.trim().eq_ignore_ascii_case(&def_kind))
-                {
-                    ordered.push(m);
-                }
-            }
-
-            let mut all_nodes = Vec::new();
-            let mut last_err: Option<&'static str> = None;
-            for c_map in ordered {
-                let c_kind = c_map
-                    .get("container")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .unwrap_or("");
-                let c_tag = if containers.len() > 1 && !c_kind.is_empty() {
-                    let short = c_kind.strip_prefix("amnezia-").unwrap_or(c_kind);
-                    format!("{base_tag} [{short}]")
-                } else {
-                    base_tag.clone()
-                };
-                match extract_amnezia_container_nodes(
-                    c_map,
-                    &outer_host,
-                    if all_nodes.is_empty() {
-                        &base_tag
-                    } else {
-                        &c_tag
-                    },
-                    idx,
-                    &orig_uri,
-                    depth + 1,
-                ) {
-                    Ok(nodes) => all_nodes.extend(nodes),
-                    Err(e) => {
-                        if last_err.is_none() || e == "incomplete_container" {
-                            last_err = Some(e);
+                if let Some(m) = c.as_object() {
+                    match diagnose_amnezia_container_obj(m) {
+                        Ok(()) => return Ok(()),
+                        Err(e) => {
+                            if last_err.is_none() || e == "incomplete_container" {
+                                last_err = Some(e);
+                            }
                         }
                     }
                 }
-            }
-            if !all_nodes.is_empty() {
-                return Ok(all_nodes);
             }
             return Err(last_err.unwrap_or("unsupported_container"));
         }
@@ -1547,32 +888,15 @@ pub(crate) fn extract_amnezia_vpn_nodes_inner(
             || root_obj.contains_key("xray")
             || root_obj.contains_key("shadowsocks")
         {
-            return extract_amnezia_container_nodes(
-                root_obj,
-                &outer_host,
-                &base_tag,
-                idx,
-                &orig_uri,
-                depth + 1,
-            );
+            return diagnose_amnezia_container_obj(root_obj);
         }
 
         if root_obj
             .get("outbounds")
             .and_then(Value::as_array)
-            .is_some()
+            .is_some_and(|a| !a.is_empty())
         {
-            let mut root_val = Value::Object(root_obj.clone());
-            replace_placeholders_in_json(&mut root_val, &outer_host);
-            let mut nodes = normalize_xray_json_configs(std::slice::from_ref(&root_val));
-            if nodes.is_empty()
-                && let Some(arr) = root_val.get("outbounds").and_then(Value::as_array)
-            {
-                nodes = normalize_singbox_json_outbounds(arr);
-            }
-            if !nodes.is_empty() {
-                return Ok(nodes);
-            }
+            return Ok(());
         }
         if let Some(raw_wg_str) = root_obj
             .get("config")
@@ -1581,75 +905,22 @@ pub(crate) fn extract_amnezia_vpn_nodes_inner(
             .and_then(Value::as_str)
         {
             if raw_wg_str.trim().starts_with("vpn://") {
-                return extract_amnezia_vpn_nodes_inner(raw_wg_str, idx, &base_tag, depth + 1);
+                return diagnose_amnezia_payload(raw_wg_str, depth + 1);
             }
-            let conf = finalize_amnezia_wg_conf(raw_wg_str, &[root_obj], &outer_host);
-            let peers = parse_amnezia_conf_outbounds_with_prefix(&base_tag, &conf);
-            if !peers.is_empty() {
-                return Ok(peers
-                    .into_iter()
-                    .map(|(tag, val)| {
-                        let server = val
-                            .get("server")
-                            .and_then(Value::as_str)
-                            .unwrap_or("127.0.0.1")
-                            .to_string();
-                        let server_port = val
-                            .get("server_port")
-                            .and_then(Value::as_u64)
-                            .unwrap_or(51820) as u16;
-                        let country = detect_country_code(&tag);
-                        ParsedProxyNode {
-                            tag,
-                            protocol: "wireguard".to_string(),
-                            server,
-                            server_port,
-                            country,
-                            raw_uri: orig_uri.clone(),
-                            outbound_json: val,
-                        }
-                    })
-                    .collect());
+            let lc = raw_wg_str.to_ascii_lowercase();
+            if lc.contains("[interface]") && lc.contains("[peer]") {
+                return Ok(());
             }
         }
         return Err("unsupported_container");
     }
 
-    let tag_prefix = if !frag_tag.is_empty() {
-        frag_tag
-    } else if !default_tag_prefix.trim().is_empty() {
-        default_tag_prefix.trim().to_string()
+    let lc = ptrim.to_ascii_lowercase();
+    if lc.contains("[interface]") && lc.contains("[peer]") {
+        Ok(())
     } else {
-        format!("vpn-{idx}")
-    };
-    let peers = parse_amnezia_conf_outbounds_with_prefix(&tag_prefix, ptrim);
-    if peers.is_empty() {
-        return Err("missing_endpoint_or_keys");
+        Err("missing_endpoint_or_keys")
     }
-    Ok(peers
-        .into_iter()
-        .map(|(tag, outbound_json)| {
-            let server = outbound_json
-                .get("server")
-                .and_then(Value::as_str)
-                .unwrap_or("127.0.0.1")
-                .to_string();
-            let server_port = outbound_json
-                .get("server_port")
-                .and_then(Value::as_u64)
-                .unwrap_or(51820) as u16;
-            let country = detect_country_code(&tag);
-            ParsedProxyNode {
-                tag,
-                protocol: "wireguard".to_string(),
-                server,
-                server_port,
-                country,
-                raw_uri: orig_uri.clone(),
-                outbound_json,
-            }
-        })
-        .collect())
 }
 
 /// Diagnose an Amnezia `vpn://` share link without throwing or mutating state,
@@ -1659,401 +930,5 @@ pub fn diagnose_amnezia_vpn_uri(uri: &str) -> Result<(), &'static str> {
     if !uri.trim().starts_with("vpn://") {
         return Err("not_vpn_uri");
     }
-    extract_amnezia_vpn_nodes_inner(uri, 0, "", 0).map(|_| ())
-}
-
-pub(super) fn parse_phobos_uri(full_uri: &str, _rest: &str, idx: usize) -> Option<ParsedProxyNode> {
-    let trimmed = full_uri.trim();
-    if trimmed.len() <= "phobos://".len()
-        || !trimmed[.."phobos://".len()].eq_ignore_ascii_case("phobos://")
-    {
-        return None;
-    }
-    let body = &trimmed["phobos://".len()..];
-    let (payload_raw, frag_raw) = match body.split_once('#') {
-        Some((b, f)) => (b, Some(f)),
-        None => (body, None),
-    };
-    let payload_trimmed = payload_raw.trim();
-    let payload = payload_trimmed
-        .strip_prefix("v1.")
-        .unwrap_or(payload_trimmed);
-    let decoded = decode_b64_flex(payload)?;
-    let conf_text = String::from_utf8(decoded).ok()?;
-    let fallback_tag = format!("phobos-{idx}");
-    let (_, mut outbound_json) =
-        parse_amnezia_conf_outbounds_with_prefix(&fallback_tag, &conf_text)
-            .into_iter()
-            .next()?;
-    let server = outbound_json
-        .get("server")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
-    let server_port = outbound_json
-        .get("server_port")
-        .and_then(Value::as_u64)
-        .unwrap_or(51820) as u16;
-    let tag_from_frag = frag_raw
-        .map(|f| url_decode_percent(f).trim().to_string())
-        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("none"));
-    let tag = tag_from_frag.unwrap_or_else(|| format!("phobos-{server}:{server_port}-{idx}"));
-    if let Some(obj) = outbound_json.as_object_mut() {
-        obj.set_val("tag", json!(tag));
-    }
-    let country = detect_country_code(&tag);
-    Some(ParsedProxyNode {
-        tag,
-        protocol: "wireguard".to_string(),
-        server,
-        server_port,
-        country,
-        raw_uri: trimmed.to_string(),
-        outbound_json,
-    })
-}
-
-pub(super) fn parse_vpn_uri(full_uri: &str, _rest: &str, idx: usize) -> Option<ParsedProxyNode> {
-    extract_amnezia_vpn_nodes_inner(full_uri, idx, "", 0)
-        .ok()
-        .and_then(|mut nodes| {
-            if nodes.is_empty() {
-                None
-            } else {
-                Some(nodes.swap_remove(0))
-            }
-        })
-}
-
-pub(super) fn split_mieru_host_optional_port(hp: &str) -> Option<(String, Option<u16>)> {
-    let trimmed = hp.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    if let Some(rest) = trimmed.strip_prefix('[') {
-        let (ipv6, after) = rest.split_once(']')?;
-        let host = ipv6.trim();
-        if host.is_empty() || host.chars().any(char::is_whitespace) {
-            return None;
-        }
-        if after.is_empty() {
-            return Some((host.to_string(), None));
-        }
-        let port_str = after.strip_prefix(':')?;
-        if port_str.is_empty() || !port_str.bytes().all(|b| b.is_ascii_digit()) {
-            return None;
-        }
-        let port = port_str.parse::<u16>().ok().filter(|&p| p >= 1)?;
-        return Some((host.to_string(), Some(port)));
-    }
-
-    if let Some((h, p_str)) = trimmed.rsplit_once(':') {
-        if h.contains(':') {
-            return None;
-        }
-        let host = h.trim();
-        if host.is_empty() || host.chars().any(char::is_whitespace) {
-            return None;
-        }
-        if p_str.is_empty() || !p_str.bytes().all(|b| b.is_ascii_digit()) {
-            return None;
-        }
-        let port = p_str.parse::<u16>().ok().filter(|&p| p >= 1)?;
-        return Some((host.to_string(), Some(port)));
-    }
-
-    if trimmed.chars().any(char::is_whitespace) {
-        return None;
-    }
-    Some((trimmed.to_string(), None))
-}
-
-pub(super) fn first_port_from_specs(specs: &[String]) -> Option<u16> {
-    specs.iter().find_map(|spec| {
-        let first = spec.split(['-', ':']).next()?.trim();
-        first.parse::<u16>().ok().filter(|&p| p >= 1)
-    })
-}
-
-pub(super) fn append_mieru_port_specs(
-    raw: &str,
-    query_specs: &mut Vec<String>,
-    seen_specs: &mut HashSet<String>,
-    has_explicit_range: &mut bool,
-    force_range: bool,
-) -> bool {
-    if force_range {
-        *has_explicit_range = true;
-    }
-    for raw_tok in raw.split(|c: char| c == ',' || c.is_whitespace()) {
-        let norm = raw_tok.trim().replace(':', "-");
-        if norm.is_empty() {
-            continue;
-        }
-        let spec = if let Some((lo_s, hi_s)) = norm.split_once('-') {
-            if lo_s.is_empty()
-                || hi_s.is_empty()
-                || !lo_s.bytes().all(|b| b.is_ascii_digit())
-                || !hi_s.bytes().all(|b| b.is_ascii_digit())
-            {
-                return false;
-            }
-            let Ok(lo) = lo_s.parse::<u32>() else {
-                return false;
-            };
-            let Ok(hi) = hi_s.parse::<u32>() else {
-                return false;
-            };
-            if !(1..=65535).contains(&lo) || !(1..=65535).contains(&hi) || lo > hi {
-                return false;
-            }
-            if lo == hi {
-                lo.to_string()
-            } else {
-                *has_explicit_range = true;
-                format!("{lo}-{hi}")
-            }
-        } else {
-            if !norm.bytes().all(|b| b.is_ascii_digit()) {
-                return false;
-            }
-            let Ok(p) = norm.parse::<u16>() else {
-                return false;
-            };
-            if p == 0 {
-                return false;
-            }
-            p.to_string()
-        };
-        if seen_specs.insert(spec.clone()) {
-            query_specs.push(spec);
-        }
-    }
-    true
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(super) fn build_mieru_parsed_node(
-    full_uri: &str,
-    scheme_lower: &str,
-    host: String,
-    auth_port: Option<u16>,
-    query_specs: Vec<String>,
-    has_explicit_range: bool,
-    username: String,
-    password: String,
-    transport_raw: Option<&str>,
-    multiplexing: Option<&str>,
-    traffic_pattern: Option<&str>,
-    handshake_mode: Option<&str>,
-    tag_override: &str,
-    profile: Option<&str>,
-) -> Option<ParsedProxyNode> {
-    if host.is_empty() || username.is_empty() || password.is_empty() {
-        return None;
-    }
-
-    let single_port: Option<u16>;
-    let mut port_ranges: Vec<String> = Vec::new();
-    if !query_specs.is_empty() {
-        let single_query_port = if query_specs.len() == 1
-            && !has_explicit_range
-            && query_specs[0].bytes().all(|b| b.is_ascii_digit())
-        {
-            query_specs[0].parse::<u16>().ok().filter(|&p| p >= 1)
-        } else {
-            None
-        };
-        if let Some(sqp) = single_query_port {
-            if auth_port.is_none() || auth_port == Some(sqp) || scheme_lower == "mierus" {
-                single_port = Some(sqp);
-            } else {
-                single_port = auth_port;
-                port_ranges = query_specs;
-            }
-        } else {
-            port_ranges = query_specs;
-            single_port = auth_port;
-        }
-    } else {
-        single_port = Some(auth_port?);
-    }
-
-    let transport = if transport_raw
-        .map(|s| s.trim().eq_ignore_ascii_case("UDP"))
-        .unwrap_or(false)
-    {
-        "UDP"
-    } else {
-        "TCP"
-    };
-
-    let display_port = port_ranges
-        .first()
-        .cloned()
-        .or_else(|| single_port.map(|p| p.to_string()))
-        .unwrap_or_default();
-    let tag_trim = tag_override.trim();
-    let tag = if !tag_trim.is_empty() {
-        tag_trim.to_string()
-    } else if let Some(prof) = profile.map(str::trim).filter(|s| !s.is_empty()) {
-        prof.to_string()
-    } else {
-        format!("{host}:{display_port}")
-    };
-    let country = detect_country_code(&tag);
-
-    let mut obj = json_obj_typed("mieru", &tag);
-    obj.set_val("server", json!(host));
-    obj.set_val("transport", json!(transport));
-    obj.set_val("username", json!(username));
-    obj.set_val("password", json!(password));
-    if !port_ranges.is_empty() {
-        obj.set_val("server_ports", json!(port_ranges));
-    }
-    if let Some(sp) = single_port {
-        obj.set_val("server_port", json!(sp));
-    }
-    if let Some(mux) = multiplexing.map(str::trim).filter(|s| !s.is_empty()) {
-        obj.set_val("multiplexing", json!(mux));
-    }
-    if let Some(tp) = traffic_pattern.map(str::trim).filter(|s| !s.is_empty()) {
-        obj.set_val("traffic_pattern", json!(tp));
-    }
-    if let Some(hm) = handshake_mode.map(str::trim).filter(|s| !s.is_empty()) {
-        obj.set_val("handshake_mode", json!(hm));
-    }
-
-    let summary_port = single_port
-        .or_else(|| first_port_from_specs(&port_ranges))
-        .unwrap_or(0);
-    let out_val = Value::Object(obj);
-    let raw_uri = if full_uri.is_empty() {
-        serialize_mieru_outbound(&out_val).unwrap_or_else(|| "clash:mieru".to_string())
-    } else {
-        full_uri.to_string()
-    };
-
-    Some(ParsedProxyNode {
-        tag,
-        protocol: "mieru".to_string(),
-        server: host,
-        server_port: summary_port,
-        country,
-        raw_uri,
-        outbound_json: out_val,
-    })
-}
-
-pub(super) fn parse_mieru_uri(
-    full_uri: &str,
-    scheme_lower: &str,
-    rest: &str,
-) -> Option<ParsedProxyNode> {
-    let (before_hash, raw_fragment) = match rest.split_once('#') {
-        Some((b, f)) => (b, url_decode_percent(f).trim().to_string()),
-        None => (rest, String::new()),
-    };
-    let (authority_and_path, query_str) = match before_hash.split_once('?') {
-        Some((a, q)) => (a, q),
-        None => (before_hash, ""),
-    };
-    let authority = authority_and_path
-        .split('/')
-        .next()
-        .unwrap_or(authority_and_path);
-
-    let (raw_userinfo, host_port_part) = match authority.rsplit_once('@') {
-        Some((u, hp)) => (u, hp),
-        None => ("", authority),
-    };
-    let (host, auth_port) = split_mieru_host_optional_port(host_port_part)?;
-
-    let (username, mut password) = if raw_userinfo.is_empty() {
-        (String::new(), String::new())
-    } else if let Some((raw_u, raw_p)) = raw_userinfo.split_once(':') {
-        (url_decode_percent(raw_u), url_decode_percent(raw_p))
-    } else {
-        (url_decode_percent(raw_userinfo), String::new())
-    };
-
-    let mut params: HashMap<String, String> = HashMap::new();
-    let mut query_specs: Vec<String> = Vec::new();
-    let mut seen_specs: HashSet<String> = HashSet::new();
-    let mut has_explicit_range = false;
-
-    for pair in query_str.split('&') {
-        if pair.is_empty() {
-            continue;
-        }
-        let (raw_k, raw_v) = pair.split_once('=').unwrap_or((pair, ""));
-        let key = url_decode(raw_k).trim().to_ascii_lowercase();
-        if key.is_empty() {
-            continue;
-        }
-        let val = if matches!(
-            key.as_str(),
-            "traffic-pattern" | "traffic_pattern" | "password" | "pass"
-        ) {
-            url_decode_percent(raw_v)
-        } else {
-            url_decode(raw_v)
-        }
-        .trim()
-        .to_string();
-        if !val.is_empty()
-            && matches!(
-                key.as_str(),
-                "port" | "ports" | "port-range" | "server_ports"
-            )
-            && !append_mieru_port_specs(
-                &val,
-                &mut query_specs,
-                &mut seen_specs,
-                &mut has_explicit_range,
-                key != "port",
-            )
-        {
-            return None;
-        }
-        params.insert(key, val);
-    }
-
-    if password.is_empty() {
-        password = params
-            .get("password")
-            .or_else(|| params.get("pass"))
-            .cloned()
-            .unwrap_or_default();
-    }
-
-    build_mieru_parsed_node(
-        full_uri,
-        scheme_lower,
-        host,
-        auth_port,
-        query_specs,
-        has_explicit_range,
-        username,
-        password,
-        params
-            .get("protocol")
-            .or_else(|| params.get("transport"))
-            .or_else(|| params.get("network"))
-            .map(String::as_str),
-        params
-            .get("multiplexing")
-            .or_else(|| params.get("mux"))
-            .map(String::as_str),
-        params
-            .get("traffic-pattern")
-            .or_else(|| params.get("traffic_pattern"))
-            .map(String::as_str),
-        params
-            .get("handshake-mode")
-            .or_else(|| params.get("handshake_mode"))
-            .map(String::as_str),
-        &raw_fragment,
-        params.get("profile").map(String::as_str),
-    )
+    diagnose_amnezia_payload(uri, 0)
 }

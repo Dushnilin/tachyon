@@ -1417,16 +1417,20 @@ pub(super) async fn dispatch_api(
             for (src_idx, links) in inline_links_to_parse {
                 let mut taken_tags = std::collections::HashSet::new();
                 for link_or_b64 in &links {
-                    for mut node in core
-                        .parse_subscription_payload_via_core_or_fallback(link_or_b64)
-                        .await
-                    {
-                        crate::config_gen::assign_unique_node_tag(&mut node, &mut taken_tags);
-                        candidate.outbound_sources[src_idx].cached_nodes.push(node);
+                    if let Ok(nodes) = core.parse_subscription_payload_via_core(link_or_b64).await {
+                        let trimmed_link = link_or_b64.trim();
+                        for mut node in nodes {
+                            if !trimmed_link.is_empty() && !node.raw_uri.starts_with("json:") {
+                                node.raw_uri = trimmed_link.to_string();
+                            }
+                            crate::config_gen::assign_unique_node_tag(&mut node, &mut taken_tags);
+                            candidate.outbound_sources[src_idx].cached_nodes.push(node);
+                        }
                     }
                 }
                 candidate.outbound_sources[src_idx].last_updated_unix = unix_now_secs();
             }
+            core.resolve_uncached_sources_via_core(&mut candidate).await;
             match commit_and_sync(state, candidate).await {
                 Ok(plan) => {
                     #[cfg(feature = "warp-auto")]
@@ -1532,6 +1536,7 @@ pub(super) async fn dispatch_api(
             } else {
                 candidate.sections.push(sec);
             }
+            core.resolve_uncached_sources_via_core(&mut candidate).await;
             match commit_and_sync(state, candidate).await {
                 Ok(plan) => {
                     #[cfg(feature = "monitoring-full")]
@@ -1796,14 +1801,39 @@ pub(super) async fn dispatch_api(
                 src.cached_nodes.clear();
                 let mut taken_tags = std::collections::HashSet::new();
                 for link_or_b64 in &src.proxy_links {
-                    for mut node in core
-                        .parse_subscription_payload_via_core_or_fallback(link_or_b64)
-                        .await
-                    {
-                        crate::config_gen::assign_unique_node_tag(&mut node, &mut taken_tags);
-                        src.cached_nodes.push(node);
+                    if let Ok(nodes) = core.parse_subscription_payload_via_core(link_or_b64).await {
+                        let trimmed_link = link_or_b64.trim();
+                        for mut node in nodes {
+                            if !trimmed_link.is_empty() && !node.raw_uri.starts_with("json:") {
+                                node.raw_uri = trimmed_link.to_string();
+                            }
+                            crate::config_gen::assign_unique_node_tag(&mut node, &mut taken_tags);
+                            src.cached_nodes.push(node);
+                        }
                     }
                 }
+            }
+            if matches!(
+                src.source_type.as_str(),
+                "amnezia_config" | "openvpn" | "fptn" | "wdtt" | "csqtt"
+            ) {
+                let prev_opt = {
+                    let cur = state.data.read().await;
+                    cur.outbound_sources.iter().find(|s| s.id == src.id).cloned()
+                };
+                let raw_changed = prev_opt.as_ref().is_some_and(|p| {
+                    p.amnezia_configs != src.amnezia_configs
+                        || p.amnezia_conf_text != src.amnezia_conf_text
+                        || p.openvpn_config != src.openvpn_config
+                        || p.fptn_access_token != src.fptn_access_token
+                        || p.csqtt_uri != src.csqtt_uri
+                        || p.csqtt_server != src.csqtt_server
+                        || p.server != src.server
+                });
+                if raw_changed {
+                    src.cached_nodes.clear();
+                }
+                core.resolve_source_via_core(&mut src).await;
             }
             if src.source_type == "subscription" && !src.auto_user_agent {
                 src.sub_preferred_user_agent.clear();

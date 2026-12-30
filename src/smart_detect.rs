@@ -4745,6 +4745,22 @@ mod tests {
                 proxy_links: vec![
                     "vless://11111111-1111-1111-1111-111111111111@203.0.113.10:443#DE".to_string(),
                 ],
+                cached_nodes: vec![crate::store::ParsedProxyNode {
+                    tag: "DE".to_string(),
+                    protocol: "vless".to_string(),
+                    server: "203.0.113.10".to_string(),
+                    server_port: 443,
+                    country: "DE".to_string(),
+                    raw_uri: "vless://11111111-1111-1111-1111-111111111111@203.0.113.10:443#DE"
+                        .to_string(),
+                    outbound_json: serde_json::json!({
+                        "type": "vless",
+                        "tag": "DE",
+                        "server": "203.0.113.10",
+                        "server_port": 443,
+                        "uuid": "11111111-1111-1111-1111-111111111111"
+                    }),
+                }],
                 ..Default::default()
             });
             d.sections.clear();
@@ -5496,6 +5512,22 @@ mod tests {
                 proxy_links: vec![
                     "vless://11111111-1111-1111-1111-111111111111@203.0.113.10:443#DE".to_string(),
                 ],
+                cached_nodes: vec![crate::store::ParsedProxyNode {
+                    tag: "DE".to_string(),
+                    protocol: "vless".to_string(),
+                    server: "203.0.113.10".to_string(),
+                    server_port: 443,
+                    country: "DE".to_string(),
+                    raw_uri: "vless://11111111-1111-1111-1111-111111111111@203.0.113.10:443#DE"
+                        .to_string(),
+                    outbound_json: serde_json::json!({
+                        "type": "vless",
+                        "tag": "DE",
+                        "server": "203.0.113.10",
+                        "server_port": 443,
+                        "uuid": "11111111-1111-1111-1111-111111111111"
+                    }),
+                }],
                 ..Default::default()
             }];
             d.sections = vec![RoutingSection {
@@ -5710,6 +5742,23 @@ mod tests {
                         "vless://11111111-1111-1111-1111-111111111111@203.0.113.10:443#node-a"
                             .to_string(),
                     ],
+                    cached_nodes: vec![crate::store::ParsedProxyNode {
+                        tag: "node-a".to_string(),
+                        protocol: "vless".to_string(),
+                        server: "203.0.113.10".to_string(),
+                        server_port: 443,
+                        raw_uri:
+                            "vless://11111111-1111-1111-1111-111111111111@203.0.113.10:443#node-a"
+                                .to_string(),
+                        outbound_json: serde_json::json!({
+                            "type": "vless",
+                            "tag": "node-a",
+                            "server": "203.0.113.10",
+                            "server_port": 443,
+                            "uuid": "11111111-1111-1111-1111-111111111111"
+                        }),
+                        ..Default::default()
+                    }],
                     ..Default::default()
                 },
                 OutboundSource {
@@ -5720,6 +5769,23 @@ mod tests {
                         "vless://11111111-1111-1111-1111-111111111112@203.0.113.11:443#node-b"
                             .to_string(),
                     ],
+                    cached_nodes: vec![crate::store::ParsedProxyNode {
+                        tag: "node-b".to_string(),
+                        protocol: "vless".to_string(),
+                        server: "203.0.113.11".to_string(),
+                        server_port: 443,
+                        raw_uri:
+                            "vless://11111111-1111-1111-1111-111111111112@203.0.113.11:443#node-b"
+                                .to_string(),
+                        outbound_json: serde_json::json!({
+                            "type": "vless",
+                            "tag": "node-b",
+                            "server": "203.0.113.11",
+                            "server_port": 443,
+                            "uuid": "11111111-1111-1111-1111-111111111112"
+                        }),
+                        ..Default::default()
+                    }],
                     ..Default::default()
                 },
             ];
