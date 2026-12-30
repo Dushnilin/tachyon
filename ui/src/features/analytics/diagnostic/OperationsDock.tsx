@@ -78,7 +78,7 @@ export function OperationsDock(props: OperationsDockProps) {
         'success',
       );
     } catch (err) {
-      showToast(extractErrorMessage(err, tr('Действие сервиса не выполнено', 'Service action failed')), 'error');
+      showToast(extractErrorMessage(err, tr('Ошибка', 'Error')), 'error');
     } finally {
       setBusyAction(null);
     }
@@ -91,7 +91,7 @@ export function OperationsDock(props: OperationsDockProps) {
       setAutostartOverride(next);
       showToast(next ? tr('Автостарт включён', 'Autostart enabled') : tr('Автостарт отключён', 'Autostart disabled'), 'success');
     } catch (err) {
-      showToast(extractErrorMessage(err, tr('Действие сервиса не выполнено', 'Service action failed')), 'error');
+      showToast(extractErrorMessage(err, tr('Ошибка', 'Error')), 'error');
     } finally {
       setBusyAction(null);
     }
@@ -114,7 +114,7 @@ export function OperationsDock(props: OperationsDockProps) {
       await downloadBugReportYaml();
       showToast(tr('Отчёт об ошибке загружен', 'Bug report downloaded'), 'success');
     } catch (err) {
-      showToast(extractErrorMessage(err, tr('Не удалось создать отчёт об ошибке', 'Failed to generate bug report')), 'error');
+      showToast(extractErrorMessage(err, tr('Ошибка', 'Error')), 'error');
     } finally {
       setBusyAction(null);
     }

@@ -4,68 +4,50 @@ import type { DoctorReportModalOptions } from '../modals/DoctorReportModal';
 import type { RouteExplainModalOptions } from '../modals/RouteExplainModal';
 import type { DiagnosticsModalOptions } from './diagnosticsModalState';
 
+export const onModalOpenErr = (): void => {
+  showToast(tr('Ошибка', 'Error'), 'error');
+};
+
 export function openRouteExplainModal(options?: RouteExplainModalOptions): void {
-  void import('../modals/RouteExplainModal')
-    .then((mod) => mod.openRouteExplainModal(options))
-    .catch(() => showToast(tr('Не удалось открыть трассировку', 'Failed to open route explainer'), 'error'));
+  void import('../modals/RouteExplainModal').then((m) => m.openRouteExplainModal(options)).catch(onModalOpenErr);
 }
 
 export function openServiceCheckModal(): void {
-  void import('../modals/ServiceCheckModal')
-    .then((mod) => mod.openServiceCheckModal())
-    .catch(() => showToast(tr('Не удалось открыть проверку сервисов', 'Failed to open service check'), 'error'));
+  void import('../modals/ServiceCheckModal').then((m) => m.openServiceCheckModal()).catch(onModalOpenErr);
 }
 
 export function openDoctorReportModal(options?: DoctorReportModalOptions): void {
-  void import('../modals/DoctorReportModal')
-    .then((mod) => mod.openDoctorReportModal(options))
-    .catch(() => showToast(tr('Не удалось открыть отчёт Doctor', 'Failed to open Doctor report'), 'error'));
+  void import('../modals/DoctorReportModal').then((m) => m.openDoctorReportModal(options)).catch(onModalOpenErr);
 }
 
 export function openAddressesModal(): void {
-  void import('../modals/AddressesModal')
-    .then((mod) => mod.openAddressesModal())
-    .catch(() => showToast(tr('Не удалось открыть адреса', 'Failed to open Address Health'), 'error'));
+  void import('../modals/AddressesModal').then((m) => m.openAddressesModal()).catch(onModalOpenErr);
 }
 
 export function openSupportModal(): void {
-  void import('../modals/SupportModal')
-    .then((mod) => mod.openSupportModal())
-    .catch(() => showToast(tr('Не удалось открыть окно поддержки', 'Failed to open Support modal'), 'error'));
+  void import('../modals/SupportModal').then((m) => m.openSupportModal()).catch(onModalOpenErr);
 }
 
 export function openSupportBundleModal(): void {
-  void import('../modals/SupportBundleModal')
-    .then((mod) => mod.openSupportBundleModal())
-    .catch(() => showToast(tr('Не удалось открыть пакет поддержки', 'Failed to open Support Bundle'), 'error'));
+  void import('../modals/SupportBundleModal').then((m) => m.openSupportBundleModal()).catch(onModalOpenErr);
 }
 
 export function openDiagnosticsModal(options: DiagnosticsModalOptions): void {
-  void import('../modals/UtilityModals')
-    .then((mod) => mod.openDiagnosticsModal(options))
-    .catch(() => showToast(tr('Не удалось открыть диагностику', 'Failed to open Diagnostics'), 'error'));
+  void import('../modals/UtilityModals').then((m) => m.openDiagnosticsModal(options)).catch(onModalOpenErr);
 }
 
 export function openViewLogsModal(): void {
-  void import('../modals/UtilityModals')
-    .then((mod) => mod.openViewLogsModal())
-    .catch(() => showToast(tr('Не удалось открыть журнал', 'Failed to open Logs'), 'error'));
+  void import('../modals/UtilityModals').then((m) => m.openViewLogsModal()).catch(onModalOpenErr);
 }
 
 export function openCoreConfigModal(): void {
-  void import('../modals/UtilityModals')
-    .then((mod) => mod.openCoreConfigModal())
-    .catch(() => showToast(tr('Не удалось открыть конфигурацию ядра', 'Failed to open Core Config'), 'error'));
+  void import('../modals/UtilityModals').then((m) => m.openCoreConfigModal()).catch(onModalOpenErr);
 }
 
 export function openGlobalCheckModal(): void {
-  void import('../modals/UtilityModals')
-    .then((mod) => mod.openGlobalCheckModal())
-    .catch(() => showToast(tr('Не удалось открыть Global Check', 'Failed to open Global Check'), 'error'));
+  void import('../modals/UtilityModals').then((m) => m.openGlobalCheckModal()).catch(onModalOpenErr);
 }
 
 export function openPrometheusMetricsModal(): void {
-  void import('../modals/UtilityModals')
-    .then((mod) => mod.openPrometheusMetricsModal())
-    .catch(() => showToast(tr('Не удалось открыть метрики Prometheus', 'Failed to open Prometheus metrics'), 'error'));
+  void import('../modals/UtilityModals').then((m) => m.openPrometheusMetricsModal()).catch(onModalOpenErr);
 }

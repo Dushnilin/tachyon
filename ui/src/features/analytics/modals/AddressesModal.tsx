@@ -35,7 +35,7 @@ function AddressesModalContent({ modalId }: { modalId: string }) {
       setAddresses(asArray(res.addresses).map(asRecord));
       if (res.ok === false && asString(res.error)) setError(asString(res.error));
     } catch (err) {
-      setError(extractErrorMessage(err, tr('Не удалось загрузить список адресов', 'Failed to load addresses')));
+      setError(extractErrorMessage(err, tr('Ошибка', 'Error')));
     } finally {
       setLoading(false);
     }
@@ -64,7 +64,7 @@ function AddressesModalContent({ modalId }: { modalId: string }) {
         setCheckResults(asArray(res.results).map(asRecord));
       }
     } catch (err) {
-      showToast(extractErrorMessage(err, tr('Ошибка проверки адресов', 'Address check failed')), 'error');
+      showToast(extractErrorMessage(err, tr('Ошибка', 'Error')), 'error');
     } finally {
       setChecking(false);
     }
@@ -75,7 +75,7 @@ function AddressesModalContent({ modalId }: { modalId: string }) {
       await apiClient.delete(`/api/diagnostics/addresses?ip=${encodeURIComponent(ip)}`);
       await loadAddresses();
     } catch (err) {
-      showToast(extractErrorMessage(err, tr('Не удалось снять адрес', 'Failed to release IP')), 'error');
+      showToast(extractErrorMessage(err, tr('Ошибка', 'Error')), 'error');
     }
   };
 
@@ -85,7 +85,7 @@ function AddressesModalContent({ modalId }: { modalId: string }) {
       await loadAddresses();
       showToast(tr('Список адресов очищен', 'Address table cleared'), 'success');
     } catch (err) {
-      showToast(extractErrorMessage(err, tr('Ошибка очистки списка', 'Failed to clear addresses')), 'error');
+      showToast(extractErrorMessage(err, tr('Ошибка', 'Error')), 'error');
     }
   };
 
@@ -94,7 +94,7 @@ function AddressesModalContent({ modalId }: { modalId: string }) {
       const text = await apiClient.getText(`/api/diagnostics/addresses?format=${fmt}`);
       downloadBlobFile(text || `# empty ${fmt}\n`, `tachyon-addresses-${fmt}.txt`, 'text/plain;charset=utf-8');
     } catch (err) {
-      showToast(extractErrorMessage(err, tr('Ошибка выгрузки списка', 'Export failed')), 'error');
+      showToast(extractErrorMessage(err, tr('Ошибка', 'Error')), 'error');
     }
   };
 

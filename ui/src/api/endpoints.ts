@@ -256,6 +256,10 @@ export const endpoints = {
     aiDoctor: (payload: JsonRecord) =>
       apiClient.post<JsonRecord>('/api/diagnostics/ai-doctor', payload),
     aiDoctorLast: () => apiClient.get<JsonRecord>('/api/diagnostics/ai-doctor/last'),
+    aiChat: (payload: {
+      message: string;
+      history?: Array<{ role: 'user' | 'assistant'; content: string }>;
+    }) => apiClient.post<JsonRecord>('/api/diagnostics/ai-chat', payload),
     /* @tachyon-full-only:end */
     quickFix: (payload: JsonRecord) =>
       apiClient.post<JsonRecord>('/api/diagnostics/quick-fix', payload),
@@ -336,8 +340,11 @@ export const endpoints = {
       apiClient.post<ApiOkResponse>('/api/diagnostics/self-heal/reset-backoff'),
     watchdogAction: (action: 'start' | 'stop' | 'reset_backoff') =>
       apiClient.post<ApiOkResponse>('/api/watchdog/action', { action }),
-    remediationExecute: (payload: JsonRecord) =>
-      apiClient.post<JsonRecord>('/api/diagnostics/remediation/execute', payload),
+    remediationExecute: (payload: {
+      steps: Array<{ fix_id?: string; patch?: Record<string, unknown> }>;
+      dry_run?: boolean;
+      confirm_high_risk?: boolean;
+    }) => apiClient.post<JsonRecord>('/api/diagnostics/remediation/execute', payload),
     configPlan: () => apiClient.get<JsonRecord>('/api/diagnostics/config-plan'),
     previewSectionReorder: (moves: Array<{ from: string; to: string }>) =>
       apiClient.post<JsonRecord>('/api/diagnostics/preview-section-reorder', { moves }),

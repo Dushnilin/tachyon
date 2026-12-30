@@ -38,7 +38,7 @@ function downloadText(filename: string, text: string): void {
 
 const copyWithToast = (text: string, okMsg: string) =>
   void copyText(text).then((ok) =>
-    showToast(ok ? okMsg : tr('Не удалось скопировать', 'Copy failed'), ok ? 'success' : 'warn'),
+    showToast(ok ? okMsg : tr('Ошибка', 'Error'), ok ? 'success' : 'warn'),
   );
 
 function CopyDownloadActions({ filename, text, copiedMsg, modalId }: { filename: string; text: string; copiedMsg: string; modalId: string }) {
@@ -261,7 +261,7 @@ function openTextModal(
         setError(null);
         if (opts.useSwitch && preRef.current) preRef.current.scrollTop = preRef.current.scrollHeight;
       } catch (err) {
-        setError(extractErrorMessage(err, tr('Ошибка загрузки', 'Load failed')));
+        setError(extractErrorMessage(err, tr('Ошибка', 'Error')));
       } finally {
         setLoading(false);
       }

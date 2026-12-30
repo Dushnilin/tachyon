@@ -1,17 +1,28 @@
 /* @tachyon-full-only:start */
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { endpoints } from '../../../api/endpoints';
+import type { JsonRecord } from '../../../api/types';
 import { IconWarning } from '../../../components/Icons';
 import { ModalActions } from '../../../components/Modal';
 import { tr } from '../../../i18n';
 import { closeModal, openModal } from '../../../store/modalStore';
-import { asRecord, asString, extractErrorMessage } from '../helpers';
+import { asArray, asRecord, asString, extractErrorMessage } from '../helpers';
+import { AiDoctorMarkdown } from './AiDoctorMarkdown';
+import {
+  parseRemediationSteps,
+  type RemediationStepItem,
+  RemediationStepButtons,
+  ToolTraceDetails,
+} from './remediationUi';
 
 interface ChatMessage {
   sender: 'user' | 'assistant';
   text: string;
   timestamp: string;
   llmError?: string;
+  modelAdjusted?: string;
+  toolTrace?: JsonRecord[];
+  steps?: RemediationStepItem[];
 }
 
 const MAX_CHAT_MESSAGES = 100;
@@ -23,10 +34,7 @@ function nowTime(): string {
 function initialGreeting(): ChatMessage {
   return {
     sender: 'assistant',
-    text: tr(
-      'Здравствуйте! Я AI-ассистент Tachyon. Задайте вопрос о маршрутизации, диагностике или настройках роутера.',
-      'Hello! I am Tachyon AI Assistant. Ask me about routing, diagnostics, or router settings.',
-    ),
+    text: tr('AI-ассистент Tachyon. Спросите о маршрутизации, диагностике или настройках.', 'Tachyon AI Assistant. Ask about routing, diagnostics, or settings.'),
     timestamp: nowTime(),
   };
 }
@@ -40,21 +48,6 @@ function pushHistory(msg: ChatMessage): ChatMessage[] {
   }
   sharedChatHistory = next;
   return next;
-}
-
-function extractAnswer(raw: unknown): { text: string; llmError: string } {
-  const rec = asRecord(raw);
-  const text = asString(
-    rec.report,
-    asString(
-      rec.summary,
-      asString(rec.analysis, asString(rec.message, asString(rec.raw, tr('Не получен ответ от AI-сервиса.', 'No response from AI service.')))),
-    ),
-  );
-  return {
-    text,
-    llmError: asString(rec.llm_error).trim(),
-  };
 }
 
 export function AiChatModalContent({ modalId }: { modalId: string }) {
@@ -77,6 +70,11 @@ export function AiChatModalContent({ modalId }: { modalId: string }) {
     setFallbackWarning('');
     if (!overrideText) setInput('');
 
+    const history = sharedChatHistory
+      .slice(1)
+      .slice(-8)
+      .map((m) => ({ role: m.sender, content: m.text }));
+
     pushHistory({ sender: 'user', text, timestamp: nowTime() });
     const thinking: ChatMessage = {
       sender: 'assistant',
@@ -86,8 +84,15 @@ export function AiChatModalContent({ modalId }: { modalId: string }) {
     setMessages([...sharedChatHistory, thinking]);
 
     try {
-      const res = await endpoints.diagnostics.aiDoctor({ query: text });
-      const { text: answer, llmError } = extractAnswer(res);
+      const rec = asRecord(await endpoints.diagnostics.aiChat({ message: text, history }));
+      const answer = asString(
+        rec.answer,
+        asString(
+          rec.report,
+          asString(rec.summary, asString(rec.analysis, asString(rec.message, asString(rec.raw, tr('Не получен ответ от AI-сервиса.', 'No response from AI service.'))))),
+        ),
+      );
+      const llmError = asString(rec.llm_error).trim();
       if (llmError) setFallbackWarning(llmError);
       setMessages(
         pushHistory({
@@ -95,14 +100,17 @@ export function AiChatModalContent({ modalId }: { modalId: string }) {
           text: answer,
           timestamp: nowTime(),
           llmError: llmError || undefined,
+          modelAdjusted: asString(rec.model_adjusted).trim() || undefined,
+          toolTrace: asArray(rec.tool_trace).map(asRecord),
+          steps: parseRemediationSteps(rec.remediation_plan),
         }),
       );
     } catch (err) {
-      const errMsg = extractErrorMessage(err, tr('Сервер недоступен', 'Server unavailable'));
+      const errMsg = extractErrorMessage(err, tr('Ошибка', 'Error'));
       setMessages(
         pushHistory({
           sender: 'assistant',
-          text: `${tr('Ошибка AI-сервиса', 'AI service error')}: ${errMsg}`,
+          text: `${tr('Ошибка', 'Error')}: ${errMsg}`,
           timestamp: nowTime(),
         }),
       );
@@ -112,9 +120,9 @@ export function AiChatModalContent({ modalId }: { modalId: string }) {
   };
 
   const quickPrompts = [
-    { label: tr('Проверить YouTube', 'Check YouTube'), query: 'Check YouTube availability' },
-    { label: tr('Почему не работает Discord?', 'Why Discord fails?'), query: 'Why Discord fails?' },
-    { label: tr('Полная диагностика', 'Full System Diagnostic'), query: 'Run full system diagnostic' },
+    tr('Проверить YouTube', 'Check YouTube'),
+    tr('Почему не работает Discord?', 'Why Discord fails?'),
+    tr('Полная диагностика', 'Full Diagnostic'),
   ];
 
   return (
@@ -122,13 +130,13 @@ export function AiChatModalContent({ modalId }: { modalId: string }) {
       <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
         {quickPrompts.map((qp) => (
           <button
-            key={qp.query}
+            key={qp}
             type="button"
             class="ty-fuzzer-chip"
             disabled={busy}
-            onClick={() => void sendMessage(qp.query)}
+            onClick={() => void sendMessage(qp)}
           >
-            {qp.label}
+            {qp}
           </button>
         ))}
       </div>
@@ -149,7 +157,18 @@ export function AiChatModalContent({ modalId }: { modalId: string }) {
             key={`${msg.timestamp}-${idx}`}
             class={`ty-chat-bubble ${msg.sender === 'user' ? 'ty-chat-bubble--user' : 'ty-chat-bubble--assistant'}`}
           >
-            <div>{msg.text}</div>
+            {msg.sender === 'assistant' ? (
+              <div class="ty-stack" style={{ gap: '6px' }}>
+                <AiDoctorMarkdown report={msg.text} />
+                {msg.modelAdjusted && (
+                  <div class="ty-muted" style={{ fontSize: '11px' }}>{msg.modelAdjusted}</div>
+                )}
+                <ToolTraceDetails trace={msg.toolTrace} />
+                {msg.steps && <RemediationStepButtons steps={msg.steps} keyPrefix={`chat-${idx}`} compact />}
+              </div>
+            ) : (
+              <div>{msg.text}</div>
+            )}
             <span class="ty-chat-time">{msg.timestamp}</span>
           </div>
         ))}

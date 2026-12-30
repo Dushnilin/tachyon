@@ -384,7 +384,7 @@ export default function MonitoringView(_props: ScreenProps) {
       setConnections(remaining);
       showToast(tr('Соединение закрыто', 'Connection closed'), 'success');
     } catch (err) {
-      showToast(extractErrorMessage(err, tr('Не удалось закрыть соединение', 'Failed to close connection')), 'error');
+      showToast(extractErrorMessage(err, tr('Ошибка', 'Error')), 'error');
     } finally {
       setClosingId(null);
     }
@@ -400,7 +400,7 @@ export default function MonitoringView(_props: ScreenProps) {
       setConnections(remaining);
       showToast(tr('Все соединения ядра закрыты', 'All core connections closed'), 'success');
     } catch (err) {
-      showToast(extractErrorMessage(err, tr('Не удалось закрыть все соединения', 'Failed to close all connections')), 'error');
+      showToast(extractErrorMessage(err, tr('Ошибка', 'Error')), 'error');
     } finally {
       setClosingAll(false);
     }
@@ -566,7 +566,7 @@ export default function MonitoringView(_props: ScreenProps) {
                       showToast(tr(`Закрыто соединений: ${closedIds.size}`, `Closed connections: ${closedIds.size}`), 'success');
                     }
                   } catch (err) {
-                    showToast(extractErrorMessage(err, tr('Не удалось закрыть соединения', 'Failed to close connections')), 'error');
+                    showToast(extractErrorMessage(err, tr('Ошибка', 'Error')), 'error');
                   } finally {
                     setClosingFiltered(false);
                   }
@@ -580,7 +580,7 @@ export default function MonitoringView(_props: ScreenProps) {
       });
     } catch (err) {
       setClosingFiltered(false);
-      showToast(extractErrorMessage(err, tr('Ошибка предпросмотра закрытия', 'Dry-run preview failed')), 'error');
+      showToast(extractErrorMessage(err, tr('Ошибка', 'Error')), 'error');
     }
   };
 

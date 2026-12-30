@@ -37,7 +37,7 @@ function SupportModalContent({ modalId }: { modalId: string }) {
         setCopiedId((cur) => (cur === badge ? null : cur));
       }, 1800);
     } else {
-      showToast(tr('Не удалось скопировать', 'Copy failed'), 'error');
+      showToast(tr('Ошибка', 'Error'), 'error');
     }
   };
 

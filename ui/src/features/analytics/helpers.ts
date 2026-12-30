@@ -79,7 +79,7 @@ export function isEntwarePlatform(platform?: unknown): boolean {
 export function isOpenWrtOnlyFix(fixId: string): boolean {
   const base = fixId.split(':')[0].toLowerCase();
   if (base === 'install_entware_netfilter_pkgs') return false;
-  return base.includes('dnsmasq') || base.includes('odhcpd') || base.includes('uhttpd');
+  return /dnsmasq|odhcpd|uhttpd|^(restart_network|fix_ip_symlink|reconcile_nftables|sync_flow_offload_guard|disable_flow_offloading|fix_resolv_symlink)$/.test(base);
 }
 
 export function formatUptime(totalSecs: number): string {

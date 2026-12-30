@@ -226,7 +226,7 @@ export function DnsBenchmarkModalContent({
       const res = asRecord(await endpoints.dns.benchmarkStart());
       if (!mountedRef.current) return;
       if (res.success === false || res.ok === false) {
-        const msg = asString(res.error, tr('Не удалось запустить бенчмарк', 'Failed to start benchmark'));
+        const msg = asString(res.error, tr('Ошибка', 'Error'));
         setError(msg);
         setRunning(false);
         isRunningRef.current = false;
@@ -238,7 +238,7 @@ export function DnsBenchmarkModalContent({
       await pollOnce();
     } catch (err) {
       if (!mountedRef.current) return;
-      setError(extractErrorMessage(err, tr('Не удалось запустить бенчмарк', 'Failed to start benchmark')));
+      setError(extractErrorMessage(err, tr('Ошибка', 'Error')));
       setRunning(false);
       isRunningRef.current = false;
     }
@@ -278,7 +278,7 @@ export function DnsBenchmarkModalContent({
         }),
       );
       if (res.success === false || res.ok === false) {
-        throw new Error(asString(res.error, tr('Не удалось применить настройки DNS', 'Failed to apply DNS settings')));
+        throw new Error(asString(res.error, tr('Ошибка', 'Error')));
       }
       const appliedRec = normalizeRecommendation(res.recommendation) ?? recommendation;
       const refreshed = await appStore.refreshBootstrap();
@@ -296,7 +296,7 @@ export function DnsBenchmarkModalContent({
       closeModal(modalId);
     } catch (err) {
       showToast(
-        extractErrorMessage(err, tr('Не удалось применить настройки DNS', 'Failed to apply DNS settings')),
+        extractErrorMessage(err, tr('Ошибка', 'Error')),
         'error',
       );
     } finally {

@@ -76,7 +76,7 @@ function LeakCheckModalContent({ modalId }: { modalId: string }) {
         } catch (err) {
           if (!mountedRef.current) return;
           stopPolling();
-          setError(extractErrorMessage(err, tr('Ошибка получения статуса проверки', 'Failed to poll leak check')));
+          setError(extractErrorMessage(err, tr('Ошибка', 'Error')));
           setRunning(false);
         }
       };
@@ -85,7 +85,7 @@ function LeakCheckModalContent({ modalId }: { modalId: string }) {
       }, 900);
     } catch (err) {
       if (!mountedRef.current) return;
-      setError(extractErrorMessage(err, tr('Не удалось запустить проверку утечек', 'Failed to start leak check')));
+      setError(extractErrorMessage(err, tr('Ошибка', 'Error')));
       setRunning(false);
     }
   }, [stopPolling]);

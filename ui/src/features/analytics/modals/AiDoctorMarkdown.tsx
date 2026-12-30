@@ -74,17 +74,20 @@ export function AiDoctorMarkdown({ report }: { report: string }) {
   const lines = String(report || '').split(/\r?\n/);
   const blocks: ComponentChildren[] = [];
   let listItems: ComponentChildren[] = [];
+  let listTag: 'ul' | 'ol' | null = null;
   let inFence = false;
   let fenceLines: string[] = [];
 
   const flushList = (keyIdx: number) => {
-    if (listItems.length > 0) {
+    if (listItems.length > 0 && listTag) {
+      const Tag = listTag;
       blocks.push(
-        <ul key={`ul-${keyIdx}`} style={{ margin: '4px 0 8px 0', paddingLeft: '18px' }}>
+        <Tag key={`${Tag}-${keyIdx}`} style={{ margin: '4px 0 8px 0', paddingLeft: '18px' }}>
           {listItems}
-        </ul>,
+        </Tag>,
       );
       listItems = [];
+      listTag = null;
     }
   };
 
@@ -139,10 +142,34 @@ export function AiDoctorMarkdown({ report }: { report: string }) {
       return;
     }
 
+    if (trimmed.startsWith('## ')) {
+      flushList(idx);
+      blocks.push(
+        <h2 key={`h2-${idx}`} style={{ margin: '6px 0 6px 0', fontSize: '15px', fontWeight: 700 }}>
+          {parseInlineMarkdown(trimmed.slice(3), `h2-${idx}`)}
+        </h2>,
+      );
+      return;
+    }
+
     if (trimmed.startsWith('- ') || trimmed.startsWith('* ')) {
+      if (listTag !== 'ul') flushList(idx);
+      listTag = 'ul';
       listItems.push(
         <li key={`li-${idx}`} style={{ margin: '2px 0' }}>
           {parseInlineMarkdown(trimmed.slice(2), `li-${idx}`)}
+        </li>,
+      );
+      return;
+    }
+
+    const ordered = trimmed.match(/^\d+\.\s+(.*)$/);
+    if (ordered) {
+      if (listTag !== 'ol') flushList(idx);
+      listTag = 'ol';
+      listItems.push(
+        <li key={`li-${idx}`} style={{ margin: '2px 0' }}>
+          {parseInlineMarkdown(ordered[1], `li-${idx}`)}
         </li>,
       );
       return;

@@ -37,6 +37,7 @@ const forbiddenLightApiMarkers = [
   '/api/smart-detect/',
   '/api/warp-auto/',
   '/api/diagnostics/ai-doctor',
+  '/api/diagnostics/ai-chat',
   '/api/diagnostics/fuzzer',
   '/api/fuzzer/',
 ];

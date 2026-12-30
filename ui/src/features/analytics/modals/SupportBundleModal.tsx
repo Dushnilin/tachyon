@@ -31,7 +31,7 @@ function SupportBundleModalContent({ modalId }: { modalId: string }) {
       setBundle(asRecord(bundleRes));
       setBlackboxes(asArray(asRecord(bbRes).items).map(asRecord));
     } catch (err) {
-      setError(extractErrorMessage(err, tr('Ошибка загрузки пакета поддержки', 'Failed to load support bundle')));
+      setError(extractErrorMessage(err, tr('Ошибка', 'Error')));
     } finally {
       setLoading(false);
     }
@@ -45,7 +45,7 @@ function SupportBundleModalContent({ modalId }: { modalId: string }) {
       setBlackboxes(asArray(bbRes.items).map(asRecord));
       showToast(tr('Снимок Blackbox сохранён', 'Blackbox captured'), 'success');
     } catch (err) {
-      showToast(extractErrorMessage(err, tr('Не удалось снять Blackbox', 'Capture failed')), 'error');
+      showToast(extractErrorMessage(err, tr('Ошибка', 'Error')), 'error');
     } finally {
       setLoading(false);
     }
@@ -56,7 +56,7 @@ function SupportBundleModalContent({ modalId }: { modalId: string }) {
       await downloadBugReportYaml();
       showToast(tr('YAML баг-репорт скачан', 'YAML bug report downloaded'), 'success');
     } catch (err) {
-      showToast(extractErrorMessage(err, tr('Ошибка генерации баг-репорта', 'Failed')), 'error');
+      showToast(extractErrorMessage(err, tr('Ошибка', 'Error')), 'error');
     }
   };
 

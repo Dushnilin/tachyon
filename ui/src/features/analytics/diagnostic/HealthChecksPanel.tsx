@@ -90,7 +90,7 @@ export function HealthChecksPanel({
         showToast(asString(res.message, tr('Исправление выполнено', 'Fix applied')), asBool(res.ok, true) ? 'success' : 'warn');
       }
     } catch (err) {
-      showToast(extractErrorMessage(err, tr('Не удалось выполнить исправление', 'Quick fix failed')), 'error');
+      showToast(extractErrorMessage(err, tr('Ошибка', 'Error')), 'error');
     } finally {
       setFixingId(null);
     }

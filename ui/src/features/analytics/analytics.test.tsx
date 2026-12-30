@@ -949,6 +949,54 @@ function buildDiagnosticsFetchMock(opts?: { fakeipOk?: boolean; speedtestRunning
         ],
       });
     }
+    if (url.startsWith('/api/diagnostics/remediation/execute') && method === 'POST') {
+      const body = init?.body ? JSON.parse(String(init.body)) : {};
+      if (body.dry_run) {
+        return jsonResponse({
+          ok: true,
+          dry_run: true,
+          results: [
+            {
+              ok: true,
+              fix_id: body.steps?.[0]?.fix_id || 'patch',
+              dry_run: true,
+              message: 'Предварительный просмотр',
+              preview: {
+                changes: [{ path: 'settings.dns_type', label: 'DNS type', before: 'udp', after: 'doh' }],
+                restart_impact: 'hot_reload',
+                writes_flash: true,
+              },
+            },
+          ],
+        });
+      }
+      return jsonResponse({
+        ok: false,
+        dry_run: false,
+        results: [
+          {
+            ok: false,
+            fix_id: body.steps?.[0]?.fix_id || 'patch',
+            risk_tier: 'config_change',
+            status: 'rolled_back',
+            rolled_back: true,
+            before_findings: 1,
+            after_findings: 1,
+            message: 'Откат DNS из-за сбоя проверки',
+          },
+        ],
+      });
+    }
+    if (url.startsWith('/api/diagnostics/ai-chat') && method === 'POST') {
+      return jsonResponse({
+        ok: true,
+        mode: 'local_fallback',
+        answer: '### Диагноз\n- **Причина:** `dns` перегружен',
+        llm_error: 'timeout',
+        tool_trace: [{ tool: 'get_flight', duration_ms: 12, summary: '2 failures' }],
+        remediation_plan: [],
+      });
+    }
     if (url.startsWith('/api/diagnostics/ai-doctor/last')) {
       return jsonResponse({ status: 'idle' });
     }
@@ -1465,14 +1513,17 @@ describe('Analytics: DiagnosticView & MonitoringView', () => {
       expect(aiDialog.querySelector('.ty-ai-md pre')?.textContent).toContain('echo ok');
       expect(localStorage.getItem('tachyon_ai_doctor_history')).toContain('Задержка DNS-резолвера');
       clickButton(aiDialog, /Переключить DNS на DoH/i);
-      await flushPromises(4);
-      expect(aiDialog.textContent).toContain('Подтвердить?');
-      clickButton(aiDialog, /Переключить DNS на DoH/i);
+      await flushPromises(8);
+      const confirmDlg = Array.from(host.querySelectorAll('[role="dialog"]')).at(-1) as HTMLElement;
+      expect(confirmDlg.textContent).toContain('DNS type: udp → doh');
+      expect(confirmDlg.textContent).toContain('hot_reload');
+      clickButton(confirmDlg, /Применить/i);
       await flushPromises(8);
       expect(
-        fetchMock.mock.calls.some(([url]) => String(url).includes('/api/diagnostics/doctor/fix')),
+        fetchMock.mock.calls.some(([url]) => String(url).includes('/api/diagnostics/remediation/execute')),
       ).toBe(true);
-      expect(aiDialog.textContent).toContain('(Rollback)');
+      expect(aiDialog.textContent).toContain('Откат');
+      expect(aiDialog.textContent).toContain('1 → 1');
       clickButton(aiDialog, /Устройства LAN/i);
       await flushPromises(10);
       expect(aiDialog.textContent).toContain('LivingRoom-TV');
@@ -1494,8 +1545,12 @@ describe('Analytics: DiagnosticView & MonitoringView', () => {
       await flushPromises(8);
       clickButton(chatDialog, /Проверить YouTube/i);
       await flushPromises(10);
+      expect(
+        fetchMock.mock.calls.some(([url]) => String(url).includes('/api/diagnostics/ai-chat')),
+      ).toBe(true);
       expect(chatDialog.textContent).toContain('LLM fallback: timeout');
-      expect(chatDialog.textContent).toContain('Диагноз');
+      expect(chatDialog.querySelector('.ty-ai-md h3')?.textContent).toContain('Диагноз');
+      expect(chatDialog.textContent).toContain('Проверенные инструменты: 1');
       closeAllModals();
       await flushPromises(4);
 
@@ -2626,5 +2681,348 @@ describe('Analytics: DiagnosticView & MonitoringView', () => {
     expect(text).not.toContain('Нет ответа');
     expect(text).toContain('Неприменимо для текущего движка');
     closeAllModals();
+  });
+});
+
+describe('Phase 4 Doctor, AI Doctor, AI Chat and Markdown', () => {
+  it('renders h2 and ordered lists in AiDoctorMarkdown', async () => {
+    const { AiDoctorMarkdown } = await import('./modals/AiDoctorMarkdown');
+    const root = mount(<AiDoctorMarkdown report={'## План\n1. Первый шаг\n2. Второй шаг\n- Пункт'} />);
+    expect(root.querySelector('h2')?.textContent).toBe('План');
+    const olItems = Array.from(root.querySelectorAll('ol li')).map((el) => el.textContent);
+    expect(olItems).toEqual(['Первый шаг', 'Второй шаг']);
+    expect(root.querySelectorAll('ul li').length).toBe(1);
+  });
+
+  it('builds DoctorReportModal text report, uses retry_in_secs, catalog fields, dry-run preview and unresolved toast', async () => {
+    const { openDoctorReportModal } = await import('./modals/DoctorReportModal');
+    const execCalls: Array<Record<string, unknown>> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+        if (url.startsWith('/api/diagnostics/doctor')) {
+          return jsonResponse({
+            healthy: false,
+            checks_total: 4,
+            checks_passed: 3,
+            summary: 'DNS issue detected',
+            subsystems: [{ name: 'DNS', status: 'warn', detail: 'slow' }],
+            findings: [
+              {
+                id: 'f1',
+                severity: 'warning',
+                title: 'DNS slow',
+                detail: 'timeout',
+                quick_fix_id: 'switch_to_doh',
+                quick_fix_label: 'Switch DoH',
+                risk_tier: 'config_change',
+              },
+              {
+                id: 'f2',
+                severity: 'warning',
+                title: 'Hidden OpenWrt fix',
+                detail: 'skip me',
+                quick_fix_id: 'fix_dnsmasq',
+                quick_fix_label: 'Fix dnsmasq',
+                risk_tier: 'disruptive',
+              },
+            ],
+          });
+        }
+        if (url.startsWith('/api/diagnostics/fixes-catalog')) {
+          return jsonResponse({
+            ok: true,
+            items: [
+              {
+                id: 'switch_to_doh',
+                risk_tier: 'config_change',
+                description: 'Enables DoH resolver',
+                writes_flash: true,
+                applicable: true,
+              },
+              {
+                id: 'fix_dnsmasq',
+                risk_tier: 'disruptive',
+                description: 'OpenWrt dnsmasq',
+                writes_flash: false,
+                applicable: false,
+              },
+            ],
+          });
+        }
+        if (url.startsWith('/api/diagnostics/self-heal/status')) {
+          return jsonResponse({ active_backoffs: [{ action: 'fix_dns', retry_in_secs: 42 }] });
+        }
+        if (url.startsWith('/api/diagnostics/incidents')) {
+          return jsonResponse({ incidents: [] });
+        }
+        if (url.startsWith('/api/diagnostics/remediation/execute')) {
+          execCalls.push(body);
+          if (body.dry_run) {
+            return jsonResponse({
+              ok: true,
+              dry_run: true,
+              results: [
+                {
+                  ok: true,
+                  fix_id: 'switch_to_doh',
+                  preview: {
+                    changes: [{ path: 'settings.dns_type', label: 'DNS', before: 'udp', after: 'doh' }],
+                    restart_impact: 'hot_reload',
+                    writes_flash: true,
+                  },
+                },
+              ],
+            });
+          }
+          return jsonResponse({
+            ok: false,
+            results: [
+              {
+                ok: false,
+                fix_id: 'switch_to_doh',
+                status: 'unresolved',
+                target_resolved: false,
+                before_findings: 1,
+                after_findings: 1,
+                message: 'Issue persists after DoH',
+              },
+            ],
+          });
+        }
+        return jsonResponse({ ok: true });
+      }),
+    );
+
+    const host = mount(
+      <div>
+        <ModalHost />
+        <ToastHost />
+      </div>,
+    );
+    act(() => openDoctorReportModal());
+    const dlg = await waitForDialog(host);
+    await flushPromises(12);
+
+    expect(dlg.textContent).toContain('DNS slow');
+    expect(dlg.textContent).toContain('Enables DoH resolver');
+    expect(dlg.textContent).toContain('flash');
+    expect(dlg.textContent).not.toContain('Hidden OpenWrt fix');
+
+    clickButton(dlg, /Switch DoH/i);
+    await flushPromises(8);
+    const confirmDlg = Array.from(host.querySelectorAll('[role="dialog"]')).at(-1) as HTMLElement;
+    expect(confirmDlg.textContent).toContain('DNS: udp → doh');
+    expect(confirmDlg.textContent).toContain('hot_reload');
+    clickButton(confirmDlg, /Применить/i);
+    await flushPromises(12);
+
+    expect(execCalls[0]).toMatchObject({ dry_run: true, confirm_high_risk: false });
+    expect(execCalls[1]).toMatchObject({ dry_run: false, confirm_high_risk: true });
+    expect(getToasts().some((t) => t.kind === 'warn' && t.message.includes('Issue persists'))).toBe(true);
+
+    clickButton(dlg, /Журнал самовосстановления/i);
+    await flushPromises(4);
+    expect(dlg.textContent).toContain('fix_dns (42s)');
+
+    clickButton(dlg, /Текстовый отчёт/i);
+    await flushPromises(4);
+    expect(dlg.textContent).toContain('DNS issue detected');
+    expect(dlg.textContent).toContain('DNS: WARN');
+    expect(dlg.textContent).not.toContain('Отчёт пуст');
+    closeAllModals();
+  });
+
+  it('AiDoctorModal skips duplicate doctor(), uses backend pipeline_nodes, shows llm_error/tool_trace and executes TypedConfigPatch', async () => {
+    closeAllModals();
+    const { openAiDoctorModal } = await import('./modals/AiDoctorModal');
+    const doctorSpy = vi.fn();
+    const execCalls: Array<Record<string, unknown>> = [];
+    const patch = { op: 'set_section_fakeip', section_id: 'sec_proxy', disable_fakeip: false };
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+        if (url.startsWith('/api/diagnostics/doctor')) {
+          doctorSpy();
+          return jsonResponse({ findings: [] });
+        }
+        if (url.startsWith('/api/diagnostics/ai-doctor/last')) {
+          return jsonResponse({ status: 'idle' });
+        }
+        if (url.startsWith('/api/diagnostics/ai-doctor')) {
+          return jsonResponse({
+            ok: true,
+            mode: 'local_fallback',
+            root_cause: 'FakeIP disabled',
+            report: '## Анализ\n1. Включить FakeIP',
+            llm_error: '401 Unauthorized',
+            model_adjusted: 'model switched to gpt-4o-mini',
+            pipeline_nodes: [
+              { id: 'dns', label: 'DNS Cascade', status: 'warn', detail: 'slow' },
+              { id: 'core', label: 'Core Engine', status: 'err', detail: 'down' },
+            ],
+            tool_trace: [{ tool: 'get_desync_and_failover', duration_ms: 19, summary: 'ok' }],
+            remediation_plan: [
+              {
+                fix_id: 'patch:set_section_fakeip:sec_proxy',
+                label: 'Enable FakeIP',
+                reason: 'Fix resolution',
+                risk_tier: 'config_change',
+                advisory_only: false,
+                patch,
+              },
+            ],
+          });
+        }
+        if (url.startsWith('/api/diagnostics/remediation/execute')) {
+          execCalls.push(body);
+          if (body.dry_run) {
+            return jsonResponse({
+              ok: true,
+              dry_run: true,
+              results: [
+                {
+                  ok: true,
+                  preview: {
+                    changes: [{ path: 'sections.sec_proxy.disable_fakeip', label: 'disable_fakeip', before: 'true', after: 'false' }],
+                    restart_impact: 'hot_reload',
+                    writes_flash: true,
+                  },
+                },
+              ],
+            });
+          }
+          return jsonResponse({
+            ok: true,
+            results: [
+              {
+                ok: true,
+                status: 'resolved',
+                target_resolved: true,
+                before_findings: 2,
+                after_findings: 0,
+                message: 'FakeIP enabled',
+              },
+            ],
+          });
+        }
+        return jsonResponse({ ok: true });
+      }),
+    );
+
+    const host = mount(
+      <div>
+        <ModalHost />
+        <ToastHost />
+      </div>,
+    );
+    act(() => openAiDoctorModal({ autoRun: true }));
+    const dlg = await waitForDialog(host);
+    await flushPromises(12);
+
+    expect(doctorSpy).not.toHaveBeenCalled();
+    expect(dlg.textContent).toContain('DNS Cascade');
+    expect(dlg.textContent).toContain('Core Engine');
+    expect(dlg.textContent).toContain('401 Unauthorized');
+    expect(dlg.textContent).toContain('model switched to gpt-4o-mini');
+    expect(dlg.textContent).toContain('Проверенные инструменты: 1');
+    expect(dlg.textContent).toContain('get_desync_and_failover');
+
+    clickButton(dlg, /Enable FakeIP/i);
+    await flushPromises(8);
+    const confirmDlg = Array.from(host.querySelectorAll('[role="dialog"]')).at(-1) as HTMLElement;
+    expect(confirmDlg.textContent).toContain('disable_fakeip: true → false');
+    clickButton(confirmDlg, /Применить/i);
+    await flushPromises(10);
+
+    expect(execCalls[0]).toMatchObject({ steps: [{ patch }], dry_run: true, confirm_high_risk: false });
+    expect(execCalls[1]).toMatchObject({ steps: [{ patch }], dry_run: false, confirm_high_risk: true });
+    expect(dlg.textContent).toContain('Исправлено (2 → 0)');
+    closeAllModals();
+  });
+
+  it('AiChatModal sends history to /api/diagnostics/ai-chat and executes remediation_plan step', async () => {
+    closeAllModals();
+    const { openAiChatModal } = await import('./modals/AiChatModal');
+    const chatPayloads: Array<Record<string, unknown>> = [];
+    const execCalls: Array<Record<string, unknown>> = [];
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+        if (url.startsWith('/api/diagnostics/ai-chat')) {
+          chatPayloads.push(body);
+          return jsonResponse({
+            ok: true,
+            answer: '## Совет\n1. Сбросить кэш DNS',
+            tool_trace: [{ tool: 'run_live_probe', duration_ms: 88, summary: 'timeout' }],
+            remediation_plan: [
+              { fix_id: 'flush_core_dns', label: 'Flush DNS', reason: 'Clear stale', risk_tier: 'safe', advisory_only: false },
+            ],
+          });
+        }
+        if (url.startsWith('/api/diagnostics/remediation/execute')) {
+          execCalls.push(body);
+          return jsonResponse({
+            ok: true,
+            results: [{ ok: true, status: 'resolved', before_findings: 1, after_findings: 0, message: 'Flushed' }],
+          });
+        }
+        return jsonResponse({ ok: true });
+      }),
+    );
+
+    const host = mount(
+      <div>
+        <ModalHost />
+        <ToastHost />
+      </div>,
+    );
+    act(() => openAiChatModal());
+    const dlg = await waitForDialog(host);
+    const input = dlg.querySelector('input[type="text"]') as HTMLInputElement;
+    setInputValue(input, 'Первый вопрос');
+    clickButton(dlg, /Отправить/i);
+    await flushPromises(10);
+
+    setInputValue(input, 'Второй вопрос');
+    clickButton(dlg, /Отправить/i);
+    await flushPromises(10);
+
+    expect(chatPayloads.length).toBe(2);
+    expect(chatPayloads[1]?.message).toBe('Второй вопрос');
+    const sentHistory = chatPayloads[1]?.history as Array<{ role: string; content: string }>;
+    expect(sentHistory.some((m) => m.role === 'user' && m.content === 'Первый вопрос')).toBe(true);
+    expect(dlg.querySelector('.ty-ai-md h2')?.textContent).toBe('Совет');
+    expect(dlg.querySelector('.ty-ai-md ol li')?.textContent).toBe('Сбросить кэш DNS');
+
+    clickButton(dlg, /Flush DNS/i);
+    await flushPromises(8);
+    expect(execCalls[0]).toMatchObject({ steps: [{ fix_id: 'flush_core_dns' }], dry_run: false, confirm_high_risk: false });
+    expect(dlg.textContent).toContain('Исправлено (1 → 0)');
+    closeAllModals();
+  });
+
+  it('parseFixOutcome treats status=failed with target_resolved=false as error, not unresolved', async () => {
+    const { parseFixOutcome } = await import('./modals/remediationUi');
+    expect(parseFixOutcome({ ok: false, status: 'failed', target_resolved: false, message: 'boom' })).toMatchObject({
+      state: 'error',
+      tone: 'error',
+    });
+    expect(parseFixOutcome({ ok: false, status: 'unresolved', target_resolved: false, message: 'still broken' })).toMatchObject({
+      state: 'unresolved',
+      tone: 'warn',
+    });
+    expect(parseFixOutcome({ ok: false, status: 'rolled_back', rolled_back: true, target_resolved: false })).toMatchObject({
+      state: 'rollback',
+      tone: 'warn',
+    });
   });
 });

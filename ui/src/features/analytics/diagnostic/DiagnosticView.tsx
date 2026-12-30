@@ -460,7 +460,7 @@ export default function DiagnosticView(_props: ScreenProps) {
       showToast(tr('Системная информация скопирована', 'System info copied'), 'success');
       setTimeout(() => setCopied(false), 1500);
     } else {
-      showToast(tr('Не удалось скопировать', 'Copy failed'), 'warn');
+      showToast(tr('Ошибка', 'Error'), 'warn');
     }
   };
 

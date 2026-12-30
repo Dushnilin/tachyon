@@ -1,6 +1,7 @@
 /* @tachyon-full-only:start */
 import { useEffect, useState } from 'preact/hooks';
 import { endpoints } from '../../../api/endpoints';
+import type { JsonRecord } from '../../../api/types';
 import {
   IconCheck,
   IconClose,
@@ -19,9 +20,15 @@ import { tr } from '../../../i18n';
 import { appStore, refreshStatus } from '../../../store/appStore';
 import { closeModal, openModal } from '../../../store/modalStore';
 import { showToast } from '../../../store/toastStore';
-import { asArray, asBool, asNumber, asRecord, asString, copyText, extractErrorMessage, isEntwarePlatform, isOpenWrtOnlyFix } from '../helpers';
+import { asArray, asNumber, asRecord, asString, copyText, extractErrorMessage, isEntwarePlatform, isOpenWrtOnlyFix } from '../helpers';
 import { AiDoctorMarkdown } from './AiDoctorMarkdown';
 import { loadLanClientsForModal, type LanClientItem } from './lanClientsHelper';
+import {
+  parseRemediationSteps,
+  type RemediationStepItem,
+  RemediationStepButtons,
+  ToolTraceDetails,
+} from './remediationUi';
 
 const AI_DOCTOR_HISTORY_KEY = 'tachyon_ai_doctor_history';
 
@@ -33,17 +40,10 @@ interface AiDoctorHistoryEntry {
   mode?: string;
 }
 
-interface RemediationStep {
-  fixId: string;
-  label: string;
-  reason: string;
-  riskTier: string;
-  advisoryOnly: boolean;
-}
-
 interface StatusNode {
   name: string;
   status: 'OK' | 'WARN' | 'FAIL';
+  detail: string;
 }
 
 function loadHistory(): AiDoctorHistoryEntry[] {
@@ -78,63 +78,22 @@ function saveHistory(entry: AiDoctorHistoryEntry): AiDoctorHistoryEntry[] {
   return next;
 }
 
-function deriveNodes(report: string, backendNodes: unknown): StatusNode[] {
-  const provided = asArray(backendNodes)
+function parseNodes(backendNodes: unknown): StatusNode[] {
+  return asArray(backendNodes)
     .map((n) => {
       const nr = asRecord(n);
-      const name = asString(nr.name);
-      const status = asString(nr.status).toUpperCase();
+      const name = asString(nr.label || nr.name || nr.id);
       if (!name) return null;
-      return {
-        name,
-        status: status === 'FAIL' ? 'FAIL' : status === 'WARN' ? 'WARN' : 'OK',
-      } as StatusNode;
+      const st = asString(nr.status).toLowerCase();
+      const status: StatusNode['status'] =
+        st === 'fail' || st === 'err' || st === 'error'
+          ? 'FAIL'
+          : st === 'warn' || st === 'warning'
+            ? 'WARN'
+            : 'OK';
+      return { name, status, detail: asString(nr.detail) };
     })
     .filter((n): n is StatusNode => Boolean(n));
-  if (provided.length > 0) return provided;
-
-  const repLower = report.toLowerCase();
-  const fwName = asString(asRecord(appStore.getState().bootstrap?.system).firewall_backend, 'nftables');
-  return [
-    {
-      name: 'WAN',
-      status:
-        repLower.includes('wan interface down') ||
-        repLower.includes('внешний интернет недоступен') ||
-        repLower.includes('wan interface is unreachable')
-          ? 'FAIL'
-          : 'OK',
-    },
-    {
-      name: 'DNS',
-      status:
-        repLower.includes('сбой разрешения dns') ||
-        repLower.includes('dns resolution failed') ||
-        repLower.includes('dns failed') ||
-        repLower.includes('dnsmasq failed')
-          ? 'FAIL'
-          : 'OK',
-    },
-    {
-      name: 'Tachyon Core',
-      status:
-        (repLower.includes('tachyon-core') || repLower.includes('tachyon core')) &&
-        (repLower.includes('остановлен') ||
-          repLower.includes('stopped') ||
-          repLower.includes('не функционирует') ||
-          repLower.includes('crash'))
-          ? 'FAIL'
-          : 'OK',
-    },
-    {
-      name: fwName,
-      status:
-        (repLower.includes('nftables') || repLower.includes('iptables')) &&
-        (repLower.includes('нарушены') || repLower.includes('damaged') || repLower.includes('corrupted'))
-          ? 'WARN'
-          : 'OK',
-    },
-  ];
 }
 
 function deviceCategoryIcon(hostname: string) {
@@ -153,13 +112,14 @@ export function AiDoctorModalContent({ modalId, autoRun = true }: { modalId: str
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [mode, setMode] = useState('');
+  const [llmError, setLlmError] = useState('');
+  const [modelAdjusted, setModelAdjusted] = useState('');
+  const [toolTrace, setToolTrace] = useState<JsonRecord[]>([]);
   const [rootCause, setRootCause] = useState('');
   const [confidence, setConfidence] = useState(0);
   const [report, setReport] = useState('');
-  const [nodes, setNodes] = useState<StatusNode[]>(() => deriveNodes('', null));
-  const [steps, setSteps] = useState<RemediationStep[]>([]);
-  const [fixStates, setFixStates] = useState<Record<string, string>>({});
-  const [confirmFixId, setConfirmFixId] = useState<string | null>(null);
+  const [nodes, setNodes] = useState<StatusNode[]>([]);
+  const [steps, setSteps] = useState<RemediationStepItem[]>([]);
   const [confirmRestore, setConfirmRestore] = useState(false);
   const [history, setHistory] = useState<AiDoctorHistoryEntry[]>(loadHistory);
   const [expandedHistory, setExpandedHistory] = useState<Record<number, boolean>>({ 0: true });
@@ -173,25 +133,19 @@ export function AiDoctorModalContent({ modalId, autoRun = true }: { modalId: str
     const nextReport = asString(rec.report, asString(rec.analysis));
     const nextRoot = asString(rec.root_cause);
     const nextMode = asString(rec.mode);
-    const nextSteps = asArray(rec.remediation_plan)
-      .map((item) => {
-        const s = asRecord(item);
-        return {
-          fixId: asString(s.fix_id),
-          label: asString(s.label, asString(s.fix_id)),
-          reason: asString(s.reason),
-          riskTier: asString(s.risk_tier, 'safe'),
-          advisoryOnly: asBool(s.advisory_only, false),
-        };
-      })
-      .filter((s) => !(isEntware && isOpenWrtOnlyFix(s.fixId)));
+    const nextSteps = parseRemediationSteps(rec.remediation_plan).filter(
+      (s) => !(isEntware && !s.patch && isOpenWrtOnlyFix(s.fixId)),
+    );
     if (!nextReport && !nextRoot) return;
     setMode(nextMode);
+    setLlmError(asString(rec.llm_error).trim());
+    setModelAdjusted(asString(rec.model_adjusted).trim());
+    setToolTrace(asArray(rec.tool_trace).map(asRecord));
     setRootCause(nextRoot);
     setConfidence(asNumber(rec.confidence, 0));
     setReport(nextReport);
     setSteps(nextSteps);
-    setNodes(deriveNodes(nextReport, rec.pipeline_nodes ?? rec.nodes));
+    setNodes(parseNodes(rec.pipeline_nodes ?? rec.nodes));
     if (persistHistory) {
       setHistory(
         saveHistory({
@@ -218,78 +172,18 @@ export function AiDoctorModalContent({ modalId, autoRun = true }: { modalId: str
     if (autoRun) {
       void runAnalysis();
     }
-    // Load cached AI Doctor report and optionally auto-run on modal open.
   }, []);
 
   const runAnalysis = async () => {
     setLoading(true);
     setError('');
     try {
-      const [aiRes] = await Promise.all([
-        endpoints.diagnostics.aiDoctor(query.trim() ? { query: query.trim() } : {}),
-        endpoints.diagnostics.doctor().catch(() => null),
-      ]);
+      const aiRes = await endpoints.diagnostics.aiDoctor(query.trim() ? { query: query.trim() } : {});
       hydrateResponse(aiRes, true);
     } catch (err) {
-      setError(extractErrorMessage(err, tr('Ошибка выполнения AI Doctor', 'AI Doctor failed')));
+      setError(extractErrorMessage(err, tr('Ошибка', 'Error')));
     } finally {
       setLoading(false);
-    }
-  };
-
-  const executeFix = async (step: RemediationStep) => {
-    if (step.riskTier === 'config_change' && confirmFixId !== step.fixId) {
-      setConfirmFixId(step.fixId);
-      return;
-    }
-    setConfirmFixId(null);
-    setFixStates((prev) => ({ ...prev, [step.fixId]: 'applying' }));
-    try {
-      let isOk = false;
-      let outcome: Record<string, unknown>;
-      if (step.riskTier === 'config_change') {
-        const planRes = asRecord(
-          await endpoints.diagnostics.doctorFix({ fix_ids: [step.fixId], allow_config: true }),
-        );
-        const failedFirst = asArray(planRes.failed)[0];
-        const fixedFirst = asArray(planRes.fixed)[0];
-        const skippedFirst = asArray(planRes.skipped_needs_confirmation)[0];
-        if (failedFirst) {
-          outcome = asRecord(failedFirst);
-          isOk = false;
-        } else if (fixedFirst) {
-          outcome = asRecord(fixedFirst);
-          isOk = asBool(outcome.ok, true);
-        } else if (skippedFirst) {
-          const skipRec = asRecord(skippedFirst);
-          setFixStates((prev) => ({ ...prev, [step.fixId]: 'error' }));
-          showToast(asString(skipRec.reason, tr('Требуется подтверждение', 'Confirmation required')), 'warn');
-          return;
-        } else {
-          outcome = planRes;
-          isOk = asBool(planRes.ok, false);
-        }
-      } else {
-        outcome = asRecord(await endpoints.diagnostics.quickFix({ fix_id: step.fixId }));
-        isOk = asBool(outcome.ok, true);
-      }
-      if (asBool(outcome.cooldown_blocked, false)) {
-        setFixStates((prev) => ({ ...prev, [step.fixId]: 'cooldown' }));
-        showToast(asString(outcome.message, tr('Ограничение частоты (cooldown)', 'Cooldown active')), 'warn');
-      } else if (asBool(outcome.rolled_back, false)) {
-        setFixStates((prev) => ({ ...prev, [step.fixId]: 'rollback' }));
-        showToast(asString(outcome.message, tr('Изменение откачено', 'Rolled back')), 'warn');
-      } else if (isOk) {
-        setFixStates((prev) => ({ ...prev, [step.fixId]: 'fixed' }));
-        void refreshStatus();
-        showToast(asString(outcome.message, tr('Исправление выполнено', 'Fix applied')), 'success');
-      } else {
-        setFixStates((prev) => ({ ...prev, [step.fixId]: 'error' }));
-        showToast(asString(outcome.message, tr('Не удалось применить исправление', 'Fix failed')), 'error');
-      }
-    } catch (err) {
-      setFixStates((prev) => ({ ...prev, [step.fixId]: 'error' }));
-      showToast(extractErrorMessage(err, tr('Не удалось применить исправление', 'Fix failed')), 'error');
     }
   };
 
@@ -298,7 +192,7 @@ export function AiDoctorModalContent({ modalId, autoRun = true }: { modalId: str
     try {
       setLanClients(await loadLanClientsForModal());
     } catch (err) {
-      showToast(extractErrorMessage(err, tr('Не удалось загрузить устройства LAN', 'Failed to load LAN devices')), 'error');
+      showToast(extractErrorMessage(err, tr('Ошибка', 'Error')), 'error');
     } finally {
       setLoadingClients(false);
     }
@@ -317,7 +211,7 @@ export function AiDoctorModalContent({ modalId, autoRun = true }: { modalId: str
         }),
       );
       if (res.success === false || res.ok === false) {
-        throw new Error(asString(res.error, tr('Не удалось обновить устройство', 'Failed to update device')));
+        throw new Error(asString(res.error, tr('Ошибка', 'Error')));
       }
       const newModeRaw = asString(res.mode).toLowerCase();
       const newMode: 'direct' | 'proxied' =
@@ -330,7 +224,7 @@ export function AiDoctorModalContent({ modalId, autoRun = true }: { modalId: str
         'success',
       );
     } catch (err) {
-      showToast(extractErrorMessage(err, tr('Не удалось обновить устройство', 'Failed to update device')), 'error');
+      showToast(extractErrorMessage(err, tr('Ошибка', 'Error')), 'error');
     } finally {
       setTogglingIp(null);
     }
@@ -358,7 +252,7 @@ export function AiDoctorModalContent({ modalId, autoRun = true }: { modalId: str
     showToast(
       ok
         ? tr('Отчёт поддержки скопирован', 'Support report copied')
-        : tr('Не удалось скопировать отчёт', 'Copy failed'),
+        : tr('Ошибка', 'Error'),
       ok ? 'success' : 'error',
     );
   };
@@ -378,7 +272,7 @@ export function AiDoctorModalContent({ modalId, autoRun = true }: { modalId: str
       );
       closeModal(modalId);
     } catch (err) {
-      showToast(extractErrorMessage(err, tr('Ошибка восстановления', 'Restore failed')), 'error');
+      showToast(extractErrorMessage(err, tr('Ошибка', 'Error')), 'error');
     }
   };
 
@@ -441,34 +335,47 @@ export function AiDoctorModalContent({ modalId, autoRun = true }: { modalId: str
             </button>
           </div>
 
-          <div class="ty-ai-nodes">
-            {nodes.map((node) => {
-              const cls =
-                node.status === 'OK'
-                  ? 'badge badge-ok'
-                  : node.status === 'WARN'
-                    ? 'badge badge-warn'
-                    : 'badge badge-danger';
-              return (
-                <span key={node.name} class={cls} style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
-                  <span>{node.name}</span>
-                  {node.status === 'OK' ? (
-                    <IconCheck size={11} />
-                  ) : node.status === 'WARN' ? (
-                    <IconWarning size={11} />
-                  ) : (
-                    <IconClose size={11} />
-                  )}
-                  <span>{node.status}</span>
-                </span>
-              );
-            })}
-          </div>
+          {nodes.length > 0 && (
+            <div class="ty-ai-nodes">
+              {nodes.map((node) => {
+                const cls =
+                  node.status === 'OK'
+                    ? 'badge badge-ok'
+                    : node.status === 'WARN'
+                      ? 'badge badge-warn'
+                      : 'badge badge-danger';
+                return (
+                  <span key={node.name} class={cls} title={node.detail} style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                    <span>{node.name}</span>
+                    {node.status === 'OK' ? (
+                      <IconCheck size={11} />
+                    ) : node.status === 'WARN' ? (
+                      <IconWarning size={11} />
+                    ) : (
+                      <IconClose size={11} />
+                    )}
+                    <span>{node.status}</span>
+                  </span>
+                );
+              })}
+            </div>
+          )}
 
           {error && (
             <div class="badge badge-danger" style={{ whiteSpace: 'normal', padding: '8px 10px' }}>
               {error}
             </div>
+          )}
+
+          {(mode === 'local_fallback' || llmError) && (
+            <div class="ty-verdict-card is-warn" style={{ flexDirection: 'row', alignItems: 'center', gap: '8px', padding: '8px 10px', fontSize: '12px' }}>
+              <IconWarning size={14} />
+              <span>LLM fallback: {llmError || tr('локальный режим', 'local mode')}</span>
+            </div>
+          )}
+
+          {modelAdjusted && (
+            <div class="ty-muted" style={{ fontSize: '11.5px' }}>{modelAdjusted}</div>
           )}
 
           {(rootCause || mode || confidence > 0) && (
@@ -483,53 +390,15 @@ export function AiDoctorModalContent({ modalId, autoRun = true }: { modalId: str
 
           {report && <AiDoctorMarkdown report={report} />}
 
+          <ToolTraceDetails trace={toolTrace} />
+
           {steps.length > 0 && (
             <div class="ty-fuzzer-card">
               <div style={{ fontWeight: 600, fontSize: '12px', display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
                 <IconWrench size={13} />
                 <span>{tr('Рекомендуемые исправления', 'Recommended Quick Fixes')}</span>
               </div>
-              <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
-                {steps.map((step) => {
-                  if (step.advisoryOnly) {
-                    return (
-                      <span key={step.fixId} class="badge badge-off" title={step.reason}>
-                        {step.label}
-                      </span>
-                    );
-                  }
-                  const st = fixStates[step.fixId];
-                  const isConfig = step.riskTier === 'config_change';
-                  const awaitingConfirm = confirmFixId === step.fixId;
-                  const suffix =
-                    st === 'fixed'
-                      ? ` (${tr('Выполнено', 'Fixed')})`
-                      : st === 'cooldown'
-                        ? ' (Cooldown)'
-                        : st === 'rollback'
-                          ? ' (Rollback)'
-                          : awaitingConfirm
-                            ? ` — ${tr('Подтвердить?', 'Confirm?')}`
-                            : '';
-                  return (
-                    <button
-                      key={step.fixId}
-                      type="button"
-                      class={`btn btn-sm${isConfig ? ' btn-primary' : ''}`}
-                      style={
-                        step.riskTier === 'disruptive'
-                          ? { borderColor: 'var(--danger-border)', color: 'var(--danger)' }
-                          : undefined
-                      }
-                      title={`${step.reason} [${step.riskTier}]`}
-                      disabled={st === 'applying' || st === 'fixed'}
-                      onClick={() => void executeFix(step)}
-                    >
-                      {st === 'applying' ? tr('Применение...', 'Applying...') : `${step.label}${suffix}`}
-                    </button>
-                  );
-                })}
-              </div>
+              <RemediationStepButtons steps={steps} keyPrefix="ai" />
             </div>
           )}
         </div>

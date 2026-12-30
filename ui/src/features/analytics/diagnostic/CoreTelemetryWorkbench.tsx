@@ -273,7 +273,7 @@ export function CoreTelemetryWorkbench({
       showToast(tr('Кэши RAM очищены', 'RAM caches trimmed'), 'success');
       await loadSnapshot();
     } catch (err) {
-      showToast(extractErrorMessage(err, tr('Не удалось очистить память', 'Trim failed')), 'error');
+      showToast(extractErrorMessage(err, tr('Ошибка', 'Error')), 'error');
     } finally {
       setTrimming(false);
     }
@@ -286,7 +286,7 @@ export function CoreTelemetryWorkbench({
       showToast(tr('Маршруты перепроверены', 'Routes re-evaluated'), 'success');
       await loadSnapshot();
     } catch (err) {
-      showToast(extractErrorMessage(err, tr('Ошибка перепроверки маршрутов', 'Route recheck failed')), 'error');
+      showToast(extractErrorMessage(err, tr('Ошибка', 'Error')), 'error');
     } finally {
       setRechecking(false);
     }
@@ -299,7 +299,7 @@ export function CoreTelemetryWorkbench({
       showToast(tr('Запрос возврата на основной узел отправлен', 'Primary node restore requested'), 'success');
       await loadSnapshot();
     } catch (err) {
-      showToast(extractErrorMessage(err, tr('Ошибка восстановления', 'Restore failed')), 'error');
+      showToast(extractErrorMessage(err, tr('Ошибка', 'Error')), 'error');
     } finally {
       setRestoring(false);
     }
@@ -311,7 +311,7 @@ export function CoreTelemetryWorkbench({
       showToast(tr('Журнал бортового самописца очищен', 'Flight recorder log cleared'), 'success');
       await loadSnapshot();
     } catch (err) {
-      showToast(extractErrorMessage(err, tr('Ошибка очистки журнала', 'Failed to clear flight log')), 'error');
+      showToast(extractErrorMessage(err, tr('Ошибка', 'Error')), 'error');
     }
   };
 

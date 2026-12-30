@@ -65,7 +65,7 @@ function StabilityModalContent({ modalId }: { modalId: string }) {
       else throw repRes.reason;
       if (statsRes.status === 'fulfilled') setStats(asRecord(statsRes.value));
     } catch (err) {
-      const msg = extractErrorMessage(err, tr('Не удалось загрузить отчёт стабильности', 'Failed to load stability report'));
+      const msg = extractErrorMessage(err, tr('Ошибка', 'Error'));
       setError(msg);
       showToast(msg, 'error');
     } finally {
@@ -90,7 +90,7 @@ function StabilityModalContent({ modalId }: { modalId: string }) {
       );
       await loadAll();
     } catch (err) {
-      showToast(extractErrorMessage(err, tr('Ошибка опроса серверов', 'Server probe failed')), 'error');
+      showToast(extractErrorMessage(err, tr('Ошибка', 'Error')), 'error');
     } finally {
       setProbingAll(false);
     }
@@ -107,7 +107,7 @@ function StabilityModalContent({ modalId }: { modalId: string }) {
       }
       await loadAll();
     } catch (err) {
-      showToast(extractErrorMessage(err, tr('Ошибка проверки узла', 'Node probe failed')), 'error');
+      showToast(extractErrorMessage(err, tr('Ошибка', 'Error')), 'error');
     } finally {
       setProbingTag(null);
     }
@@ -119,7 +119,7 @@ function StabilityModalContent({ modalId }: { modalId: string }) {
       showToast(tr('Статистика серверов сброшена', 'Server stats reset'), 'success');
       await loadAll();
     } catch (err) {
-      showToast(extractErrorMessage(err, tr('Ошибка сброса статистики', 'Failed to reset stats')), 'error');
+      showToast(extractErrorMessage(err, tr('Ошибка', 'Error')), 'error');
     }
   };
 

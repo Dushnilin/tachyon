@@ -260,7 +260,7 @@ function RouteExplainModalContent({ modalId, options }: { modalId: string; optio
         setDeviceResult(res);
       }
     } catch (err) {
-      setError(extractErrorMessage(err, tr('Ошибка трассировки маршрута', 'Route trace failed')));
+      setError(extractErrorMessage(err, tr('Ошибка', 'Error')));
     } finally {
       setLoading(false);
     }

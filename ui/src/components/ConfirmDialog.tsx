@@ -25,7 +25,7 @@ export function confirmDialog(options: ConfirmDialogOptions): Promise<boolean> {
       onClose: () => finish(false),
       content: (
         <div class="ty-stack">
-          <p style={{ margin: 0, color: 'var(--text2)', fontSize: '13px', lineHeight: 1.5 }}>
+          <p style={{ margin: 0, color: 'var(--text2)', fontSize: '13px', lineHeight: 1.5, whiteSpace: 'pre-line' }}>
             {options.message}
           </p>
           <ModalActions>

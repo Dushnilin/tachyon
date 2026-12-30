@@ -68,7 +68,7 @@ export function DnsJournalTable({
       setStats(parsed);
       if (targetPeriod === '24h') onCountChange?.(parsed.totalBlocked);
     } catch (err) {
-      setError(extractErrorMessage(err, tr('Журнал DNS недоступен', 'DNS journal unavailable')));
+      setError(extractErrorMessage(err, tr('Ошибка', 'Error')));
       setStats(null);
       if (targetPeriod === '24h') onCountChange?.(0);
     } finally {
@@ -96,7 +96,7 @@ export function DnsJournalTable({
       showToast(tr('Журнал DNS очищен', 'DNS journal cleared'), 'success');
       await loadStats(period);
     } catch (err) {
-      showToast(extractErrorMessage(err, tr('Не удалось очистить журнал DNS', 'Failed to clear DNS journal')), 'error');
+      showToast(extractErrorMessage(err, tr('Ошибка', 'Error')), 'error');
     } finally {
       setClearing(false);
     }

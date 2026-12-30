@@ -114,7 +114,7 @@ function ServiceCheckModalContent({ modalId }: { modalId: string }) {
       for (const t of list) initMap[t.id] = { state: 'pending' };
       setResults(initMap);
     } catch (err) {
-      setError(extractErrorMessage(err, tr('Не удалось загрузить список сервисов', 'Failed to load targets')));
+      setError(extractErrorMessage(err, tr('Ошибка', 'Error')));
       setTargets([]);
     } finally {
       setLoadingTargets(false);
@@ -259,7 +259,7 @@ function ServiceCheckModalContent({ modalId }: { modalId: string }) {
       }));
       setCustomDomain('');
     } catch (err) {
-      setError(extractErrorMessage(err, tr('Ошибка проверки домена', 'Custom domain probe failed')));
+      setError(extractErrorMessage(err, tr('Ошибка', 'Error')));
     } finally {
       setCheckingCustom(false);
     }

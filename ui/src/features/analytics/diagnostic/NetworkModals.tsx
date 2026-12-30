@@ -8,30 +8,23 @@ import { draftStore } from '../../../store/draftStore';
 import { closeModal, openModal } from '../../../store/modalStore';
 import { showToast } from '../../../store/toastStore';
 import { asArray, asBool, asNumber, asRecord, asString, extractErrorMessage } from '../helpers';
+import { onModalOpenErr } from './RoutingModals';
 
 /* Lazy openers for full beta.8 modals */
 export function openDnsBenchmarkModal(): void {
-  void import('../modals/DnsBenchmarkModal')
-    .then((mod) => mod.openDnsBenchmarkModal())
-    .catch(() => showToast(tr('Не удалось открыть бенчмарк DNS', 'Failed to open DNS benchmark'), 'error'));
+  void import('../modals/DnsBenchmarkModal').then((m) => m.openDnsBenchmarkModal()).catch(onModalOpenErr);
 }
 
 export function openLeakCheckModal(): void {
-  void import('../modals/LeakCheckModal')
-    .then((mod) => mod.openLeakCheckModal())
-    .catch(() => showToast(tr('Не удалось открыть проверку утечек', 'Failed to open leak check'), 'error'));
+  void import('../modals/LeakCheckModal').then((m) => m.openLeakCheckModal()).catch(onModalOpenErr);
 }
 
 export function openStabilityModal(): void {
-  void import('../modals/StabilityModal')
-    .then((mod) => mod.openStabilityModal())
-    .catch(() => showToast(tr('Не удалось открыть отчёт стабильности', 'Failed to open stability report'), 'error'));
+  void import('../modals/StabilityModal').then((m) => m.openStabilityModal()).catch(onModalOpenErr);
 }
 
 export function openTlsProbeModal(): void {
-  void import('../modals/TlsProbeModal')
-    .then((mod) => mod.openTlsProbeModal())
-    .catch(() => showToast(tr('Не удалось открыть TLS-пробу', 'Failed to open TLS probe'), 'error'));
+  void import('../modals/TlsProbeModal').then((m) => m.openTlsProbeModal()).catch(onModalOpenErr);
 }
 
 /* MTU Scan (syncs store after apply) */
@@ -47,7 +40,7 @@ function MtuScanModalContent({ modalId }: { modalId: string }) {
     try {
       setResult(asRecord(await endpoints.diagnostics.mtuScan({ target: target.trim() || '1.1.1.1' })));
     } catch (err) {
-      setError(extractErrorMessage(err, tr('Ошибка сканирования MTU', 'MTU scan failed')));
+      setError(extractErrorMessage(err, tr('Ошибка', 'Error')));
     } finally {
       setScanning(false);
     }
@@ -71,7 +64,7 @@ function MtuScanModalContent({ modalId }: { modalId: string }) {
       }
       showToast(tr(`TUN MTU установлен: ${recMtu}`, `TUN MTU saved: ${recMtu}`), 'success');
     } catch (err) {
-      showToast(extractErrorMessage(err, tr('Не удалось сохранить MTU', 'Failed to save MTU')), 'error');
+      showToast(extractErrorMessage(err, tr('Ошибка', 'Error')), 'error');
     }
   };
 
@@ -205,7 +198,7 @@ function SpeedtestModalContent({ modalId }: { modalId: string }) {
     } catch (err) {
       if (!mountedRef.current) return;
       stopPolling();
-      setError(extractErrorMessage(err, tr('Ошибка статуса замера', 'Speedtest status error')));
+      setError(extractErrorMessage(err, tr('Ошибка', 'Error')));
     }
   }, [stopPolling]);
 
@@ -235,7 +228,7 @@ function SpeedtestModalContent({ modalId }: { modalId: string }) {
       }, 600);
     } catch (err) {
       if (!mountedRef.current) return;
-      setError(extractErrorMessage(err, tr('Не удалось запустить замер', 'Speedtest failed to start')));
+      setError(extractErrorMessage(err, tr('Ошибка', 'Error')));
     }
   };
 
@@ -245,7 +238,7 @@ function SpeedtestModalContent({ modalId }: { modalId: string }) {
       stopPolling();
       await pollStatus();
     } catch (err) {
-      showToast(extractErrorMessage(err, tr('Ошибка отмены', 'Cancel failed')), 'error');
+      showToast(extractErrorMessage(err, tr('Ошибка', 'Error')), 'error');
     }
   };
 
