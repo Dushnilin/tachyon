@@ -198,7 +198,7 @@
   }
 
   const CSS = `
-    :host { all: initial; }
+    :host { all: initial; display: block; }
     *, *::before, *::after { box-sizing: border-box; }
     .ty-root {
       font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', 'Inter', system-ui, sans-serif;
@@ -840,14 +840,18 @@
           : renderSettingsTab(),
       makeEl('div', { class: 'ty-foot' }, [
         makeEl('span', { text: (state.routerName || 'Tachyon') + (state.coreRunning === false ? ' · ядро остановлено' : '') }),
-        makeEl('span', { class: 'ty-mono', text: 'Alt+Shift+T' }),
+        makeEl('span', { class: 'ty-mono', text: 'Ctrl+Alt+T' }),
       ]),
     ]);
     shadow.querySelector('.ty-root').appendChild(panelEl);
   }
 
   function ensureMounted() {
-    if (hostEl) return;
+    if (hostEl && hostEl.isConnected) return;
+    hostEl = null;
+    shadow = null;
+    panelEl = null;
+    fabEl = null;
     hostEl = document.createElement('div');
     hostEl.id = 'tachyon-helper-host';
     shadow = hostEl.attachShadow({ mode: 'open' });
@@ -858,12 +862,12 @@
     fabEl = makeEl('button', {
       type: 'button',
       class: 'ty-fab',
-      title: 'Tachyon Router Helper (Alt+Shift+T)',
+      title: 'Tachyon Router Helper (Ctrl+Alt+T)',
       onClick: () => togglePanel('site'),
     }, [makeIcon('M13 2 3 14h9l-1 8 10-12h-9l1-8z', 15)]);
     root.appendChild(fabEl);
     shadow.appendChild(root);
-    (document.documentElement || document.body).appendChild(hostEl);
+    (document.body || document.documentElement).appendChild(hostEl);
   }
 
   function togglePanel(tab) {
@@ -889,18 +893,26 @@
   ensureMounted();
   render();
 
-  window.addEventListener('keydown', (ev) => {
-    if (ev.altKey && ev.shiftKey && (ev.code === 'KeyT' || ev.key.toLowerCase() === 't')) {
+  function onKeyDown(ev) {
+    if (ev.repeat) return;
+    const isCtrlAltT = ev.ctrlKey && ev.altKey && !ev.shiftKey && !ev.metaKey && ev.code === 'KeyT';
+    const isAltQ = ev.altKey && !ev.ctrlKey && !ev.shiftKey && !ev.metaKey && ev.code === 'KeyQ';
+    const isLegacyAltShiftT =
+      ev.altKey && ev.shiftKey && !ev.ctrlKey && !ev.metaKey && (ev.code === 'KeyT' || String(ev.key || '').toLowerCase() === 't');
+    if (isCtrlAltT || isAltQ || isLegacyAltShiftT) {
       ev.preventDefault();
+      ev.stopPropagation();
       togglePanel('site');
     } else if (ev.key === 'Escape' && state.open) {
       state.open = false;
       render();
     }
-  });
+  }
+
+  document.addEventListener('keydown', onKeyDown, true);
 
   if (typeof GM_registerMenuCommand === 'function') {
-    GM_registerMenuCommand('Открыть Tachyon Helper (Alt+Shift+T)', () => togglePanel('site'));
+    GM_registerMenuCommand('Открыть Tachyon Helper (Ctrl+Alt+T / Alt+Q)', () => togglePanel('site'));
     GM_registerMenuCommand('Добавить текущий домен в секцию', () => {
       const h = currentHost();
       if (!h) return;

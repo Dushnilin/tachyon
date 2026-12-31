@@ -9,6 +9,7 @@ use crate::crypto_gen;
 use crate::store::{RouterStoreData, unix_now_secs};
 
 const USERSCRIPT_TEMPLATE: &str = include_str!("../../assets/tachyon-helper.user.js");
+const USERSCRIPT_REV: &str = "2";
 pub(super) const USERSCRIPT_TICKET_TTL_SECS: i64 = 300;
 const MAX_ACTIVE_TICKETS: usize = 16;
 const MAX_BATCH_DOMAINS: usize = 64;
@@ -62,8 +63,9 @@ pub(super) fn render_userscript_js(origin: &str, embedded_token: Option<&str>) -
     let default_token_json =
         serde_json::to_string(embedded_token.unwrap_or("")).unwrap_or_else(|_| "\"\"".to_string());
 
+    let version = format!("{}.{USERSCRIPT_REV}", env!("CARGO_PKG_VERSION"));
     USERSCRIPT_TEMPLATE
-        .replace("__TACHYON_VERSION__", env!("CARGO_PKG_VERSION"))
+        .replace("__TACHYON_VERSION__", &version)
         .replace("__TACHYON_UPDATE_URL__", &update_url)
         .replace("__TACHYON_DEFAULT_URL_JSON__", &default_url_json)
         .replace("__TACHYON_DEFAULT_TOKEN_JSON__", &default_token_json)

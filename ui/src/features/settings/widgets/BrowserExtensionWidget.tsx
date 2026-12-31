@@ -75,8 +75,8 @@ export function BrowserExtensionWidget() {
       </div>
       <span class="ty-muted" style={{ fontSize: '12px' }}>
         {tr(
-          'Горячая клавиша Alt+Shift+T на любой вкладке. Ссылка с токеном действует 5 минут; обновления @updateURL работают без передачи токена.',
-          'Press Alt+Shift+T on any tab. Tokenized install link expires in 5 min; @updateURL omits the token.',
+          'Горячие клавиши Ctrl+Alt+T (или Alt+Q) либо иконка в углу любой внешней страницы. После установки обновите вкладку (F5); в Chrome/Edge включите «Разрешить пользовательские скрипты» в свойствах Tampermonkey. Ссылка с токеном действует 5 минут; @updateURL токен не передаёт.',
+          'Press Ctrl+Alt+T (or Alt+Q) or click the corner icon on any external site. Reload tabs (F5) after install; in Chrome/Edge enable "Allow User Scripts" in Tampermonkey extension details. Tokenized link expires in 5 min; @updateURL omits the token.',
         )}
       </span>
     </div>
