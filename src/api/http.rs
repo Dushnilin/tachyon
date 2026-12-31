@@ -1,10 +1,18 @@
 use super::*;
 
-pub(super) fn extract_token(head: &str) -> &str {
+pub(super) fn extract_bearer_token(head: &str) -> &str {
     if let Some(auth) = parse_header(head, "authorization")
         && let Some(tok) = auth.strip_prefix("Bearer ")
     {
         return tok.trim();
+    }
+    ""
+}
+
+pub(super) fn extract_token(head: &str) -> &str {
+    let bearer = extract_bearer_token(head);
+    if !bearer.is_empty() {
+        return bearer;
     }
     if let Some(cookie) = parse_header(head, "cookie") {
         for part in cookie.split(';') {

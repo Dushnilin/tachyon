@@ -1316,6 +1316,187 @@ pub(super) async fn dispatch_api(
                 }
             }
         }
+        ("POST", "/api/extensions/userscript/prepare") => {
+            let val = serde_json::from_slice::<Value>(body).unwrap_or_else(|_| json!({}));
+            let rotate = val
+                .get("rotate_token")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let needs_new_token = {
+                let d = state.data.read().await;
+                rotate || d.settings.agent_api_token.trim().is_empty()
+            };
+            if needs_new_token {
+                let mut candidate = state.data.read().await.clone();
+                candidate.settings.agent_api_token = crypto_gen::generate_hex(32);
+                if let Err(e) = commit_and_sync(state, candidate).await {
+                    return send_err(stream, 500, &e.to_string()).await;
+                }
+            }
+            let ticket = extensions::issue_userscript_ticket();
+            send_json(
+                stream,
+                200,
+                &json!({
+                    "ok": true,
+                    "install_url": format!("/api/extensions/{ticket}/tachyon-helper.user.js"),
+                    "update_url": "/api/extensions/tachyon-helper.user.js",
+                    "ticket_ttl_secs": extensions::USERSCRIPT_TICKET_TTL_SECS,
+                    "token_configured": true,
+                }),
+            )
+            .await
+        }
+        ("GET", "/api/extensions/context") => {
+            let (router_name, core_running, sections) = {
+                let d = state.data.read().await;
+                let live = state.live.read().await;
+                let secs: Vec<Value> = d
+                    .sections
+                    .iter()
+                    .filter(|s| s.enabled)
+                    .map(|s| {
+                        json!({
+                            "id": s.id,
+                            "label": if s.label.trim().is_empty() { &s.id } else { &s.label },
+                            "action": s.action,
+                            "connection_type": s.connection_type,
+                        })
+                    })
+                    .collect();
+                (d.settings.router_name.clone(), live.core_running, secs)
+            };
+            let mut recent_failures: Vec<Value> = Vec::new();
+            let mut seen_fail = std::collections::HashSet::new();
+            let mut recent_blocked: Vec<String> = Vec::new();
+            let mut seen_blk = std::collections::HashSet::new();
+            if core_running
+                && let Ok(flight) = core
+                    .get_core_flight_query_with_options(true, None, None, None, None, None, 60, Some(false), &[])
+                    .await
+                && let Some(entries) = flight
+                    .get("entries")
+                    .or_else(|| flight.get("records"))
+                    .and_then(Value::as_array)
+            {
+                for e in entries {
+                    let raw_host = e
+                        .get("host")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.trim().is_empty())
+                        .or_else(|| e.get("destination").and_then(Value::as_str))
+                        .unwrap_or("");
+                    let Some(dom) = extensions::normalize_domain_token(raw_host) else {
+                        continue;
+                    };
+                    let outbound = e
+                        .get("outbound")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    let status = e.get("status").and_then(Value::as_str).unwrap_or("");
+                    let err_class = e
+                        .get("error_kind")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    if matches!(outbound.as_str(), "block" | "reject")
+                        || matches!(status, "block" | "reject" | "blocked")
+                    {
+                        if recent_blocked.len() < 10 && seen_blk.insert(dom.clone()) {
+                            recent_blocked.push(dom);
+                        }
+                    } else if recent_failures.len() < 15 && seen_fail.insert(dom.clone()) {
+                        recent_failures.push(json!({
+                            "domain": dom,
+                            "outbound": outbound,
+                            "error_class": err_class,
+                        }));
+                    }
+                }
+            }
+            send_json(
+                stream,
+                200,
+                &json!({
+                    "ok": true,
+                    "version": env!("CARGO_PKG_VERSION"),
+                    "router_name": router_name,
+                    "core_running": core_running,
+                    "sections": sections,
+                    "recent_failures": recent_failures,
+                    "recent_blocked": recent_blocked,
+                }),
+            )
+            .await
+        }
+        ("POST", "/api/core/route-domains-batch") | ("POST", "/api/agent/v1/domains/batch") => {
+            let Ok(val) = serde_json::from_slice::<Value>(body) else {
+                return send_only_err(stream, 400, "invalid json").await;
+            };
+            let action = val
+                .get("action")
+                .and_then(Value::as_str)
+                .unwrap_or("add")
+                .trim();
+            let section_id = val
+                .get("section_id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            let raw_domains = val
+                .get("domains")
+                .and_then(Value::as_array)
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            let domains = extensions::normalize_batch_domains(raw_domains);
+            if domains.is_empty() {
+                return send_only_err(stream, 400, "domains array is required").await;
+            }
+            let mut candidate = state.data.read().await.clone();
+            let changed = match extensions::apply_route_domains_batch(
+                &mut candidate,
+                action,
+                section_id,
+                &domains,
+            ) {
+                Ok(n) => n,
+                Err(msg) => return send_only_err(stream, 400, &msg).await,
+            };
+            if changed == 0 {
+                return send_json(
+                    stream,
+                    200,
+                    &json!({
+                        "ok": true,
+                        "action": action,
+                        "section_id": section_id,
+                        "changed": 0,
+                        "domains": domains,
+                    }),
+                )
+                .await;
+            }
+            match commit_and_sync(state, candidate).await {
+                Ok(plan) => {
+                    let _ = core.apply_or_reload().await;
+                    send_json(
+                        stream,
+                        200,
+                        &json!({
+                            "ok": true,
+                            "action": action,
+                            "section_id": section_id,
+                            "changed": changed,
+                            "domains": domains,
+                            "plan": plan,
+                        }),
+                    )
+                    .await
+                }
+                Err(e) => send_err(stream, 400, &e.to_string()).await,
+            }
+        }
         ("GET", "/api/config/yaml") => {
             let yaml = if crate::store::is_yaml_store_path(&state.path)
                 && let Ok(raw) = std::fs::read_to_string(&state.path)

@@ -4554,3 +4554,117 @@ fn test_core_switch_history_http_shape() {
         .join()
         .unwrap();
 }
+
+#[test]
+fn test_extensions_userscript_ticket_and_bearer_cors() {
+    std::thread::Builder::new()
+        .stack_size(8 * 1024 * 1024)
+        .spawn(|| {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            rt.block_on(async {
+                let dir = std::env::temp_dir().join(format!(
+                    "tachyon_ext_test_{}_{}",
+                    std::process::id(),
+                    crate::crypto_gen::generate_hex(4)
+                ));
+                let _ = std::fs::remove_dir_all(&dir);
+                std::fs::create_dir_all(&dir).unwrap();
+                let state = AppState::load_or_create(dir.join("tachyon.json")).unwrap();
+                {
+                    let mut d = state.data.write().await;
+                    d.settings.panel_auth_enabled = true;
+                    d.settings.agent_api_token = "secret-ext-token-xyz".to_string();
+                    d.sections.push(RoutingSection {
+                        id: "main".to_string(),
+                        enabled: true,
+                        action: "proxy".to_string(),
+                        ..Default::default()
+                    });
+                }
+                let core = Arc::new(CoreManager::new(Arc::clone(&state)));
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let addr = listener.local_addr().unwrap();
+                let srv = tokio::spawn(run_server_on_listener(
+                    listener,
+                    addr.to_string(),
+                    String::new(),
+                    Arc::clone(&state),
+                    Arc::clone(&core),
+                ));
+
+                async fn raw_req(addr: std::net::SocketAddr, req: &str) -> (u16, String) {
+                    let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+                    stream.write_all(req.as_bytes()).await.unwrap();
+                    let mut buf = Vec::new();
+                    stream.read_to_end(&mut buf).await.unwrap();
+                    let text = String::from_utf8_lossy(&buf).to_string();
+                    let code = text
+                        .lines()
+                        .next()
+                        .and_then(|l| l.split_whitespace().nth(1))
+                        .and_then(|c| c.parse::<u16>().ok())
+                        .unwrap_or(0);
+                    (code, text)
+                }
+
+                // 1. Public userscript endpoint omits secret token.
+                let (st_pub, resp_pub) = raw_req(
+                    addr,
+                    &format!("GET /api/extensions/tachyon-helper.user.js HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n"),
+                )
+                .await;
+                assert_eq!(st_pub, 200);
+                assert!(resp_pub.contains("application/javascript"));
+                assert!(resp_pub.contains("@name         Tachyon Router Helper"));
+                assert!(!resp_pub.contains("secret-ext-token-xyz"));
+
+                // 2. Ticketed install URL embeds token; invalid ticket returns 403.
+                let ticket = extensions::issue_userscript_ticket();
+                let (st_bad, _) = raw_req(
+                    addr,
+                    &format!("GET /api/extensions/deadbeef/tachyon-helper.user.js HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n"),
+                )
+                .await;
+                assert_eq!(st_bad, 403);
+                let (st_tok, resp_tok) = raw_req(
+                    addr,
+                    &format!("GET /api/extensions/{ticket}/tachyon-helper.user.js HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n"),
+                )
+                .await;
+                assert_eq!(st_tok, 200);
+                assert!(resp_tok.contains("secret-ext-token-xyz"));
+
+                // 3. Cross-origin POST rejected without Bearer token, allowed with valid Bearer token.
+                let body = r#"{"action":"add","section_id":"main","domains":["example.com"]}"#;
+                let (st_rej, _) = raw_req(
+                    addr,
+                    &format!(
+                        "POST /api/core/route-domains-batch HTTP/1.1\r\nHost: {addr}\r\nOrigin: https://evil.example\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    ),
+                )
+                .await;
+                assert_eq!(st_rej, 403);
+
+                let (st_ok, resp_ok) = raw_req(
+                    addr,
+                    &format!(
+                        "POST /api/core/route-domains-batch HTTP/1.1\r\nHost: {addr}\r\nOrigin: https://any-site.example\r\nAuthorization: Bearer secret-ext-token-xyz\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    ),
+                )
+                .await;
+                assert_eq!(st_ok, 200, "{resp_ok}");
+                assert!(resp_ok.contains("\"changed\":1"), "{resp_ok}");
+
+                srv.abort();
+                let _ = std::fs::remove_dir_all(&dir);
+            });
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}

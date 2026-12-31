@@ -64,6 +64,13 @@ export const SERVICES_SCHEMA: readonly SettingsFieldSpec[] = [
     defaultValue: false,
   },
   {
+    uciKey: '_browser_extension',
+    type: 'custom',
+    labelRu: 'Расширение браузера (Tampermonkey)',
+    labelEn: 'Browser Extension (Tampermonkey)',
+    dynamicDesc: () => tr('Установка userscript в 1 клик с автонастройкой адреса роутера и токена.', 'One-click userscript install with router URL and token preconfigured.'),
+  },
+  {
     uciKey: 'enable_yacd',
     type: 'switch',
     labelRu: 'Включить YACD',

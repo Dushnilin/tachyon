@@ -628,4 +628,9 @@ export const endpoints = {
     sectionState: () =>
       apiClient.get<RuntimeSectionStateResponse>('/api/runtime/section-state'),
   },
+
+  extensions: {
+    prepareUserscript: (payload?: { rotate_token?: boolean }) =>
+      apiClient.post<JsonRecord>('/api/extensions/userscript/prepare', payload ?? {}),
+  },
 };

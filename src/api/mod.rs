@@ -385,21 +385,34 @@ pub(super) async fn handle_conn(
     };
 
     if method == "OPTIONS" {
+        let req_headers = parse_header(&head_str, "access-control-request-headers")
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let wants_auth = req_headers.contains("authorization");
         let allowed_origin = {
             let d = state.data.read().await;
             origin_hdr
                 .map(str::trim)
-                .filter(|o| !o.is_empty() && host_matches_cors(o, &d.settings.cors_origins))
+                .filter(|o| {
+                    !o.is_empty() && (wants_auth || host_matches_cors(o, &d.settings.cors_origins))
+                })
                 .map(str::to_string)
         };
         return send_empty_cors(&mut stream, allowed_origin.as_deref()).await;
     }
 
     {
-        let cors_origins = {
+        let (cors_origins, agent_tok) = {
             let d = state.data.read().await;
-            d.settings.cors_origins.clone()
+            (
+                d.settings.cors_origins.clone(),
+                d.settings.agent_api_token.clone(),
+            )
         };
+        let bearer_tok = extract_bearer_token(&head_str);
+        let valid_bearer_agent = !bearer_tok.is_empty()
+            && !agent_tok.is_empty()
+            && crypto_gen::constant_time_eq(bearer_tok, &agent_tok);
         let forwarded_host = if is_loopback_peer_ip(peer_ip) {
             parse_header(&head_str, "x-forwarded-host")
                 .and_then(|v| v.split(',').next())
@@ -408,14 +421,16 @@ pub(super) async fn handle_conn(
         } else {
             None
         };
-        if !is_request_origin_allowed_with_forwarded(
-            method,
-            host_hdr,
-            forwarded_host,
-            origin_hdr,
-            referer_hdr,
-            &cors_origins,
-        ) {
+        if !valid_bearer_agent
+            && !is_request_origin_allowed_with_forwarded(
+                method,
+                host_hdr,
+                forwarded_host,
+                origin_hdr,
+                referer_hdr,
+                &cors_origins,
+            )
+        {
             return send_json(
                 &mut stream,
                 403,
@@ -499,6 +514,54 @@ pub(super) async fn handle_conn(
     // Public static assets and standalone Preact UI served at `/`.
     if method == "GET" || method == "HEAD" {
         let head_only = method == "HEAD";
+        let userscript_ticket = if path == "/api/extensions/tachyon-helper.user.js" {
+            Some(None)
+        } else {
+            path.strip_prefix("/api/extensions/")
+                .and_then(|rest| rest.strip_suffix("/tachyon-helper.user.js"))
+                .filter(|t| !t.is_empty() && !t.contains('/'))
+                .map(Some)
+        };
+        if let Some(maybe_ticket) = userscript_ticket {
+            let embedded_tok = match maybe_ticket {
+                None => None,
+                Some(ticket) => {
+                    if !extensions::validate_userscript_ticket(ticket) {
+                        return send_json(
+                            &mut stream,
+                            403,
+                            &json!({"error": "invalid or expired userscript install ticket"}),
+                        )
+                        .await;
+                    }
+                    let tok = state.data.read().await.settings.agent_api_token.clone();
+                    (!tok.trim().is_empty()).then_some(tok)
+                }
+            };
+            let proto = if is_loopback_peer_ip(peer_ip)
+                && parse_header(&head_str, "x-forwarded-proto")
+                    .is_some_and(|p| p.trim().eq_ignore_ascii_case("https"))
+            {
+                "https"
+            } else {
+                "http"
+            };
+            let origin = host_hdr
+                .map(str::trim)
+                .filter(|h| !h.is_empty() && is_valid_host_header(h))
+                .map(|h| format!("{proto}://{h}"))
+                .unwrap_or_default();
+            let js = extensions::render_userscript_js(&origin, embedded_tok.as_deref());
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/javascript; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+                js.len()
+            );
+            stream.write_all(head.as_bytes()).await?;
+            if !head_only {
+                stream.write_all(js.as_bytes()).await?;
+            }
+            return Ok(());
+        }
         if let Some(loc) = resolve_v2_redirect_location(path, query) {
             let resp = format!(
                 "HTTP/1.1 302 Found\r\nLocation: {loc}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
@@ -1066,6 +1129,7 @@ pub(super) async fn handle_config_plan(
 
 mod auth;
 mod dispatch;
+mod extensions;
 mod helpers;
 mod http;
 mod parity;

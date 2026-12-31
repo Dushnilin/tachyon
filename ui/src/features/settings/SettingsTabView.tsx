@@ -44,6 +44,7 @@ import {
   TvSkipPanelWidget,
 } from './widgets/ServiceWidgets';
 /* @tachyon-full-only:end */
+import { BrowserExtensionWidget } from './widgets/BrowserExtensionWidget';
 import {
   AdaptiveCheckpointWidget,
   RecoveryBundleWidget,
@@ -527,6 +528,8 @@ export default function SettingsTabView({ navKey }: ScreenProps) {
         /* @tachyon-full-only:end */
         case '_update_lists_now':
           return <UpdateListsNowWidget />;
+        case '_browser_extension':
+          return <BrowserExtensionWidget />;
         case '_watchdog_status':
           return <WatchdogWidget />;
         case '_adaptive_checkpoint_panel':

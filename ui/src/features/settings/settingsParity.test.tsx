@@ -153,6 +153,7 @@ const FROZEN_SETTINGS_KEYS_BY_TAB: Record<SettingsSubTab, readonly string[]> = {
     'tailscale_web_access',
     'luci_launcher_url',
     'luci_launcher_auto_open',
+    '_browser_extension',
     'enable_yacd',
     'enable_yacd_wan_access',
     'yacd_secret_key',
@@ -415,7 +416,7 @@ describe('Settings 9 tabs (100% parity + widgets + Updates + Telegram)', () => {
       }
     }
 
-    expect(totalExpected).toBe(210);
+    expect(totalExpected).toBe(211);
     expect(missing).toEqual([]);
   });
 
