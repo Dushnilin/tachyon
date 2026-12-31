@@ -7342,6 +7342,46 @@ config timeserver 'ntp'
         assert_eq!(count_fptn_token_servers(&dec_json), 3);
     }
 
+    #[test]
+    fn test_fptn_source_expands_without_cached_nodes_and_normalizes_bypass() {
+        let token_payload = json!({
+            "version": 2,
+            "service_name": "CompatFPTN",
+            "username": "u1",
+            "password": "p1",
+            "servers": [],
+            "censorship_zone_servers": [
+                { "name": "EU-1", "ip": "198.51.100.20" },
+                { "name": "EU-2", "host": "198.51.100.21", "port": 8443 }
+            ]
+        });
+        let tok_link = format!(
+            "fptn:{}",
+            B64_STD.encode(serde_json::to_vec(&token_payload).unwrap())
+        );
+        let src = OutboundSource {
+            id: "fptn_compat".to_string(),
+            enabled: true,
+            source_type: "fptn".to_string(),
+            fptn_sni: "sni.example.com".to_string(),
+            fptn_bypass_method: "sni_reality".to_string(),
+            fptn_preferred_server: "EU-2".to_string(),
+            proxy_links: vec![tok_link],
+            ..Default::default()
+        };
+        let outs = build_source_outbounds(&src);
+        assert_eq!(outs.len(), 2);
+        assert_eq!(outs[0].0, "fptn-fptn_compat-0/EU-2");
+        assert_eq!(outs[0].1["server"], "198.51.100.21");
+        assert_eq!(outs[0].1["server_port"], 8443);
+        assert_eq!(outs[0].1["bypass_method"], "reality");
+        assert_eq!(outs[0].1["sni"], "sni.example.com");
+        assert_eq!(outs[1].0, "fptn-fptn_compat-0/EU-1");
+        assert_eq!(outs[1].1["server"], "198.51.100.20");
+        assert_eq!(outs[1].1["server_port"], 443);
+        assert_eq!(normalize_fptn_bypass_method("obfs"), "obfuscation");
+    }
+
     #[cfg(feature = "server-inbounds")]
     #[test]
     fn test_inbound_server_awg31_compiles_and_exports_params() {

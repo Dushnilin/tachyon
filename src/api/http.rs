@@ -145,8 +145,9 @@ pub(super) async fn send_json_bytes(
         413 => "Payload Too Large",
         _ => "Internal Server Error",
     };
+    let cors_hdr = current_response_cors_headers();
     let head = format!(
-        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status} {reason}\r\n{cors_hdr}Content-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
         body.len()
     );
     stream.write_all(head.as_bytes()).await?;
@@ -265,6 +266,31 @@ pub(super) fn record_router_sub_auth_failure() {
     }
 }
 
+tokio::task_local! {
+    pub(super) static RESPONSE_CORS_ORIGIN: Option<String>;
+}
+
+fn current_response_cors_headers() -> String {
+    let origin = RESPONSE_CORS_ORIGIN
+        .try_with(|opt| opt.clone())
+        .ok()
+        .flatten();
+    let Some(origin) = origin else {
+        return String::new();
+    };
+    let safe_origin: String = origin
+        .chars()
+        .filter(|c| *c != '\r' && *c != '\n')
+        .collect();
+    if safe_origin.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "Access-Control-Allow-Origin: {safe_origin}\r\nAccess-Control-Allow-Private-Network: true\r\nVary: Origin\r\n"
+        )
+    }
+}
+
 pub(super) async fn send_empty_cors(
     stream: &mut TcpStream,
     cors_origin: Option<&str>,
@@ -280,7 +306,7 @@ pub(super) async fn send_empty_cors(
         format!("Access-Control-Allow-Origin: {safe_origin}\r\nVary: Origin\r\n")
     };
     let head = format!(
-        "HTTP/1.1 204 No Content\r\n{cors_hdr}Access-Control-Allow-Methods: GET, POST, PUT, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, Authorization\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        "HTTP/1.1 204 No Content\r\n{cors_hdr}Access-Control-Allow-Private-Network: true\r\nAccess-Control-Allow-Methods: GET, POST, PUT, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, Authorization\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
     );
     stream.write_all(head.as_bytes()).await?;
     Ok(())
@@ -292,13 +318,14 @@ pub(super) fn format_response_head(
     content_type: &str,
     body_len: usize,
 ) -> String {
+    let cors_hdr = current_response_cors_headers();
     if matches!(status, 204 | 304) {
         return format!(
-            "HTTP/1.1 {status} {reason}\r\nCache-Control: no-store, no-cache, must-revalidate\r\nConnection: close\r\n\r\n"
+            "HTTP/1.1 {status} {reason}\r\n{cors_hdr}Cache-Control: no-store, no-cache, must-revalidate\r\nConnection: close\r\n\r\n"
         );
     }
     format!(
-        "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {body_len}\r\nCache-Control: no-store, no-cache, must-revalidate\r\nConnection: close\r\n\r\n"
+        "HTTP/1.1 {status} {reason}\r\n{cors_hdr}Content-Type: {content_type}\r\nContent-Length: {body_len}\r\nCache-Control: no-store, no-cache, must-revalidate\r\nConnection: close\r\n\r\n"
     )
 }
 

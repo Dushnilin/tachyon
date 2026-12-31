@@ -401,7 +401,7 @@ pub(super) async fn handle_conn(
         return send_empty_cors(&mut stream, allowed_origin.as_deref()).await;
     }
 
-    {
+    let resp_cors_origin: Option<String> = {
         let (cors_origins, agent_tok) = {
             let d = state.data.read().await;
             (
@@ -438,7 +438,18 @@ pub(super) async fn handle_conn(
             )
             .await;
         }
-    }
+        origin_hdr
+            .map(str::trim)
+            .filter(|o| {
+                !o.is_empty() && (valid_bearer_agent || host_matches_cors(o, &cors_origins))
+            })
+            .map(|o| {
+                o.chars()
+                    .filter(|c| *c != '\r' && *c != '\n')
+                    .collect::<String>()
+            })
+            .filter(|o| !o.is_empty())
+    };
 
     // Normalize `/cgi-bin/tachyon-agent/*` alias to `/api/agent/v1/*`.
     // Keep the common path borrowed; allocate only when the alias is used.
@@ -932,17 +943,21 @@ pub(super) async fn handle_conn(
         .await;
     }
 
-    Box::pin(dispatch_api(
-        &mut stream,
-        state,
-        core,
-        method,
-        path,
-        query,
-        body,
-        host_hdr,
-    ))
-    .await
+    RESPONSE_CORS_ORIGIN
+        .scope(
+            resp_cors_origin,
+            Box::pin(dispatch_api(
+                &mut stream,
+                state,
+                core,
+                method,
+                path,
+                query,
+                body,
+                host_hdr,
+            )),
+        )
+        .await
 }
 
 pub(crate) async fn commit_and_sync(

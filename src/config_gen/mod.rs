@@ -59,8 +59,9 @@ use fptn_vpn::*;
 #[allow(unused_imports)]
 pub use fptn_vpn::{
     collect_fptn_token_servers, compact_vpn_uri, count_fptn_token_servers, decode_fptn_token_json,
-    decode_fptn_token_json_with_core_bin, diagnose_amnezia_vpn_uri, extract_fptn_server_ips,
-    inflate_zlib_bounded, normalize_fptn_token_input,
+    decode_fptn_token_json_with_core_bin, diagnose_amnezia_vpn_uri, expand_fptn_token_outbounds,
+    extract_fptn_server_ips, inflate_zlib_bounded, normalize_fptn_bypass_method,
+    normalize_fptn_token_input,
 };
 #[allow(unused_imports)]
 use rulesets::*;
@@ -14285,22 +14286,39 @@ fn resolve_section_outbound(
         && sec.connection_type == "fptn"
         && !sec.fptn_access_token.trim().is_empty()
     {
-        let tag = format!("fptn-sec-{}", sec.id);
-        let tok = normalize_fptn_token_input(&sec.fptn_access_token)
-            .unwrap_or_else(|| sec.fptn_access_token.trim().to_string());
-        let mut obj = json_obj_typed("fptn", &tag);
-        obj.set_val("token", json!(tok));
-        if !sec.fptn_sni.trim().is_empty() {
-            obj.set_val("sni", json!(sec.fptn_sni.trim()));
+        let base_tag = format!("fptn-sec-{}", sec.id);
+        let norm_bypass = normalize_fptn_bypass_method(&sec.fptn_bypass_method);
+        let expanded = expand_fptn_token_outbounds(
+            &base_tag,
+            &sec.fptn_access_token,
+            sec.fptn_sni.trim(),
+            &norm_bypass,
+            sec.fptn_preferred_server.trim(),
+        );
+        for (m_tag, m_val) in expanded {
+            if !seen_outbound_tags.contains_key(&m_tag) {
+                seen_outbound_tags.insert(m_tag.clone(), true);
+                outbounds.push(m_val);
+            }
+            candidate_tags.push(m_tag);
         }
-        if !sec.fptn_bypass_method.trim().is_empty() {
-            obj.set_val("bypass_method", json!(sec.fptn_bypass_method.trim()));
+        if candidate_tags.is_empty() {
+            let tok = normalize_fptn_token_input(&sec.fptn_access_token)
+                .unwrap_or_else(|| sec.fptn_access_token.trim().to_string());
+            let mut obj = json_obj_typed("fptn", &base_tag);
+            obj.set_val("token", json!(tok));
+            if !sec.fptn_sni.trim().is_empty() {
+                obj.set_val("sni", json!(sec.fptn_sni.trim()));
+            }
+            if !norm_bypass.is_empty() {
+                obj.set_val("bypass_method", json!(norm_bypass));
+            }
+            if !seen_outbound_tags.contains_key(&base_tag) {
+                seen_outbound_tags.insert(base_tag.clone(), true);
+                outbounds.push(Value::Object(obj));
+            }
+            candidate_tags.push(base_tag);
         }
-        if !seen_outbound_tags.contains_key(&tag) {
-            seen_outbound_tags.insert(tag.clone(), true);
-            outbounds.push(Value::Object(obj));
-        }
-        candidate_tags.push(tag);
     }
 
     if candidate_tags.is_empty() {

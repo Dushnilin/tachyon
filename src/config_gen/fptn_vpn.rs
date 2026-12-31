@@ -158,6 +158,119 @@ pub fn decode_fptn_token_json(raw_token: &str) -> Option<Value> {
     decode_fptn_token_json_with_core_bin(raw_token, None)
 }
 
+/// Normalizes UI aliases for FPTN transport obfuscation to values accepted by `tachyon-core`.
+pub fn normalize_fptn_bypass_method(raw: &str) -> String {
+    let trimmed = raw.trim();
+    match trimmed.to_ascii_lowercase().as_str() {
+        "sni_reality" => "reality".to_string(),
+        "obfs" => "obfuscation".to_string(),
+        _ => trimmed.to_string(),
+    }
+}
+
+/// Expands an `fptn://`, `fptn:`, `fptnb:`, or raw JSON FPTN token into per-server
+/// `tachyon-core` FPTN outbounds, sorting `preferred_server` to the front when specified.
+pub fn expand_fptn_token_outbounds(
+    base_tag: &str,
+    raw_token: &str,
+    sni_override: &str,
+    bypass_method: &str,
+    preferred_server: &str,
+) -> Vec<(String, Value)> {
+    let Some(decoded) = decode_fptn_token_json(raw_token) else {
+        return Vec::new();
+    };
+    let username = decoded
+        .get("username")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let password = decoded
+        .get("password")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    if username.is_empty() || password.is_empty() {
+        return Vec::new();
+    }
+    let mut servers = collect_fptn_token_servers(&decoded);
+    if servers.is_empty() {
+        return Vec::new();
+    }
+    let pref_lc = preferred_server.trim().to_ascii_lowercase();
+    if !pref_lc.is_empty() {
+        servers.sort_by_key(|srv| {
+            let nm = srv
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let h = srv
+                .get("host")
+                .or_else(|| srv.get("ip"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if nm == pref_lc || h == pref_lc {
+                0usize
+            } else {
+                1usize
+            }
+        });
+    }
+    let norm_bypass = normalize_fptn_bypass_method(bypass_method);
+    let mut out = Vec::new();
+    let mut used_tags: HashSet<String> = HashSet::new();
+    for (idx, srv) in servers.iter().enumerate() {
+        let host = srv
+            .get("host")
+            .or_else(|| srv.get("ip"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        if host.is_empty() {
+            continue;
+        }
+        let port = srv.get("port").and_then(Value::as_u64).unwrap_or(443) as u16;
+        let name = srv
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or(host)
+            .trim();
+        let base_member_tag = if servers.len() == 1 && idx == 0 {
+            base_tag.to_string()
+        } else {
+            format!("{base_tag}/{name}")
+        };
+        let mut member_tag = base_member_tag.clone();
+        let mut dup_n = 2usize;
+        while !used_tags.insert(member_tag.clone()) {
+            member_tag = format!("{base_member_tag}-{dup_n}");
+            dup_n += 1;
+        }
+        let mut obj = json_obj_typed("fptn", &member_tag);
+        obj.set_val("server", json!(host));
+        obj.set_val("server_port", json!(port));
+        obj.set_val("username", json!(username));
+        obj.set_val("password", json!(password));
+        if let Some(fp) = srv
+            .get("md5_fingerprint")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        {
+            obj.set_val("md5_fingerprint", json!(fp));
+        }
+        if !sni_override.trim().is_empty() {
+            obj.set_val("sni", json!(sni_override.trim()));
+        }
+        if !norm_bypass.is_empty() {
+            obj.set_val("bypass_method", json!(norm_bypass));
+        }
+        out.push((member_tag, Value::Object(obj)));
+    }
+    out
+}
+
 /// Extracts all IPv4 FPTN server addresses across enabled outbound sources and sections
 /// so `net_stack` can exclude them from TProxy self-interception.
 pub fn extract_fptn_server_ips(store: &RouterStoreData) -> Vec<String> {

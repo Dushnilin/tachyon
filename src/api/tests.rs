@@ -4615,7 +4615,30 @@ fn test_extensions_userscript_ticket_and_bearer_cors() {
                 assert_eq!(st_pub, 200);
                 assert!(resp_pub.contains("application/javascript"));
                 assert!(resp_pub.contains("@name         Tachyon Router Helper"));
+                assert!(
+                    resp_pub.contains(&format!("// @connect      {}", addr.ip())),
+                    "{resp_pub}"
+                );
+                assert!(resp_pub.contains("fullscreenchange"), "{resp_pub}");
                 assert!(!resp_pub.contains("secret-ext-token-xyz"));
+
+                // 1b. OPTIONS preflight returns PNA header.
+                let (st_opt, resp_opt) = raw_req(
+                    addr,
+                    &format!(
+                        "OPTIONS /api/core/route-domains-batch HTTP/1.1\r\nHost: {addr}\r\nOrigin: https://any-site.example\r\nAccess-Control-Request-Method: POST\r\nAccess-Control-Request-Headers: authorization, content-type\r\nConnection: close\r\n\r\n"
+                    ),
+                )
+                .await;
+                assert_eq!(st_opt, 204, "{resp_opt}");
+                assert!(
+                    resp_opt.contains("Access-Control-Allow-Private-Network: true"),
+                    "{resp_opt}"
+                );
+                assert!(
+                    resp_opt.contains("Access-Control-Allow-Origin: https://any-site.example"),
+                    "{resp_opt}"
+                );
 
                 // 2. Ticketed install URL embeds token; invalid ticket returns 403.
                 let ticket = extensions::issue_userscript_ticket();
@@ -4654,6 +4677,14 @@ fn test_extensions_userscript_ticket_and_bearer_cors() {
                 )
                 .await;
                 assert_eq!(st_ok, 200, "{resp_ok}");
+                assert!(
+                    resp_ok.contains("Access-Control-Allow-Origin: https://any-site.example"),
+                    "{resp_ok}"
+                );
+                assert!(
+                    resp_ok.contains("Access-Control-Allow-Private-Network: true"),
+                    "{resp_ok}"
+                );
                 assert!(resp_ok.contains("\"changed\":1"), "{resp_ok}");
 
                 srv.abort();

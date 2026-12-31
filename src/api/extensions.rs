@@ -9,7 +9,7 @@ use crate::crypto_gen;
 use crate::store::{RouterStoreData, unix_now_secs};
 
 const USERSCRIPT_TEMPLATE: &str = include_str!("../../assets/tachyon-helper.user.js");
-const USERSCRIPT_REV: &str = "2";
+const USERSCRIPT_REV: &str = "3";
 pub(super) const USERSCRIPT_TICKET_TTL_SECS: i64 = 300;
 const MAX_ACTIVE_TICKETS: usize = 16;
 const MAX_BATCH_DOMAINS: usize = 64;
@@ -51,8 +51,41 @@ pub(super) fn validate_userscript_ticket(ticket: &str) -> bool {
         .any(|stored| crypto_gen::constant_time_eq(stored, t))
 }
 
+fn extract_origin_host(clean_origin: &str) -> String {
+    let without_scheme = clean_origin
+        .split_once("://")
+        .map(|(_, rest)| rest)
+        .unwrap_or(clean_origin);
+    let authority = without_scheme
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or("")
+        .trim();
+    if authority.is_empty() {
+        return String::new();
+    }
+    if let Some(rest) = authority.strip_prefix('[') {
+        return rest
+            .split_once(']')
+            .map(|(ip, _)| ip.to_string())
+            .unwrap_or_default();
+    }
+    authority
+        .split_once(':')
+        .map(|(h, _)| h)
+        .unwrap_or(authority)
+        .trim()
+        .to_string()
+}
+
 pub(super) fn render_userscript_js(origin: &str, embedded_token: Option<&str>) -> String {
     let clean_origin = origin.trim().trim_end_matches('/');
+    let connect_host = extract_origin_host(clean_origin);
+    let connect_line = if connect_host.is_empty() {
+        String::new()
+    } else {
+        format!("// @connect      {connect_host}\n")
+    };
     let update_url = if clean_origin.is_empty() {
         String::new()
     } else {
@@ -67,6 +100,8 @@ pub(super) fn render_userscript_js(origin: &str, embedded_token: Option<&str>) -
     USERSCRIPT_TEMPLATE
         .replace("__TACHYON_VERSION__", &version)
         .replace("__TACHYON_UPDATE_URL__", &update_url)
+        .replace("__TACHYON_CONNECT_LINE__\n", &connect_line)
+        .replace("__TACHYON_CONNECT_LINE__", &connect_line)
         .replace("__TACHYON_DEFAULT_URL_JSON__", &default_url_json)
         .replace("__TACHYON_DEFAULT_TOKEN_JSON__", &default_token_json)
 }

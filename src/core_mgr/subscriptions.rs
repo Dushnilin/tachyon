@@ -2996,26 +2996,41 @@ impl CoreManager {
             }
         }
 
-        if src.source_type == "fptn"
-            && src.cached_nodes.is_empty()
-            && !src.fptn_access_token.trim().is_empty()
-        {
-            let tok = config_gen::normalize_fptn_token_input(&src.fptn_access_token)
-                .unwrap_or_else(|| src.fptn_access_token.trim().to_string());
-            if let Ok(nodes) = self.parse_subscription_payload_via_core(&tok).await {
-                let raw_tok = src.fptn_access_token.trim();
-                for mut node in nodes {
-                    if !node.raw_uri.starts_with("json:") {
-                        node.raw_uri = raw_tok.to_string();
-                    }
-                    if !node.tag.starts_with("fptn-") {
-                        node.tag = format!("fptn-{}/{}", src.id, node.tag);
-                        if let Some(obj) = node.outbound_json.as_object_mut() {
-                            obj.insert("tag".to_string(), json!(node.tag));
+        if src.source_type == "fptn" && src.cached_nodes.is_empty() {
+            let mut raw_tokens: Vec<String> = Vec::new();
+            if !src.fptn_access_token.trim().is_empty() {
+                raw_tokens.push(src.fptn_access_token.trim().to_string());
+            }
+            for link in &src.proxy_links {
+                let lt = link.trim();
+                let lower = lt.to_ascii_lowercase();
+                if lower.starts_with("fptn:")
+                    || lower.starts_with("fptn://")
+                    || lower.starts_with("fptn//")
+                    || lower.starts_with("fptnb:")
+                    || lower.starts_with("fptnb://")
+                    || lower.starts_with("fptnb//")
+                {
+                    raw_tokens.push(lt.to_string());
+                }
+            }
+            for raw_tok in raw_tokens {
+                let tok = config_gen::normalize_fptn_token_input(&raw_tok)
+                    .unwrap_or_else(|| raw_tok.clone());
+                if let Ok(nodes) = self.parse_subscription_payload_via_core(&tok).await {
+                    for mut node in nodes {
+                        if !node.raw_uri.starts_with("json:") {
+                            node.raw_uri = raw_tok.clone();
                         }
+                        if !node.tag.starts_with("fptn-") {
+                            node.tag = format!("fptn-{}/{}", src.id, node.tag);
+                            if let Some(obj) = node.outbound_json.as_object_mut() {
+                                obj.insert("tag".to_string(), json!(node.tag));
+                            }
+                        }
+                        config_gen::assign_unique_node_tag(&mut node, &mut taken_tags);
+                        src.cached_nodes.push(node);
                     }
-                    config_gen::assign_unique_node_tag(&mut node, &mut taken_tags);
-                    src.cached_nodes.push(node);
                 }
             }
         }

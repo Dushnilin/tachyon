@@ -1367,8 +1367,9 @@ pub(super) fn build_source_outbounds_inner(src: &OutboundSource) -> Vec<(String,
             } else {
                 src.sni.trim()
             };
-            let bypass_val = src.fptn_bypass_method.trim();
-            let pref_lc = src.fptn_preferred_server.trim().to_ascii_lowercase();
+            let bypass_val = normalize_fptn_bypass_method(&src.fptn_bypass_method);
+            let pref_val = src.fptn_preferred_server.trim();
+            let pref_lc = pref_val.to_ascii_lowercase();
 
             let mut cached: Vec<&ParsedProxyNode> = src.cached_nodes.iter().collect();
             if !pref_lc.is_empty() {
@@ -1404,19 +1405,62 @@ pub(super) fn build_source_outbounds_inner(src: &OutboundSource) -> Vec<(String,
                     out.push((node.tag.clone(), val));
                 }
             }
-            if out.is_empty() && !src.fptn_access_token.trim().is_empty() {
-                let tag = format!("fptn-{}", src.id);
-                let tok = normalize_fptn_token_input(&src.fptn_access_token)
-                    .unwrap_or_else(|| src.fptn_access_token.trim().to_string());
-                let mut obj = json_obj_typed("fptn", &tag);
-                obj.set_val("token", json!(tok));
-                if !sni_val.is_empty() {
-                    obj.set_val("sni", json!(sni_val));
+            if out.is_empty() {
+                if !src.fptn_access_token.trim().is_empty() {
+                    let expanded = expand_fptn_token_outbounds(
+                        &format!("fptn-{}", src.id),
+                        &src.fptn_access_token,
+                        sni_val,
+                        &bypass_val,
+                        pref_val,
+                    );
+                    for (tag, val) in expanded {
+                        if !out.iter().any(|(t, _)| t == &tag) {
+                            out.push((tag, val));
+                        }
+                    }
                 }
-                if !bypass_val.is_empty() {
-                    obj.set_val("bypass_method", json!(bypass_val));
+                for (idx, link) in src.proxy_links.iter().enumerate() {
+                    let expanded = expand_fptn_token_outbounds(
+                        &format!("fptn-{}-{idx}", src.id),
+                        link,
+                        sni_val,
+                        &bypass_val,
+                        pref_val,
+                    );
+                    for (tag, val) in expanded {
+                        if !out.iter().any(|(t, _)| t == &tag) {
+                            out.push((tag, val));
+                        }
+                    }
                 }
-                out.push((tag, Value::Object(obj)));
+            }
+            if out.is_empty() {
+                let mut push_raw_token = |tag: String, raw_tok: &str| {
+                    if let Some(tok) = normalize_fptn_token_input(raw_tok).or_else(|| {
+                        (!raw_tok.trim().is_empty()).then(|| raw_tok.trim().to_string())
+                    }) {
+                        let mut obj = json_obj_typed("fptn", &tag);
+                        obj.set_val("token", json!(tok));
+                        if !sni_val.is_empty() {
+                            obj.set_val("sni", json!(sni_val));
+                        }
+                        if !bypass_val.is_empty() {
+                            obj.set_val("bypass_method", json!(bypass_val));
+                        }
+                        if !out.iter().any(|(t, _)| t == &tag) {
+                            out.push((tag, Value::Object(obj)));
+                        }
+                    }
+                };
+                if !src.fptn_access_token.trim().is_empty() {
+                    push_raw_token(format!("fptn-{}", src.id), &src.fptn_access_token);
+                }
+                for (idx, link) in src.proxy_links.iter().enumerate() {
+                    if !link.trim().is_empty() {
+                        push_raw_token(format!("fptn-{}-{idx}", src.id), link);
+                    }
+                }
             }
         }
         "tailscale" => {

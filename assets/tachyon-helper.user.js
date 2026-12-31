@@ -10,6 +10,7 @@
 // @grant        GM_getValue
 // @grant        GM_setValue
 // @grant        GM_registerMenuCommand
+__TACHYON_CONNECT_LINE__
 // @connect      *
 // @run-at       document-idle
 // @noframes
@@ -97,19 +98,30 @@
     return last2;
   }
 
+  function isFullscreen() {
+    return Boolean(
+      document.fullscreenElement ||
+        document.webkitFullscreenElement ||
+        document.mozFullScreenElement ||
+        document.msFullscreenElement,
+    );
+  }
+
   function gmRequest(method, path, bodyObj) {
     const cfg = getConfig();
     if (!cfg.url) {
       return Promise.reject(new Error('Не указан адрес роутера в настройках'));
     }
     return new Promise((resolve, reject) => {
-      const headers = { 'Content-Type': 'application/json' };
+      const headers = {};
+      if (bodyObj !== undefined) headers['Content-Type'] = 'application/json';
       if (cfg.token) headers.Authorization = 'Bearer ' + cfg.token;
       GM_xmlhttpRequest({
         method,
         url: cfg.url + path,
         headers,
         data: bodyObj === undefined ? undefined : JSON.stringify(bodyObj),
+        anonymous: true,
         timeout: 10000,
         onload: (res) => {
           let parsed = null;
@@ -130,7 +142,10 @@
           resolve(parsed);
         },
         ontimeout: () => reject(new Error('Таймаут соединения с роутером')),
-        onerror: () => reject(new Error('Роутер недоступен: ' + cfg.url)),
+        onerror: (err) => {
+          const detail = err && (err.error || err.statusText) ? ' (' + String(err.error || err.statusText) + ')' : '';
+          reject(new Error('Роутер недоступен: ' + cfg.url + detail + '. Проверьте доступ к роутеру и разрешение @connect в Tampermonkey'));
+        },
       });
     });
   }
@@ -780,10 +795,14 @@
 
   function render() {
     if (!shadow) return;
-    if (fabEl) {
-      fabEl.style.display = getConfig().showFab && !isOwnRouterOrigin() ? 'flex' : 'none';
+    const fsHidden = isFullscreen();
+    if (hostEl) {
+      hostEl.style.display = fsHidden ? 'none' : '';
     }
-    if (!state.open) {
+    if (fabEl) {
+      fabEl.style.display = getConfig().showFab && !isOwnRouterOrigin() && !fsHidden ? 'flex' : 'none';
+    }
+    if (!state.open || fsHidden) {
       if (panelEl) panelEl.style.display = 'none';
       return;
     }
@@ -909,7 +928,18 @@
     }
   }
 
+  function onFullscreenChange() {
+    if (hostEl) {
+      hostEl.style.display = isFullscreen() ? 'none' : '';
+    }
+    render();
+  }
+
   document.addEventListener('keydown', onKeyDown, true);
+  document.addEventListener('fullscreenchange', onFullscreenChange);
+  document.addEventListener('webkitfullscreenchange', onFullscreenChange);
+  document.addEventListener('mozfullscreenchange', onFullscreenChange);
+  document.addEventListener('MSFullscreenChange', onFullscreenChange);
 
   if (typeof GM_registerMenuCommand === 'function') {
     GM_registerMenuCommand('Открыть Tachyon Helper (Ctrl+Alt+T / Alt+Q)', () => togglePanel('site'));
