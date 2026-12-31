@@ -182,6 +182,18 @@ export const NETWORK_SCHEMA: readonly SettingsFieldSpec[] = [
     },
   },
   {
+    uciKey: 'selective_full_intercept_clients',
+    type: 'dynlist',
+    labelRu: 'Клиенты полного перехвата',
+    labelEn: 'Full-interception clients',
+    dynamicDesc: () => tr('IP/CIDR/MAC клиентов с полным перехватом в селективном режиме.', 'Client IPs/CIDRs/MACs fully intercepted in selective mode.'),
+    placeholder: '192.168.1.50 / AA:BB:CC:DD:EE:FF',
+    depends: (values) => {
+      const m = asText(values.proxy_mode, 'tproxy');
+      return (m === 'tproxy' || m === 'ebpf') && isTruthy(values.selective_tproxy);
+    },
+  },
+  {
     uciKey: 'ebpf_auto_fallback_tproxy',
     type: 'switch',
     labelRu: 'Авто-откат eBPF TC на TProxy при отсутствии поддержки ядра',

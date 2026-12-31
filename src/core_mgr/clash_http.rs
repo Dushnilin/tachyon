@@ -126,6 +126,7 @@ pub(super) fn snapshot_subscription_source_for_refresh(
         subscription_update_enabled: src.subscription_update_enabled,
         download_via_proxy_enabled: src.download_via_proxy_enabled,
         download_via_proxy_section: src.download_via_proxy_section.clone(),
+        download_via_proxy_strict: src.download_via_proxy_strict,
         auto_user_agent: src.auto_user_agent,
         user_agent: src.user_agent.clone(),
         auto_hwid: src.auto_hwid,
@@ -254,6 +255,7 @@ pub(super) fn subscription_request_unchanged(
             == current.subscription_filter_exclude_keywords
         && original.download_via_proxy_enabled == current.download_via_proxy_enabled
         && original.download_via_proxy_section == current.download_via_proxy_section
+        && original.download_via_proxy_strict == current.download_via_proxy_strict
         && original.auto_user_agent == current.auto_user_agent
         && original.user_agent == current.user_agent
         && original.sub_preferred_user_agent == current.sub_preferred_user_agent

@@ -1964,6 +1964,7 @@ async fn resolve_s3_proxy_relays(
     service_type: &str,
     user_country_code: &str,
     proxy_url: Option<&str>,
+    strict_proxy: bool,
 ) -> Vec<String> {
     let mut bases: Vec<&str> = DEFAULT_AMNEZIA_S3_ENDPOINTS.to_vec();
     shuffle_in_place(&mut bases);
@@ -1971,13 +1972,14 @@ async fn resolve_s3_proxy_relays(
     let get_headers = gateway_get_headers();
     for url in urls {
         let Ok(raw) = core
-            .curl_fetch_with_headers(
+            .curl_fetch_with_headers_policy(
                 &url,
                 false,
                 4,
                 proxy_url,
                 Some(DEFAULT_AMNEZIA_GATEWAY_USER_AGENT),
                 &get_headers,
+                strict_proxy,
             )
             .await
         else {
@@ -1996,6 +1998,7 @@ async fn pick_healthy_gateway_relay(
     core: &CoreManager,
     relays: &[String],
     proxy_url: Option<&str>,
+    strict_proxy: bool,
 ) -> Option<String> {
     let get_headers = gateway_get_headers();
     for relay in relays.iter().take(6) {
@@ -2004,7 +2007,7 @@ async fn pick_healthy_gateway_relay(
             relay.trim_end_matches('/')
         );
         if let Ok(res) = core
-            .curl_fetch_detailed(
+            .curl_fetch_detailed_with_policy(
                 &health_url,
                 false,
                 4,
@@ -2013,6 +2016,7 @@ async fn pick_healthy_gateway_relay(
                 Some(DEFAULT_AMNEZIA_GATEWAY_USER_AGENT),
                 &get_headers,
                 false,
+                strict_proxy,
             )
             .await
             && res.status_code > 0
@@ -2040,6 +2044,7 @@ async fn gateway_post_json(
     proxy_url: Option<&str>,
     fallback_proxy_url: Option<&str>,
     insecure: bool,
+    strict_proxy: bool,
 ) -> anyhow::Result<GatewayPostResp> {
     let session = build_gateway_envelope(payload, gateway_pub_pem)?;
     let body_bytes = serde_json::to_vec(&session.body_json)?;
@@ -2053,7 +2058,7 @@ async fn gateway_post_json(
         ("Accept".to_string(), String::new()),
     ];
     let res = core
-        .curl_post_json_detailed(
+        .curl_post_json_detailed_with_policy(
             url,
             &body_bytes,
             timeout_secs,
@@ -2062,6 +2067,7 @@ async fn gateway_post_json(
             Some(DEFAULT_AMNEZIA_GATEWAY_USER_AGENT),
             &headers,
             insecure,
+            strict_proxy,
         )
         .await
         .map_err(|e| anyhow::anyhow!("{}", redact_string(&e.message)))?;
@@ -2084,6 +2090,7 @@ async fn gateway_post_action_with_failover(
     proxy_url: Option<&str>,
     fallback_proxy_url: Option<&str>,
     insecure: bool,
+    strict_proxy: bool,
 ) -> anyhow::Result<GatewayPostResp> {
     let is_default_gw = base_endpoint
         .to_ascii_lowercase()
@@ -2099,6 +2106,7 @@ async fn gateway_post_action_with_failover(
             proxy_url,
             fallback_proxy_url,
             insecure,
+            strict_proxy,
         )
         .await;
     }
@@ -2116,6 +2124,7 @@ async fn gateway_post_action_with_failover(
             proxy_url,
             fallback_proxy_url,
             insecure,
+            strict_proxy,
         )
         .await
             && !should_bypass_gateway_response(res.status, &res.body)
@@ -2140,6 +2149,7 @@ async fn gateway_post_action_with_failover(
         proxy_url,
         fallback_proxy_url,
         insecure,
+        strict_proxy,
     )
     .await
     {
@@ -2162,13 +2172,14 @@ async fn gateway_post_action_with_failover(
         service_type,
         user_country_code,
         proxy_url,
+        strict_proxy,
     )
     .await
     .into_iter()
     .filter(|r| cached_relay.as_deref() != Some(r.as_str()))
     .collect();
 
-    let picked = pick_healthy_gateway_relay(core, &relays, proxy_url).await;
+    let picked = pick_healthy_gateway_relay(core, &relays, proxy_url, strict_proxy).await;
     let mut ordered_relays = Vec::with_capacity(relays.len());
     if let Some(ref healthy) = picked {
         ordered_relays.push(healthy.clone());
@@ -2192,6 +2203,7 @@ async fn gateway_post_action_with_failover(
             proxy_url,
             fallback_proxy_url,
             insecure,
+            strict_proxy,
         )
         .await
         {
@@ -2216,6 +2228,7 @@ async fn fetch_account_info(
     proxy_url: Option<&str>,
     fallback_proxy_url: Option<&str>,
     insecure: bool,
+    strict_proxy: bool,
 ) -> anyhow::Result<Option<Value>> {
     let loopback_gw = is_loopback_endpoint(&key_info.api_endpoint);
     let now_unix = unix_now_secs();
@@ -2239,6 +2252,7 @@ async fn fetch_account_info(
             proxy_url,
             fallback_proxy_url,
             insecure,
+            strict_proxy,
         )
         .await
         {
@@ -2397,6 +2411,7 @@ pub async fn fetch_live_account_preview_with_device(
         proxy_url,
         fallback_proxy_url,
         insecure,
+        false,
     )
     .await?;
     let (meta, is_expired) = merge_account_info_into_meta(&info, acct.as_ref(), unix_now_secs());
@@ -2425,6 +2440,7 @@ pub async fn sync_amnezia_premium_source(
     let xray_uuid = src.amnezia_xray_uuid.clone();
     let device_uuid = src.amnezia_device_uuid.clone();
     let insecure = src.subscription_insecure;
+    let strict_proxy = src.download_via_proxy_enabled && src.download_via_proxy_strict;
     let now_unix = unix_now_secs();
     if let Some(prev_meta) = src.amnezia_premium_meta.as_deref()
         && prev_meta.rate_limited_until_unix > now_unix
@@ -2445,6 +2461,7 @@ pub async fn sync_amnezia_premium_source(
         proxy_url,
         fallback_proxy_url,
         insecure,
+        strict_proxy,
     )
     .await
     {
@@ -2568,6 +2585,7 @@ pub async fn sync_amnezia_premium_source(
                 proxy_url,
                 fallback_proxy_url,
                 insecure,
+                strict_proxy,
             )
             .await;
 
@@ -2780,6 +2798,7 @@ pub async fn revoke_amnezia_premium_config(
             proxy_url,
             fallback_proxy_url,
             src.subscription_insecure,
+            src.download_via_proxy_enabled && src.download_via_proxy_strict,
         )
         .await?;
         if let Some(logical_err) =

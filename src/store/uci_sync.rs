@@ -2578,6 +2578,7 @@ impl RouterStoreData {
 
                     self.sections.push(RoutingSection {
                         id: b.name.clone(),
+                        user_port_rules: Vec::new(),
                         enabled: b.opt("enabled").is_none_or(parse_bool),
                         label: b.opt("label").unwrap_or(&b.name).to_string(),
                         icon: b.opt("icon").unwrap_or("").to_string(),

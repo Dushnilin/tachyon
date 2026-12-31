@@ -1296,6 +1296,14 @@ pub(crate) fn collect_selective_tproxy_targets_with_ipv6(
             crate::net_stack_iptables::split_excluded_client_entries(
                 &store.settings.smart_detect_exclude_ips,
             );
+        let mut sd_ports = vec!["80".to_string(), "443".to_string()];
+        if store.settings.smart_detect_tcp_ports_enabled {
+            for p in crate::store::normalize_smart_detect_tcp_ports(
+                &store.settings.smart_detect_tcp_ports,
+            ) {
+                sd_ports.push(p.to_string());
+            }
+        }
         out.scoped_rules.push(SelectiveScopedRule {
             exclude_src_v4,
             exclude_src_v6,
@@ -1303,10 +1311,17 @@ pub(crate) fn collect_selective_tproxy_targets_with_ipv6(
             exclude_dst_v4,
             exclude_dst_v6,
             l4_proto: "tcp".to_string(),
-            ports: vec!["80".to_string(), "443".to_string()],
+            ports: sd_ports,
             ..Default::default()
         });
     }
+    let excluded_norm: std::collections::HashSet<String> = store
+        .settings
+        .excluded_ips
+        .iter()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
     let cond_map: HashMap<&str, &crate::store::TrafficCondition> = store
         .conditions
         .iter()
@@ -1320,6 +1335,22 @@ pub(crate) fn collect_selective_tproxy_targets_with_ipv6(
     let mut seen_src_macs = std::collections::HashSet::new();
     let mut dummy_macs = std::collections::HashSet::new();
     let mut budget = SELECTIVE_CIDR_BUDGET;
+
+    for raw in &store.settings.selective_full_intercept_clients {
+        let tok = raw.trim();
+        if tok.is_empty() || excluded_norm.contains(&tok.to_ascii_lowercase()) {
+            continue;
+        }
+        push_selective_ip_unique(
+            &mut out.src_v4,
+            &mut out.src_v6,
+            Some(&mut out.src_macs),
+            &mut seen_src_v4,
+            &mut seen_src_v6,
+            &mut seen_src_macs,
+            tok,
+        );
+    }
 
     let mut stack_conds: Vec<&str> = Vec::new();
     let mut seen_conds: std::collections::HashSet<&str> = std::collections::HashSet::new();
@@ -1345,6 +1376,34 @@ pub(crate) fn collect_selective_tproxy_targets_with_ipv6(
                 &mut dummy_macs,
                 tok,
             );
+        }
+        for raw_pr in &sec.user_port_rules {
+            if let Some(parsed) = crate::config_gen::parse_user_port_rule(raw_pr)
+                && let crate::config_gen::UserPortTarget::Cidr(cidr) = parsed.target
+            {
+                let mut rule = SelectiveScopedRule {
+                    l4_proto: "tcp".to_string(),
+                    ports: vec![parsed.port.to_string()],
+                    ..Default::default()
+                };
+                let mut r_seen_v4 = std::collections::HashSet::new();
+                let mut r_seen_v6 = std::collections::HashSet::new();
+                let mut r_dummy_macs = std::collections::HashSet::new();
+                push_selective_ip_unique(
+                    &mut rule.dst_v4,
+                    &mut rule.dst_v6,
+                    None,
+                    &mut r_seen_v4,
+                    &mut r_seen_v6,
+                    &mut r_dummy_macs,
+                    &cidr,
+                );
+                if (!rule.dst_v4.is_empty() || (include_v6 && !rule.dst_v6.is_empty()))
+                    && !out.scoped_rules.contains(&rule)
+                {
+                    out.scoped_rules.push(rule);
+                }
+            }
         }
         for raw in &sec.anycast_ip_overrides {
             if let Some((_dom, ip)) = crate::config_gen::parse_anycast_ip_override(raw) {
@@ -12024,6 +12083,7 @@ pub(crate) fn store_has_ebpf_mac_targets(store: &RouterStoreData) -> bool {
         .settings
         .excluded_ips
         .iter()
+        .chain(store.settings.selective_full_intercept_clients.iter())
         .any(|s| crate::store::is_mac_address(s))
     {
         return true;
@@ -12232,7 +12292,13 @@ pub(crate) fn build_ebpf_policy_json_with_tables(
             .trim()
             .eq_ignore_ascii_case("plus")
     {
-        for web_port in [80u16, 443u16] {
+        let mut sd_ebpf_ports = vec![80u16, 443u16];
+        if store.settings.smart_detect_tcp_ports_enabled {
+            sd_ebpf_ports.extend(crate::store::normalize_smart_detect_tcp_ports(
+                &store.settings.smart_detect_tcp_ports,
+            ));
+        }
+        for web_port in sd_ebpf_ports {
             let mut covered = false;
             for r in dscp_rules.iter_mut() {
                 if r.port != Some(web_port) || !r.cidr.as_deref().unwrap_or("").trim().is_empty() {
@@ -18118,6 +18184,89 @@ firewall.cfg03.network='wan'
         assert!(
             !ad_nft.contains("tachyon-source-dns-intercept"),
             "domain-only block section must not emit source-dns redirect: {ad_nft}"
+        );
+    }
+
+    #[test]
+    fn test_selective_full_intercept_clients_and_excluded_precedence() {
+        let mut store = RouterStoreData::empty_base();
+        store.settings.proxy_mode = "tproxy".to_string();
+        store.settings.fakeip_enabled = true;
+        store.settings.selective_tproxy = true;
+        store.settings.excluded_ips = vec!["192.168.1.99".to_string()];
+        store.settings.selective_full_intercept_clients = vec![
+            "192.168.1.50".to_string(),
+            "192.168.1.99".to_string(),
+            "aa:bb:cc:dd:ee:11".to_string(),
+        ];
+
+        assert!(selective_tproxy_active(&store));
+        assert!(store_has_ebpf_mac_targets(&store));
+
+        let targets = collect_selective_tproxy_targets_with_ipv6(&store, false);
+        assert!(targets.src_v4.iter().any(|s| s == "192.168.1.50"));
+        assert!(!targets.src_v4.iter().any(|s| s == "192.168.1.99"));
+        assert!(
+            targets
+                .src_macs
+                .iter()
+                .any(|m| m.eq_ignore_ascii_case("aa:bb:cc:dd:ee:11"))
+        );
+
+        let nft = compile_nftables_ruleset_with_wan6(&store, false, &[]);
+        assert!(nft.contains("192.168.1.50"));
+        assert!(nft.contains("aa:bb:cc:dd:ee:11"));
+
+        store.settings.proxy_mode = "ebpf".to_string();
+        let ebpf = build_ebpf_policy_json(&store, false);
+        let clients = ebpf["clients"].as_array().expect("ebpf clients");
+        assert!(
+            clients
+                .iter()
+                .any(|c| c["cidr"] == "192.168.1.50/32" && c["action"] == "proxy")
+        );
+        assert!(
+            clients
+                .iter()
+                .any(|c| c["cidr"] == "192.168.1.99/32" && c["action"] == "direct")
+        );
+    }
+
+    #[test]
+    fn test_smart_detect_plus_tcp_ports_and_user_port_rules_scoping() {
+        let mut store = RouterStoreData::empty_base();
+        store.settings.proxy_mode = "tproxy".to_string();
+        store.settings.fakeip_enabled = true;
+        store.settings.selective_tproxy = true;
+        store.settings.smart_detect = true;
+        store.settings.smart_detect_mode = "plus".to_string();
+        store.settings.smart_detect_tcp_ports_enabled = true;
+        store.settings.smart_detect_tcp_ports = vec![22, 80, 443, 53, 853, 2222];
+        store.sections.push(crate::store::RoutingSection {
+            id: "main".to_string(),
+            enabled: true,
+            action: "proxy".to_string(),
+            connection_type: "proxy".to_string(),
+            user_port_rules: vec!["203.0.113.10:22".to_string()],
+            ..Default::default()
+        });
+
+        let nft = compile_nftables_ruleset_with_wan6(&store, false, &[]);
+        assert!(nft.contains("tcp dport { 80, 443, 22, 2222 }"));
+        assert!(nft.contains("ip daddr { 203.0.113.10/32 } tcp dport { 22 }"));
+
+        store.settings.proxy_mode = "ebpf".to_string();
+        let ebpf = build_ebpf_policy_json(&store, false);
+        let rules = ebpf["dscp_rules"].as_array().expect("dscp_rules");
+        assert!(
+            rules
+                .iter()
+                .any(|r| r["protocol"] == "tcp" && r["port"] == 22 && r["action"] == "proxy")
+        );
+        assert!(
+            rules
+                .iter()
+                .any(|r| r["protocol"] == "tcp" && r["port"] == 2222 && r["action"] == "proxy")
         );
     }
 }

@@ -7298,4 +7298,27 @@ Chain TACHYON_OUTPUT (1 references)
         let (v4_block, _) = compile_iptables_tproxy_ruleset_with_caps(&store, false, 1053, &caps);
         assert!(!v4_block.contains("--dport 50000:50250 -j RETURN"));
     }
+
+    #[test]
+    fn test_iptables_selective_full_intercept_clients_respects_excluded_ips() {
+        let mut store = RouterStoreData::empty_base();
+        store.settings.proxy_mode = "tproxy".to_string();
+        store.settings.fakeip_enabled = true;
+        store.settings.selective_tproxy = true;
+        store.settings.excluded_ips = vec!["192.168.1.99".to_string()];
+        store.settings.selective_full_intercept_clients =
+            vec!["192.168.1.50".to_string(), "192.168.1.99".to_string()];
+        let caps = parse_entware_net_caps_from_signals(
+            Some("/opt/sbin/iptables".into()),
+            Some("/opt/sbin/ip6tables".into()),
+            true,
+            true,
+            "MARK\nCONNMARK\nTPROXY\nREDIRECT\nREJECT\n",
+            "comment\nsocket\nset\nmark\nconntrack\nconnmark\nmultiport\n",
+            true,
+        );
+        let (v4, _) = compile_iptables_tproxy_ruleset_with_caps(&store, false, 1053, &caps);
+        assert!(v4.contains("-s 192.168.1.50"));
+        assert!(!v4.contains("-s 192.168.1.99 -j TPROXY"));
+    }
 }

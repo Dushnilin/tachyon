@@ -145,6 +145,25 @@ pub struct SmartDetectEvent {
     pub detail: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SmartDetectSkipRecord {
+    pub timestamp: i64,
+    pub target: String,
+    pub port: u16,
+    pub reason: String,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TcpPortCandidate {
+    pub host: Option<String>,
+    pub ip: Option<IpAddr>,
+    pub port: u16,
+    pub shared_ip_domains: usize,
+}
+
+pub(crate) use crate::store::normalize_smart_detect_tcp_ports;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum CooldownKind {
@@ -204,6 +223,8 @@ struct SmartDetectRuntimeState {
     last_wan_failover_switch_ts: Option<i64>,
     cooldowns_loaded: bool,
     recent_events: Vec<SmartDetectEvent>,
+    recent_skips: Vec<SmartDetectSkipRecord>,
+    tcp_port_streaks: HashMap<(String, u16), CandidateStreak>,
 }
 
 static RUNTIME_STATE: OnceLock<RwLock<SmartDetectRuntimeState>> = OnceLock::new();
@@ -1891,6 +1912,9 @@ fn compute_smart_detect_config_fingerprint(data: &RouterStoreData) -> u64 {
     data.settings.smart_detect_exclude_lists.hash(&mut h);
     data.settings.smart_detect_exclude_clients.hash(&mut h);
     data.settings.smart_detect_exclude_ips.hash(&mut h);
+    data.settings.smart_detect_tcp_ports_enabled.hash(&mut h);
+    data.settings.smart_detect_tcp_ports.hash(&mut h);
+    data.settings.smart_detect_ip_port_rules.hash(&mut h);
     data.settings.rulesets_dir.hash(&mut h);
     for sec in &data.sections {
         sec.id.hash(&mut h);
@@ -2396,6 +2420,401 @@ pub async fn remove_detected_domain(
     }))
 }
 
+fn record_skip(rt: &mut SmartDetectRuntimeState, item: SmartDetectSkipRecord) {
+    if let Some(existing) = rt
+        .recent_skips
+        .iter_mut()
+        .find(|s| s.target == item.target && s.port == item.port && s.reason == item.reason)
+    {
+        existing.timestamp = item.timestamp;
+        existing.detail = item.detail;
+        return;
+    }
+    rt.recent_skips.push(item);
+    if rt.recent_skips.len() > MAX_RECENT_EVENTS {
+        let drop_n = rt.recent_skips.len() - MAX_RECENT_EVENTS;
+        rt.recent_skips.drain(0..drop_n);
+    }
+}
+
+pub fn is_lan_or_non_routable_ip(ip: IpAddr) -> bool {
+    match ip.to_canonical() {
+        IpAddr::V4(v4) => {
+            let o = v4.octets();
+            v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_broadcast()
+                || v4.is_multicast()
+                || (o[0] == 100 && (o[1] & 0xc0) == 64)
+                || (o[0] == 198 && (o[1] & 0xfe) == 18)
+                || (o[0] == 192 && o[1] == 0 && o[2] == 2)
+                || (o[0] == 198 && o[1] == 51 && o[2] == 100)
+                || (o[0] == 203 && o[1] == 0 && o[2] == 113)
+        }
+        IpAddr::V6(v6) => {
+            let s = v6.segments();
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || (s[0] & 0xffc0) == 0xfe80
+                || (s[0] & 0xfe00) == 0xfc00
+                || (s[0] == 0x2001 && s[1] == 0x0db8)
+        }
+    }
+}
+
+fn ip_matches_exclude_entry(ip: IpAddr, raw: &str) -> bool {
+    let tok = raw.trim();
+    if tok.is_empty() {
+        return false;
+    }
+    let ip = ip.to_canonical();
+    if let Some((net_s, prefix_s)) = tok.split_once('/') {
+        let Ok(net) = net_s.trim().parse::<IpAddr>() else {
+            return false;
+        };
+        let Ok(prefix) = prefix_s.trim().parse::<u8>() else {
+            return false;
+        };
+        match (ip, net.to_canonical()) {
+            (IpAddr::V4(a), IpAddr::V4(b)) if prefix <= 32 => {
+                let mask = if prefix == 0 {
+                    0
+                } else {
+                    u32::MAX << (32 - prefix)
+                };
+                (u32::from(a) & mask) == (u32::from(b) & mask)
+            }
+            (IpAddr::V6(a), IpAddr::V6(b)) if prefix <= 128 => {
+                let mask = if prefix == 0 {
+                    0
+                } else {
+                    u128::MAX << (128 - prefix)
+                };
+                (u128::from(a) & mask) == (u128::from(b) & mask)
+            }
+            _ => false,
+        }
+    } else {
+        tok.parse::<IpAddr>()
+            .is_ok_and(|parsed| parsed.to_canonical() == ip)
+    }
+}
+
+fn parse_destination_ip(entry: &Value) -> Option<IpAddr> {
+    if let Some(s) = entry.get("dst_ip").and_then(Value::as_str)
+        && let Ok(ip) = s.trim().parse::<IpAddr>()
+    {
+        return Some(ip.to_canonical());
+    }
+    let dest = entry.get("destination").and_then(Value::as_str)?.trim();
+    let host = if let Some(rest) = dest.strip_prefix('[') {
+        rest.split_once(']')?.0
+    } else if dest.matches(':').count() == 1 {
+        dest.rsplit_once(':')?.0
+    } else {
+        dest
+    };
+    host.trim()
+        .parse::<IpAddr>()
+        .ok()
+        .map(|ip| ip.to_canonical())
+}
+
+pub fn extract_direct_tcp_port_candidates(
+    anomalies: Option<&Value>,
+    flight: Option<&Value>,
+    allowed_ports: &[u16],
+) -> Vec<TcpPortCandidate> {
+    let allowed: HashSet<u16> = allowed_ports.iter().copied().collect();
+    if allowed.is_empty() {
+        return Vec::new();
+    }
+    let mut ip_domains: HashMap<IpAddr, HashSet<String>> = HashMap::new();
+    let entries = flight
+        .and_then(|v| v.get("records").or_else(|| v.get("entries")))
+        .and_then(Value::as_array);
+    if let Some(records) = entries {
+        for e in records {
+            if let (Some(ip), Some(host)) = (
+                parse_destination_ip(e),
+                e.get("host")
+                    .and_then(Value::as_str)
+                    .and_then(normalize_candidate_host),
+            ) {
+                ip_domains.entry(ip).or_default().insert(host);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    let mut seen: HashSet<(String, u16)> = HashSet::new();
+    if let Some(records) = entries {
+        for e in records {
+            let outbound = e.get("outbound").and_then(Value::as_str).unwrap_or("");
+            if !is_direct_outbound_tag(outbound) {
+                continue;
+            }
+            if let Some(net) = e
+                .get("network")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                && !net.eq_ignore_ascii_case("tcp")
+            {
+                continue;
+            }
+            let status = e.get("status").and_then(Value::as_str).unwrap_or("");
+            let err_kind = e.get("error_kind").and_then(Value::as_str).unwrap_or("");
+            let is_failure = !err_kind.trim().is_empty()
+                || matches!(
+                    status.trim().to_ascii_lowercase().as_str(),
+                    "error" | "failed" | "timeout"
+                );
+            if !is_failure {
+                continue;
+            }
+            let Some(port_u64) = e
+                .get("port")
+                .and_then(Value::as_u64)
+                .filter(|&p| p > 0)
+                .or_else(|| e.get("dst_port").and_then(Value::as_u64).filter(|&p| p > 0))
+                .or_else(|| {
+                    e.get("destination")
+                        .and_then(Value::as_str)
+                        .and_then(parse_destination_port)
+                })
+            else {
+                continue;
+            };
+            let Ok(port) = u16::try_from(port_u64) else {
+                continue;
+            };
+            if !allowed.contains(&port) {
+                continue;
+            }
+            let host = e
+                .get("host")
+                .and_then(Value::as_str)
+                .and_then(normalize_candidate_host);
+            let ip = parse_destination_ip(e);
+            let Some(key_target) = host.clone().or_else(|| ip.map(|a| a.to_string())) else {
+                continue;
+            };
+            if !seen.insert((key_target, port)) {
+                continue;
+            }
+            let shared_ip_domains = ip.and_then(|a| ip_domains.get(&a)).map_or(0, HashSet::len);
+            out.push(TcpPortCandidate {
+                host,
+                ip,
+                port,
+                shared_ip_domains,
+            });
+        }
+    }
+    if let Some(hosts) = anomalies
+        .and_then(|v| v.get("hosts"))
+        .and_then(Value::as_array)
+    {
+        for item in hosts {
+            let Some(port_u64) = item.get("port").and_then(Value::as_u64) else {
+                continue;
+            };
+            let Ok(port) = u16::try_from(port_u64) else {
+                continue;
+            };
+            if !allowed.contains(&port) {
+                continue;
+            }
+            let raw_h = item.get("host").and_then(Value::as_str).unwrap_or("");
+            let host = normalize_candidate_host(raw_h);
+            let ip = raw_h
+                .trim()
+                .parse::<IpAddr>()
+                .ok()
+                .map(|a| a.to_canonical());
+            let Some(key_target) = host.clone().or_else(|| ip.map(|a| a.to_string())) else {
+                continue;
+            };
+            if !seen.insert((key_target, port)) {
+                continue;
+            }
+            let shared_ip_domains = ip.and_then(|a| ip_domains.get(&a)).map_or(0, HashSet::len);
+            out.push(TcpPortCandidate {
+                host,
+                ip,
+                port,
+                shared_ip_domains,
+            });
+        }
+    }
+    out
+}
+
+pub fn classify_tcp_port_candidate_skip(
+    cand: &TcpPortCandidate,
+    allow_ip_port_rules: bool,
+    excluded_ips: &[String],
+) -> Option<(&'static str, String)> {
+    if let Some(ip) = cand.ip {
+        if is_lan_or_non_routable_ip(ip) {
+            return Some((
+                "lan_or_non_routable",
+                format!("Локальный или немаршрутизируемый IP {ip}"),
+            ));
+        }
+        if excluded_ips
+            .iter()
+            .any(|ex| ip_matches_exclude_entry(ip, ex))
+        {
+            return Some((
+                "excluded_ip",
+                format!("IP {ip} входит в исключения Smart Detect Plus"),
+            ));
+        }
+    }
+    if cand.host.is_none() {
+        if !allow_ip_port_rules {
+            return Some((
+                "ip_port_rules_disabled",
+                "Правила IP:порт отключены в настройках".to_string(),
+            ));
+        }
+        if cand.shared_ip_domains > 1 {
+            return Some((
+                "shared_ip_guard",
+                format!(
+                    "Общий IP используется {} доменами; правило IP:порт пропущено",
+                    cand.shared_ip_domains
+                ),
+            ));
+        }
+    }
+    None
+}
+
+async fn probe_tcp_port_direct(target_host_or_ip: &str, port: u16, timeout: Duration) -> bool {
+    use tokio::io::AsyncReadExt;
+    let deadline = tokio::time::Instant::now() + timeout;
+    let target_addr = if target_host_or_ip.contains(':') && !target_host_or_ip.starts_with('[') {
+        format!("[{target_host_or_ip}]:{port}")
+    } else {
+        format!("{target_host_or_ip}:{port}")
+    };
+    let conn = tokio::time::timeout_at(
+        deadline,
+        crate::net_stack::connect_tcp_bypass_host(&target_addr),
+    )
+    .await;
+    let Ok(Ok(mut stream)) = conn else {
+        return false;
+    };
+    if port != 22 {
+        return true;
+    }
+    let mut buf = [0u8; 16];
+    matches!(
+        tokio::time::timeout_at(deadline, stream.read(&mut buf)).await,
+        Ok(Ok(n)) if n >= 4 && buf[..n].starts_with(b"SSH-")
+    )
+}
+
+async fn probe_tcp_port_via_http_connect(
+    proxy_port: u16,
+    target_host_or_ip: &str,
+    port: u16,
+    timeout: Duration,
+) -> bool {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let deadline = tokio::time::Instant::now() + timeout;
+    let conn = tokio::time::timeout_at(
+        deadline,
+        tokio::net::TcpStream::connect(("127.0.0.1", proxy_port)),
+    )
+    .await;
+    let Ok(Ok(mut stream)) = conn else {
+        return false;
+    };
+    let host_hdr = if target_host_or_ip.contains(':') && !target_host_or_ip.starts_with('[') {
+        format!("[{target_host_or_ip}]")
+    } else {
+        target_host_or_ip.to_string()
+    };
+    let req = format!("CONNECT {host_hdr}:{port} HTTP/1.1\r\nHost: {host_hdr}:{port}\r\n\r\n");
+    if tokio::time::timeout_at(deadline, stream.write_all(req.as_bytes()))
+        .await
+        .is_err()
+    {
+        return false;
+    }
+    let mut resp = Vec::with_capacity(256);
+    let mut chunk = [0u8; 256];
+    let mut header_end = None;
+    while resp.len() < 2048 {
+        match tokio::time::timeout_at(deadline, stream.read(&mut chunk)).await {
+            Ok(Ok(0)) | Ok(Err(_)) | Err(_) => return false,
+            Ok(Ok(n)) => {
+                resp.extend_from_slice(&chunk[..n]);
+                if let Some(pos) = resp.windows(4).position(|w| w == b"\r\n\r\n") {
+                    header_end = Some(pos + 4);
+                    break;
+                }
+            }
+        }
+    }
+    let Some(end_idx) = header_end else {
+        return false;
+    };
+    let head = String::from_utf8_lossy(&resp[..end_idx]);
+    let status_line = head.lines().next().unwrap_or("");
+    if !status_line.contains(" 200") {
+        return false;
+    }
+    if port != 22 {
+        return true;
+    }
+    let mut banner = resp[end_idx..].to_vec();
+    while banner.len() < 4 {
+        match tokio::time::timeout_at(deadline, stream.read(&mut chunk)).await {
+            Ok(Ok(0)) | Ok(Err(_)) | Err(_) => return false,
+            Ok(Ok(n)) => banner.extend_from_slice(&chunk[..n]),
+        }
+    }
+    banner.starts_with(b"SSH-")
+}
+
+async fn apply_detected_port_rules_batch(
+    state: &Arc<AppState>,
+    core: &Arc<CoreManager>,
+    items: &[(String, String)],
+) -> anyhow::Result<usize> {
+    if items.is_empty() {
+        return Ok(0);
+    }
+    let mut candidate = {
+        let guard = state.data.read().await;
+        clone_store_boxed(&guard)
+    };
+    let mut added = 0usize;
+    for (sec_id, rule) in items {
+        if let Some(sec) = candidate.sections.iter_mut().find(|s| s.id == *sec_id)
+            && !sec.user_port_rules.iter().any(|r| r == rule)
+            && sec.user_port_rules.len() < MAX_SECTION_USER_DOMAINS
+        {
+            sec.user_port_rules.push(rule.clone());
+            added += 1;
+        }
+    }
+    if added == 0 {
+        return Ok(0);
+    }
+    Box::pin(commit_boxed_candidate(state, candidate)).await?;
+    let _ = Box::pin(core.apply_or_reload()).await;
+    Ok(added)
+}
+
 /// Snapshot of Smart Detect 2.0 configuration, resolved target sections, learned domains, and runtime status.
 pub async fn get_status(state: &Arc<AppState>) -> Value {
     let data = Box::new(state.data.read().await.clone());
@@ -2436,6 +2855,9 @@ pub async fn get_status(state: &Arc<AppState>) -> Value {
         "expand_to_root": data.settings.smart_detect_expand_to_root,
         "exclude": data.settings.smart_detect_exclude,
         "exclude_lists": data.settings.smart_detect_exclude_lists,
+        "tcp_ports_enabled": data.settings.smart_detect_tcp_ports_enabled,
+        "tcp_ports": normalize_smart_detect_tcp_ports(&data.settings.smart_detect_tcp_ports),
+        "ip_port_rules": data.settings.smart_detect_ip_port_rules,
         "persistent": data.settings.ai_persistent_smart_detect,
         "last_tick_unix": rt.last_tick_unix,
         "paused_reason": rt.paused_reason,
@@ -2455,6 +2877,7 @@ pub async fn get_status(state: &Arc<AppState>) -> Value {
         "adaptive_suppressed_probes": rt.adaptive_suppressed_probes,
         "network_epoch_resets": rt.network_epoch_resets,
         "recent_events": rt.recent_events,
+        "recent_skips": rt.recent_skips,
         "detected_domains": detected_domains,
     })
 }
@@ -2472,6 +2895,9 @@ fn snapshot_smart_detect_tick_store(data: &RouterStoreData) -> Box<RouterStoreDa
     snap.settings.smart_detect_exclude_lists = data.settings.smart_detect_exclude_lists.clone();
     snap.settings.smart_detect_exclude_clients = data.settings.smart_detect_exclude_clients.clone();
     snap.settings.smart_detect_exclude_ips = data.settings.smart_detect_exclude_ips.clone();
+    snap.settings.smart_detect_tcp_ports_enabled = data.settings.smart_detect_tcp_ports_enabled;
+    snap.settings.smart_detect_tcp_ports = data.settings.smart_detect_tcp_ports.clone();
+    snap.settings.smart_detect_ip_port_rules = data.settings.smart_detect_ip_port_rules;
     snap.sections = data
         .sections
         .iter()
@@ -2491,6 +2917,7 @@ fn snapshot_smart_detect_tick_store(data: &RouterStoreData) -> Box<RouterStoreDa
             community_lists: sec.community_lists.clone(),
             domains: sec.domains.clone(),
             user_domains: sec.user_domains.clone(),
+            user_port_rules: sec.user_port_rules.clone(),
             exclude_domains: sec.exclude_domains.clone(),
             ..Default::default()
         })
@@ -3128,9 +3555,16 @@ async fn run_smart_detect_tick_with_canary(
     }
 
     let is_plus = smart_detect_mode.eq_ignore_ascii_case("plus");
+    let extra_tcp_ports = if is_plus && data_snap.settings.smart_detect_tcp_ports_enabled {
+        normalize_smart_detect_tcp_ports(&data_snap.settings.smart_detect_tcp_ports)
+    } else {
+        Vec::new()
+    };
+    let mut anomaly_ports: Vec<u16> = vec![80, 443];
+    anomaly_ports.extend(extra_tcp_ports.iter().copied());
     let (anomalies_res, flight_res) = if is_plus {
         tokio::join!(
-            Box::pin(core.get_core_anomalies_filtered(Some(1), &[80, 443], Some("tcp"))),
+            Box::pin(core.get_core_anomalies_filtered(Some(1), &anomaly_ports, Some("tcp"))),
             Box::pin(core.get_core_flight_query_with_options(
                 false,
                 None,
@@ -3159,12 +3593,22 @@ async fn run_smart_detect_tick_with_canary(
             )),
         )
     };
+    let anomalies_ok = anomalies_res.ok();
     let flight_ok = flight_res.ok();
     let candidates = extract_direct_failure_candidates(
-        anomalies_res.ok().as_ref(),
+        anomalies_ok.as_ref(),
         flight_ok.as_ref(),
         &smart_detect_mode,
     );
+    let tcp_port_candidates = if !extra_tcp_ports.is_empty() {
+        extract_direct_tcp_port_candidates(
+            anomalies_ok.as_ref(),
+            flight_ok.as_ref(),
+            &extra_tcp_ports,
+        )
+    } else {
+        Vec::new()
+    };
     let healthy_hosts = if is_plus {
         extract_direct_healthy_hosts(flight_ok.as_ref())
     } else {
@@ -3361,6 +3805,132 @@ async fn run_smart_detect_tick_with_canary(
         }
         if let Some((reason, detail)) = live_notice {
             emit_paused_transition_live_event(state, &prev_paused_reason, &reason, &detail).await;
+        }
+    }
+
+    if !tcp_port_candidates.is_empty()
+        && let Some(target_sec_id) = resolve_target_sections(&data_snap).into_iter().next()
+    {
+        let proxy_port = {
+            let eff_cfg = crate::core_mgr::CoreManager::effective_core_config_path_for(
+                state,
+                &state.data.read().await.settings,
+            );
+            let cfg_s = eff_cfg.to_string_lossy();
+            crate::core_mgr::read_inbound_port_from_config(
+                &cfg_s,
+                &format!("section-mixed-{target_sec_id}"),
+            )
+            .or_else(|| crate::core_mgr::read_inbound_port_from_config(&cfg_s, "service-mixed-in"))
+        };
+        let mut ready_ports: Vec<(String, u16)> = Vec::new();
+        {
+            let mut rt = rt_lock.write().await;
+            rt.tcp_port_streaks
+                .retain(|_, s| now.saturating_sub(s.last_seen_unix) < 120);
+            for cand in tcp_port_candidates {
+                let target_str = cand
+                    .host
+                    .clone()
+                    .or_else(|| cand.ip.map(|a| a.to_string()))
+                    .unwrap_or_default();
+                if target_str.is_empty() {
+                    continue;
+                }
+                if let Some((reason, detail)) = classify_tcp_port_candidate_skip(
+                    &cand,
+                    data_snap.settings.smart_detect_ip_port_rules,
+                    &data_snap.settings.smart_detect_exclude_ips,
+                ) {
+                    record_skip(
+                        &mut rt,
+                        SmartDetectSkipRecord {
+                            timestamp: now,
+                            target: target_str,
+                            port: cand.port,
+                            reason: reason.to_string(),
+                            detail,
+                        },
+                    );
+                    continue;
+                }
+                let rule_str = if target_str.contains(':') {
+                    format!("[{target_str}]:{}", cand.port)
+                } else {
+                    format!("{target_str}:{}", cand.port)
+                };
+                if data_snap
+                    .sections
+                    .iter()
+                    .any(|s| s.id == target_sec_id && s.user_port_rules.contains(&rule_str))
+                {
+                    continue;
+                }
+                let key = (target_str.clone(), cand.port);
+                let streak = rt.tcp_port_streaks.entry(key).or_insert(CandidateStreak {
+                    first_fail_unix: now,
+                    last_seen_unix: now,
+                    failures: 0,
+                });
+                if now.saturating_sub(streak.first_fail_unix) > 120 {
+                    streak.first_fail_unix = now;
+                    streak.failures = 0;
+                }
+                streak.last_seen_unix = now;
+                streak.failures = streak.failures.saturating_add(1);
+                if streak.failures >= 2 {
+                    ready_ports.push((target_str, cand.port));
+                }
+            }
+        }
+        let mut confirmed_rules: Vec<(String, String)> = Vec::new();
+        for (target_str, port) in ready_ports.into_iter().take(MAX_PROBES_PER_TICK) {
+            let Some(px_port) = proxy_port else {
+                break;
+            };
+            let direct_ok =
+                probe_tcp_port_direct(&target_str, port, Duration::from_millis(2500)).await;
+            if direct_ok {
+                continue;
+            }
+            let proxy_ok = probe_tcp_port_via_http_connect(
+                px_port,
+                &target_str,
+                port,
+                Duration::from_millis(3500),
+            )
+            .await;
+            if proxy_ok {
+                let rule_str = if target_str.contains(':') {
+                    format!("[{target_str}]:{port}")
+                } else {
+                    format!("{target_str}:{port}")
+                };
+                if should_apply {
+                    confirmed_rules.push((target_sec_id.clone(), rule_str.clone()));
+                }
+                let mut rt = rt_lock.write().await;
+                record_event(
+                    &mut rt,
+                    SmartDetectEvent {
+                        timestamp: now,
+                        domain: target_str,
+                        saved_rule: rule_str,
+                        section_id: target_sec_id.clone(),
+                        action: if should_apply {
+                            "port_rule_added".to_string()
+                        } else {
+                            "port_rule_detected".to_string()
+                        },
+                        detail: format!(
+                            "TCP порт {port} недоступен напрямую и подтверждён через прокси"
+                        ),
+                    },
+                );
+            }
+        }
+        if !confirmed_rules.is_empty() {
+            let _ = apply_detected_port_rules_batch(state, core, &confirmed_rules).await;
         }
     }
 
@@ -6356,5 +6926,92 @@ mod tests {
         });
         assert_eq!(delay_from_batch(&both_403, "direct"), None);
         assert_eq!(delay_from_batch(&both_403, "proxy"), None);
+    }
+
+    #[test]
+    fn tcp_port_helpers_normalize_guard_and_skip() {
+        assert_eq!(
+            normalize_smart_detect_tcp_ports(&[22, 0, 53, 80, 443, 853, 22, 2222]),
+            vec![22, 2222]
+        );
+        assert!(is_lan_or_non_routable_ip("192.168.1.10".parse().unwrap()));
+        assert!(is_lan_or_non_routable_ip("198.18.0.5".parse().unwrap()));
+        assert!(is_lan_or_non_routable_ip("100.64.0.1".parse().unwrap()));
+        assert!(!is_lan_or_non_routable_ip("1.1.1.1".parse().unwrap()));
+
+        let flight = json!({
+            "records": [
+                {"outbound": "direct", "network": "tcp", "destination": "1.1.1.1:22", "host": "a.example.com", "status": "completed"},
+                {"outbound": "direct", "network": "tcp", "destination": "1.1.1.1:22", "host": "b.example.com", "status": "completed"},
+                {"outbound": "direct", "network": "tcp", "destination": "1.1.1.1:22", "status": "error", "error_kind": "timeout"}
+            ]
+        });
+        let cands = extract_direct_tcp_port_candidates(None, Some(&flight), &[22]);
+        assert_eq!(cands.len(), 1);
+        assert_eq!(cands[0].shared_ip_domains, 2);
+        assert_eq!(
+            classify_tcp_port_candidate_skip(&cands[0], false, &[]).map(|(r, _)| r),
+            Some("ip_port_rules_disabled")
+        );
+        assert_eq!(
+            classify_tcp_port_candidate_skip(&cands[0], true, &[]).map(|(r, _)| r),
+            Some("shared_ip_guard")
+        );
+
+        let lan_cand = TcpPortCandidate {
+            host: None,
+            ip: Some("192.168.1.50".parse().unwrap()),
+            port: 22,
+            shared_ip_domains: 0,
+        };
+        assert_eq!(
+            classify_tcp_port_candidate_skip(&lan_cand, true, &[]).map(|(r, _)| r),
+            Some("lan_or_non_routable")
+        );
+    }
+
+    #[tokio::test]
+    async fn tcp_port_probes_validate_ssh_banner_direct_and_http_connect() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let ssh_srv = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let ssh_port = ssh_srv.local_addr().unwrap().port();
+        let bad_srv = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let bad_port = bad_srv.local_addr().unwrap().port();
+
+        let _t1 = tokio::spawn(async move {
+            while let Ok((mut s, _)) = ssh_srv.accept().await {
+                let _ = s.write_all(b"SSH-2.0-OpenSSH_9.6\r\n").await;
+            }
+        });
+        let _t2 = tokio::spawn(async move {
+            while let Ok((mut s, _)) = bad_srv.accept().await {
+                let _ = s.write_all(b"HTTP/1.1 200 OK\r\n\r\n").await;
+            }
+        });
+
+        let proxy_srv = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy_port = proxy_srv.local_addr().unwrap().port();
+        let _tp = tokio::spawn(async move {
+            while let Ok((mut client, _)) = proxy_srv.accept().await {
+                let mut buf = [0u8; 512];
+                let Ok(n) = client.read(&mut buf).await else {
+                    continue;
+                };
+                if n == 0 {
+                    continue;
+                }
+                let _ = client
+                    .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                    .await;
+                let _ = client.write_all(b"SSH-2.0-OpenSSH_9.6\r\n").await;
+            }
+        });
+
+        assert!(probe_tcp_port_direct("127.0.0.1", ssh_port, Duration::from_secs(1)).await);
+        assert!(probe_tcp_port_direct("127.0.0.1", bad_port, Duration::from_secs(1)).await);
+        assert!(
+            probe_tcp_port_via_http_connect(proxy_port, "127.0.0.1", 22, Duration::from_secs(1))
+                .await
+        );
     }
 }

@@ -171,6 +171,40 @@ export function LocalDevicesView(_props: Partial<ScreenProps>) {
     }
   };
 
+  const fullInterceptList = useMemo(() => {
+    const raw = asRecord(store?.settings).selective_full_intercept_clients;
+    return Array.isArray(raw) ? raw.map((v) => asString(v).trim()).filter(Boolean) : [];
+  }, [store?.settings]);
+  const selectiveEnabled = asRecord(store?.settings).selective_tproxy !== false;
+
+  const isFullIntercept = (dev: MergedLanDevice) => {
+    const ip = dev.ip.trim().toLowerCase();
+    const mac = dev.mac.trim().toLowerCase();
+    return fullInterceptList.some((v) => {
+      const n = v.toLowerCase();
+      return (ip && n === ip) || (mac && n === mac);
+    });
+  };
+
+  const handleToggleFullIntercept = (dev: MergedLanDevice) => {
+    const ip = dev.ip.trim().toLowerCase();
+    const mac = dev.mac.trim().toLowerCase();
+    const active = isFullIntercept(dev);
+    const next = active
+      ? fullInterceptList.filter((v) => {
+          const n = v.toLowerCase();
+          return n !== ip && (!mac || n !== mac);
+        })
+      : [...fullInterceptList, dev.ip.trim()];
+    return runDevAction(
+      () => endpoints.config.saveSettings({ selective_full_intercept_clients: next }),
+      active
+        ? tr('Полный перехват отключён', 'Full interception disabled')
+        : tr('Включён полный перехват', 'Full interception enabled'),
+      'store',
+    );
+  };
+
   const handleAssignSection = (ip: string, sectionId: string) =>
     runDevAction(
       () =>
@@ -424,6 +458,18 @@ export function LocalDevicesView(_props: Partial<ScreenProps>) {
                               <IconGlobe size={12} />
                             </button>
                           )}
+                          {dev.ip && selectiveEnabled && (
+                            <button
+                              type="button"
+                              class={`tachyon-studio-action-btn${isFullIntercept(dev) ? ' is-active' : ''}`}
+                              disabled={dev.directBypass}
+                              title={isFullIntercept(dev) ? tr('Отключить полный перехват', 'Disable full interception') : tr('Полный перехват в селективном режиме', 'Full interception in selective mode')}
+                              data-device-full-intercept={dev.ip}
+                              onClick={() => void handleToggleFullIntercept(dev)}
+                            >
+                              {tr('Full', 'Full')}
+                            </button>
+                          )}
                           {dev.ip && (
                             <button type="button" class="tachyon-studio-action-btn" aria-label={tr('Изменить', 'Edit')} onClick={() => openMetaModal(dev)}>
                               <IconEdit size={12} />
@@ -473,6 +519,16 @@ export function LocalDevicesView(_props: Partial<ScreenProps>) {
                       >
                         <IconGlobe size={12} />
                         <span>{dev.directBypass ? tr('Direct вкл.', 'Direct On') : 'Direct'}</span>
+                      </button>
+                    )}
+                    {dev.ip && selectiveEnabled && (
+                      <button
+                        type="button"
+                        class={`tachyon-studio-action-btn${isFullIntercept(dev) ? ' is-active' : ''}`}
+                        disabled={dev.directBypass}
+                        onClick={() => void handleToggleFullIntercept(dev)}
+                      >
+                        <span>{isFullIntercept(dev) ? tr('Full вкл.', 'Full On') : 'Full'}</span>
                       </button>
                     )}
                     {dev.ip && (

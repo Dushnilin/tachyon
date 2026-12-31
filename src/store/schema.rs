@@ -104,6 +104,8 @@ pub struct GlobalSettings {
     #[serde(default = "default_true")]
     pub selective_tproxy: bool,
     #[serde(default)]
+    pub selective_full_intercept_clients: Vec<String>,
+    #[serde(default)]
     pub ebpf_interfaces: Vec<String>,
     #[serde(default = "default_true")]
     pub ebpf_auto_fallback_tproxy: bool,
@@ -349,6 +351,15 @@ pub struct GlobalSettings {
     pub smart_detect_exclude_clients: Vec<String>,
     #[serde(default)]
     pub smart_detect_exclude_ips: Vec<String>,
+    #[serde(default)]
+    pub smart_detect_tcp_ports_enabled: bool,
+    #[serde(
+        default = "default_smart_detect_tcp_ports",
+        deserialize_with = "deserialize_smart_detect_tcp_ports"
+    )]
+    pub smart_detect_tcp_ports: Vec<u16>,
+    #[serde(default)]
+    pub smart_detect_ip_port_rules: bool,
 
     #[serde(default = "default_sub_engine")]
     pub subscription_engine: String,
@@ -686,6 +697,7 @@ impl Default for GlobalSettings {
             default_tunnel_section: "Main".to_string(),
             proxy_mode: "tproxy".to_string(),
             selective_tproxy: true,
+            selective_full_intercept_clients: Vec::new(),
             ebpf_interfaces: Vec::new(),
             ebpf_auto_fallback_tproxy: true,
             ebpf_stats_enabled: true,
@@ -808,6 +820,9 @@ impl Default for GlobalSettings {
             smart_detect_exclude_lists: Vec::new(),
             smart_detect_exclude_clients: Vec::new(),
             smart_detect_exclude_ips: Vec::new(),
+            smart_detect_tcp_ports_enabled: false,
+            smart_detect_tcp_ports: default_smart_detect_tcp_ports(),
+            smart_detect_ip_port_rules: false,
             subscription_engine: "core".to_string(),
             list_update_enabled: true,
             update_interval: "3h".to_string(),
@@ -1129,6 +1144,8 @@ pub struct RoutingSection {
     pub exclude_domains: Vec<String>,
     #[serde(default)]
     pub user_subnets: Vec<String>,
+    #[serde(default)]
+    pub user_port_rules: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user_subnets_raw: Option<String>,
     #[serde(default)]
@@ -2399,6 +2416,8 @@ pub struct OutboundSource {
     pub download_via_proxy_enabled: bool,
     #[serde(default)]
     pub download_via_proxy_section: String,
+    #[serde(default)]
+    pub download_via_proxy_strict: bool,
     #[serde(default = "default_true")]
     pub auto_user_agent: bool,
     #[serde(default)]
@@ -2527,6 +2546,7 @@ pub(crate) fn subscription_fetch_settings_changed(
         || prev.subscription_insecure != cur.subscription_insecure
         || prev.download_via_proxy_enabled != cur.download_via_proxy_enabled
         || prev.download_via_proxy_section.trim() != cur.download_via_proxy_section.trim()
+        || prev.download_via_proxy_strict != cur.download_via_proxy_strict
         || prev.auto_user_agent != cur.auto_user_agent
         || prev.user_agent.trim() != cur.user_agent.trim()
         || prev.auto_hwid != cur.auto_hwid
@@ -4067,4 +4087,79 @@ pub(crate) fn port_in_range_spec(port: u16, spec: &str) -> bool {
         }
     }
     false
+}
+
+fn default_smart_detect_tcp_ports() -> Vec<u16> {
+    vec![22]
+}
+
+pub(crate) fn normalize_smart_detect_tcp_ports(ports: &[u16]) -> Vec<u16> {
+    let mut out = Vec::new();
+    for &p in ports {
+        if matches!(p, 0 | 53 | 80 | 443 | 853) || out.contains(&p) {
+            continue;
+        }
+        out.push(p);
+        if out.len() >= 8 {
+            break;
+        }
+    }
+    out.sort_unstable();
+    out
+}
+
+fn deserialize_smart_detect_tcp_ports<'de, D>(deserializer: D) -> Result<Vec<u16>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum PortToken {
+        Num(u64),
+        Str(String),
+    }
+
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum PortsInput {
+        List(Vec<PortToken>),
+        Single(String),
+    }
+
+    let input = Option::<PortsInput>::deserialize(deserializer)?;
+    let mut out = Vec::new();
+    let mut push_port = |p: u16| {
+        if p > 0 && !out.contains(&p) {
+            out.push(p);
+        }
+    };
+    match input {
+        None => return Ok(default_smart_detect_tcp_ports()),
+        Some(PortsInput::Single(s)) => {
+            for tok in s.split([',', ';', ' ']) {
+                if let Ok(p) = tok.trim().parse::<u16>() {
+                    push_port(p);
+                }
+            }
+        }
+        Some(PortsInput::List(items)) => {
+            for item in items {
+                match item {
+                    PortToken::Num(n) => {
+                        if let Ok(p) = u16::try_from(n) {
+                            push_port(p);
+                        }
+                    }
+                    PortToken::Str(s) => {
+                        for tok in s.split([',', ';', ' ']) {
+                            if let Ok(p) = tok.trim().parse::<u16>() {
+                                push_port(p);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(out)
 }

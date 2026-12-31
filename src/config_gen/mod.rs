@@ -2121,6 +2121,62 @@ fn normalize_anycast_domain_token(raw: &str) -> Option<String> {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum UserPortTarget {
+    Domain(String),
+    Cidr(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ParsedUserPortRule {
+    pub port: u16,
+    pub target: UserPortTarget,
+}
+
+/// Parse `<domain>:<port>`, `<ipv4_or_cidr>:<port>`, or `[<ipv6_or_cidr>]:<port>`.
+pub(crate) fn parse_user_port_rule(raw: &str) -> Option<ParsedUserPortRule> {
+    let trimmed = raw.split('#').next().unwrap_or("").trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let (host_part, port_part) = if let Some(rest) = trimmed.strip_prefix('[') {
+        let (addr, after) = rest.split_once("]:")?;
+        (addr.trim(), after.trim())
+    } else {
+        let (addr, after) = trimmed.rsplit_once(':')?;
+        if addr.contains(':') {
+            return None;
+        }
+        (addr.trim(), after.trim())
+    };
+    let port = port_part.parse::<u16>().ok().filter(|&p| p > 0)?;
+    if host_part.is_empty() {
+        return None;
+    }
+    if let Some(cidr) = parse_valid_cidr_token(host_part) {
+        return Some(ParsedUserPortRule {
+            port,
+            target: UserPortTarget::Cidr(cidr),
+        });
+    }
+    let dom = host_part
+        .trim_start_matches('.')
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if dom.is_empty()
+        || !dom.contains('.')
+        || dom
+            .bytes()
+            .any(|b| !(b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'.'))
+    {
+        return None;
+    }
+    Some(ParsedUserPortRule {
+        port,
+        target: UserPortTarget::Domain(dom),
+    })
+}
+
 pub(crate) fn parse_anycast_ip_override(raw: &str) -> Option<(String, String)> {
     let trimmed = raw.split('#').next().unwrap_or("").trim();
     if trimmed.is_empty() {
@@ -5792,11 +5848,19 @@ fn compile_core_config_with_rt_dir(
                 let mut dns_sec_domains: Vec<String> = Vec::new();
                 let mut seen_dns_domains: std::collections::HashSet<String> =
                     std::collections::HashSet::new();
-                // Inline domains on the section itself.
+                // Inline domains on the section itself (including domain targets from user_port_rules).
                 for d in sec.user_domains.iter().chain(sec.domains.iter()) {
                     let t = d.trim().to_string();
                     if !t.is_empty() && seen_dns_domains.insert(t.to_ascii_lowercase()) {
                         dns_sec_domains.push(d.trim().to_string());
+                    }
+                }
+                for raw_pr in &sec.user_port_rules {
+                    if let Some(parsed) = parse_user_port_rule(raw_pr)
+                        && let UserPortTarget::Domain(dom) = parsed.target
+                        && seen_dns_domains.insert(dom.clone())
+                    {
+                        dns_sec_domains.push(dom);
                     }
                 }
                 // Domains from active condition_refs (atomic, non-inverted only).
@@ -6758,6 +6822,48 @@ fn compile_core_config_with_rt_dir(
                 }
                 section_matched_any = true;
             }
+        }
+
+        for raw_pr in &sec.user_port_rules {
+            let Some(parsed) = parse_user_port_rule(raw_pr) else {
+                continue;
+            };
+            let base_rule = match parsed.target {
+                UserPortTarget::Domain(dom) => json!({
+                    "network": "tcp",
+                    "port": [parsed.port],
+                    "domain_suffix": [dom],
+                    "outbound": target_outbound_tag,
+                }),
+                UserPortTarget::Cidr(cidr) => json!({
+                    "network": "tcp",
+                    "port": [parsed.port],
+                    "ip_cidr": [cidr],
+                    "outbound": target_outbound_tag,
+                }),
+            };
+            let wrapped = wrap_rule_with_inverted_subrules(
+                base_rule,
+                &sec_exc_dom_and_src_subs,
+                &sec_exc_route_only_subs,
+            );
+            if !section_emitted_rules.contains(&wrapped) {
+                maybe_emit_ip_pre_resolve(
+                    &mut rules,
+                    &wrapped,
+                    &sec.source_macs,
+                    &rule_sets,
+                    store.settings.fakeip_enabled,
+                    pre_resolve_ip,
+                    &target_outbound_tag,
+                    has_following_catchall,
+                    resolve_dns_server,
+                    &mut emitted_ip_resolve_keys,
+                );
+                section_emitted_rules.push(wrapped.clone());
+                rules.push(wrapped);
+            }
+            section_matched_any = true;
         }
 
         let section_has_route_matchers = section_matched_any
@@ -10732,12 +10838,22 @@ fn collect_section_aaaa_noerror_dns_rules(
         }
     }
 
+    let mut port_rule_domains: Vec<String> = Vec::new();
+    for raw_pr in &sec.user_port_rules {
+        if let Some(parsed) = parse_user_port_rule(raw_pr)
+            && let UserPortTarget::Domain(dom) = parsed.target
+            && !port_rule_domains.contains(&dom)
+        {
+            port_rule_domains.push(dom);
+        }
+    }
     let has_inline_dns_targets = !sec.community_lists.is_empty()
         || !sec.rule_set_urls.is_empty()
         || !sec.rule_set_with_subnets.is_empty()
         || !sec.domain_ip_lists.is_empty()
         || !sec.domains.is_empty()
         || !sec.user_domains.is_empty()
+        || !port_rule_domains.is_empty()
         || !sec.geoip_codes.is_empty()
         || !sec.geosite_codes.is_empty();
     let has_inline_dns_scope = !sec.source_ip_cidr.is_empty() || !sec.source_macs.is_empty();
@@ -10765,7 +10881,12 @@ fn collect_section_aaaa_noerror_dns_rules(
             rule_set_with_subnets: sec.rule_set_with_subnets.clone(),
             domain_ip_lists: sec.domain_ip_lists.clone(),
             domains: sec.domains.clone(),
-            user_domains: sec.user_domains.clone(),
+            user_domains: sec
+                .user_domains
+                .iter()
+                .cloned()
+                .chain(port_rule_domains)
+                .collect(),
             geoip_codes: sec.geoip_codes.clone(),
             geoip_mode: sec_eff_geoip_mode,
             geosite_codes: sec.geosite_codes.clone(),
@@ -17068,4 +17189,37 @@ fn build_condition_rules(
         out_rules.push(wrapped);
     }
     out_rules
+}
+
+#[cfg(test)]
+mod user_port_rule_tests {
+    use super::*;
+
+    #[test]
+    fn parse_user_port_rule_supports_domain_ipv4_cidr_and_ipv6() {
+        assert_eq!(
+            parse_user_port_rule("git.example.com:22"),
+            Some(ParsedUserPortRule {
+                port: 22,
+                target: UserPortTarget::Domain("git.example.com".to_string()),
+            })
+        );
+        assert_eq!(
+            parse_user_port_rule("203.0.113.10:2222"),
+            Some(ParsedUserPortRule {
+                port: 2222,
+                target: UserPortTarget::Cidr("203.0.113.10/32".to_string()),
+            })
+        );
+        assert_eq!(
+            parse_user_port_rule("[2001:db8::10]:22"),
+            Some(ParsedUserPortRule {
+                port: 22,
+                target: UserPortTarget::Cidr("2001:db8::10/128".to_string()),
+            })
+        );
+        assert!(parse_user_port_rule("example.com:0").is_none());
+        assert!(parse_user_port_rule("2001:db8::10").is_none());
+        assert!(parse_user_port_rule("").is_none());
+    }
 }

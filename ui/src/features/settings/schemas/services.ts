@@ -447,6 +447,44 @@ export const SERVICES_SCHEMA: readonly SettingsFieldSpec[] = [
       asText(values.smart_detect_mode, 'default') === 'plus',
   },
   {
+    uciKey: 'smart_detect_tcp_ports_enabled',
+    type: 'switch',
+    fullOnly: true,
+    labelRu: 'Анализ доп. TCP-портов (Smart Detect Plus)',
+    labelEn: 'Extra TCP port probing (Smart Detect Plus)',
+    dynamicDesc: () => tr('Проверять недоступные прямые TCP-порты (например SSH 22).', 'Probe failing direct TCP ports (e.g. SSH 22).'),
+    defaultValue: false,
+    depends: (values) =>
+      isTruthy(values.smart_detect) &&
+      asText(values.smart_detect_mode, 'default') === 'plus',
+  },
+  {
+    uciKey: 'smart_detect_tcp_ports',
+    type: 'dynlist',
+    fullOnly: true,
+    labelRu: 'Дополнительные TCP-порты',
+    labelEn: 'Extra TCP ports',
+    dynamicDesc: () => tr('Список TCP-портов (кроме 53, 80, 443, 853). По умолчанию 22.', 'TCP ports (excluding 53, 80, 443, 853). Default: 22.'),
+    placeholder: '22',
+    depends: (values) =>
+      isTruthy(values.smart_detect) &&
+      asText(values.smart_detect_mode, 'default') === 'plus' &&
+      isTruthy(values.smart_detect_tcp_ports_enabled),
+  },
+  {
+    uciKey: 'smart_detect_ip_port_rules',
+    type: 'switch',
+    fullOnly: true,
+    labelRu: 'Создавать IP:порт правила (без домена)',
+    labelEn: 'Create IP:port rules (without domain)',
+    dynamicDesc: () => tr('Разрешить правила IP:порт для неразделяемых публичных адресов.', 'Allow IP:port rules for non-shared public IPs.'),
+    defaultValue: false,
+    depends: (values) =>
+      isTruthy(values.smart_detect) &&
+      asText(values.smart_detect_mode, 'default') === 'plus' &&
+      isTruthy(values.smart_detect_tcp_ports_enabled),
+  },
+  {
     uciKey: '_smart_detect_domains',
     type: 'custom',
     fullOnly: true,

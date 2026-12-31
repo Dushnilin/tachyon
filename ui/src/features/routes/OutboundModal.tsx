@@ -156,7 +156,7 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
     const out: JsonRecord = { ...base };
     for (const k of 'name subscription_update_interval user_agent hwid node_prefix amnezia_conf_text amnezia_premium_key amnezia_premium_endpoint amnezia_premium_public_key amnezia_premium_protocol wg_endpoint wg_local_address wg_private_key wg_peer_public_key wg_preshared_key awg_keepalive awg_version awg_h1 awg_h2 awg_h3 awg_h4 awg_i1 awg_i2 awg_i3 awg_i4 awg_i5 awg_j1 awg_j2 awg_j3 awg_header_protection_key warp_reserved warp_fake_packets warp_fake_packets_size warp_fake_packets_delay warp_fake_packets_mode node_prefix_bg node_prefix_color subscription_update_jitter download_via_proxy_section device_os ver_os device_model device_locale app_version accept_language urltest_idle_timeout tls_fingerprint tls_fragment_mode tcp_fragment_length tcp_fragment_delay outbound_detour_section bind_interface domain_resolver_dns_type domain_resolver_dns_server desync_fake_payload desync_udp_fake_payload desync_udp_out_range desync_opts openvpn_proto openvpn_cipher openvpn_auth openvpn_ca openvpn_cert openvpn_key openvpn_tls_auth openvpn_tls_crypt openvpn_key_direction openvpn_config warp_device_id warp_private_key warp_peer_public_key warp_server warp_local_address fptn_access_token fptn_sni fptn_preferred_server server username password uuid method flow transport transport_path transport_host sni reality_public_key reality_short_id openconnect_protocol openconnect_authgroup openconnect_servercert masque_uri masque_sni csqtt_server csqtt_password csqtt_mode csqtt_obfs csqtt_uri csqtt_turn_transport csqtt_turn_username csqtt_turn_password csqtt_vk_auth_mode csqtt_vk_cookie csqtt_device_id csqtt_wg_private_key csqtt_wg_peer_public_key csqtt_wg_address tailscale_auth_key tailscale_control_url tailscale_hostname tailscale_use_exit_node mtproto_ws_path mtproto_ws_fallback mtproto_ws_dc_ips mtproto_transport desync_preset desync_mode desync_fooling desync_split_pos desync_fake_sni interface_name custom_json'.split(' ')) out[k] = asString(base[k], '');
     for (const k of 'awg_jc awg_jmin awg_jmax awg_s1 awg_s2 awg_s3 awg_s4 awg_itime desync_repeats desync_split_delay_ms desync_seqovl desync_wsize desync_udplen desync_udp_repeats desync_udp_fake_ttl openvpn_mtu warp_server_port masque_mtu csqtt_server_port csqtt_workers csqtt_mtu'.split(' ')) out[k] = asNumber(base[k], 0);
-    for (const k of 'subscription_insecure prefix_nodes awg_random_trailers awg_disable_cookies download_via_proxy_enabled custom_device_headers include_urltest_groups hide_urltest_group_outbounds hide_detour_outbounds tls_insecure outbound_detour_enabled hidden vpn_disable_default_resolvers domain_resolver_enabled desync_tlsrec_first desync_host_fake desync_syndata desync_ipfrag insecure openconnect_no_dtls openconnect_hip_report csqtt_chunk1'.split(' ')) out[k] = asBool(base[k], false);
+    for (const k of 'subscription_insecure prefix_nodes awg_random_trailers awg_disable_cookies download_via_proxy_enabled download_via_proxy_strict custom_device_headers include_urltest_groups hide_urltest_group_outbounds hide_detour_outbounds tls_insecure outbound_detour_enabled hidden vpn_disable_default_resolvers domain_resolver_enabled desync_tlsrec_first desync_host_fake desync_syndata desync_ipfrag insecure openconnect_no_dtls openconnect_hip_report csqtt_chunk1'.split(' ')) out[k] = asBool(base[k], false);
     out.mtproto_telegram_ws = base.mtproto_telegram_ws === undefined ? true : asBool(base.mtproto_telegram_ws, true);
     for (const k of 'subscription_urls proxy_links merged_subscription_ids subscription_filter_include_keywords subscription_filter_exclude_keywords include_protocols exclude_protocols vpn_dns_domains outbound_jsons server_interfaces csqtt_turn_urls csqtt_vk_client_ids tor_bridges desync_sni_pool'.split(' ')) out[k] = parseStringList(base[k]);
     const quicFakeRaw = base.desync_quic_fake ?? base.desync_udp_fake;
@@ -679,8 +679,12 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
               )}
               {rowSw('show_dashboard_metadata', tr('Метаданные на дашборде', 'Dashboard metadata'), true)}
               {rowSw('download_via_proxy_enabled', tr('Загружать через секцию', 'Download via section'))}
-              {asBool(draft.download_via_proxy_enabled, false) &&
-                rowSel('download_via_proxy_section', tr('Секция загрузки', 'Download section'), sectionOpts)}
+              {asBool(draft.download_via_proxy_enabled, false) && (
+                <>
+                  {rowSel('download_via_proxy_section', tr('Секция загрузки', 'Download section'), sectionOpts)}
+                  {rowSw('download_via_proxy_strict', tr('Строгий режим прокси (без прямого отката)', 'Strict proxy mode (no direct fallback)'))}
+                </>
+              )}
               {rowLst('subscription_filter_include_keywords', tr('Ключевые слова (вкл)', 'Include keywords'))}
               {rowLst('subscription_filter_exclude_keywords', tr('Ключевые слова (искл)', 'Exclude keywords'))}
             </>
@@ -930,6 +934,9 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
               {rowTxt('subscription_update_interval', tr('Интервал обновления', 'Update interval'))}
               {rowSw('subscription_insecure', tr('Пропускать проверку TLS', 'Allow insecure TLS'))}
               {rowSw('auto_hwid', tr('Автоматический HWID', 'Auto HWID'), true)}
+              <div class="ty-muted" style={{ fontSize: '11.5px', marginTop: '-4px' }}>
+                {tr('Часть провайдеров проверяет x-hwid; отключение помогает при лимите устройств.', 'Some providers check x-hwid; turning this off can avoid device-limit errors.')}
+              </div>
             </>
           )}
 

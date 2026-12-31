@@ -1,6 +1,47 @@
 use super::*;
 use crate::store::JsonMapExt;
 
+pub(super) fn resolve_subscription_proxy_policy(
+    src: &crate::store::OutboundSource,
+    sec_proxy_ports: &HashMap<String, u16>,
+    global_sub_proxy: Option<u16>,
+    service_mixed_port: Option<u16>,
+) -> Result<(Option<String>, Option<String>), String> {
+    if src.download_via_proxy_enabled && src.download_via_proxy_strict {
+        let sec_id = src.download_via_proxy_section.trim();
+        let port = if !sec_id.is_empty() {
+            sec_proxy_ports.get(sec_id).copied()
+        } else {
+            global_sub_proxy.or(service_mixed_port)
+        };
+        let Some(p) = port else {
+            return Err(
+                "strict proxy mode: selected subscription proxy section is unavailable (direct fallback disabled)"
+                    .to_string(),
+            );
+        };
+        return Ok((Some(format!("http://127.0.0.1:{p}")), None));
+    }
+    let explicit_proxy_opt = if src.download_via_proxy_enabled {
+        sec_proxy_ports
+            .get(&src.download_via_proxy_section)
+            .copied()
+            .or(global_sub_proxy)
+            .or(service_mixed_port)
+    } else {
+        global_sub_proxy
+    }
+    .map(|p| format!("http://127.0.0.1:{p}"));
+    let auto_fallback_proxy_opt = if explicit_proxy_opt.is_none() {
+        service_mixed_port
+            .or_else(|| sec_proxy_ports.values().copied().min())
+            .map(|p| format!("http://127.0.0.1:{p}"))
+    } else {
+        None
+    };
+    Ok((explicit_proxy_opt, auto_fallback_proxy_opt))
+}
+
 impl CoreManager {
     /// Fetch URL via `curl` with optional HTTP/SOCKS proxy, bootstrap non-FakeIP `--resolve`,
     /// and multi-resolver DoH fallback (`1.1.1.1`, `8.8.8.8`, `dns.google`, `common.dot.dns.yandex.net`).
@@ -200,8 +241,31 @@ impl CoreManager {
         user_agent: Option<&str>,
         extra_headers: &[(String, String)],
     ) -> anyhow::Result<Vec<u8>> {
+        self.curl_fetch_with_headers_policy(
+            url,
+            include_headers,
+            timeout_secs,
+            proxy_url,
+            user_agent,
+            extra_headers,
+            false,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn curl_fetch_with_headers_policy(
+        &self,
+        url: &str,
+        include_headers: bool,
+        timeout_secs: u64,
+        proxy_url: Option<&str>,
+        user_agent: Option<&str>,
+        extra_headers: &[(String, String)],
+        strict_proxy: bool,
+    ) -> anyhow::Result<Vec<u8>> {
         let detailed = self
-            .curl_fetch_detailed(
+            .curl_fetch_detailed_with_policy(
                 url,
                 include_headers,
                 timeout_secs,
@@ -210,6 +274,7 @@ impl CoreManager {
                 user_agent,
                 extra_headers,
                 false,
+                strict_proxy,
             )
             .await
             .map_err(|e| anyhow::anyhow!("{}", e.message))?;
@@ -233,6 +298,33 @@ impl CoreManager {
         user_agent: Option<&str>,
         extra_headers: &[(String, String)],
         insecure: bool,
+    ) -> Result<CurlFetchResult, CurlFetchError> {
+        self.curl_fetch_detailed_with_policy(
+            url,
+            include_headers,
+            timeout_secs,
+            proxy_url,
+            fallback_proxy_url,
+            user_agent,
+            extra_headers,
+            insecure,
+            false,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn curl_fetch_detailed_with_policy(
+        &self,
+        url: &str,
+        include_headers: bool,
+        timeout_secs: u64,
+        proxy_url: Option<&str>,
+        fallback_proxy_url: Option<&str>,
+        user_agent: Option<&str>,
+        extra_headers: &[(String, String)],
+        insecure: bool,
+        strict_proxy: bool,
     ) -> Result<CurlFetchResult, CurlFetchError> {
         let max_t = timeout_secs.max(4).to_string();
         let ua = user_agent
@@ -337,6 +429,24 @@ impl CoreManager {
             {
                 return Ok(res);
             }
+            if strict_proxy {
+                let exit_desc = last_exit_code
+                    .map(|c| format!(" (curl exit {c})"))
+                    .unwrap_or_default();
+                return Err(CurlFetchError {
+                    exit_code: last_exit_code,
+                    message: format!(
+                        "strict proxy fetch failed{exit_desc} for {url} (direct fallback disabled)"
+                    ),
+                });
+            }
+        } else if strict_proxy {
+            return Err(CurlFetchError {
+                exit_code: None,
+                message: format!(
+                    "strict proxy fetch failed for {url}: proxy URL is unavailable (direct fallback disabled)"
+                ),
+            });
         }
 
         let resolve_spec_opt = self.resolve_url_host_via_bootstrap_dns(url).await;
@@ -449,6 +559,33 @@ impl CoreManager {
         user_agent: Option<&str>,
         extra_headers: &[(String, String)],
         insecure: bool,
+    ) -> Result<CurlPostResult, CurlFetchError> {
+        self.curl_post_json_detailed_with_policy(
+            url,
+            body_bytes,
+            timeout_secs,
+            proxy_url,
+            fallback_proxy_url,
+            user_agent,
+            extra_headers,
+            insecure,
+            false,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn curl_post_json_detailed_with_policy(
+        &self,
+        url: &str,
+        body_bytes: &[u8],
+        timeout_secs: u64,
+        proxy_url: Option<&str>,
+        fallback_proxy_url: Option<&str>,
+        user_agent: Option<&str>,
+        extra_headers: &[(String, String)],
+        insecure: bool,
+        strict_proxy: bool,
     ) -> Result<CurlPostResult, CurlFetchError> {
         let trimmed_url = url.trim();
         if trimmed_url.is_empty()
@@ -566,6 +703,24 @@ impl CoreManager {
             {
                 return Ok(res);
             }
+            if strict_proxy {
+                let exit_desc = last_exit_code
+                    .map(|c| format!(" (curl exit {c})"))
+                    .unwrap_or_default();
+                return Err(CurlFetchError {
+                    exit_code: last_exit_code,
+                    message: format!(
+                        "strict proxy POST failed{exit_desc} for {trimmed_url} (direct fallback disabled)"
+                    ),
+                });
+            }
+        } else if strict_proxy {
+            return Err(CurlFetchError {
+                exit_code: None,
+                message: format!(
+                    "strict proxy POST failed for {trimmed_url}: proxy URL is unavailable (direct fallback disabled)"
+                ),
+            });
         }
 
         let resolve_spec_opt = if is_ip_or_local {
@@ -638,6 +793,24 @@ impl CoreManager {
             {
                 return Ok(res);
             }
+            if strict_proxy {
+                let exit_desc = last_exit_code
+                    .map(|c| format!(" (curl exit {c})"))
+                    .unwrap_or_default();
+                return Err(CurlFetchError {
+                    exit_code: last_exit_code,
+                    message: format!(
+                        "strict proxy POST failed{exit_desc} for {trimmed_url} (direct fallback disabled)"
+                    ),
+                });
+            }
+        } else if strict_proxy {
+            return Err(CurlFetchError {
+                exit_code: None,
+                message: format!(
+                    "strict proxy POST failed for {trimmed_url}: proxy URL is unavailable (direct fallback disabled)"
+                ),
+            });
         }
 
         let exit_desc = last_exit_code
@@ -3105,23 +3278,29 @@ impl CoreManager {
         for orig_src in &snapshot.sources {
             let mut src = Box::new(orig_src.as_ref().clone());
 
-            let explicit_proxy_opt = if src.download_via_proxy_enabled {
-                sec_proxy_ports
-                    .get(&src.download_via_proxy_section)
-                    .copied()
-                    .or(global_sub_proxy)
-                    .or(service_mixed_port)
-            } else {
-                global_sub_proxy
-            }
-            .map(|p| format!("http://127.0.0.1:{p}"));
-            let auto_fallback_proxy_opt = if explicit_proxy_opt.is_none() {
-                service_mixed_port
-                    .or_else(|| sec_proxy_ports.values().copied().min())
-                    .map(|p| format!("http://127.0.0.1:{p}"))
-            } else {
-                None
-            };
+            let (explicit_proxy_opt, auto_fallback_proxy_opt) =
+                match resolve_subscription_proxy_policy(
+                    &src,
+                    sec_proxy_ports,
+                    global_sub_proxy,
+                    service_mixed_port,
+                ) {
+                    Ok(pair) => pair,
+                    Err(err_msg) => {
+                        let mut final_src = Box::new(src.as_ref().clone());
+                        final_src.sub_last_error = err_msg.clone();
+                        fetched_results.push(SubFetchResult {
+                            id: final_src.id.clone(),
+                            nodes: Vec::new(),
+                            skipped_count: 0,
+                            parse_issues: 0,
+                            failed_entries: 1,
+                            last_fetch_err: Some(err_msg),
+                            updated_src: final_src,
+                        });
+                        continue;
+                    }
+                };
 
             if src.source_type == "amnezia_premium" {
                 let mut final_src = Box::new(src.as_ref().clone());

@@ -985,8 +985,17 @@ interface DetectedDomain {
   section?: string;
 }
 
+interface DetectedSkip {
+  target: string;
+  port: number;
+  reason: string;
+  detail?: string;
+}
+
 export function SmartDetectDomainsWidget() {
   const [domains, setDomains] = useState<DetectedDomain[]>([]);
+  const [skips, setSkips] = useState<DetectedSkip[]>([]);
+  const [showSkips, setShowSkips] = useState(false);
   const [probeDomain, setProbeDomain] = useState('');
   const [sectionFilter, setSectionFilter] = useState('all');
   const [search, setSearch] = useState('');
@@ -1002,12 +1011,14 @@ export function SmartDetectDomainsWidget() {
         ? (resp.detected_domains as DetectedDomain[])
         : [];
       setDomains(list);
+      setSkips(Array.isArray(resp.recent_skips) ? (resp.recent_skips as DetectedSkip[]) : []);
       if (!expandedInit) {
         setExpanded(list.length <= 12);
         setExpandedInit(true);
       }
     } catch {
       setDomains([]);
+      setSkips([]);
     }
   }, [expandedInit]);
 
@@ -1167,6 +1178,23 @@ export function SmartDetectDomainsWidget() {
                 </button>
               )}
             </>
+          )}
+          {skips.length > 0 && (
+            <div class="ty-stack" style={{ gap: '4px', marginTop: '6px' }}>
+              <button type="button" class="btn btn-sm" onClick={() => setShowSkips((v) => !v)}>
+                {showSkips
+                  ? tr(`Скрыть пропущенные порты (${skips.length})`, `Hide skipped ports (${skips.length})`)
+                  : tr(`Пропущенные порты (${skips.length})`, `Skipped ports (${skips.length})`)}
+              </button>
+              {showSkips &&
+                skips.slice(0, 12).map((s) => (
+                  <div key={`${s.target}:${s.port}:${s.reason}`} class="ty-snapshot-row">
+                    <span class="mono" style={{ fontSize: '12px' }}>
+                      {s.target}:{s.port} <span class="ty-muted">· {s.reason}</span>
+                    </span>
+                  </div>
+                ))}
+            </div>
           )}
         </>
       )}

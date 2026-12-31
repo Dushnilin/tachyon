@@ -3563,6 +3563,52 @@ fn read_inbound_port_from_config_supports_yaml_listeners() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn resolve_subscription_proxy_policy_enforces_strict_mode() {
+    let mut ports = HashMap::new();
+    ports.insert("Main".to_string(), 7890);
+
+    let mut src = crate::store::OutboundSource {
+        download_via_proxy_enabled: true,
+        download_via_proxy_section: "Missing".to_string(),
+        download_via_proxy_strict: true,
+        ..Default::default()
+    };
+    let err = super::subscriptions::resolve_subscription_proxy_policy(
+        &src,
+        &ports,
+        Some(4535),
+        Some(4534),
+    )
+    .expect_err("strict mode must fail when selected section port is missing");
+    assert!(err.contains("strict proxy mode"));
+
+    src.download_via_proxy_section = "Main".to_string();
+    let (explicit, fallback) = super::subscriptions::resolve_subscription_proxy_policy(
+        &src,
+        &ports,
+        Some(4535),
+        Some(4534),
+    )
+    .expect("strict mode with live section port must succeed");
+    assert_eq!(explicit.as_deref(), Some("http://127.0.0.1:7890"));
+    assert!(fallback.is_none());
+
+    src.download_via_proxy_strict = false;
+    src.download_via_proxy_section = "Missing".to_string();
+    let (explicit_non_strict, _) = super::subscriptions::resolve_subscription_proxy_policy(
+        &src,
+        &ports,
+        Some(4535),
+        Some(4534),
+    )
+    .expect("non-strict mode falls back gracefully");
+    assert_eq!(
+        explicit_non_strict.as_deref(),
+        Some("http://127.0.0.1:4535")
+    );
+}
+
 #[inline(never)]
 fn preview_wizard_input_boxed<'a>(
     mgr: &'a CoreManager,
