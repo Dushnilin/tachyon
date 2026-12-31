@@ -11446,10 +11446,22 @@ arch mipsel-3.4_kn 20
             "{}.lst",
             crate::config_gen::custom_ruleset_tag("remote", &plain_url)
         ));
-        assert!(
-            std::fs::metadata(&saved_plain).is_ok_and(|m| m.len() > 524_288),
-            "large plain list must not be deleted"
-        );
+        let tmp_plain = crate::config_gen::remote_plain_ruleset_tmp_path(&plain_url);
+        if cfg!(target_os = "linux") && tmp_plain != saved_plain {
+            assert!(
+                std::fs::metadata(&tmp_plain).is_ok_and(|m| m.len() > 524_288),
+                "large plain list must be kept in tmpfs"
+            );
+            assert!(
+                !saved_plain.exists(),
+                "large plain list must not be duplicated on flash"
+            );
+        } else {
+            assert!(
+                std::fs::metadata(&saved_plain).is_ok_and(|m| m.len() > 524_288),
+                "large plain list must not be deleted"
+            );
+        }
 
         let s_out = sync_remote_subnet_rulesets(
             &core,
@@ -11469,12 +11481,31 @@ arch mipsel-3.4_kn 20
             "{}.trs",
             crate::config_gen::custom_ruleset_tag("remote", &trs_url)
         ));
-        assert!(
-            std::fs::metadata(&saved_trs).is_ok_and(|m| m.len() > 524_288),
-            "large .trs ruleset must not be deleted"
-        );
+        let tmp_trs = crate::config_gen::remote_ruleset_tmp_path(&trs_url);
+        if cfg!(target_os = "linux")
+            && let Some(ref tt) = tmp_trs
+            && tt != &saved_trs
+        {
+            assert!(
+                std::fs::metadata(tt).is_ok_and(|m| m.len() > 524_288),
+                "large .trs ruleset must be kept in tmpfs"
+            );
+            assert!(
+                !saved_trs.exists(),
+                "large .trs ruleset must not be duplicated on flash"
+            );
+        } else {
+            assert!(
+                std::fs::metadata(&saved_trs).is_ok_and(|m| m.len() > 524_288),
+                "large .trs ruleset must not be deleted"
+            );
+        }
 
         srv.abort();
+        let _ = std::fs::remove_file(&tmp_plain);
+        if let Some(tt) = tmp_trs {
+            let _ = std::fs::remove_file(&tt);
+        }
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }
