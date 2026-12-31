@@ -168,6 +168,7 @@ pub struct SelfHealObservation {
     pub odhcpd_ipv6_missing: bool,
     pub fakeip6_drift: bool,
     pub fd_pct: u8,
+    pub core_memory_pressure_critical: bool,
     pub stale_wg_tags: Vec<String>,
     pub empty_sub_count: usize,
     pub warp_zero_healthy_sources: Vec<String>,
@@ -432,6 +433,19 @@ pub fn plan_self_heal_actions(
             "hot_reload_core",
             "L2",
             "Рассинхронизация FakeIPv6 с активным состоянием IPv6",
+            false,
+        );
+    }
+
+    // L1: Critical memory pressure inside tachyon-core
+    if obs.core_alive && obs.core_memory_pressure_critical {
+        push_fix_if_allowed(
+            &mut out,
+            budget,
+            obs.now,
+            "trim_core_memory",
+            "L1",
+            "Критическое давление памяти внутри tachyon-core",
             false,
         );
     }
@@ -855,5 +869,18 @@ mod tests {
             Some(SelfHealAction::Fix { fix_id, level, .. })
             if fix_id == "restart_core" && *level == "L3"
         ));
+    }
+
+    #[test]
+    fn critical_core_memory_pressure_triggers_trim_core_memory() {
+        let mut budget = SelfHealBudget::default();
+        let mut obs = healthy_obs(1000);
+        obs.core_memory_pressure_critical = true;
+        let decisions = plan_self_heal_actions(&obs, &mut budget);
+        assert!(decisions.iter().any(|d| matches!(
+            &d.action,
+            SelfHealAction::Fix { fix_id, level, .. }
+            if fix_id == "trim_core_memory" && *level == "L1"
+        )));
     }
 }

@@ -2365,6 +2365,7 @@ fn run_self_heal_tick_boxed<'a>(
             (
                 live.core_fd_open,
                 live.core_fd_limit,
+                live.core_pressure_level.eq_ignore_ascii_case("critical"),
                 live.dns_upstream_errors,
                 live.watchdog_state.clone(),
                 live.outbound_health
@@ -2378,7 +2379,8 @@ fn run_self_heal_tick_boxed<'a>(
                     .collect::<Vec<String>>(),
             )
         };
-        let (fd_open, fd_limit, dns_up_err, wd_state, stale_wg_tags) = live_snap;
+        let (fd_open, fd_limit, core_memory_pressure_critical, dns_up_err, wd_state, stale_wg_tags) =
+            live_snap;
         let fd_pct = fd_open
             .saturating_mul(100)
             .checked_div(fd_limit)
@@ -2621,6 +2623,7 @@ fn run_self_heal_tick_boxed<'a>(
             odhcpd_ipv6_missing,
             fakeip6_drift,
             fd_pct,
+            core_memory_pressure_critical,
             stale_wg_tags,
             empty_sub_count,
             warp_zero_healthy_sources,
