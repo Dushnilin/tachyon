@@ -51,6 +51,16 @@ OUTPUT_DIR="$(cd "$OUTPUT_DIR" && pwd)"
   TACHYON_EDITIONS="${TACHYON_EDITIONS:-full light}"
   FULL_VIEWS_DIR="${TACHYON_FULL_VIEWS_DIR:-$ROOT_DIR/ui/dist}"
   LIGHT_VIEWS_DIR="${TACHYON_LIGHT_VIEWS_DIR:-$ROOT_DIR/ui/dist-light}"
+  if [[ "${TACHYON_REQUIRE_UI:-0}" == "1" ]]; then
+    if [[ " $TACHYON_EDITIONS " == *" full "* && ! -f "$FULL_VIEWS_DIR/index.html" ]]; then
+      echo "Missing required full UI assets: $FULL_VIEWS_DIR/index.html" >&2
+      exit 1
+    fi
+    if [[ " $TACHYON_EDITIONS " == *" light "* && ! -f "$LIGHT_VIEWS_DIR/index.html" ]]; then
+      echo "Missing required light UI assets: $LIGHT_VIEWS_DIR/index.html" >&2
+      exit 1
+    fi
+  fi
 
   for pair in $TACHYON_TARGETS; do
     triple="${pair%%:*}"

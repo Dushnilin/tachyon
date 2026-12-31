@@ -168,7 +168,13 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: ui-assets
-          path: .
+          path: ui
+
+      - name: Verify downloaded UI assets
+        run: |
+          test -f ui/dist/index.html
+          test -f ui/dist-light/index.html
+          ls -la ui/dist ui/dist-light
 
       - name: Prepare MIPS musl cache directory
         if: startsWith(matrix.target, 'mips')
@@ -255,11 +261,35 @@ jobs:
       - name: Build binary and OpenWrt packages
         env:
           SKIP_FE_BUILD: '1'
+          TACHYON_REQUIRE_UI: '1'
           TACHYON_BUILD_STD: '1'
           TACHYON_BUILD_VERSION: '${{ needs.prepare.outputs.version }}'
           TACHYON_BUILD_COMMIT: '${{ github.sha }}'
           TACHYON_TARGETS: '${{ matrix.target }}:${{ matrix.arch }}'
-        run: bash build.sh "${{ needs.prepare.outputs.version }}" dist/release-final
+        run: |
+          bash build.sh "${{ needs.prepare.outputs.version }}" dist/release-final
+          python3 - <<'PY'
+          import glob, io, sys, tarfile
+          ipks = sorted(glob.glob("dist/release-final/tachyon-*.ipk"))
+          entwares = sorted(glob.glob("dist/release-final/tachyon-entware-*.tar.gz"))
+          assert ipks, "No .ipk packages produced"
+          assert entwares, "No Entware packages produced"
+          for p in ipks:
+              with tarfile.open(p, "r:gz") as outer:
+                  data_name = next(m for m in outer.getnames() if "data.tar" in m)
+                  data_bytes = outer.extractfile(data_name).read()
+              with tarfile.open(fileobj=io.BytesIO(data_bytes), mode="r:gz") as inner:
+                  names = inner.getnames()
+                  assert "./usr/share/tachyon/ui/index.html" in names, f"Missing UI index.html in {p}"
+                  assert any(n.startswith("./usr/share/tachyon/ui/assets/") for n in names), f"Missing UI assets in {p}"
+                  print(f"OK UI in {p} ({len(names)} entries)")
+          for p in entwares:
+              with tarfile.open(p, "r:gz") as tf:
+                  names = tf.getnames()
+                  assert "share/tachyon/www/ui/index.html" in names, f"Missing UI index.html in {p}"
+                  assert any(n.startswith("share/tachyon/www/ui/assets/") for n in names), f"Missing UI assets in {p}"
+                  print(f"OK UI in {p} ({len(names)} entries)")
+          PY
 
       - name: Upload architecture packages
         uses: actions/upload-artifact@v4

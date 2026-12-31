@@ -16,7 +16,7 @@ use crate::core_mgr::CoreManager;
 use crate::crypto_gen;
 use crate::diagnostics::{self, DoctorReport};
 use crate::remediation::{self, TypedConfigPatch};
-use crate::store::{AppState, RouterStoreData};
+use crate::store::{AppState, LiveTelemetry, RouterStoreData};
 use crate::sys_info;
 use crate::transaction;
 
@@ -845,6 +845,196 @@ fn extract_compiled_section(compiled: &Value, section: &str) -> Value {
     }
 }
 
+#[inline(never)]
+fn tool_get_compiled_core_section(d: &RouterStoreData, sec: &str) -> Value {
+    match crate::config_gen::compile_core_config_v1_yaml(d)
+        .or_else(|_| crate::config_gen::compile_core_config(d))
+    {
+        Ok(compiled) => extract_compiled_section(&compiled, sec),
+        Err(e) => json!({ "section": sec, "error": e.to_string() }),
+    }
+}
+
+#[inline(never)]
+fn tool_get_config_diff(d: &RouterStoreData, live: &LiveTelemetry) -> Value {
+    let plan = transaction::analyze_config_plan(d);
+    json!({
+        "config_drift": live.config_drift,
+        "desired_digest": live.desired_config_digest,
+        "applied_digest": live.applied_config_digest,
+        "plan_valid": plan.valid,
+        "plan_errors": plan.errors,
+        "plan_warnings": plan.warnings,
+    })
+}
+
+#[inline(never)]
+async fn tool_get_desync_and_failover(state: &Arc<AppState>, core: &Arc<CoreManager>) -> Value {
+    let desync = core
+        .clash_request("GET", "/tachyon/desync/domains", None)
+        .await
+        .unwrap_or_else(|e| json!({ "error": e.to_string() }));
+    let failover = core
+        .clash_request("GET", "/tachyon/failover", None)
+        .await
+        .unwrap_or_else(|e| json!({ "error": e.to_string() }));
+    let oh: Vec<Value> = {
+        let live = state.live.read().await;
+        live.outbound_health
+            .iter()
+            .take(20)
+            .map(|e| {
+                json!({
+                    "tag": e.tag,
+                    "kind": e.kind,
+                    "dial_ok": e.dial_ok,
+                    "dial_fail": e.dial_fail,
+                    "ewma_handshake_ms": e.ewma_handshake_ms,
+                    "last_err_class": e.last_err_class,
+                    "last_err_detail": e.last_err_detail,
+                    "wg_up": e.wg_up,
+                    "selected": e.selected,
+                })
+            })
+            .collect()
+    };
+    json!({
+        "desync": desync,
+        "failover": failover,
+        "outbound_health": oh,
+    })
+}
+
+#[inline(never)]
+async fn tool_run_live_probe(
+    state: &Arc<AppState>,
+    core: &Arc<CoreManager>,
+    args: &Value,
+) -> Value {
+    let raw_host = args.get("host").and_then(Value::as_str).unwrap_or("");
+    let outbound = args
+        .get("outbound")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let host = match sanitize_probe_host(raw_host) {
+        Ok(h) => h,
+        Err(e) => return json!({ "ok": false, "error": e.to_string() }),
+    };
+    let dns_res = tokio::time::timeout(
+        Duration::from_secs(2),
+        tokio::net::lookup_host((host.as_str(), 443)),
+    )
+    .await;
+    let resolved_addrs: Vec<IpAddr> = match dns_res {
+        Ok(Ok(addrs)) => addrs.map(|a| a.ip()).take(6).collect(),
+        _ => Vec::new(),
+    };
+    let resolved_ips: Vec<String> = resolved_addrs.iter().map(ToString::to_string).collect();
+    if resolved_addrs.iter().any(|ip| is_forbidden_probe_ip(*ip)) {
+        return json!({
+            "ok": false,
+            "host": host,
+            "dns_resolved": true,
+            "resolved_ips": resolved_ips,
+            "error": "Запрещённый внутренний IP в DNS-ответе",
+        });
+    }
+    let d = Box::new(state.data.read().await.clone());
+    let route = Box::pin(diagnostics::explain_route_with_engine_ctx(
+        core,
+        &d,
+        "192.168.1.100",
+        &host,
+        443,
+        "tcp",
+        None,
+        None,
+    ))
+    .await;
+    let probe_url = format!("https://{host}/");
+    let target_outbound = outbound.map(str::to_string).unwrap_or_else(|| {
+        route
+            .get("resolved_outbound")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string()
+    });
+    let mut batch_payload = json!({
+        "url": probe_url,
+        "timeout": 3500,
+        "record_health": false,
+    });
+    if !target_outbound.is_empty()
+        && let Some(m) = batch_payload.as_object_mut()
+    {
+        m.insert("outbounds".to_string(), json!([target_outbound]));
+    }
+    let batch_body = batch_payload.to_string();
+    let delay_probe = tokio::time::timeout(
+        Duration::from_secs(4),
+        core.clash_request("POST", "/tachyon/delay-batch", Some(&batch_body)),
+    )
+    .await;
+    let delay_val = match delay_probe {
+        Ok(Ok(v)) => v,
+        Ok(Err(e)) => json!({ "error": e.to_string() }),
+        Err(_) => json!({ "error": "timeout (4s)" }),
+    };
+    json!({
+        "ok": true,
+        "host": host,
+        "dns_resolved": !resolved_ips.is_empty(),
+        "resolved_ips": resolved_ips,
+        "route_outbound": route.get("resolved_outbound").cloned().unwrap_or(Value::Null),
+        "matched_section": route.get("matched_section").cloned().unwrap_or(Value::Null),
+        "delay_probe": delay_val,
+    })
+}
+
+#[inline(never)]
+async fn tool_get_firewall_summary(state: &Arc<AppState>) -> Value {
+    let (proxy_mode, selective_tproxy) = {
+        let d = state.data.read().await;
+        (d.settings.proxy_mode.clone(), d.settings.selective_tproxy)
+    };
+    let sys = sys_info::collect_host_info();
+    let (sw_offload, hw_offload) = diagnostics::read_firewall_flow_offloading_public();
+    let table_active = crate::net_stack::check_nft_table_active_for_mode(&proxy_mode).await;
+    let routing_rules = {
+        #[cfg(target_os = "linux")]
+        {
+            let out = tokio::time::timeout(
+                Duration::from_secs(2),
+                Command::new("ip").args(["rule", "show"]).output(),
+            )
+            .await;
+            match out {
+                Ok(Ok(o)) if o.status.success() => {
+                    let txt = String::from_utf8_lossy(&o.stdout).to_string();
+                    truncate_utf8_bytes(txt, 1500)
+                }
+                _ => "unavailable".to_string(),
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            "unavailable_on_host".to_string()
+        }
+    };
+    json!({
+        "proxy_mode": proxy_mode,
+        "selective_tproxy": selective_tproxy,
+        "firewall_backend": sys.firewall_backend,
+        "table_active": table_active,
+        "flow_offloading": {
+            "sw": sw_offload,
+            "hw": hw_offload,
+        },
+        "ip_rules": routing_rules,
+    })
+}
+
 async fn execute_readonly_tool(
     state: &Arc<AppState>,
     core: &Arc<CoreManager>,
@@ -947,192 +1137,19 @@ async fn execute_readonly_tool(
                 .trim()
                 .to_string();
             let d = Box::new(state.data.read().await.clone());
-            match crate::config_gen::compile_core_config_v1_yaml(&d)
-                .or_else(|_| crate::config_gen::compile_core_config(&d))
-            {
-                Ok(compiled) => extract_compiled_section(&compiled, &sec),
-                Err(e) => json!({ "section": sec, "error": e.to_string() }),
-            }
+            tool_get_compiled_core_section(&d, &sec)
         }
-        "get_desync_and_failover" => {
-            let desync = core
-                .clash_request("GET", "/tachyon/desync/domains", None)
-                .await
-                .unwrap_or_else(|e| json!({ "error": e.to_string() }));
-            let failover = core
-                .clash_request("GET", "/tachyon/failover", None)
-                .await
-                .unwrap_or_else(|e| json!({ "error": e.to_string() }));
-            let oh: Vec<Value> = {
-                let live = state.live.read().await;
-                live.outbound_health
-                    .iter()
-                    .take(20)
-                    .map(|e| {
-                        json!({
-                            "tag": e.tag,
-                            "kind": e.kind,
-                            "dial_ok": e.dial_ok,
-                            "dial_fail": e.dial_fail,
-                            "ewma_handshake_ms": e.ewma_handshake_ms,
-                            "last_err_class": e.last_err_class,
-                            "last_err_detail": e.last_err_detail,
-                            "wg_up": e.wg_up,
-                            "selected": e.selected,
-                        })
-                    })
-                    .collect()
-            };
-            json!({
-                "desync": desync,
-                "failover": failover,
-                "outbound_health": oh,
-            })
-        }
-        "run_live_probe" => {
-            let raw_host = args.get("host").and_then(Value::as_str).unwrap_or("");
-            let outbound = args
-                .get("outbound")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty());
-            match sanitize_probe_host(raw_host) {
-                Err(e) => json!({ "ok": false, "error": e.to_string() }),
-                Ok(host) => {
-                    let dns_res = tokio::time::timeout(
-                        Duration::from_secs(2),
-                        tokio::net::lookup_host((host.as_str(), 443)),
-                    )
-                    .await;
-                    let resolved_addrs: Vec<IpAddr> = match dns_res {
-                        Ok(Ok(addrs)) => addrs.map(|a| a.ip()).take(6).collect(),
-                        _ => Vec::new(),
-                    };
-                    let resolved_ips: Vec<String> =
-                        resolved_addrs.iter().map(ToString::to_string).collect();
-                    if resolved_addrs.iter().any(|ip| is_forbidden_probe_ip(*ip)) {
-                        json!({
-                            "ok": false,
-                            "host": host,
-                            "dns_resolved": true,
-                            "resolved_ips": resolved_ips,
-                            "error": "Запрещённый внутренний IP в DNS-ответе",
-                        })
-                    } else {
-                        let d = Box::new(state.data.read().await.clone());
-                        let route = Box::pin(diagnostics::explain_route_with_engine_ctx(
-                            core,
-                            &d,
-                            "192.168.1.100",
-                            &host,
-                            443,
-                            "tcp",
-                            None,
-                            None,
-                        ))
-                        .await;
-                        let probe_url = format!("https://{host}/");
-                        let target_outbound = outbound.map(str::to_string).unwrap_or_else(|| {
-                            route
-                                .get("resolved_outbound")
-                                .and_then(Value::as_str)
-                                .unwrap_or("")
-                                .to_string()
-                        });
-                        let mut batch_payload = json!({
-                            "url": probe_url,
-                            "timeout": 3500,
-                            "record_health": false,
-                        });
-                        if !target_outbound.is_empty()
-                            && let Some(m) = batch_payload.as_object_mut()
-                        {
-                            m.insert("outbounds".to_string(), json!([target_outbound]));
-                        }
-                        let batch_body = batch_payload.to_string();
-                        let delay_probe = tokio::time::timeout(
-                            Duration::from_secs(4),
-                            core.clash_request("POST", "/tachyon/delay-batch", Some(&batch_body)),
-                        )
-                        .await;
-                        let delay_val = match delay_probe {
-                            Ok(Ok(v)) => v,
-                            Ok(Err(e)) => json!({ "error": e.to_string() }),
-                            Err(_) => json!({ "error": "timeout (4s)" }),
-                        };
-                        json!({
-                            "ok": true,
-                            "host": host,
-                            "dns_resolved": !resolved_ips.is_empty(),
-                            "resolved_ips": resolved_ips,
-                            "route_outbound": route.get("resolved_outbound").cloned().unwrap_or(Value::Null),
-                            "matched_section": route.get("matched_section").cloned().unwrap_or(Value::Null),
-                            "delay_probe": delay_val,
-                        })
-                    }
-                }
-            }
-        }
-        "get_firewall_summary" => {
-            let (proxy_mode, selective_tproxy) = {
-                let d = state.data.read().await;
-                (d.settings.proxy_mode.clone(), d.settings.selective_tproxy)
-            };
-            let sys = sys_info::collect_host_info();
-            let (sw_offload, hw_offload) = diagnostics::read_firewall_flow_offloading_public();
-            let table_active = crate::net_stack::check_nft_table_active_for_mode(&proxy_mode).await;
-            let routing_rules = {
-                #[cfg(target_os = "linux")]
-                {
-                    let out = tokio::time::timeout(
-                        Duration::from_secs(2),
-                        Command::new("ip").args(["rule", "show"]).output(),
-                    )
-                    .await;
-                    match out {
-                        Ok(Ok(o)) if o.status.success() => {
-                            let txt = String::from_utf8_lossy(&o.stdout).to_string();
-                            truncate_utf8_bytes(txt, 1500)
-                        }
-                        _ => "unavailable".to_string(),
-                    }
-                }
-                #[cfg(not(target_os = "linux"))]
-                {
-                    "unavailable_on_host".to_string()
-                }
-            };
-            json!({
-                "proxy_mode": proxy_mode,
-                "selective_tproxy": selective_tproxy,
-                "firewall_backend": sys.firewall_backend,
-                "table_active": table_active,
-                "flow_offloading": {
-                    "sw": sw_offload,
-                    "hw": hw_offload,
-                },
-                "ip_rules": routing_rules,
-            })
-        }
+        "get_desync_and_failover" => Box::pin(tool_get_desync_and_failover(state, core)).await,
+        "run_live_probe" => Box::pin(tool_run_live_probe(state, core, args)).await,
+        "get_firewall_summary" => Box::pin(tool_get_firewall_summary(state)).await,
         "search_kb" => {
             let q = args.get("query").and_then(Value::as_str).unwrap_or("");
             json!({ "hits": diagnostics::search_knowledge_docs(q) })
         }
         "get_config_diff" => {
-            let (plan_valid, plan_errors, plan_warnings) = {
-                let d = state.data.read().await;
-                let plan = transaction::analyze_config_plan(&d);
-                (plan.valid, plan.errors, plan.warnings)
-            };
-            let live = state.live.read().await.clone();
-            json!({
-                "config_drift": live.config_drift,
-                "desired_digest": live.desired_config_digest,
-                "applied_digest": live.applied_config_digest,
-                "plan_valid": plan_valid,
-                "plan_errors": plan_errors,
-                "plan_warnings": plan_warnings,
-            })
+            let d = Box::new(state.data.read().await.clone());
+            let live = Box::new(state.live.read().await.clone());
+            tool_get_config_diff(&d, &live)
         }
         "get_recent_incidents" => {
             let list = diagnostics::load_incidents();
@@ -2300,9 +2317,14 @@ pub async fn run_ai_doctor_v4_with_endpoint(
     user_query: Option<&str>,
     endpoint_override: Option<&str>,
 ) -> Value {
-    run_ai_doctor_v4_with_report(state, core, user_query, endpoint_override)
-        .await
-        .0
+    Box::pin(run_ai_doctor_v4_with_report(
+        state,
+        core,
+        user_query,
+        endpoint_override,
+    ))
+    .await
+    .0
 }
 
 /// Run AI Doctor v4 and return both the serialized payload and the precomputed local `DoctorReport`.
@@ -2431,14 +2453,14 @@ pub async fn run_ai_doctor_v4_with_report(
         );
         let user_messages = vec![json!({ "role": "user", "content": user_msg })];
 
-        match invoke_provider_loop(
+        match Box::pin(invoke_provider_loop(
             state,
             core,
             &target,
             &sys_prompt,
             &user_messages,
             &mut tool_trace,
-        )
+        ))
         .await
         {
             Ok((raw_text, used_mode)) => {
@@ -2714,14 +2736,14 @@ pub(crate) async fn run_ai_chat_with_endpoint(
         ));
     } else {
         let sys_prompt = system_prompt_for_lang(target.lang_en, &store_summary, true);
-        match invoke_provider_loop(
+        match Box::pin(invoke_provider_loop(
             state,
             core,
             &target,
             &sys_prompt,
             &user_messages,
             &mut tool_trace,
-        )
+        ))
         .await
         {
             Ok((raw_text, used_mode)) => {
@@ -3205,12 +3227,12 @@ mod tests {
         });
 
         let endpoint = format!("http://{addr}/v1/chat/completions");
-        let res = run_ai_doctor_v4_with_endpoint(
+        let res = Box::pin(run_ai_doctor_v4_with_endpoint(
             &state,
             &core,
             Some("Check DNS timeout with key=my_inline_secret_xyz"),
             Some(&endpoint),
-        )
+        ))
         .await;
 
         assert_eq!(res["mode"], "llm_agent");
@@ -3252,8 +3274,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn anthropic_and_gemini_synthesize_after_max_tool_steps() {
-        let dir = std::env::temp_dir().join(format!("tachyon-ai-synth-{}", std::process::id()));
+    async fn anthropic_synthesizes_after_max_tool_steps() {
+        let dir = std::env::temp_dir().join(format!("tachyon-ai-ant-synth-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let state = AppState::load_or_create(dir.join("tachyon.json")).unwrap();
         let core = CoreManager::new(Arc::clone(&state));
@@ -3330,6 +3352,15 @@ mod tests {
             assert_eq!(ant_reqs[MAX_TOOL_STEPS]["max_tokens"], 777);
         }
         ant_srv.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn gemini_synthesizes_after_max_tool_steps() {
+        let dir = std::env::temp_dir().join(format!("tachyon-ai-gem-synth-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let state = AppState::load_or_create(dir.join("tachyon.json")).unwrap();
+        let core = CoreManager::new(Arc::clone(&state));
 
         // Gemini mock: MAX_TOOL_STEPS functionCall responses, then final text without tools
         let gem_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
