@@ -29,6 +29,17 @@ __TACHYON_CONNECT_LINE__
   const KEY_SECTION = 'tachyon_default_section';
   const KEY_FAB = 'tachyon_show_fab';
   const KEY_RELOAD = 'tachyon_auto_reload';
+  const KEY_PANEL_HOTKEY = 'tachyon_panel_hotkey';
+  const KEY_FAB_HOTKEY = 'tachyon_fab_hotkey';
+
+  const DEFAULT_PANEL_HOTKEY = 'Ctrl+Alt+KeyT';
+  const DEFAULT_FAB_HOTKEY = 'Ctrl+Alt+KeyH';
+  const MODIFIER_CODES = new Set([
+    'ControlLeft', 'ControlRight',
+    'AltLeft', 'AltRight',
+    'ShiftLeft', 'ShiftRight',
+    'MetaLeft', 'MetaRight',
+  ]);
 
   if (DEFAULT_ROUTER_URL && !String(GM_getValue(KEY_URL, '') || '').trim()) {
     GM_setValue(KEY_URL, DEFAULT_ROUTER_URL);
@@ -54,6 +65,68 @@ __TACHYON_CONNECT_LINE__
     'duckdns.org', 'ddns.net', 'no-ip.org',
   ]);
 
+  function normalizeHotkeySpec(raw, fallback) {
+    const s = String(raw || '').trim();
+    if (!s) return fallback;
+    const parts = s.split('+').map((p) => p.trim()).filter(Boolean);
+    if (parts.length < 2) return fallback;
+    const mods = [];
+    let code = '';
+    for (const p of parts) {
+      const lp = p.toLowerCase();
+      if (lp === 'ctrl' || lp === 'control') { if (!mods.includes('Ctrl')) mods.push('Ctrl'); }
+      else if (lp === 'alt') { if (!mods.includes('Alt')) mods.push('Alt'); }
+      else if (lp === 'shift') { if (!mods.includes('Shift')) mods.push('Shift'); }
+      else if (lp === 'meta' || lp === 'cmd' || lp === 'win') { if (!mods.includes('Meta')) mods.push('Meta'); }
+      else code = p;
+    }
+    if (!code || mods.length === 0) return fallback;
+    if (!mods.includes('Ctrl') && !mods.includes('Alt') && !mods.includes('Meta')) return fallback;
+    return mods.concat(code).join('+');
+  }
+
+  function eventToHotkeySpec(ev) {
+    const code = String(ev.code || '').trim();
+    if (!code || MODIFIER_CODES.has(code)) return '';
+    if (!ev.ctrlKey && !ev.altKey && !ev.metaKey) return '';
+    const mods = [];
+    if (ev.ctrlKey) mods.push('Ctrl');
+    if (ev.altKey) mods.push('Alt');
+    if (ev.shiftKey) mods.push('Shift');
+    if (ev.metaKey) mods.push('Meta');
+    return mods.concat(code).join('+');
+  }
+
+  function formatHotkeyLabel(spec) {
+    const norm = normalizeHotkeySpec(spec, '');
+    if (!norm) return '';
+    return norm
+      .split('+')
+      .map((part) => {
+        if (/^Key[A-Z]$/.test(part)) return part.slice(3);
+        if (/^Digit\d$/.test(part)) return part.slice(5);
+        return part;
+      })
+      .join('+');
+  }
+
+  function matchesHotkey(ev, spec) {
+    const norm = normalizeHotkeySpec(spec, '');
+    if (!norm) return false;
+    const parts = norm.split('+');
+    const code = parts[parts.length - 1];
+    const mods = new Set(parts.slice(0, -1));
+    if (Boolean(ev.ctrlKey) !== mods.has('Ctrl')) return false;
+    if (Boolean(ev.altKey) !== mods.has('Alt')) return false;
+    if (Boolean(ev.shiftKey) !== mods.has('Shift')) return false;
+    if (Boolean(ev.metaKey) !== mods.has('Meta')) return false;
+    if (ev.code === code) return true;
+    if (/^Key[A-Z]$/.test(code) && String(ev.key || '').toLowerCase() === code.slice(3).toLowerCase()) {
+      return true;
+    }
+    return false;
+  }
+
   function getConfig() {
     const rawUrl = String(GM_getValue(KEY_URL, DEFAULT_ROUTER_URL) || '').trim();
     return {
@@ -62,6 +135,8 @@ __TACHYON_CONNECT_LINE__
       section: String(GM_getValue(KEY_SECTION, '') || '').trim(),
       showFab: GM_getValue(KEY_FAB, true) !== false,
       autoReload: GM_getValue(KEY_RELOAD, false) === true,
+      panelHotkey: normalizeHotkeySpec(GM_getValue(KEY_PANEL_HOTKEY, DEFAULT_PANEL_HOTKEY), DEFAULT_PANEL_HOTKEY),
+      fabHotkey: normalizeHotkeySpec(GM_getValue(KEY_FAB_HOTKEY, DEFAULT_FAB_HOTKEY), DEFAULT_FAB_HOTKEY),
     };
   }
 
@@ -369,6 +444,7 @@ __TACHYON_CONNECT_LINE__
     selectedResources: new Set(),
     manualHost: '',
     notice: null,
+    recordingHotkey: null,
     routerName: '',
     coreRunning: null,
   };
@@ -733,6 +809,55 @@ __TACHYON_CONNECT_LINE__
     ]);
   }
 
+  function toggleFabVisibility() {
+    ensureMounted();
+    const nextShow = !getConfig().showFab;
+    GM_setValue(KEY_FAB, nextShow);
+    const fsHidden = isFullscreen();
+    if (fabEl) {
+      fabEl.style.display = nextShow && !isOwnRouterOrigin() && !fsHidden ? 'flex' : 'none';
+    }
+    const cfg = getConfig();
+    if (state.open) {
+      state.notice = {
+        kind: 'info',
+        text: nextShow
+          ? 'Кнопка в углу показана (' + formatHotkeyLabel(cfg.fabHotkey) + ')'
+          : 'Кнопка в углу скрыта (' + formatHotkeyLabel(cfg.fabHotkey) + ')',
+      };
+      render();
+    }
+  }
+
+  function renderHotkeyRow(kind, label, value, defaultSpec) {
+    const isRec = state.recordingHotkey === kind;
+    return makeEl('div', { style: 'display:flex;align-items:center;gap:6px;margin-top:6px;' }, [
+      makeEl('span', { style: 'flex:1;font-size:11.5px;color:#b8b8be;', text: label }),
+      makeEl('button', {
+        type: 'button',
+        class: 'ty-btn ty-mono' + (isRec ? ' ty-btn-primary' : ''),
+        style: 'min-width:118px;padding:4px 8px;font-size:11px;',
+        text: isRec ? 'Нажмите…' : formatHotkeyLabel(value),
+        title: 'Нажмите и введите сочетание клавиш (Esc — отмена)',
+        onClick: () => {
+          state.recordingHotkey = isRec ? null : kind;
+          render();
+        },
+      }),
+      makeEl('button', {
+        type: 'button',
+        class: 'ty-btn',
+        style: 'padding:4px 7px;font-size:11px;',
+        text: 'Сброс',
+        onClick: () => {
+          GM_setValue(kind === 'panel' ? KEY_PANEL_HOTKEY : KEY_FAB_HOTKEY, defaultSpec);
+          if (state.recordingHotkey === kind) state.recordingHotkey = null;
+          setNotice('Хоткей сброшен: ' + formatHotkeyLabel(defaultSpec), 'ok');
+        },
+      }),
+    ]);
+  }
+
   function renderSettingsTab() {
     const cfg = getConfig();
     const urlInput = makeEl('input', {
@@ -765,6 +890,9 @@ __TACHYON_CONNECT_LINE__
           }),
           makeEl('span', { text: 'Показывать кнопку в углу страницы' }),
         ]),
+        makeEl('div', { class: 'ty-label', style: 'margin-top:8px;', text: 'Горячие клавиши' }),
+        renderHotkeyRow('panel', 'Открыть / закрыть окно', cfg.panelHotkey, DEFAULT_PANEL_HOTKEY),
+        renderHotkeyRow('fab', 'Показать / скрыть кнопку', cfg.fabHotkey, DEFAULT_FAB_HOTKEY),
         makeEl('div', { class: 'ty-actions' }, [
           makeEl('button', {
             type: 'button',
@@ -859,7 +987,10 @@ __TACHYON_CONNECT_LINE__
           : renderSettingsTab(),
       makeEl('div', { class: 'ty-foot' }, [
         makeEl('span', { text: (state.routerName || 'Tachyon') + (state.coreRunning === false ? ' · ядро остановлено' : '') }),
-        makeEl('span', { class: 'ty-mono', text: 'Ctrl+Alt+T' }),
+        makeEl('span', {
+          class: 'ty-mono',
+          text: formatHotkeyLabel(getConfig().panelHotkey) + ' · ' + formatHotkeyLabel(getConfig().fabHotkey),
+        }),
       ]),
     ]);
     shadow.querySelector('.ty-root').appendChild(panelEl);
@@ -881,7 +1012,12 @@ __TACHYON_CONNECT_LINE__
     fabEl = makeEl('button', {
       type: 'button',
       class: 'ty-fab',
-      title: 'Tachyon Router Helper (Ctrl+Alt+T)',
+      title:
+        'Tachyon Router Helper (' +
+        formatHotkeyLabel(getConfig().panelHotkey) +
+        ' / кнопка: ' +
+        formatHotkeyLabel(getConfig().fabHotkey) +
+        ')',
       onClick: () => togglePanel('site'),
     }, [makeIcon('M13 2 3 14h9l-1 8 10-12h-9l1-8z', 15)]);
     root.appendChild(fabEl);
@@ -914,16 +1050,41 @@ __TACHYON_CONNECT_LINE__
 
   function onKeyDown(ev) {
     if (ev.repeat) return;
-    const isCtrlAltT = ev.ctrlKey && ev.altKey && !ev.shiftKey && !ev.metaKey && ev.code === 'KeyT';
-    const isAltQ = ev.altKey && !ev.ctrlKey && !ev.shiftKey && !ev.metaKey && ev.code === 'KeyQ';
-    const isLegacyAltShiftT =
-      ev.altKey && ev.shiftKey && !ev.ctrlKey && !ev.metaKey && (ev.code === 'KeyT' || String(ev.key || '').toLowerCase() === 't');
-    if (isCtrlAltT || isAltQ || isLegacyAltShiftT) {
+    if (state.recordingHotkey) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (ev.key === 'Escape') {
+        state.recordingHotkey = null;
+        render();
+        return;
+      }
+      const spec = eventToHotkeySpec(ev);
+      if (!spec) return;
+      const targetKey = state.recordingHotkey === 'panel' ? KEY_PANEL_HOTKEY : KEY_FAB_HOTKEY;
+      GM_setValue(targetKey, spec);
+      state.recordingHotkey = null;
+      setNotice('Хоткей сохранён: ' + formatHotkeyLabel(spec), 'ok');
+      return;
+    }
+    const cfg = getConfig();
+    const isPanelDefaultExtras =
+      cfg.panelHotkey === DEFAULT_PANEL_HOTKEY &&
+      ((ev.altKey && !ev.ctrlKey && !ev.shiftKey && !ev.metaKey && ev.code === 'KeyQ') ||
+        (ev.altKey && ev.shiftKey && !ev.ctrlKey && !ev.metaKey && (ev.code === 'KeyT' || String(ev.key || '').toLowerCase() === 't')));
+    const isFabDefaultExtra =
+      cfg.fabHotkey === DEFAULT_FAB_HOTKEY &&
+      ev.altKey && ev.shiftKey && !ev.ctrlKey && !ev.metaKey && (ev.code === 'KeyH' || String(ev.key || '').toLowerCase() === 'h');
+    if (matchesHotkey(ev, cfg.panelHotkey) || isPanelDefaultExtras) {
       ev.preventDefault();
       ev.stopPropagation();
       togglePanel('site');
+    } else if (matchesHotkey(ev, cfg.fabHotkey) || isFabDefaultExtra) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      toggleFabVisibility();
     } else if (ev.key === 'Escape' && state.open) {
       state.open = false;
+      state.recordingHotkey = null;
       render();
     }
   }
@@ -942,7 +1103,15 @@ __TACHYON_CONNECT_LINE__
   document.addEventListener('MSFullscreenChange', onFullscreenChange);
 
   if (typeof GM_registerMenuCommand === 'function') {
-    GM_registerMenuCommand('Открыть Tachyon Helper (Ctrl+Alt+T / Alt+Q)', () => togglePanel('site'));
+    const initCfg = getConfig();
+    GM_registerMenuCommand(
+      'Открыть Tachyon Helper (' + formatHotkeyLabel(initCfg.panelHotkey) + ' / Alt+Q)',
+      () => togglePanel('site'),
+    );
+    GM_registerMenuCommand(
+      'Показать / скрыть кнопку в углу (' + formatHotkeyLabel(initCfg.fabHotkey) + ')',
+      () => toggleFabVisibility(),
+    );
     GM_registerMenuCommand('Добавить текущий домен в секцию', () => {
       const h = currentHost();
       if (!h) return;

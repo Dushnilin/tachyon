@@ -7,18 +7,24 @@ import {
   triggerHolidaySnowball,
 } from '../theme/holiday';
 
+const HOLIDAY_HINT_SEEN_KEY = 'tachyon_holiday_hint_seen_2027';
+
 const SNOWMAN_LINES_RU = [
-  'Пакеты в пути',
-  'Пинг ниже нуля',
-  'С наступающим 2027!',
-  'Три клика, и в бой',
+  'Потыкай по логотипу 5 раз, там кое-что спрятано',
+  'Кликни по шапочке на логотипе, будет метель',
+  'Нажми на звезду ёлки, если хочется салюта',
+  'Три клика по мне, и в бой',
+  'Двойной клик по Графику трафика откроет Матрицу',
+  'Пинг ниже нуля, пакеты в пути',
 ] as const;
 
 const SNOWMAN_LINES_EN = [
-  'Packets on the way',
-  'Ping below zero',
-  'Happy upcoming 2027!',
-  'Three clicks to play',
+  'Click the logo 5 times, something is hidden there',
+  'Click the cap on the logo for a blizzard',
+  'Click the tree star for fireworks',
+  'Three clicks on me to play',
+  'Double click Traffic Chart for Matrix',
+  'Ping below zero, packets on the way',
 ] as const;
 
 function countActiveSections(): number {
@@ -163,26 +169,61 @@ export function HolidaySidebarTree() {
 export function HolidayFooterSnowman() {
   const clicksRef = useRef<number[]>([]);
   const lineIdxRef = useRef(0);
+  const hintTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const bubbleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [bubble, setBubble] = useState('');
 
   useEffect(() => {
+    try {
+      if (!localStorage.getItem(HOLIDAY_HINT_SEEN_KEY)) {
+        hintTimerRef.current = setTimeout(() => {
+          hintTimerRef.current = null;
+          try {
+            localStorage.setItem(HOLIDAY_HINT_SEEN_KEY, '1');
+          } catch {
+            // Ignore storage errors.
+          }
+          setBubble(
+            tr(
+              'С праздниками! Потыкай по логотипу, ёлке или по мне, там кое-что спрятано',
+              'Happy holidays! Try clicking the logo, tree, or me, something is hidden',
+            ),
+          );
+          if (bubbleTimerRef.current !== null) clearTimeout(bubbleTimerRef.current);
+          bubbleTimerRef.current = setTimeout(() => {
+            setBubble('');
+            bubbleTimerRef.current = null;
+          }, 7000);
+        }, 1800);
+      }
+    } catch {
+      // Ignore storage errors.
+    }
     return () => {
+      if (hintTimerRef.current !== null) clearTimeout(hintTimerRef.current);
       if (bubbleTimerRef.current !== null) clearTimeout(bubbleTimerRef.current);
     };
   }, []);
 
+  const dismissBubble = () => {
+    if (bubbleTimerRef.current !== null) {
+      clearTimeout(bubbleTimerRef.current);
+      bubbleTimerRef.current = null;
+    }
+    setBubble('');
+  };
+
   const handleClick = (ev: MouseEvent) => {
+    if (hintTimerRef.current !== null) {
+      clearTimeout(hintTimerRef.current);
+      hintTimerRef.current = null;
+    }
     const now = Date.now();
     const recent = clicksRef.current.filter((t) => now - t <= 1500);
     recent.push(now);
     if (recent.length >= 3) {
       clicksRef.current = [];
-      setBubble('');
-      if (bubbleTimerRef.current !== null) {
-        clearTimeout(bubbleTimerRef.current);
-        bubbleTimerRef.current = null;
-      }
+      dismissBubble();
       openHolidayFeature('arcade');
       return;
     }
@@ -197,17 +238,24 @@ export function HolidayFooterSnowman() {
     bubbleTimerRef.current = setTimeout(() => {
       setBubble('');
       bubbleTimerRef.current = null;
-    }, 2500);
+    }, 3500);
   };
 
   return (
     <span class="ty-holiday-snowman-wrap">
       {bubble && (
-        <span class="ty-holiday-snowman__bubble" role="status">
+        <button
+          key="bubble"
+          type="button"
+          class="ty-holiday-snowman__bubble"
+          role="status"
+          onClick={dismissBubble}
+        >
           {bubble}
-        </span>
+        </button>
       )}
       <button
+        key="snowman"
         type="button"
         class="ty-holiday-snowman"
         data-holiday-snowman="1"
@@ -232,6 +280,22 @@ export function HolidayFooterSnowman() {
         </svg>
       </button>
     </span>
+  );
+}
+
+export function HolidayGreetingButton() {
+  return (
+    <button
+      type="button"
+      class="tachyon-footer__link ty-holiday-greeting-btn"
+      data-holiday-greeting-btn="1"
+      onClick={() => openHolidayFeature('greeting')}
+    >
+      <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" aria-hidden="true">
+        <path d="M8 1.5 L9.5 6.5 L14.5 8 L9.5 9.5 L8 14.5 L6.5 9.5 L1.5 8 L6.5 6.5 Z" />
+      </svg>
+      <span>{tr('Поздравление 2027', '2027 Greeting')}</span>
+    </button>
   );
 }
 

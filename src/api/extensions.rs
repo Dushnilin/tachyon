@@ -9,7 +9,7 @@ use crate::crypto_gen;
 use crate::store::{RouterStoreData, unix_now_secs};
 
 const USERSCRIPT_TEMPLATE: &str = include_str!("../../assets/tachyon-helper.user.js");
-const USERSCRIPT_REV: &str = "3";
+const USERSCRIPT_REV: &str = "4";
 pub(super) const USERSCRIPT_TICKET_TTL_SECS: i64 = 300;
 const MAX_ACTIVE_TICKETS: usize = 16;
 const MAX_BATCH_DOMAINS: usize = 64;
@@ -350,6 +350,8 @@ mod tests {
             public_js.contains("http://192.168.1.1:1680/api/extensions/tachyon-helper.user.js")
         );
         assert!(public_js.contains("const DEFAULT_API_TOKEN = \"\";"));
+        assert!(public_js.contains("tachyon_fab_hotkey"));
+        assert!(public_js.contains("Ctrl+Alt+KeyH"));
 
         let install_js = render_userscript_js("http://192.168.1.1:1680", Some("tok\"123\\abc"));
         assert!(install_js.contains("\"tok\\\"123\\\\abc\""));

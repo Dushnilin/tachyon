@@ -2777,16 +2777,30 @@
   position: absolute;
   bottom: calc(100% + 6px);
   right: 0;
-  white-space: nowrap;
+  width: max-content;
+  max-width: min(260px, 75vw);
+  white-space: normal;
+  text-align: left;
+  line-height: 1.35;
   padding: 4px 8px;
   border-radius: 8px;
   background: rgba(18, 21, 28, 0.96);
   border: 1px solid rgba(255, 255, 255, 0.12);
   color: #e2e8f0;
+  font-family: inherit;
   font-size: 11px;
   box-shadow: 0 8px 20px rgba(0, 0, 0, 0.4);
-  pointer-events: none;
+  pointer-events: auto;
+  cursor: pointer;
   z-index: 50;
+}
+
+.ty-holiday-greeting-btn {
+  color: var(--accent);
+}
+
+.ty-holiday-greeting-btn:hover {
+  color: var(--accent-hover, var(--accent));
 }
 
 .ty-login-holiday-extra {

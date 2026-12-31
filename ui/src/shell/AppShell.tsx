@@ -445,6 +445,7 @@ export function AppShell({ onOpenWizard, children }: AppShellProps) {
     Canvas: ComponentType;
     Tree: ComponentType;
     Snowman: ComponentType;
+    GreetingBtn: ComponentType;
   } | null>(null);
 
   useEffect(() => {
@@ -460,6 +461,7 @@ export function AppShell({ onOpenWizard, children }: AppShellProps) {
             Canvas: mod.HolidayCanvas,
             Tree: mod.HolidaySidebarTree,
             Snowman: mod.HolidayFooterSnowman,
+            GreetingBtn: mod.HolidayGreetingButton,
           });
         }
       })
@@ -1342,7 +1344,12 @@ export function AppShell({ onOpenWizard, children }: AppShellProps) {
   const renderBrandBlock = (inlineStatus: boolean) => {
     const logoLabel = sidebarCollapsed
       ? tr('Развернуть боковое меню', 'Expand sidebar')
-      : tr('Открыть дашборд', 'Open dashboard');
+      : holiday.active
+        ? tr(
+            'Открыть дашборд (а если потыкать 5 раз, вдруг там что-то есть?)',
+            'Open dashboard (try clicking 5 times, something might be hidden)',
+          )
+        : tr('Открыть дашборд', 'Open dashboard');
     return (
       <div class="tachyon-sidebar__brand">
         <div
@@ -1771,6 +1778,12 @@ export function AppShell({ onOpenWizard, children }: AppShellProps) {
               <IconHeart size={12} />
               <span>{tr('Поддержать разработку', 'Support Development')}</span>
             </button>
+            {holiday.active && holidayWidgets && (
+              <>
+                <span class="tachyon-footer__sep" aria-hidden="true">·</span>
+                <holidayWidgets.GreetingBtn />
+              </>
+            )}
             {holiday.active && holidayWidgets && <holidayWidgets.Snowman />}
           </footer>
         </main>

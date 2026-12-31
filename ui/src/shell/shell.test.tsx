@@ -1071,6 +1071,7 @@ describe('native AppShell & chrome', () => {
       // 5 rapid clicks on brand logo open Packet Defender arcade
       const logo = shellRoot.querySelector('.tachyon-sidebar__logo-wrap') as HTMLElement;
       expect(logo).not.toBeNull();
+      expect(logo.getAttribute('title')).toContain('5 раз');
       for (let i = 0; i < 5; i++) {
         act(() => {
           logo.click();
@@ -1085,6 +1086,20 @@ describe('native AppShell & chrome', () => {
       });
       await flushPromises();
       expect(shellRoot.querySelector('[data-holiday-overlay="arcade"]')).toBeNull();
+
+      // Footer greeting button opens greeting overlay
+      const greetingBtn = shellRoot.querySelector('[data-holiday-greeting-btn="1"]') as HTMLButtonElement;
+      expect(greetingBtn).not.toBeNull();
+      act(() => {
+        greetingBtn.click();
+      });
+      await flushPromises();
+      expect(shellRoot.querySelector('[data-holiday-overlay="greeting"]')).not.toBeNull();
+      act(() => {
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      });
+      await flushPromises();
+      expect(shellRoot.querySelector('[data-holiday-overlay="greeting"]')).toBeNull();
 
       // 3 clicks on sidebar tree open interactive fireworks
       const tree = shellRoot.querySelector('[data-holiday-tree="1"]') as HTMLButtonElement;
@@ -1176,6 +1191,39 @@ describe('native AppShell & chrome', () => {
         expect(shellRoot.querySelector(`[data-holiday-overlay="${modeAttr}"]`)).toBeNull();
       }
     } finally {
+      setHolidayMode('auto');
+      vi.useRealTimers();
+    }
+  });
+
+  it('auto-launches trace2027 greeting flow on Jan 5 when 00:00 was missed', async () => {
+    await import('../effects/holidayCanvas');
+    vi.useFakeTimers();
+    try {
+      localStorage.removeItem('tachyon_ny_celebrated_2027');
+      vi.setSystemTime(new Date(2027, 0, 5, 14, 30, 0));
+      setHolidayMode('auto');
+      const shellRoot = mount(
+        <>
+          <AppShell />
+          <ToastHost />
+        </>,
+      );
+      for (let i = 0; i < 30 && !shellRoot.querySelector('.ty-holiday-canvas'); i++) {
+        await act(async () => {
+          vi.advanceTimersByTime(10);
+          await Promise.resolve();
+        });
+      }
+      expect(shellRoot.querySelector('.ty-holiday-canvas')).not.toBeNull();
+      await act(async () => {
+        vi.advanceTimersByTime(1100);
+        await Promise.resolve();
+      });
+      expect(localStorage.getItem('tachyon_ny_celebrated_2027')).toBe('1');
+      expect(shellRoot.querySelector('[data-holiday-overlay="trace2027"]')).not.toBeNull();
+    } finally {
+      localStorage.removeItem('tachyon_ny_celebrated_2027');
       setHolidayMode('auto');
       vi.useRealTimers();
     }

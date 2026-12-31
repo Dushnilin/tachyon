@@ -26,6 +26,7 @@ import { PacketDefenderGame } from './PacketDefenderGame';
 import { TachyonMatrixOverlay, Traceroute2027Overlay } from './TachyonMatrixTrace';
 export {
   HolidayFooterSnowman,
+  HolidayGreetingButton,
   HolidaySidebarTree,
   LoginHolidayExtras,
 } from './HolidayWidgets';
@@ -1308,14 +1309,14 @@ export function HolidayCanvas() {
           // Ignore storage errors.
         }
       }
-      // Auto greeting + fireworks on Jan 1 (at 00:00 or first panel open on Jan 1..3)
-      if (now.getMonth() === 0 && now.getDate() >= 1 && now.getDate() <= 3) {
+      // Auto greeting + fireworks on Jan 1 (at 00:00 or first panel open on Jan 1..10)
+      if (now.getMonth() === 0 && now.getDate() >= 1 && now.getDate() <= 10) {
         const key = `${NY_CELEBRATED_STORAGE_PREFIX}${now.getFullYear()}`;
         try {
           if (!localStorage.getItem(key)) {
             localStorage.setItem(key, '1');
             triggerHolidayFireworks(5500);
-            if (now.getDate() === 1) {
+            if (now.getDate() === 1 && now.getHours() === 0 && now.getMinutes() < 5) {
               showToast(
                 tr('00:00! С Новым годом!', '00:00! Happy New Year!'),
                 'success',
