@@ -2864,6 +2864,7 @@ pub(super) fn encode_query_component(raw: &str) -> String {
 /// direct `.await` of the subscription/CLASH sub-futures would add ~210 KB to
 /// `refresh_subscription_source` — more than the 512 KB stacks CI test threads
 /// get via `RUST_MIN_STACK=524288`.
+#[inline(never)]
 pub(super) fn boxed_fut<F, Fut>(make: F) -> std::pin::Pin<Box<Fut>>
 where
     F: FnOnce() -> Fut,
