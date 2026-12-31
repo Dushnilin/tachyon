@@ -47,10 +47,121 @@ import { loadLanClientsForModal, type LanClientItem } from './lanClientsHelper';
 
 const INCOMPATIBLE_FUZZER_ACTIONS = new Set(['block', 'reject', 'direct', 'bypass', 'dns', 'hosts']);
 
+const COMMUNITY_LIST_PROBE_DOMAINS: Record<string, readonly string[]> = {
+  youtube: ['www.youtube.com', 'googlevideo.com'],
+  youtube_images: ['i.ytimg.com', 'yt3.ggpht.com'],
+  discord: ['discord.com', 'gateway.discord.gg', 'cdn.discordapp.com'],
+  twitch: ['www.twitch.tv', 'usher.ttvnw.net'],
+  twitter: ['x.com', 'api.x.com'],
+  meta: ['www.instagram.com', 'www.facebook.com'],
+  instagram: ['www.instagram.com', 'scontent.cdninstagram.com'],
+  telegram: ['web.telegram.org', 'api.telegram.org'],
+  openai: ['chatgpt.com', 'api.openai.com'],
+  chatgpt: ['chatgpt.com', 'api.openai.com'],
+  rutracker: ['rutracker.org'],
+  roblox: ['www.roblox.com', 'apis.roblox.com'],
+};
+
+const MAX_FUZZER_SECTION_DOMAINS = 20;
+
+function collectDomainTokens(raw: unknown, out: Set<string>): void {
+  const items = Array.isArray(raw)
+    ? raw
+    : typeof raw === 'string'
+      ? raw.split(/[\r\n,;\t ]+/)
+      : [];
+  for (const entry of items) {
+    const noComment = String(entry ?? '').split('#')[0].trim();
+    if (!noComment || noComment.startsWith('!')) continue;
+    const low = noComment.toLowerCase();
+    if (low.startsWith('regexp:') || low.startsWith('keyword:') || low.startsWith('domain_keyword:') || low.startsWith('domain_regex:')) {
+      continue;
+    }
+    const cleaned = low
+      .replace(/^(?:domain|domain_suffix|full):/, '')
+      .replace(/^\*\./, '')
+      .replace(/^\.+/, '')
+      .replace(/\.+$/, '');
+    if (!cleaned || !cleaned.includes('.') || cleaned.includes('/')) continue;
+    if (/^\d+(?:\.\d+){3}$/.test(cleaned) || cleaned.includes(':')) continue;
+    if (!/^[a-z0-9.-]+$/.test(cleaned)) continue;
+    out.add(cleaned);
+  }
+}
+
+function collectListTokens(raw: unknown, out: Set<string>, lowercase = false): void {
+  const items = Array.isArray(raw)
+    ? raw
+    : typeof raw === 'string'
+      ? raw.split(/[\r\n,;\t ]+/)
+      : [];
+  for (const entry of items) {
+    const trimmed = String(entry ?? '').trim();
+    if (!trimmed) continue;
+    out.add(lowercase ? trimmed.toLowerCase() : trimmed);
+  }
+}
+
+function collectSectionAndConditionTargets(
+  node: Record<string, unknown>,
+  condMap: Map<string, Record<string, unknown>>,
+  visited: Set<string>,
+  domains: Set<string>,
+  communityLists: Set<string>,
+  ruleSets: Set<string>,
+): void {
+  for (const key of [
+    'domains',
+    'custom_domains',
+    'user_domains',
+    'domains_raw',
+    'domain_suffix',
+    'domain_suffix_text',
+    'user_domains_text',
+  ]) {
+    collectDomainTokens(node[key], domains);
+  }
+  for (const rawPortRule of asArray(node.user_port_rules)) {
+    const txt = asString(rawPortRule).split('#')[0].trim();
+    if (!txt || txt.startsWith('[')) continue;
+    const idx = txt.lastIndexOf(':');
+    if (idx > 0) collectDomainTokens(txt.slice(0, idx), domains);
+  }
+  for (const rawOv of asArray(node.anycast_ip_overrides)) {
+    const txt = asString(rawOv).split('#')[0].trim();
+    const parts = txt.includes('=') ? txt.split('=') : txt.split(/\s+/);
+    if (parts.length >= 2) {
+      collectDomainTokens(parts[0], domains);
+      collectDomainTokens(parts[1], domains);
+    }
+  }
+  collectListTokens(node.community_lists, communityLists, true);
+  for (const key of ['rule_set', 'rule_set_urls', 'rule_set_with_subnets', 'domain_ip_lists']) {
+    collectListTokens(node[key], ruleSets, false);
+  }
+  for (const refKey of ['condition_refs', 'child_refs']) {
+    for (const refVal of asArray(node[refKey])) {
+      const refId = asString(refVal).trim();
+      if (!refId || visited.has(refId)) continue;
+      visited.add(refId);
+      const cond = condMap.get(refId);
+      if (!cond || cond.enabled === false || asBool(cond.invert, false)) continue;
+      collectSectionAndConditionTargets(cond, condMap, visited, domains, communityLists, ruleSets);
+    }
+  }
+}
+
 function readRuleSections(): FuzzerRuleSection[] {
   const st = appStore.getState().store;
   const sections = asArray(st?.sections);
   const sources = asArray(st?.outbound_sources ?? (st as unknown as Record<string, unknown> | null)?.sources);
+  const conditions = asArray(st?.conditions);
+  const condMap = new Map<string, Record<string, unknown>>();
+  for (const c of conditions) {
+    const cr = asRecord(c);
+    const cid = asString(cr.id, asString(cr['.name'], asString(cr.name))).trim();
+    if (cid) condMap.set(cid, cr);
+  }
   const desyncSourceIds = new Set<string>();
   for (const src of sources) {
     const sr = asRecord(src);
@@ -73,14 +184,17 @@ function readRuleSections(): FuzzerRuleSection[] {
       rawAction === 'desync' ||
       connType === 'desync' ||
       srcRefs.some((ref) => desyncSourceIds.has(ref));
-    const domains = asArray(rec.domains ?? rec.custom_domains)
-      .map((d) => asString(d).trim())
-      .filter(Boolean);
+    const domainSet = new Set<string>();
+    const communitySet = new Set<string>();
+    const ruleSetSet = new Set<string>();
+    collectSectionAndConditionTargets(rec, condMap, new Set<string>(), domainSet, communitySet, ruleSetSet);
     out.push({
       id,
       label: asString(rec.label, asString(rec.name, id)),
       action: isDesync ? 'desync' : (connType || rawAction || 'proxy'),
-      domains,
+      domains: Array.from(domainSet),
+      communityLists: Array.from(communitySet),
+      ruleSets: Array.from(ruleSetSet),
     });
   }
   return out;
@@ -557,14 +671,53 @@ export function StrategyFuzzerModalContent({
     }
   };
 
-  const handleUseSectionDomains = () => {
+  const handleUseSectionDomains = async () => {
     const sec = rules.find((r) => r.id === selectedRuleSection);
-    if (!sec?.domains?.length) {
+    if (!sec) {
       showToast(tr('В выбранной секции нет доменов', 'Selected section has no domains'), 'warn');
       return;
     }
-    setCustomUrl(sec.domains.join('\n'));
+    const collected = new Set<string>(sec.domains ?? []);
+    for (const key of sec.communityLists ?? []) {
+      const mapped = COMMUNITY_LIST_PROBE_DOMAINS[key];
+      if (mapped) {
+        for (const d of mapped) collected.add(d);
+      }
+    }
+    if (collected.size === 0) {
+      const previewReqs: Array<{ name?: string; url?: string; limit: number }> = [];
+      for (const listName of sec.communityLists ?? []) {
+        if (previewReqs.length >= 3) break;
+        previewReqs.push({ name: `community:${listName}`, limit: MAX_FUZZER_SECTION_DOMAINS });
+      }
+      for (const ref of sec.ruleSets ?? []) {
+        if (previewReqs.length >= 3) break;
+        previewReqs.push(
+          /^https?:\/\//i.test(ref)
+            ? { url: ref, limit: MAX_FUZZER_SECTION_DOMAINS }
+            : { name: ref, limit: MAX_FUZZER_SECTION_DOMAINS },
+        );
+      }
+      for (const req of previewReqs) {
+        if (collected.size >= MAX_FUZZER_SECTION_DOMAINS) break;
+        const res = await endpoints.rulesets.preview(req).catch(() => null);
+        if (res && mountedRef.current) {
+          collectDomainTokens(asRecord(res).items, collected);
+        }
+      }
+    }
+    const list = Array.from(collected).slice(0, MAX_FUZZER_SECTION_DOMAINS);
+    if (list.length === 0) {
+      showToast(tr('В выбранной секции нет доменов', 'Selected section has no domains'), 'warn');
+      return;
+    }
+    setCustomUrl(list.join('\n'));
     setSelectedTargets((prev) => (prev.includes('custom') ? prev : [...prev, 'custom']));
+    setConfigOpen(true);
+    showToast(
+      tr(`Загружено доменов из секции: ${list.length}`, `Loaded ${list.length} domains from section`),
+      'success',
+    );
   };
 
   const toggleDeviceChip = (client: LanClientItem) => {
@@ -686,7 +839,7 @@ export function StrategyFuzzerModalContent({
                       : tr('Устройства LAN', 'LAN Devices')}
                     {devicesOpen ? ' ▴' : ' ▾'}
                   </button>
-                  <button type="button" class="btn btn-sm" onClick={handleUseSectionDomains}>
+                  <button type="button" class="btn btn-sm" onClick={() => void handleUseSectionDomains()}>
                     {tr('Домены из секции', 'Use section domains')}
                   </button>
                 </div>

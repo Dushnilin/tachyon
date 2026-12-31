@@ -16,6 +16,8 @@ export interface FuzzerRuleSection {
   action?: string;
   isGlobal?: boolean;
   domains?: string[];
+  communityLists?: string[];
+  ruleSets?: string[];
 }
 
 export interface FuzzerSubProbe {

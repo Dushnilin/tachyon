@@ -3661,4 +3661,96 @@ describe('v2.0.5-beta.8 parity fixes for Diagnostic & Monitoring modals', () => 
     expect(expandedAlerts.some((el) => el.classList.contains('tachyon_diagnostic_alert--success'))).toBe(false);
     expect(expandedAlerts.some((el) => el.classList.contains('tachyon_diagnostic_alert--error'))).toBe(true);
   });
+
+  it('loads Fuzzer section domains from condition_refs, community_lists, and rulesets preview fallback', async () => {
+    const { StrategyFuzzerModalContent } = await import('./modals/StrategyFuzzerModal');
+    const previewSpy = vi.spyOn(endpoints.rulesets, 'preview').mockResolvedValue({
+      ok: true,
+      items: ['hdrezka.ag', 'rezka.ag', '198.51.100.1', '!skip.example'],
+      total: 4,
+    });
+    vi.spyOn(endpoints.fuzzer, 'status').mockResolvedValue({ ok: true, running: false, results: [] });
+    vi.spyOn(endpoints.fuzzer, 'deviceProfiles').mockResolvedValue({ ok: true, profiles: [] });
+    vi.spyOn(endpoints.fuzzer, 'patterns').mockResolvedValue({ ok: true, patterns: {} });
+    vi.spyOn(endpoints.devices, 'networkInterfaces').mockResolvedValue({ ok: true, arp: [], leases: [] });
+
+    appStore.setState({
+      store: {
+        sections: [
+          {
+            id: 'Zapret2',
+            label: 'Youtube',
+            enabled: true,
+            action: 'connection',
+            connection_type: 'desync',
+            condition_refs: ['cond_yt'],
+          },
+          {
+            id: 'Movies',
+            label: 'Movies',
+            enabled: true,
+            action: 'connection',
+            connection_type: 'desync',
+            condition_refs: ['cond_rezka'],
+          },
+        ],
+        conditions: [
+          {
+            id: 'cond_yt',
+            enabled: true,
+            user_domains: ['custom-yt.example', 'domain:m.youtube.com'],
+            community_lists: ['youtube', 'youtube_images'],
+          },
+          {
+            id: 'cond_rezka',
+            enabled: true,
+            community_lists: ['hdrezka'],
+          },
+        ],
+        outbound_sources: [],
+      },
+    });
+
+    const host = mount(
+      <>
+        <StrategyFuzzerModalContent modalId="test-fuzzer" options={{ initialRuleSection: 'Zapret2' }} />
+        <ToastHost />
+      </>,
+    );
+    await flushPromises(8);
+
+    await act(async () => {
+      clickButton(host, /Домены из секции/i);
+    });
+    await flushPromises(6);
+
+    const textarea = host.querySelector('textarea.ty-fuzzer-custom') as HTMLTextAreaElement | null;
+    expect(textarea).not.toBeNull();
+    expect(textarea?.value).toContain('custom-yt.example');
+    expect(textarea?.value).toContain('m.youtube.com');
+    expect(textarea?.value).toContain('www.youtube.com');
+    expect(textarea?.value).toContain('googlevideo.com');
+    expect(textarea?.value).toContain('i.ytimg.com');
+    expect(textarea?.value).toContain('yt3.ggpht.com');
+    expect(getToasts().some((t) => t.message.includes('нет доменов'))).toBe(false);
+
+    // Switch to Movies section with unmapped community list -> preview API fallback
+    const secSelect = host.querySelector('#fz-section') as HTMLSelectElement;
+    act(() => {
+      secSelect.value = 'Movies';
+      secSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await flushPromises(4);
+
+    await act(async () => {
+      clickButton(host, /Домены из секции/i);
+    });
+    await flushPromises(8);
+
+    expect(previewSpy).toHaveBeenCalledWith({ name: 'community:hdrezka', limit: 20 });
+    expect(textarea?.value).toContain('hdrezka.ag');
+    expect(textarea?.value).toContain('rezka.ag');
+    expect(textarea?.value).not.toContain('198.51.100.1');
+    expect(textarea?.value).not.toContain('skip.example');
+  });
 });
