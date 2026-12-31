@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { render } from 'preact';
 import { act } from 'preact/test-utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -2518,5 +2520,26 @@ describe('Task 7: Маршруты (StudioDeck, SectionModal, AmneziaPremium, Ru
     const secRoot = mount(<SectionsView navKey="section:sections" />);
     await flushPromises();
     expect(secRoot.querySelector('[data-connect-telegram-btn]')).not.toBeNull();
+  });
+
+  it('prevents Outbounds card overflow in cards view via wrapping and bounds in routes.css', () => {
+    const css = readFileSync(resolve(__dirname, '../../styles/routes.css'), 'utf8');
+    const actionsMatch = css.match(/\.tachyon-studio-source-compact__actions\{[^}]+\}/);
+    expect(actionsMatch).not.toBeNull();
+    expect(actionsMatch?.[0]).not.toContain('flex-wrap:nowrap');
+    expect(actionsMatch?.[0]).toContain('flex-wrap:wrap');
+
+    const cardsRightMatch = css.match(
+      /\.tachyon-studio-body--cards\s+\.tachyon-studio-source-compact__right\{[^}]+\}/,
+    );
+    expect(cardsRightMatch).not.toBeNull();
+    expect(cardsRightMatch?.[0]).toContain('width:100%');
+    expect(cardsRightMatch?.[0]).toContain('max-width:100%');
+
+    const cardHeadMatch = css.match(
+      /\.tachyon-studio-body--cards\s+\.tachyon-studio-card--source-compact\s+\.tachyon-studio-card__head\{[^}]+\}/,
+    );
+    expect(cardHeadMatch).not.toBeNull();
+    expect(cardHeadMatch?.[0]).toContain('flex-direction:column');
   });
 });

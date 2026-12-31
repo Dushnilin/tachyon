@@ -27,7 +27,7 @@
 .tachyon-studio-filter-option:hover{background:var(--hover)}
 .tachyon-studio-body--cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,340px),1fr));gap:10px;width:100%;min-width:0}
 .tachyon-studio-body--pipeline,.tachyon-studio-groups-grid,.tachyon-studio-aux-stack{gap:8px;width:100%}
-.tachyon-studio-card{display:flex;flex-direction:column;justify-content:space-between;gap:10px;padding:12px 14px;border-radius:13px;background:var(--surface-glass);border:1px solid var(--border-strong);box-shadow:var(--shadow-card);width:100%;min-width:0}
+.tachyon-studio-card{display:flex;flex-direction:column;justify-content:space-between;gap:10px;padding:12px 14px;border-radius:13px;background:var(--surface-glass);border:1px solid var(--border-strong);box-shadow:var(--shadow-card);width:100%;min-width:0;box-sizing:border-box;overflow:clip}
 .tachyon-studio-card.is-disabled{opacity:.62}
 .tachyon-studio-card.is-drag-over{border-color:var(--accent);background:var(--accent-soft)}
 .tachyon-studio-card__head{display:flex;align-items:flex-start;justify-content:space-between;flex-wrap:nowrap;gap:10px;min-width:0}
@@ -77,9 +77,15 @@ button.tachyon-studio-chip{cursor:pointer}
 .tachyon-studio-disabled-tray__body:not(.is-open){display:none}
 .tachyon-studio-card--source-compact{padding:10px 14px;gap:8px}
 .tachyon-studio-card--source-compact .tachyon-studio-card__head{flex-wrap:wrap;align-items:center}
-.tachyon-studio-card--source-compact .tachyon-studio-card__identity{flex:1 1 260px;min-width:220px}
-.tachyon-studio-source-compact__right{flex:0 1 auto;flex-wrap:wrap;justify-content:flex-end;gap:6px;margin-left:auto}
-.tachyon-studio-source-compact__actions{display:inline-flex;align-items:center;gap:5px;flex-wrap:nowrap;flex-shrink:0}
+.tachyon-studio-card--source-compact .tachyon-studio-card__identity{flex:1 1 260px;min-width:0}
+.tachyon-studio-source-compact__right{flex:0 1 auto;flex-wrap:wrap;justify-content:flex-end;gap:6px;margin-left:auto;min-width:0;max-width:100%}
+.tachyon-studio-source-compact__sections{min-width:0;max-width:100%}
+.tachyon-studio-source-compact__actions{display:inline-flex;align-items:center;gap:5px;flex-wrap:wrap;min-width:0;max-width:100%}
+.tachyon-studio-body--cards .tachyon-studio-card--source-compact .tachyon-studio-card__head{flex-direction:column;align-items:stretch;gap:10px}
+.tachyon-studio-body--cards .tachyon-studio-card--source-compact .tachyon-studio-card__identity{flex:0 0 auto;width:100%;min-width:0}
+.tachyon-studio-body--cards .tachyon-studio-source-compact__right{width:100%;max-width:100%;min-width:0;margin-left:0;flex-direction:column;align-items:stretch;gap:8px;padding-top:8px;border-top:1px solid var(--border)}
+.tachyon-studio-body--cards .tachyon-studio-source-compact__sections{justify-content:flex-start;width:100%;min-width:0}
+.tachyon-studio-body--cards .tachyon-studio-source-compact__actions{display:flex;width:100%;justify-content:flex-end;flex-wrap:wrap;gap:5px}
 .tachyon-studio-source-compact__right .tachyon-studio-action-btn{padding:4px 8px}
 .tachyon-studio-source-inspector{gap:6px;margin-top:4px;padding-top:10px;border-top:1px dashed var(--border-strong);font-size:12px;width:100%}
 .tachyon-studio-source-inspector__label{font-size:11px;font-weight:600;color:var(--text2);flex-shrink:0}
