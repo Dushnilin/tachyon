@@ -13,6 +13,12 @@ import {
 
 const PAGE_STEP = 250;
 
+function formatHostPort(host: string, port: number): string {
+  if (!host || port <= 0) return host;
+  const needsBrackets = host.includes(':') && !host.startsWith('[');
+  return `${needsBrackets ? `[${host}]` : host}:${port}`;
+}
+
 export interface ConnectionsTableProps {
   connections: NormalizedConnection[];
   closingId: string | null;
@@ -112,9 +118,14 @@ export function ConnectionsTable({
                 conn.rule ? `${tr('Правило', 'Rule')}: ${conn.rule}` : '',
                 isDesyncMatch ? tr('Домен сопоставлен с профилем десинхронизации', 'Matched active desync domain profile') : '',
               ].filter(Boolean).join('\n');
-              const dstFull = conn.dstIp
-                ? `${conn.dstIp}${conn.dstPort > 0 ? `:${conn.dstPort}` : ''}`
-                : '';
+              const isIpOnly = Boolean(conn.dstIp) && (!conn.host || conn.host === conn.dstIp);
+              const dstFull = conn.dstIp ? formatHostPort(conn.dstIp, conn.dstPort) : '';
+              const showDstSub = Boolean(dstFull) && !isIpOnly;
+              const hostDisplay = isIpOnly
+                ? dstFull
+                : !conn.dstIp && conn.host && conn.dstPort > 0
+                  ? formatHostPort(conn.host, conn.dstPort)
+                  : hostVal;
               const maskedSrcIp = maskIp(conn.srcIp);
 
               return (
@@ -122,13 +133,13 @@ export function ConnectionsTable({
                   <td>
                     <span
                       class="tachyon_monitoring-page__value tachyon_monitoring-page__host-link"
-                      data-copy-value={hostVal}
-                      title={isDesyncMatch ? `${hostVal} — ${tr('активный профиль десинхронизации', 'active desync domain profile')}` : hostVal}
+                      data-copy-value={hostDisplay}
+                      title={isDesyncMatch ? `${hostDisplay} — ${tr('активный профиль десинхронизации', 'active desync domain profile')}` : hostDisplay}
                       onClick={() => handleHostClick(hostVal)}
                     >
-                      {hostVal}
+                      {hostDisplay}
                     </span>
-                    {dstFull && conn.host !== conn.dstIp && (
+                    {showDstSub && (
                       <span
                         class="tachyon_monitoring-page__source-ip tachyon_monitoring-page__cell-sub"
                         data-copy-value={dstFull}
@@ -180,7 +191,7 @@ export function ConnectionsTable({
                         class="btn tachyon_monitoring-page__row-action"
                         data-close-conn={conn.id}
                         disabled={!coreRunning || closingId === conn.id}
-                        aria-label={tr(`Закрыть соединение ${hostVal}`, `Close connection ${hostVal}`)}
+                        aria-label={tr(`Закрыть соединение ${hostDisplay}`, `Close connection ${hostDisplay}`)}
                         onClick={() => onCloseConnection(conn.id)}
                       >
                         <IconClose size={14} />

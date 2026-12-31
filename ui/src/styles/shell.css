@@ -2042,11 +2042,15 @@
   top: 0;
   left: 14px;
   right: 14px;
-  height: 7px;
+  height: 10px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  pointer-events: none;
+  padding: 0;
+  margin: 0;
+  border: none;
+  background: transparent;
+  cursor: pointer;
   z-index: 2;
 }
 
@@ -2055,7 +2059,7 @@
   position: absolute;
   left: 0;
   right: 0;
-  top: 2px;
+  top: 4px;
   height: 1px;
   background: var(--border-strong);
   opacity: 0.45;
@@ -2063,11 +2067,38 @@
 
 .ty-holiday-garland__led {
   position: relative;
-  width: 4px;
-  height: 4px;
+  width: 5px;
+  height: 5px;
   border-radius: 999px;
   opacity: 0.85;
   animation: ty-garland-pulse 2.4s ease-in-out infinite alternate;
+}
+
+.ty-holiday-garland[data-holiday-garland-mode='steady'] .ty-holiday-garland__led {
+  animation: none;
+  opacity: 0.92;
+}
+
+.ty-holiday-garland[data-holiday-garland-mode='sparkle'] .ty-holiday-garland__led {
+  animation-duration: 0.85s;
+}
+
+@keyframes ty-cap-shake {
+  0%, 100% { transform: rotate(0deg); }
+  20% { transform: rotate(-16deg); }
+  45% { transform: rotate(14deg); }
+  70% { transform: rotate(-10deg); }
+  85% { transform: rotate(6deg); }
+}
+
+[data-holiday-cap='1'] {
+  cursor: pointer;
+  transform-box: fill-box;
+  transform-origin: center bottom;
+}
+
+[data-holiday-cap='1'].is-shaking {
+  animation: ty-cap-shake 0.55s ease-in-out;
 }
 
 @keyframes ty-garland-pulse {
@@ -2148,11 +2179,19 @@
 }
 
 .ty-holiday-window-wrap,
-.ty-holiday-trace-wrap,
 .ty-holiday-countdown-wrap {
   align-items: center;
   justify-content: center;
   padding: 24px;
+}
+
+.ty-holiday-trace-wrap {
+  z-index: 9550;
+  align-items: center;
+  justify-content: flex-end;
+  padding: 20px 16px 36px;
+  background: rgba(9, 12, 18, 0.34);
+  backdrop-filter: none;
 }
 
 .ty-holiday-greeting-wrap {
@@ -2344,6 +2383,8 @@
 }
 
 .ty-holiday-trace {
+  position: relative;
+  z-index: 9560;
   width: min(760px, calc(100vw - 32px));
   border-radius: 12px;
   background: #12151c;
@@ -2665,4 +2706,103 @@
   .ty-holiday-greeting__stats {
     grid-template-columns: 1fr;
   }
+}
+
+.tachyon-sidebar__footer-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  width: 100%;
+}
+
+.tachyon-sidebar__footer-row .tachyon-sidebar__status-card {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.ty-holiday-tree {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  border-radius: 6px;
+  transition: transform 0.16s ease;
+}
+
+.ty-holiday-tree:hover {
+  transform: translateY(-1px);
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.ty-holiday-tree__bulb {
+  animation: ty-garland-pulse 2s ease-in-out infinite alternate;
+}
+
+.ty-holiday-tree.is-sparkling .ty-holiday-tree__bulb {
+  animation-duration: 0.35s;
+}
+
+.tachyon-footer {
+  position: relative;
+}
+
+.ty-holiday-snowman-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  margin-left: 8px;
+}
+
+.ty-holiday-snowman {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 2px;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  border-radius: 6px;
+  transition: transform 0.18s ease;
+}
+
+.ty-holiday-snowman:hover {
+  transform: rotate(-8deg) translateY(-1px);
+}
+
+.ty-holiday-snowman__bubble {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  right: 0;
+  white-space: nowrap;
+  padding: 4px 8px;
+  border-radius: 8px;
+  background: rgba(18, 21, 28, 0.96);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: #e2e8f0;
+  font-size: 11px;
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.4);
+  pointer-events: none;
+  z-index: 50;
+}
+
+.ty-login-holiday-extra {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+  padding: 4px 8px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.ty-login-holiday-extra__timer {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11.5px;
+  color: #cbd5e1;
+  font-variant-numeric: tabular-nums;
 }

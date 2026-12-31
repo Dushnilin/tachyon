@@ -2,11 +2,13 @@ import { useEffect, useState } from 'preact/hooks';
 import { tr } from '../i18n';
 
 export const HOLIDAY_MODE_STORAGE_KEY = 'tachyon_holiday_mode';
+export const HOLIDAY_GARLAND_MODE_STORAGE_KEY = 'tachyon_holiday_garland_mode';
 export const NY_CELEBRATED_STORAGE_PREFIX = 'tachyon_ny_celebrated_';
 export const HOLIDAY_MUTE_STORAGE_KEY = 'tachyon_holiday_muted';
 export const ARCADE_BEST_STORAGE_KEY = 'tachyon_arcade_best';
 
 export type HolidayMode = 'auto' | 'on' | 'off';
+export type HolidayGarlandMode = 'steady' | 'wave' | 'sparkle';
 export type HolidayFeatureMode =
   | 'none'
   | 'arcade'
@@ -25,6 +27,8 @@ export interface HolidayState {
 export type HolidayEffectEvent =
   | { kind: 'fireworks'; durationMs: number }
   | { kind: 'blizzard'; durationMs: number }
+  | { kind: 'snowball'; x: number; y: number }
+  | { kind: 'show'; syncToMidnight?: boolean }
   | { kind: 'mode'; mode: HolidayFeatureMode }
   | { kind: 'launcher'; open: boolean };
 
@@ -34,6 +38,7 @@ let pendingFireworksMs = 0;
 let pendingBlizzardMs = 0;
 let pendingFeatureMode: HolidayFeatureMode | null = null;
 let pendingLauncherOpen = false;
+let pendingShow: { syncToMidnight?: boolean } | null = null;
 
 const stateListeners = new Set<() => void>();
 const effectListeners = new Set<(event: HolidayEffectEvent) => void>();
@@ -112,6 +117,44 @@ export function triggerHolidayBlizzard(durationMs = 10000): void {
   }
 }
 
+export function triggerHolidaySnowball(x: number, y: number): void {
+  for (const listener of effectListeners) {
+    listener({ kind: 'snowball', x, y });
+  }
+}
+
+export function startHolidayShow(syncToMidnight = false): void {
+  pendingShow = { syncToMidnight };
+  for (const listener of effectListeners) {
+    listener({ kind: 'show', syncToMidnight });
+  }
+}
+
+export function getHolidayGarlandMode(): HolidayGarlandMode {
+  if (typeof localStorage === 'undefined') return 'wave';
+  try {
+    const raw = localStorage.getItem(HOLIDAY_GARLAND_MODE_STORAGE_KEY);
+    if (raw === 'steady' || raw === 'wave' || raw === 'sparkle') return raw;
+  } catch {
+    // Ignore storage read errors.
+  }
+  return 'wave';
+}
+
+export function cycleHolidayGarlandMode(): HolidayGarlandMode {
+  const order: HolidayGarlandMode[] = ['steady', 'wave', 'sparkle'];
+  const cur = getHolidayGarlandMode();
+  const next = order[(order.indexOf(cur) + 1) % order.length];
+  if (typeof localStorage !== 'undefined') {
+    try {
+      localStorage.setItem(HOLIDAY_GARLAND_MODE_STORAGE_KEY, next);
+    } catch {
+      // Ignore storage quota errors.
+    }
+  }
+  return next;
+}
+
 export function openHolidayFeature(mode: HolidayFeatureMode): void {
   pendingFeatureMode = mode;
   for (const listener of effectListeners) {
@@ -129,13 +172,16 @@ export function openHolidayLauncher(open = true): void {
 export function consumePendingHolidayFeature(): {
   mode: HolidayFeatureMode | null;
   launcherOpen: boolean;
+  show: { syncToMidnight?: boolean } | null;
 } {
   const res = {
     mode: pendingFeatureMode,
     launcherOpen: pendingLauncherOpen,
+    show: pendingShow,
   };
   pendingFeatureMode = null;
   pendingLauncherOpen = false;
+  pendingShow = null;
   return res;
 }
 

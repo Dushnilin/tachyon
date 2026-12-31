@@ -37,9 +37,10 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
   const [submitting, setSubmitting] = useState(false);
   const mountedRef = useRef(true);
   const holiday = useHolidayState();
-  const [HolidayOverlay, setHolidayOverlay] = useState<ComponentType | null>(
-    null,
-  );
+  const [holidayWidgets, setHolidayWidgets] = useState<{
+    Canvas: ComponentType;
+    Extras: ComponentType;
+  } | null>(null);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -50,13 +51,18 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
 
   useEffect(() => {
     if (!holiday.active) {
-      setHolidayOverlay(null);
+      setHolidayWidgets(null);
       return;
     }
     let alive = true;
     void import('../effects/holidayCanvas')
       .then((mod) => {
-        if (alive) setHolidayOverlay(() => mod.HolidayCanvas);
+        if (alive) {
+          setHolidayWidgets({
+            Canvas: mod.HolidayCanvas,
+            Extras: mod.LoginHolidayExtras,
+          });
+        }
       })
       .catch(() => {});
     return () => {
@@ -109,7 +115,7 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
 
   return (
     <div class="ty-login-screen">
-      {holiday.active && HolidayOverlay && <HolidayOverlay />}
+      {holiday.active && holidayWidgets && <holidayWidgets.Canvas />}
       <div class="ty-login-card">
         <div class="ty-row" style={{ gap: '10px' }}>
           <svg
@@ -170,6 +176,7 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
                 {getLoginHolidayGreeting()}
               </p>
             )}
+            {holiday.active && holidayWidgets && <holidayWidgets.Extras />}
           </div>
         </div>
 

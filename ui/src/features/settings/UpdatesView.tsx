@@ -1,9 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
 import { endpoints } from '../../api/endpoints';
 import { confirmDialog } from '../../components/ConfirmDialog';
-import { IconExternalLink, IconHeart, IconSend } from '../../components/Icons';
 import { Switch } from '../../components/Switch';
-import { openSupportModal } from '../analytics/modals/SupportModal';
 import { closeModal } from '../../store/modalStore';
 import { tr, useLang } from '../../i18n';
 import { useAppSelector } from '../../store/appStore';
@@ -1212,29 +1210,6 @@ export default function UpdatesView(_props: ScreenProps) {
             </div>
           </div>
         )}
-      </section>
-
-      <section class="tachyon-updates-card">
-        <div class="ty-fx ty-fxb ty-fw ty-g8">
-          <div class="ty-stack" style={{ gap: '2px' }}>
-            <strong class="ty-f13">{tr('О проекте и сообщество', 'About & Community')}</strong>
-            <span class="ty-muted ty-f12">GitHub · Telegram · {tr('Поддержка', 'Support')}</span>
-          </div>
-          <div class="ty-fxc ty-fw ty-g8">
-            <a class="btn btn-sm" href="https://github.com/Dushnilin/tachyon#readme" target="_blank" rel="noopener noreferrer">
-              <IconExternalLink size={12} />
-              <span>{tr('Страница проекта', 'Project Page')}</span>
-            </a>
-            <a class="btn btn-sm" href="https://t.me/tachyon_proxy" target="_blank" rel="noopener noreferrer">
-              <IconSend size={12} />
-              <span>{tr('Telegram канал', 'Telegram Channel')}</span>
-            </a>
-            <button type="button" class="btn btn-sm" onClick={() => openSupportModal()}>
-              <IconHeart size={12} />
-              <span>{tr('Поддержать разработку', 'Support Development')}</span>
-            </button>
-          </div>
-        </div>
       </section>
     </div>
   );

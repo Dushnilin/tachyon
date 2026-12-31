@@ -347,6 +347,9 @@ export interface Traceroute2027OverlayProps {
   onToggleMute: () => void;
   onStartCountdown: () => void;
   onOpenGreeting: () => void;
+  onBurst?: (count: number) => void;
+  onAutoGreeting?: () => void;
+  nextLabel?: string;
   onClose: () => void;
 }
 
@@ -355,16 +358,34 @@ export function Traceroute2027Overlay({
   onToggleMute,
   onStartCountdown,
   onOpenGreeting,
+  onBurst,
+  onAutoGreeting,
+  nextLabel,
   onClose,
 }: Traceroute2027OverlayProps) {
   const [visibleHops, setVisibleHops] = useState(0);
+  const [elapsedMs, setElapsedMs] = useState(0);
   const [clockLabel, setClockLabel] = useState(() => formatCountdownTo2027(new Date()));
   const [runSeed, setRunSeed] = useState(0);
+  const onBurstRef = useRef(onBurst);
+  const onAutoGreetingRef = useRef(onAutoGreeting);
+  const autoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  onBurstRef.current = onBurst;
+  onAutoGreetingRef.current = onAutoGreeting;
+
+  const clearAutoTimer = useCallback(() => {
+    if (autoTimerRef.current !== null) {
+      clearTimeout(autoTimerRef.current);
+      autoTimerRef.current = null;
+    }
+  }, []);
 
   const handleRepeat = useCallback(() => {
+    clearAutoTimer();
     setVisibleHops(0);
+    setElapsedMs(0);
     setRunSeed((s) => s + 1);
-  }, []);
+  }, [clearAutoTimer]);
 
   useEffect(() => {
     const id = setInterval(() => {
@@ -374,24 +395,48 @@ export function Traceroute2027Overlay({
   }, []);
 
   useEffect(() => {
+    const startedAt = Date.now();
     const timers: Array<ReturnType<typeof setTimeout>> = [];
+    let finished = false;
+    onBurstRef.current?.(2);
+    const elapsedTimer = setInterval(() => {
+      if (!finished) {
+        setElapsedMs(Date.now() - startedAt);
+      }
+    }, 60);
     TRACE_HOPS.forEach((_, idx) => {
       const t = setTimeout(() => {
         setVisibleHops(idx + 1);
         playTraceHop(idx);
+        if (idx === 3 || idx === 6) {
+          onBurstRef.current?.(2);
+        }
         if (idx === TRACE_HOPS.length - 1) {
+          finished = true;
+          setElapsedMs(Date.now() - startedAt);
+          clearInterval(elapsedTimer);
           playMidnightChime();
-          triggerHolidayFireworks(4500);
+          onBurstRef.current?.(6);
+          triggerHolidayFireworks(5000);
+          if (onAutoGreetingRef.current) {
+            autoTimerRef.current = setTimeout(() => {
+              autoTimerRef.current = null;
+              onAutoGreetingRef.current?.();
+            }, 1800);
+          }
         }
       }, (idx + 1) * 360);
       timers.push(t);
     });
     return () => {
+      clearInterval(elapsedTimer);
       for (const t of timers) clearTimeout(t);
+      clearAutoTimer();
     };
-  }, [runSeed]);
+  }, [runSeed, clearAutoTimer]);
 
   const done = visibleHops >= TRACE_HOPS.length;
+  const elapsedSec = (elapsedMs / 1000).toFixed(2);
 
   return (
     <div
@@ -405,7 +450,9 @@ export function Traceroute2027Overlay({
           <span class="ty-holiday-trace__prompt">
             tachyon@192.168.1.1:~# traceroute 2027.01.01
           </span>
-          <span class="ty-holiday-trace__clock">{clockLabel}</span>
+          <span class="ty-holiday-trace__clock">
+            {tr(`${elapsedSec} с`, `${elapsedSec} s`)} · {clockLabel}
+          </span>
         </div>
         <div class="ty-holiday-trace__body">
           <div class="ty-holiday-trace__meta">
@@ -422,18 +469,37 @@ export function Traceroute2027Overlay({
           {!done && <div class="ty-holiday-trace__cursor">_</div>}
           {done && (
             <div class="ty-holiday-trace__done">
-              {tr(
-                'Маршрут к 2027 году установлен. Потери: 0%.',
-                'Route to 2027 established. Packet loss: 0%.',
-              )}
+              {nextLabel
+                ? `${tr(
+                    `Маршрут к 2027 году установлен за ${elapsedSec} с. Потери: 0%.`,
+                    `Route to 2027 established in ${elapsedSec}s. Packet loss: 0%.`,
+                  )} ${nextLabel}`
+                : tr(
+                    `Маршрут к 2027 году установлен за ${elapsedSec} с. Потери: 0%. Открываем поздравление...`,
+                    `Route to 2027 established in ${elapsedSec}s. Packet loss: 0%. Opening greeting...`,
+                  )}
             </div>
           )}
         </div>
         <div class="ty-holiday-trace__actions">
-          <button type="button" class="btn btn-sm btn-primary" onClick={onOpenGreeting}>
+          <button
+            type="button"
+            class="btn btn-sm btn-primary"
+            onClick={() => {
+              clearAutoTimer();
+              onOpenGreeting();
+            }}
+          >
             {tr('Открыть поздравление', 'Open greeting')}
           </button>
-          <button type="button" class="btn btn-sm btn-secondary" onClick={onStartCountdown}>
+          <button
+            type="button"
+            class="btn btn-sm btn-secondary"
+            onClick={() => {
+              clearAutoTimer();
+              onStartCountdown();
+            }}
+          >
             {tr('Куранты 10с', 'Chime 10s')}
           </button>
           <button type="button" class="btn btn-sm btn-secondary" onClick={handleRepeat}>
@@ -446,7 +512,10 @@ export function Traceroute2027Overlay({
             type="button"
             class="btn btn-sm btn-secondary"
             data-holiday-close="1"
-            onClick={onClose}
+            onClick={() => {
+              clearAutoTimer();
+              onClose();
+            }}
           >
             {tr('Закрыть', 'Close')}
           </button>

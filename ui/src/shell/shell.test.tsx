@@ -1039,7 +1039,7 @@ describe('native AppShell & chrome', () => {
     }
   });
 
-  it('opens secret modes launcher on 5 brand clicks and launches/closes arcade, matrix, trace2027, countdown, and interactive fireworks via CommandPalette', async () => {
+  it('triggers distributed easter eggs (tree, snowman, garland, brand show rehearsal) and launches all modes via CommandPalette', async () => {
     await import('../effects/holidayCanvas');
     vi.useFakeTimers();
     try {
@@ -1058,7 +1058,17 @@ describe('native AppShell & chrome', () => {
       }
       expect(shellRoot.querySelector('.ty-holiday-canvas')).not.toBeNull();
 
-      // 5 rapid clicks on brand logo open secret launcher
+      // Garland click cycles mode
+      const garland = shellRoot.querySelector('.ty-holiday-garland') as HTMLButtonElement;
+      expect(garland).not.toBeNull();
+      const initialGarlandMode = garland.getAttribute('data-holiday-garland-mode');
+      act(() => {
+        garland.click();
+      });
+      await flushPromises();
+      expect(garland.getAttribute('data-holiday-garland-mode')).not.toBe(initialGarlandMode);
+
+      // 5 rapid clicks on brand logo open Packet Defender arcade
       const logo = shellRoot.querySelector('.tachyon-sidebar__logo-wrap') as HTMLElement;
       expect(logo).not.toBeNull();
       for (let i = 0; i < 5; i++) {
@@ -1067,14 +1077,48 @@ describe('native AppShell & chrome', () => {
         });
       }
       await flushPromises();
-      expect(shellRoot.querySelector('[data-holiday-launcher="1"]')).not.toBeNull();
+      expect(shellRoot.querySelector('[data-holiday-overlay="arcade"]')).not.toBeNull();
 
-      // Escape closes launcher
+      // Escape closes arcade
       act(() => {
         window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
       });
       await flushPromises();
-      expect(shellRoot.querySelector('[data-holiday-launcher="1"]')).toBeNull();
+      expect(shellRoot.querySelector('[data-holiday-overlay="arcade"]')).toBeNull();
+
+      // 3 clicks on sidebar tree open interactive fireworks
+      const tree = shellRoot.querySelector('[data-holiday-tree="1"]') as HTMLButtonElement;
+      expect(tree).not.toBeNull();
+      for (let i = 0; i < 3; i++) {
+        act(() => {
+          tree.click();
+        });
+      }
+      await flushPromises();
+      expect(shellRoot.querySelector('[data-holiday-overlay="fireworks_interactive"]')).not.toBeNull();
+      act(() => {
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      });
+      await flushPromises();
+
+      // 1 click on footer snowman shows bubble; 3 rapid clicks open Packet Defender arcade
+      const snowman = shellRoot.querySelector('[data-holiday-snowman="1"]') as HTMLButtonElement;
+      expect(snowman).not.toBeNull();
+      act(() => {
+        snowman.click();
+      });
+      await flushPromises();
+      expect(shellRoot.querySelector('.ty-holiday-snowman__bubble')).not.toBeNull();
+      act(() => {
+        snowman.click();
+        snowman.click();
+      });
+      await flushPromises();
+      expect(shellRoot.querySelector('[data-holiday-overlay="arcade"]')).not.toBeNull();
+      act(() => {
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      });
+      await flushPromises();
 
       // CommandPalette query 'easter' reveals all interactive modes
       act(() => {

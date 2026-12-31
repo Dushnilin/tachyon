@@ -24,6 +24,19 @@ import {
 } from './holidayAudio';
 import { PacketDefenderGame } from './PacketDefenderGame';
 import { TachyonMatrixOverlay, Traceroute2027Overlay } from './TachyonMatrixTrace';
+export {
+  HolidayFooterSnowman,
+  HolidaySidebarTree,
+  LoginHolidayExtras,
+} from './HolidayWidgets';
+
+interface SnowballProjectile {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  life: number;
+}
 
 interface SnowParticle {
   x: number;
@@ -172,25 +185,80 @@ function readRouterGreetingMeta(): {
 
 function CountdownOverlay({
   muted,
+  syncToMidnight = false,
   onToggleMute,
   onClose,
   onComplete,
 }: {
   muted: boolean;
+  syncToMidnight?: boolean;
   onToggleMute: () => void;
   onClose: () => void;
   onComplete: () => void;
 }) {
-  const [secondsLeft, setSecondsLeft] = useState(10);
+  const getInitial = () => {
+    if (!syncToMidnight) return 10;
+    const now = new Date();
+    const target = new Date(now.getFullYear() + (now.getMonth() === 11 ? 1 : 0), 0, 1, 0, 0, 0).getTime();
+    const diff = Math.ceil((target - now.getTime()) / 1000);
+    return diff > 0 && diff <= 20 ? diff : 10;
+  };
+  const [secondsLeft, setSecondsLeft] = useState<number>(getInitial);
+  const completedRef = useRef(false);
+  const lastSecRef = useRef<number>(secondsLeft);
+  const onCompleteRef = useRef(onComplete);
+  onCompleteRef.current = onComplete;
 
   useEffect(() => {
+    if (syncToMidnight) {
+      const now = new Date();
+      const midnightMs = new Date(
+        now.getFullYear() + (now.getMonth() === 11 ? 1 : 0),
+        0,
+        1,
+        0,
+        0,
+        0,
+      ).getTime();
+      const initSec = Math.max(0, Math.min(20, Math.ceil((midnightMs - Date.now()) / 1000)));
+      lastSecRef.current = initSec;
+      setSecondsLeft(initSec);
+      if (initSec <= 0) {
+        completedRef.current = true;
+        playMidnightChime();
+        onCompleteRef.current();
+        return;
+      }
+      playChimeTick(initSec);
+      const timer = setInterval(() => {
+        if (completedRef.current) return;
+        const rem = Math.max(0, Math.ceil((midnightMs - Date.now()) / 1000));
+        if (rem <= 0) {
+          completedRef.current = true;
+          clearInterval(timer);
+          setSecondsLeft(0);
+          playMidnightChime();
+          onCompleteRef.current();
+          return;
+        }
+        if (rem < lastSecRef.current) {
+          lastSecRef.current = rem;
+          setSecondsLeft(rem);
+          playChimeTick(rem);
+        }
+      }, 200);
+      return () => clearInterval(timer);
+    }
+
     playChimeTick(10);
     const timer = setInterval(() => {
       setSecondsLeft((prev) => {
         if (prev <= 1) {
+          if (completedRef.current) return 0;
+          completedRef.current = true;
           clearInterval(timer);
           playMidnightChime();
-          onComplete();
+          onCompleteRef.current();
           return 0;
         }
         const next = prev - 1;
@@ -199,7 +267,7 @@ function CountdownOverlay({
       });
     }, 1000);
     return () => clearInterval(timer);
-  }, [onComplete]);
+  }, [syncToMidnight]);
 
   const progress = Math.max(0, Math.min(1, secondsLeft / 10));
   const radius = 58;
@@ -382,17 +450,21 @@ export function HolidayCanvas() {
   const launchRocketRef = useRef<(tx?: number, ty?: number) => void>(() => {});
   const launchSalvoRef = useRef<(count?: number) => void>(() => {});
   const featureModeRef = useRef<HolidayFeatureMode>('none');
+  const launchSnowballRef = useRef<(x: number, y: number) => void>(() => {});
   const [featureMode, setFeatureMode] = useState<HolidayFeatureMode>('none');
   const [launcherOpen, setLauncherOpen] = useState(false);
   const [muted, setMuted] = useState<boolean>(() => isHolidayMuted());
   const [showtime, setShowtime] = useState(false);
+  const [showChainToCountdown, setShowChainToCountdown] = useState(false);
+  const [countdownSyncMidnight, setCountdownSyncMidnight] = useState(false);
 
   useEffect(() => {
     featureModeRef.current = featureMode;
     if (
       featureMode === 'greeting' ||
       featureMode === 'fireworks_interactive' ||
-      featureMode === 'countdown'
+      featureMode === 'countdown' ||
+      featureMode === 'trace2027'
     ) {
       setShowtime(true);
     }
@@ -409,6 +481,8 @@ export function HolidayCanvas() {
   const handleCloseAll = useCallback(() => {
     setFeatureMode('none');
     setLauncherOpen(false);
+    setShowChainToCountdown(false);
+    setCountdownSyncMidnight(false);
   }, []);
 
   const handleSalvo = useCallback(() => {
@@ -417,13 +491,27 @@ export function HolidayCanvas() {
   }, []);
 
   const handleCountdownComplete = useCallback(() => {
+    if (countdownSyncMidnight) {
+      const now = new Date();
+      const year = now.getMonth() === 11 ? now.getFullYear() + 1 : now.getFullYear();
+      try {
+        localStorage.setItem(`${NY_CELEBRATED_STORAGE_PREFIX}${year}`, '1');
+      } catch {
+        // Ignore storage errors.
+      }
+      showToast(tr('00:00! С Новым годом!', '00:00! Happy New Year!'), 'success');
+    }
+    setCountdownSyncMidnight(false);
+    setShowChainToCountdown(false);
     setShowtime(true);
     setFeatureMode('greeting');
     launchSalvoRef.current(8);
-  }, []);
+  }, [countdownSyncMidnight]);
 
   const handleOpenMode = useCallback((nextMode: HolidayFeatureMode) => {
     setLauncherOpen(false);
+    if (nextMode !== 'trace2027') setShowChainToCountdown(false);
+    if (nextMode !== 'countdown') setCountdownSyncMidnight(false);
     setFeatureMode(nextMode);
     if (nextMode === 'fireworks_interactive') {
       setShowtime(true);
@@ -432,6 +520,8 @@ export function HolidayCanvas() {
       setShowtime(true);
       playMidnightChime();
       launchSalvoRef.current(6);
+    } else if (nextMode === 'trace2027') {
+      setShowtime(true);
     }
   }, []);
 
@@ -464,6 +554,7 @@ export function HolidayCanvas() {
       makeSnowParticle(width, height, true),
     );
     const rockets: FireworkRocket[] = [];
+    const snowballs: SnowballProjectile[] = [];
     const sparks: FireworkParticle[] = [];
     const flashes: FireworkFlash[] = [];
     let shelves: SnowShelf[] = [];
@@ -652,11 +743,13 @@ export function HolidayCanvas() {
 
     const spawnRocket = (targetX?: number, targetY?: number) => {
       if (!ctx) return;
-      const inGreeting = featureModeRef.current === 'greeting';
+      const inUpperSky =
+        featureModeRef.current === 'greeting' ||
+        featureModeRef.current === 'trace2027';
       const tx = targetX ?? width * (0.14 + Math.random() * 0.72);
       const ty =
         targetY ??
-        (inGreeting
+        (inUpperSky
           ? height * (0.12 + Math.random() * 0.30)
           : height * (0.14 + Math.random() * 0.34));
       const startX = tx + (Math.random() - 0.5) * 110;
@@ -937,6 +1030,42 @@ export function HolidayCanvas() {
           }
         }
 
+        // Snowballs drifting upward and bursting into snow puffs
+        for (let i = snowballs.length - 1; i >= 0; i--) {
+          const sb = snowballs[i];
+          sb.x += sb.vx;
+          sb.y += sb.vy;
+          sb.vy += 0.22;
+          sb.life -= 1;
+          ctx.save();
+          ctx.fillStyle = '#f8fafc';
+          ctx.globalAlpha = 0.92;
+          ctx.beginPath();
+          ctx.arc(sb.x, sb.y, 4.2, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+          if (sb.life <= 0 || sb.vy >= 0) {
+            for (let k = 0; k < 18; k++) {
+              const a = (Math.PI * 2 * k) / 18 + Math.random() * 0.25;
+              const spd = 1.4 + Math.random() * 2.8;
+              pushSpark({
+                x: sb.x,
+                y: sb.y,
+                vx: Math.cos(a) * spd,
+                vy: Math.sin(a) * spd - 0.6,
+                color: k % 2 === 0 ? '#f8fafc' : '#bae6fd',
+                alpha: 0.95,
+                decay: 0.028 + Math.random() * 0.015,
+                drag: 0.95,
+                gravity: 0.055,
+                radius: 2.1,
+                trailMax: 0,
+              });
+            }
+            snowballs.splice(i, 1);
+          }
+        }
+
         // Sparks with trailing tails & flicker/crackle
         for (let i = sparks.length - 1; i >= 0; i--) {
           const s = sparks[i];
@@ -1007,7 +1136,8 @@ export function HolidayCanvas() {
       } else if (
         featureModeRef.current !== 'greeting' &&
         featureModeRef.current !== 'fireworks_interactive' &&
-        featureModeRef.current !== 'countdown'
+        featureModeRef.current !== 'countdown' &&
+        featureModeRef.current !== 'trace2027'
       ) {
         setShowtime(false);
       }
@@ -1017,6 +1147,7 @@ export function HolidayCanvas() {
         inBlizzard ||
         sparks.length > 0 ||
         rockets.length > 0 ||
+        snowballs.length > 0 ||
         flashes.length > 0 ||
         now < fireworksUntil
       ) {
@@ -1033,11 +1164,23 @@ export function HolidayCanvas() {
         now < blizzardUntil ||
         sparks.length > 0 ||
         rockets.length > 0 ||
+        snowballs.length > 0 ||
         flashes.length > 0 ||
         now < fireworksUntil
       ) {
         rafId = requestAnimationFrame(tick);
       }
+    };
+
+    launchSnowballRef.current = (x: number, y: number) => {
+      snowballs.push({
+        x,
+        y,
+        vx: (Math.random() - 0.5) * 3.2 - 1.2,
+        vy: -(8.5 + Math.random() * 2.6),
+        life: 32,
+      });
+      ensureLoop();
     };
 
     const unsubTheme = subscribeActiveTheme(() => {
@@ -1050,9 +1193,19 @@ export function HolidayCanvas() {
         scheduleFireworks(event.durationMs);
       } else if (event.kind === 'blizzard') {
         blizzardUntil = Math.max(blizzardUntil, Date.now() + event.durationMs);
+      } else if (event.kind === 'snowball') {
+        launchSnowballRef.current(event.x, event.y);
+      } else if (event.kind === 'show') {
+        setLauncherOpen(false);
+        setShowtime(true);
+        setShowChainToCountdown(true);
+        setCountdownSyncMidnight(Boolean(event.syncToMidnight));
+        setFeatureMode('trace2027');
       } else if (event.kind === 'mode') {
         setFeatureMode(event.mode);
         if (event.mode !== 'none') setLauncherOpen(false);
+        if (event.mode !== 'trace2027') setShowChainToCountdown(false);
+        if (event.mode !== 'countdown') setCountdownSyncMidnight(false);
         if (event.mode === 'fireworks_interactive') {
           launchSalvo(4);
         } else if (event.mode === 'greeting') {
@@ -1073,7 +1226,12 @@ export function HolidayCanvas() {
       scheduleFireworks(pending.fireworksMs);
     }
     const pendingFeature = consumePendingHolidayFeature();
-    if (pendingFeature.mode) {
+    if (pendingFeature.show) {
+      setShowtime(true);
+      setShowChainToCountdown(true);
+      setCountdownSyncMidnight(Boolean(pendingFeature.show.syncToMidnight));
+      setFeatureMode('trace2027');
+    } else if (pendingFeature.mode) {
       setFeatureMode(pendingFeature.mode);
     }
     if (pendingFeature.launcherOpen) {
@@ -1087,8 +1245,10 @@ export function HolidayCanvas() {
     };
 
     const onPointerDown = (ev: PointerEvent) => {
-      if (featureModeRef.current !== 'fireworks_interactive') return;
-      if ((ev.target as HTMLElement | null)?.closest?.('.ty-holiday-hud')) return;
+      const mode = featureModeRef.current;
+      if (mode !== 'fireworks_interactive' && mode !== 'greeting') return;
+      const target = ev.target as HTMLElement | null;
+      if (target?.closest?.('.ty-holiday-hud, .ty-holiday-greeting')) return;
       spawnRocket(ev.clientX, ev.clientY);
     };
 
@@ -1103,7 +1263,30 @@ export function HolidayCanvas() {
 
     const checkMidnight = () => {
       const now = new Date();
-      // Auto 10-second chime countdown at Dec 31 23:59:50..59
+      // Auto full show at Dec 31 23:59:45..49 -> traceroute -> synced countdown -> greeting
+      if (
+        now.getMonth() === 11 &&
+        now.getDate() === 31 &&
+        now.getHours() === 23 &&
+        now.getMinutes() === 59 &&
+        now.getSeconds() >= 45 &&
+        now.getSeconds() < 50
+      ) {
+        const nextYear = now.getFullYear() + 1;
+        const key = `${NY_CELEBRATED_STORAGE_PREFIX}${nextYear}_show`;
+        try {
+          if (!localStorage.getItem(key)) {
+            localStorage.setItem(key, '1');
+            setShowtime(true);
+            setShowChainToCountdown(true);
+            setCountdownSyncMidnight(true);
+            setFeatureMode('trace2027');
+          }
+        } catch {
+          // Ignore storage errors.
+        }
+      }
+      // Auto 10-second chime countdown at Dec 31 23:59:50..59 (if opened after 23:59:45)
       if (
         now.getMonth() === 11 &&
         now.getDate() === 31 &&
@@ -1117,26 +1300,35 @@ export function HolidayCanvas() {
           if (!localStorage.getItem(key)) {
             localStorage.setItem(key, '1');
             setShowtime(true);
+            setShowChainToCountdown(false);
+            setCountdownSyncMidnight(true);
             setFeatureMode('countdown');
           }
         } catch {
           // Ignore storage errors.
         }
       }
-      // Auto greeting + fireworks on Jan 1 (at 00:00 or first panel open on Jan 1)
-      if (now.getMonth() === 0 && now.getDate() === 1) {
+      // Auto greeting + fireworks on Jan 1 (at 00:00 or first panel open on Jan 1..3)
+      if (now.getMonth() === 0 && now.getDate() >= 1 && now.getDate() <= 3) {
         const key = `${NY_CELEBRATED_STORAGE_PREFIX}${now.getFullYear()}`;
         try {
           if (!localStorage.getItem(key)) {
             localStorage.setItem(key, '1');
             triggerHolidayFireworks(5500);
-            showToast(
-              tr('00:00! С Новым годом!', '00:00! Happy New Year!'),
-              'success',
-            );
-            setShowtime(true);
-            playMidnightChime();
-            setFeatureMode('greeting');
+            if (now.getDate() === 1) {
+              showToast(
+                tr('00:00! С Новым годом!', '00:00! Happy New Year!'),
+                'success',
+              );
+              setShowtime(true);
+              playMidnightChime();
+              setFeatureMode('greeting');
+            } else {
+              setShowtime(true);
+              setShowChainToCountdown(false);
+              setCountdownSyncMidnight(false);
+              setFeatureMode('trace2027');
+            }
           }
         } catch {
           // Ignore storage errors.
@@ -1261,6 +1453,26 @@ export function HolidayCanvas() {
           onToggleMute={handleToggleMute}
           onStartCountdown={() => handleOpenMode('countdown')}
           onOpenGreeting={() => handleOpenMode('greeting')}
+          nextLabel={
+            showChainToCountdown
+              ? tr('Переходим к курантам...', 'Starting countdown...')
+              : undefined
+          }
+          onBurst={(count) => {
+            setShowtime(true);
+            launchSalvoRef.current(count);
+          }}
+          onAutoGreeting={() => {
+            if (showChainToCountdown) {
+              setShowChainToCountdown(false);
+              setShowtime(true);
+              setFeatureMode('countdown');
+              return;
+            }
+            setShowtime(true);
+            setFeatureMode('greeting');
+            launchSalvoRef.current(6);
+          }}
           onClose={handleCloseAll}
         />
       )}
@@ -1268,6 +1480,7 @@ export function HolidayCanvas() {
       {featureMode === 'countdown' && (
         <CountdownOverlay
           muted={muted}
+          syncToMidnight={countdownSyncMidnight}
           onToggleMute={handleToggleMute}
           onComplete={handleCountdownComplete}
           onClose={handleCloseAll}

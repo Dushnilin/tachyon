@@ -3,6 +3,7 @@ import { endpoints } from '../../api/endpoints';
 import type { JsonRecord } from '../../api/types';
 import { createWsStream, type WsStreamState } from '../../api/ws';
 import { tr } from '../../i18n';
+import { isHolidayActive, openHolidayFeature } from '../../theme/holiday';
 import { asNumber, asRecord, prettyBytes, type TrafficHistoryPoint } from './helpers';
 
 export interface TrafficChartProps {
@@ -123,7 +124,12 @@ export function TrafficChart({ enabled, viewMode = 'area', onSample }: TrafficCh
       data-ws-state={wsState}
     >
       <div class="tachyon-traffic-chart-card__header">
-        <span class="tachyon-dual-card__title-text">
+        <span
+          class="tachyon-dual-card__title-text"
+          onDblClick={() => {
+            if (isHolidayActive()) openHolidayFeature('matrix');
+          }}
+        >
           {tr('График трафика', 'Traffic Graph')}
         </span>
         <div class="tachyon-traffic-chart-card__legend">

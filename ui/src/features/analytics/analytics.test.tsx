@@ -3753,4 +3753,47 @@ describe('v2.0.5-beta.8 parity fixes for Diagnostic & Monitoring modals', () => 
     expect(textarea?.value).not.toContain('198.51.100.1');
     expect(textarea?.value).not.toContain('skip.example');
   });
+
+  it('shows destination port for IP-only connections in ConnectionsTable (#913)', () => {
+    const base = {
+      source: 'core' as const,
+      network: 'tcp',
+      srcIp: '192.168.8.140',
+      outbound: 'direct',
+      chains: ['direct'],
+      rule: '',
+      download: 128,
+      upload: 64,
+      startTs: 0,
+    };
+    const conns = [
+      { ...base, id: 'ipv4-port', dstIp: '134.168.255.247', dstPort: 21360, host: '134.168.255.247' },
+      { ...base, id: 'ipv6-port', dstIp: '2a02:6b8::1', dstPort: 443, host: '2a02:6b8::1' },
+      { ...base, id: 'domain-ip', dstIp: '1.1.1.1', dstPort: 443, host: 'web.poecdn.com' },
+      { ...base, id: 'ipv4-noport', dstIp: '10.0.0.1', dstPort: 0, host: '10.0.0.1' },
+    ];
+    const root = mount(<ConnectionsTable connections={conns} closingId={null} onCloseConnection={() => {}} />);
+    const rows = Array.from(root.querySelectorAll('tbody tr'));
+    expect(rows.length).toBe(4);
+
+    const row0Host = rows[0].querySelector('.tachyon_monitoring-page__host-link');
+    expect(row0Host?.textContent).toBe('134.168.255.247:21360');
+    expect(row0Host?.getAttribute('data-copy-value')).toBe('134.168.255.247:21360');
+    expect(row0Host?.getAttribute('title')).toBe('134.168.255.247:21360');
+    expect(rows[0].querySelector('.tachyon_monitoring-page__cell-sub')).toBeNull();
+
+    const row1Host = rows[1].querySelector('.tachyon_monitoring-page__host-link');
+    expect(row1Host?.textContent).toBe('[2a02:6b8::1]:443');
+    expect(row1Host?.getAttribute('data-copy-value')).toBe('[2a02:6b8::1]:443');
+    expect(rows[1].querySelector('.tachyon_monitoring-page__cell-sub')).toBeNull();
+
+    const row2Host = rows[2].querySelector('.tachyon_monitoring-page__host-link');
+    const row2Sub = rows[2].querySelector('.tachyon_monitoring-page__cell-sub');
+    expect(row2Host?.textContent).toBe('web.poecdn.com');
+    expect(row2Sub?.textContent).toBe('1.1.1.1:443');
+
+    const row3Host = rows[3].querySelector('.tachyon_monitoring-page__host-link');
+    expect(row3Host?.textContent).toBe('10.0.0.1');
+    expect(rows[3].querySelector('.tachyon_monitoring-page__cell-sub')).toBeNull();
+  });
 });

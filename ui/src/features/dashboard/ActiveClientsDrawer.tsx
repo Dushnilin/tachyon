@@ -1,6 +1,7 @@
 import { useState } from 'preact/hooks';
 import { IconChevronDown, IconGlobe } from '../../components/Icons';
 import { tr } from '../../i18n';
+import { isHolidayActive, openHolidayFeature } from '../../theme/holiday';
 import { prettyBytes, type ConnectionClient, type TopDomainItem } from './helpers';
 
 export interface ActiveClientsDrawerProps {
@@ -104,7 +105,16 @@ export function ActiveClientsDrawer({
           >
             <IconChevronDown size={15} />
           </span>
-          <span class="tachyon-dual-card__title-text">{tr('Активные клиенты', 'Active Clients')}</span>
+          <span
+            class="tachyon-dual-card__title-text"
+            onDblClick={(ev) => {
+              if (!isHolidayActive()) return;
+              ev.stopPropagation();
+              openHolidayFeature('matrix');
+            }}
+          >
+            {tr('Активные клиенты', 'Active Clients')}
+          </span>
         </div>
       </div>
 

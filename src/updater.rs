@@ -7912,10 +7912,6 @@ pub fn evaluate_safe_update_preflight(
         errors.push(format!(
             "отсутствует резервный комплект для '{norm_comp}' и исходный бинарный файл"
         ));
-    } else if !has_existing_backup && can_create_backup {
-        warnings.push(format!(
-            "предыдущий резервный комплект '{norm_comp}' отсутствует и будет создан перед установкой"
-        ));
     }
 
     if !has_saved_config {
@@ -10786,9 +10782,31 @@ arch mipsel-3.4_kn 20
         assert!(!rep1.has_saved_config);
         assert!(rep1.errors.len() >= 3);
 
-        // 2. Create config + binary + backup -> ready when space is sufficient
+        // 2. Create config + binary (no backup yet) -> ready with no spurious backup warning
         std::fs::write(&cfg_path, "settings: {}\n").unwrap();
         std::fs::write(&bin_path, b"elf-core-binary").unwrap();
+        let rep_no_backup = evaluate_safe_update_preflight(
+            &data_dir,
+            &cfg_path,
+            "tachyon-core",
+            Some(&bin_path),
+            Some(32 * 1024 * 1024),
+            SAFE_UPDATE_MIN_FREE_BYTES,
+        );
+        assert!(
+            rep_no_backup.ready,
+            "expected preflight ready without prior backup, got: {:?}",
+            rep_no_backup.errors
+        );
+        assert!(!rep_no_backup.has_existing_backup);
+        assert!(rep_no_backup.can_create_backup);
+        assert!(
+            rep_no_backup.warnings.is_empty(),
+            "expected no warnings when backup can be created before install, got: {:?}",
+            rep_no_backup.warnings
+        );
+
+        // 2b. Create backup -> still ready
         snapshots::backup_binary(&data_dir, "tachyon-core", &bin_path, "0.4.8").unwrap();
 
         let rep2 = evaluate_safe_update_preflight(

@@ -53,10 +53,15 @@ import { draftStore, useDraft } from '../store/draftStore';
 import { showToast } from '../store/toastStore';
 import { getAllThemes, loadThemeConfig } from '../theme/engine';
 import {
+  cycleHolidayGarlandMode,
+  getHolidayGarlandMode,
   nextHolidayGreeting,
-  openHolidayLauncher,
+  openHolidayFeature,
+  startHolidayShow,
+  triggerHolidayBlizzard,
   triggerHolidayFireworks,
   useHolidayState,
+  type HolidayGarlandMode,
 } from '../theme/holiday';
 import {
   NAV_GROUPS,
@@ -188,6 +193,25 @@ function TachyonMark({
   size?: number;
   holidayActive?: boolean;
 }) {
+  const [capShaking, setCapShaking] = useState(false);
+  const capTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => {
+    return () => {
+      if (capTimerRef.current !== null) clearTimeout(capTimerRef.current);
+    };
+  }, []);
+
+  const handleCapClick = (ev: MouseEvent) => {
+    ev.stopPropagation();
+    triggerHolidayBlizzard(4000);
+    setCapShaking(true);
+    if (capTimerRef.current !== null) clearTimeout(capTimerRef.current);
+    capTimerRef.current = setTimeout(() => {
+      setCapShaking(false);
+      capTimerRef.current = null;
+    }, 600);
+  };
+
   return (
     <svg
       viewBox="0 0 24 24"
@@ -205,7 +229,12 @@ function TachyonMark({
       <circle cx="12" cy="12" r="10" />
       <path d="m8 12 4-8 1 6h3l-4 8-1-6z" />
       {holidayActive && (
-        <g data-holiday-cap="1" stroke-width="1.6">
+        <g
+          data-holiday-cap="1"
+          stroke-width="1.6"
+          class={capShaking ? 'is-shaking' : undefined}
+          onClick={handleCapClick}
+        >
           <path
             d="M11.5 5.2 C13.5 1.2, 18.8 1.5, 20.8 5.6 L19.2 8.2 Z"
             fill="#dc2626"
@@ -227,8 +256,18 @@ function TachyonMark({
 const GARLAND_COLORS = ['var(--accent)', 'var(--success)', 'var(--warn)'] as const;
 
 function HolidayGarland() {
+  const [garlandMode, setGarlandMode] = useState<HolidayGarlandMode>(() =>
+    getHolidayGarlandMode(),
+  );
   return (
-    <div class="ty-holiday-garland" aria-hidden="true">
+    <button
+      type="button"
+      class="ty-holiday-garland"
+      data-holiday-garland-mode={garlandMode}
+      title={tr('Переключить режим гирлянды', 'Switch garland mode')}
+      aria-label={tr('Гирлянда', 'Garland')}
+      onClick={() => setGarlandMode(cycleHolidayGarlandMode())}
+    >
       {Array.from({ length: 12 }, (_, idx) => (
         <span
           key={idx}
@@ -239,7 +278,7 @@ function HolidayGarland() {
           }}
         />
       ))}
-    </div>
+    </button>
   );
 }
 
@@ -400,20 +439,29 @@ export function AppShell({ onOpenWizard, children }: AppShellProps) {
   const themeWrapRef = useRef<HTMLDivElement>(null);
   const lastChildByParentRef = useRef<Partial<Record<ParentMenuId, NavKey>>>({});
   const brandClicksRef = useRef<number[]>([]);
+  const statusClicksRef = useRef<number[]>([]);
   const holiday = useHolidayState();
-  const [HolidayOverlay, setHolidayOverlay] = useState<ComponentType | null>(
-    null,
-  );
+  const [holidayWidgets, setHolidayWidgets] = useState<{
+    Canvas: ComponentType;
+    Tree: ComponentType;
+    Snowman: ComponentType;
+  } | null>(null);
 
   useEffect(() => {
     if (!holiday.active) {
-      setHolidayOverlay(null);
+      setHolidayWidgets(null);
       return;
     }
     let alive = true;
     void import('../effects/holidayCanvas')
       .then((mod) => {
-        if (alive) setHolidayOverlay(() => mod.HolidayCanvas);
+        if (alive) {
+          setHolidayWidgets({
+            Canvas: mod.HolidayCanvas,
+            Tree: mod.HolidaySidebarTree,
+            Snowman: mod.HolidayFooterSnowman,
+          });
+        }
       })
       .catch(() => {});
     return () => {
@@ -1272,7 +1320,7 @@ export function AppShell({ onOpenWizard, children }: AppShellProps) {
       brandClicksRef.current = [];
       if (holiday.active) {
         triggerHolidayFireworks(3200);
-        openHolidayLauncher(true);
+        openHolidayFeature('arcade');
         showToast(nextHolidayGreeting(), 'info');
       }
     } else {
@@ -1502,7 +1550,7 @@ export function AppShell({ onOpenWizard, children }: AppShellProps) {
       data-topbar-collapsed={String(topbarCollapsed && sidebarPos === 'left')}
     >
       <BackgroundLayer />
-      {holiday.active && HolidayOverlay && <HolidayOverlay />}
+      {holiday.active && holidayWidgets && <holidayWidgets.Canvas />}
 
       {sidebarPos === 'top' && (
         <header class="tachyon-topbar tachyon-mobile-header">
@@ -1555,13 +1603,29 @@ export function AppShell({ onOpenWizard, children }: AppShellProps) {
                 {renderTopbarControls(true)}
               </div>
             ) : (
-              <div class="tachyon-sidebar__status-card">
-                <div class="tachyon-sidebar__status-row">
-                  <span class={`tachyon-status-dot ${statusDotClass}`} />
-                  <span>{statusLabel}</span>
-                </div>
-                <div class="tachyon-sidebar__status-meta">
-                  {tr('Ядро: Tachyon Core', 'Engine: Tachyon Core')}
+              <div class="tachyon-sidebar__footer-row">
+                <div
+                  class="tachyon-sidebar__status-card"
+                  onClick={() => {
+                    if (!holiday.active) return;
+                    const now = Date.now();
+                    const recent = statusClicksRef.current.filter((t) => now - t <= 1500);
+                    recent.push(now);
+                    if (recent.length >= 3) {
+                      statusClicksRef.current = [];
+                      startHolidayShow(false);
+                    } else {
+                      statusClicksRef.current = recent;
+                    }
+                  }}
+                >
+                  <div class="tachyon-sidebar__status-row">
+                    <span class={`tachyon-status-dot ${statusDotClass}`} />
+                    <span>{statusLabel}</span>
+                  </div>
+                  <div class="tachyon-sidebar__status-meta">
+                    {tr('Ядро: Tachyon Core', 'Engine: Tachyon Core')}
+                  </div>
                 </div>
               </div>
             )}
@@ -1688,6 +1752,7 @@ export function AppShell({ onOpenWizard, children }: AppShellProps) {
               })}
           </div>
           <footer class="tachyon-footer">
+            {holiday.active && holidayWidgets && <holidayWidgets.Tree />}
             <a class="tachyon-footer__link" href="https://github.com/Dushnilin/tachyon#readme" target="_blank" rel="noopener noreferrer">
               <IconExternalLink size={12} />
               <span>{tr('Страница проекта', 'Project Page')}</span>
@@ -1706,6 +1771,7 @@ export function AppShell({ onOpenWizard, children }: AppShellProps) {
               <IconHeart size={12} />
               <span>{tr('Поддержать разработку', 'Support Development')}</span>
             </button>
+            {holiday.active && holidayWidgets && <holidayWidgets.Snowman />}
           </footer>
         </main>
       </div>
