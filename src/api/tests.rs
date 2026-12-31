@@ -4124,6 +4124,17 @@ fn test_wave_p1_parity_rest_routes_full_and_light() {
                     "dns-available must return dns_* fields: {dns_val}"
                 );
 
+                // Trailing slashes on diagnostics parity routes must not return 404
+                for diag_slash in [
+                    "/api/diagnostics/dns-available/",
+                    "/api/diagnostics/core-check/",
+                    "/api/diagnostics/nft-check/",
+                    "/api/diagnostics/inbounds-check/",
+                ] {
+                    let (st, val) = call_status("GET", diag_slash, "", b"").await;
+                    assert_eq!(st, 200, "GET {diag_slash} -> {st}: {val}");
+                }
+
                 let (svc_st, svc_val) =
                     call_status("POST", "/api/diagnostics/service-check/targets", "", b"{}").await;
                 assert_eq!(svc_st, 200, "{svc_val}");

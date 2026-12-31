@@ -1800,5 +1800,13 @@ describe('GuestModeView allowed_ports validation', () => {
     setInputValue(timeLimitInput, '2000');
     await flushPromises();
     expect(draftStore.getField('guest_mode', 'daily_time_limit')).toBeLessThanOrEqual(1440);
+
+    // Guest devices uses checkbox SearchableMultiSelect instead of bare datalist
+    const guestDevicesRow = guestRoot.querySelector('[data-field-key="guest_devices"]') as HTMLElement;
+    const trigger = guestDevicesRow.querySelector('.tachyon-ms__trigger') as HTMLButtonElement;
+    expect(trigger).not.toBeNull();
+    act(() => trigger.click());
+    await flushPromises();
+    expect(guestDevicesRow.querySelector('input[type="checkbox"]')).not.toBeNull();
   });
 });

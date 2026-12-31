@@ -383,6 +383,11 @@ pub(super) async fn dispatch_parity_api(
     query: &str,
     body: &[u8],
 ) -> anyhow::Result<bool> {
+    let path = if path.len() > 1 {
+        path.trim_end_matches('/')
+    } else {
+        path
+    };
     if path.starts_with("/api/fuzzer/") {
         return Box::pin(dispatch_fuzzer_api(
             stream, state, core, method, path, query, body,

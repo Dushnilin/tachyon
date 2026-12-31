@@ -2810,7 +2810,58 @@ impl CoreManager {
             .map(|(nodes, _, _)| nodes)
     }
 
+    pub(crate) fn dedup_proxy_link_nodes_in_place(src: &mut crate::store::OutboundSource) -> usize {
+        if src.source_type != "proxy_links" || src.cached_nodes.len() <= 1 {
+            return 0;
+        }
+        let mut seen_keys: HashSet<String> = HashSet::new();
+        let before = src.cached_nodes.len();
+        src.cached_nodes.retain(|node| {
+            let key = config_gen::outbound_dedup_key_pub(node);
+            if key.is_empty() {
+                true
+            } else {
+                seen_keys.insert(key)
+            }
+        });
+        before.saturating_sub(src.cached_nodes.len())
+    }
+
+    pub(crate) fn merge_parsed_proxy_link_nodes(
+        src: &mut crate::store::OutboundSource,
+        trimmed_link: &str,
+        nodes: Vec<ParsedProxyNode>,
+        taken_tags: &mut HashSet<String>,
+        seen_raw_uris: &mut HashSet<String>,
+        seen_dedup_keys: &mut std::collections::HashMap<String, usize>,
+    ) {
+        for mut node in nodes {
+            if !node.raw_uri.starts_with("json:") {
+                node.raw_uri = trimmed_link.to_string();
+            }
+            let dedup_key = config_gen::outbound_dedup_key_pub(&node);
+            if !dedup_key.is_empty()
+                && let Some(&existing_idx) = seen_dedup_keys.get(&dedup_key)
+            {
+                if let Some(existing) = src.cached_nodes.get_mut(existing_idx)
+                    && existing.raw_uri.trim().is_empty()
+                {
+                    existing.raw_uri = trimmed_link.to_string();
+                }
+                continue;
+            }
+            config_gen::assign_unique_node_tag(&mut node, taken_tags);
+            let idx = src.cached_nodes.len();
+            if !dedup_key.is_empty() {
+                seen_dedup_keys.insert(dedup_key, idx);
+            }
+            src.cached_nodes.push(node);
+        }
+        seen_raw_uris.insert(trimmed_link.to_string());
+    }
+
     pub(crate) async fn resolve_source_via_core(&self, src: &mut crate::store::OutboundSource) {
+        Self::dedup_proxy_link_nodes_in_place(src);
         let mut taken_tags: HashSet<String> =
             src.cached_nodes.iter().map(|n| n.tag.clone()).collect();
         let mut seen_raw_uris: HashSet<String> = src
@@ -2818,6 +2869,15 @@ impl CoreManager {
             .iter()
             .map(|n| n.raw_uri.trim().to_string())
             .filter(|s| !s.is_empty())
+            .collect();
+        let mut seen_dedup_keys: std::collections::HashMap<String, usize> = src
+            .cached_nodes
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, n)| {
+                let k = config_gen::outbound_dedup_key_pub(n);
+                (!k.is_empty()).then_some((k, idx))
+            })
             .collect();
 
         if !src.proxy_links.is_empty() {
@@ -2828,14 +2888,14 @@ impl CoreManager {
                     continue;
                 }
                 if let Ok(nodes) = self.parse_subscription_payload_via_core(trimmed).await {
-                    for mut node in nodes {
-                        if !node.raw_uri.starts_with("json:") {
-                            node.raw_uri = trimmed.to_string();
-                        }
-                        config_gen::assign_unique_node_tag(&mut node, &mut taken_tags);
-                        src.cached_nodes.push(node);
-                    }
-                    seen_raw_uris.insert(trimmed.to_string());
+                    Self::merge_parsed_proxy_link_nodes(
+                        src,
+                        trimmed,
+                        nodes,
+                        &mut taken_tags,
+                        &mut seen_raw_uris,
+                        &mut seen_dedup_keys,
+                    );
                 }
             }
         }

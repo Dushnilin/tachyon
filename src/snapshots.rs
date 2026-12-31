@@ -2974,6 +2974,127 @@ pub fn rollback_binary(
     Ok(meta)
 }
 
+pub fn tachyon_ui_asset_roots_for_platform() -> Vec<(&'static str, PathBuf)> {
+    if crate::platform::is_entware() {
+        vec![("www", crate::platform::paths().share_dir.join("www"))]
+    } else {
+        vec![
+            ("ui", PathBuf::from("/usr/share/tachyon/ui")),
+            (
+                "luci_view",
+                PathBuf::from("/www/luci-static/resources/view/tachyon"),
+            ),
+        ]
+    }
+}
+
+fn copy_dir_recursive_if_changed(src_dir: &Path, dst_dir: &Path) -> anyhow::Result<usize> {
+    let mut count = 0usize;
+    std::fs::create_dir_all(dst_dir)?;
+    let mut stack = vec![src_dir.to_path_buf()];
+    while let Some(cur) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&cur) else {
+            continue;
+        };
+        for entry in rd.flatten() {
+            let p = entry.path();
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if ft.is_symlink() {
+                continue;
+            }
+            if ft.is_dir() {
+                stack.push(p);
+                continue;
+            }
+            if !ft.is_file() {
+                continue;
+            }
+            let Ok(rel) = p.strip_prefix(src_dir) else {
+                continue;
+            };
+            let target = dst_dir.join(rel);
+            let bytes = std::fs::read(&p)?;
+            crypto_gen::write_bytes_with_mode_if_changed(&target, &bytes, 0o644)?;
+            count += 1;
+        }
+    }
+    Ok(count)
+}
+
+pub fn backup_tachyon_ui_assets(
+    data_dir: &Path,
+    roots: &[(&str, PathBuf)],
+) -> anyhow::Result<PathBuf> {
+    let base = backups_dir(data_dir).join("tachyon").join("ui_assets");
+    std::fs::create_dir_all(&base)?;
+    let mut map_lines = Vec::with_capacity(roots.len());
+
+    for (slot, src_dir) in roots {
+        let slot_dir = base.join(slot);
+        let existed = src_dir.is_dir();
+        if existed {
+            if slot_dir.exists() {
+                let _ = std::fs::remove_dir_all(&slot_dir);
+            }
+            copy_dir_recursive_if_changed(src_dir, &slot_dir)?;
+            map_lines.push(format!("{slot}|{}|1", src_dir.display()));
+        } else {
+            if slot_dir.exists() {
+                let _ = std::fs::remove_dir_all(&slot_dir);
+            }
+            map_lines.push(format!("{slot}|{}|0", src_dir.display()));
+        }
+    }
+
+    let map_path = base.join("restore_map.txt");
+    let content = format!("{}\n", map_lines.join("\n"));
+    crypto_gen::write_file_if_changed(&map_path, content.as_bytes())?;
+    Ok(map_path)
+}
+
+pub fn restore_tachyon_ui_assets(data_dir: &Path) -> anyhow::Result<usize> {
+    let base = backups_dir(data_dir).join("tachyon").join("ui_assets");
+    let map_path = base.join("restore_map.txt");
+    if !map_path.is_file() {
+        return Ok(0);
+    }
+    let text = std::fs::read_to_string(&map_path)?;
+    let mut restored = 0usize;
+    for raw_line in text.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let mut parts = line.splitn(3, '|');
+        let Some(slot) = parts.next().map(str::trim).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let Some(dst_str) = parts.next().map(str::trim).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let existed = parts.next().map(str::trim) == Some("1");
+        if slot.contains('/') || slot.contains('\\') || slot.contains("..") {
+            continue;
+        }
+        let dst_dir = PathBuf::from(dst_str);
+        if existed {
+            let slot_dir = base.join(slot);
+            if !slot_dir.is_dir() {
+                continue;
+            }
+            if dst_dir.exists() {
+                let _ = std::fs::remove_dir_all(&dst_dir);
+            }
+            restored += copy_dir_recursive_if_changed(&slot_dir, &dst_dir)?;
+        } else if dst_dir.exists() {
+            let _ = std::fs::remove_dir_all(&dst_dir);
+        }
+    }
+    Ok(restored)
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct TransferTicketSub {
     pub name: String,
@@ -3700,6 +3821,45 @@ mod tests {
         assert_eq!(
             std::fs::read(&bin_path).expect("read rolled"),
             b"ELF-tachyon-v2.0.0-binary-image"
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_tachyon_ui_assets_backup_and_rollback_204_to_205() {
+        let tmp = std::env::temp_dir().join(format!("tachyon_uibak_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let data_dir = tmp.join("data");
+        let ui_dir = tmp.join("usr_share_tachyon_ui");
+        let luci_dir = tmp.join("www_luci_view_tachyon");
+        std::fs::create_dir_all(&data_dir).expect("mkdir data");
+        std::fs::create_dir_all(&luci_dir).expect("mkdir luci");
+        std::fs::write(luci_dir.join("tachyon.js"), b"v204-tachyon-js").expect("write tachyon.js");
+        std::fs::write(luci_dir.join("main.js"), b"v204-main-js").expect("write main.js");
+
+        let roots = vec![("ui", ui_dir.clone()), ("luci_view", luci_dir.clone())];
+        let map_path = backup_tachyon_ui_assets(&data_dir, &roots).expect("backup ui assets");
+        assert!(map_path.is_file());
+
+        // Simulate 2.0.5 APK removing legacy LuCI files and installing standalone UI
+        std::fs::remove_dir_all(&luci_dir).expect("remove legacy luci");
+        std::fs::create_dir_all(&ui_dir).expect("mkdir standalone ui");
+        std::fs::write(ui_dir.join("index.html"), b"v205-index").expect("write index");
+
+        let restored = restore_tachyon_ui_assets(&data_dir).expect("restore ui assets");
+        assert_eq!(restored, 2);
+        assert_eq!(
+            std::fs::read(luci_dir.join("tachyon.js")).expect("read tachyon.js"),
+            b"v204-tachyon-js"
+        );
+        assert_eq!(
+            std::fs::read(luci_dir.join("main.js")).expect("read main.js"),
+            b"v204-main-js"
+        );
+        assert!(
+            !ui_dir.exists(),
+            "directory that did not exist before upgrade must be removed on rollback"
         );
 
         let _ = std::fs::remove_dir_all(&tmp);

@@ -44,6 +44,7 @@ export interface SchemaField {
   renderItemOutsideRight?: (val: string) => ComponentChildren;
   allowCustom?: boolean;
   showChips?: boolean;
+  onBeforeOpen?: () => void;
   min?: number;
   max?: number;
   step?: number;
@@ -397,6 +398,7 @@ export function SchemaForm({
                 placeholder={field.placeholder}
                 disabled={field.disabled}
                 validateItem={itemValidate}
+                onBeforeOpen={field.onBeforeOpen}
                 onChange={(next) => onChange(field.key, next)}
               />
             </div>
@@ -409,6 +411,7 @@ export function SchemaForm({
               placeholder={field.placeholder}
               disabled={field.disabled}
               validateItem={itemValidate}
+              onBeforeOpen={field.onBeforeOpen}
               onChange={(next) => onChange(field.key, next)}
             />
           );

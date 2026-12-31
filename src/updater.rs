@@ -5089,7 +5089,31 @@ async fn install_tachyon_release(
             })
             .await
             {
-                Ok(Ok(_)) => {}
+                Ok(Ok(_)) => {
+                    let dd_ui = data_dir.clone();
+                    let ui_roots = snapshots::tachyon_ui_asset_roots_for_platform();
+                    match tokio::task::spawn_blocking(move || {
+                        snapshots::backup_tachyon_ui_assets(&dd_ui, &ui_roots)
+                    })
+                    .await
+                    {
+                        Ok(Ok(_)) => append_job_log(
+                            job_id,
+                            Some("backup"),
+                            "[INFO] Резервная копия файлов веб-интерфейса сохранена",
+                        ),
+                        Ok(Err(e)) => append_job_log(
+                            job_id,
+                            Some("backup"),
+                            &format!("[WARN] Не удалось сохранить файлы веб-интерфейса ({e})"),
+                        ),
+                        Err(e) => append_job_log(
+                            job_id,
+                            Some("backup"),
+                            &format!("[WARN] Задача бэкапа веб-интерфейса прервалась ({e})"),
+                        ),
+                    }
+                }
                 Ok(Err(e)) => append_job_log(
                     job_id,
                     Some("backup"),
@@ -8056,6 +8080,23 @@ perform_rollback() {{
         mv -f "$config_path.rollback.tmp" "$config_path"
     fi
 
+    UI_RESTORE_MAP="$DATA_DIR/backups/tachyon/ui_assets/restore_map.txt"
+    if [ "$component" = "tachyon" ] && [ -f "$UI_RESTORE_MAP" ]; then
+        while IFS='|' read -r slot dst existed; do
+            [ -n "$slot" ] && [ -n "$dst" ] || continue
+            case "$slot" in *..*|*/*) continue ;; esac
+            if [ "$existed" = "1" ] && [ -d "$DATA_DIR/backups/tachyon/ui_assets/$slot" ]; then
+                rm -rf "$dst" 2>/dev/null || true
+                mkdir -p "$dst" 2>/dev/null || true
+                cp -r "$DATA_DIR/backups/tachyon/ui_assets/$slot/." "$dst/" 2>/dev/null || true
+            elif [ "$existed" = "0" ] && [ -e "$dst" ]; then
+                rm -rf "$dst" 2>/dev/null || true
+            fi
+        done < "$UI_RESTORE_MAP"
+        rm -f /tmp/luci-indexcache* 2>/dev/null || true
+        rm -rf /tmp/luci-modulecache/* 2>/dev/null || true
+    fi
+
     if [ -f /etc/crontabs/root ]; then
         grep -v "safe_update_guard.sh" /etc/crontabs/root > /etc/crontabs/root.tmp.$$ 2>/dev/null || true
         mv -f /etc/crontabs/root.tmp.$$ /etc/crontabs/root 2>/dev/null || true
@@ -8419,6 +8460,13 @@ pub async fn safe_update_rollback(state: &Arc<store::AppState>, core: &Arc<CoreM
             "error": msg,
             "message": msg,
         });
+    }
+
+    if pending.component == "tachyon" {
+        let dd_ui = data_dir.clone();
+        let _ =
+            tokio::task::spawn_blocking(move || snapshots::restore_tachyon_ui_assets(&dd_ui)).await;
+        clear_luci_tmp_caches();
     }
 
     let cfg_backup = PathBuf::from(&pending.config_backup_path);
@@ -10904,6 +10952,8 @@ arch mipsel-3.4_kn 20
         assert!(script.contains("rollback_attempts"));
         assert!(script.contains("max_rollback_attempts"));
         assert!(script.contains("rolled_back"));
+        assert!(script.contains("ui_assets/restore_map.txt"));
+        assert!(script.contains("/tmp/luci-indexcache*"));
         assert!(!script.contains("[[ "));
 
         clear_safe_update_pending(&data_dir);

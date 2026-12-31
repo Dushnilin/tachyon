@@ -1,4 +1,5 @@
 import { useCallback, useMemo, useRef, useState } from 'preact/hooks';
+import { ApiError } from '../../../api/client';
 import { endpoints } from '../../../api/endpoints';
 import { confirmDialog } from '../../../components/ConfirmDialog';
 import {
@@ -139,8 +140,22 @@ export function HealthChecksPanel({
       setChecks([...liveResults]);
       updateDiagnosticsModalSnapshot([...liveResults], true, doneCount, activeNames.values().next().value);
     };
-    const fail = (id: string, err: unknown, quickFix?: DiagnosticCheckCardModel['quickFix']) =>
-      push(id, 'error', extractErrorMessage(err, tUnavail), [], quickFix);
+    const fail = (id: string, err: unknown, quickFix?: DiagnosticCheckCardModel['quickFix']) => {
+      const rawMsg = extractErrorMessage(err, tUnavail);
+      const low = rawMsg.trim().toLowerCase();
+      const isNotFound =
+        (err instanceof ApiError && err.status === 404) ||
+        low === 'not found' ||
+        low === 'http 404' ||
+        low.includes('404 not found');
+      const displayMsg = isNotFound
+        ? tr(
+            'Эндпоинт диагностики не найден (404) — версия интерфейса не совпадает с запущенным сервисом Tachyon. Обновите страницу (Ctrl+Shift+R) или перезапустите сервис.',
+            'Diagnostics endpoint not found (404) — UI version does not match the running Tachyon service. Hard-reload (Ctrl+Shift+R) or restart the service.',
+          )
+        : rawMsg;
+      push(id, 'error', displayMsg, [], quickFix);
+    };
 
     openDiagModal({
       checks: [...liveResults],

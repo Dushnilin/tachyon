@@ -2005,6 +2005,22 @@ export function buildDashboardSections(
         );
       };
 
+      const isCollisionRenamedInMeta = (baseTag: string): boolean => {
+        if (metaNamesKeys.length === 0) return false;
+        const suffixRe = /^(?:-\d+)+$/;
+        return metaNamesKeys.some((mk) => {
+          if (mk === baseTag) return true;
+          if (mk.startsWith(`${baseTag}-`) && suffixRe.test(mk.slice(baseTag.length))) return true;
+          if (mk.endsWith(` ${baseTag}`)) return true;
+          const spaceIdx = mk.lastIndexOf(' ');
+          if (spaceIdx > 0) {
+            const tail = mk.slice(spaceIdx + 1);
+            if (tail.startsWith(`${baseTag}-`) && suffixRe.test(tail.slice(baseTag.length))) return true;
+          }
+          return false;
+        });
+      };
+
       const addSourceNodes = (sid: string) => {
         const cleanSid = sid.trim();
         if (!cleanSid || visitedSourceIds.has(cleanSid)) return;
@@ -2028,9 +2044,15 @@ export function buildDashboardSections(
           const alreadyPrefixed =
             metaNamesKeys.length > 0 &&
             (metaNames[tag] !== undefined ||
+              isCollisionRenamedInMeta(tag) ||
               (nodePrefix
-                ? metaNamesKeys.some((mk) => mk.startsWith(nodePrefix) && mk.endsWith(tag))
-                : metaNamesKeys.some((mk) => mk !== tag && mk.endsWith(` ${tag}`))));
+                ? metaNamesKeys.some(
+                    (mk) =>
+                      mk.startsWith(nodePrefix) &&
+                      (mk.endsWith(tag) ||
+                        (mk.includes(tag) && /^(?:-\d+)+$/.test(mk.slice(mk.lastIndexOf(tag) + tag.length)))),
+                  )
+                : false));
           if (alreadyPrefixed || memberTags.has(tag)) continue;
           memberTags.add(tag);
         }

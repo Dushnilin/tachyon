@@ -3796,4 +3796,31 @@ describe('v2.0.5-beta.8 parity fixes for Diagnostic & Monitoring modals', () => 
     expect(row3Host?.textContent).toBe('10.0.0.1');
     expect(rows[3].querySelector('.tachyon_monitoring-page__cell-sub')).toBeNull();
   });
+
+  it('shows clear version-mismatch message instead of raw not found on HTTP 404 diagnostic checks', async () => {
+    const { ApiError } = await import('../../api/client');
+    vi.spyOn(endpoints.diagnostics, 'dnsAvailable').mockRejectedValue(new ApiError('not found', 404));
+    vi.spyOn(endpoints.diagnostics, 'coreCheck').mockRejectedValue(new ApiError('not found', 404));
+    vi.spyOn(endpoints.diagnostics, 'nftCheck').mockRejectedValue(new ApiError('not found', 404));
+    vi.spyOn(endpoints.diagnostics, 'inboundsCheck').mockRejectedValue(new ApiError('not found', 404));
+    vi.spyOn(endpoints.runtime, 'sectionState').mockResolvedValue({});
+    vi.spyOn(endpoints.core, 'telemetrySnapshot').mockResolvedValue({});
+    vi.spyOn(endpoints.dns, 'fakeipCheck').mockResolvedValue({ ok: true, fakeip_ok: true });
+
+    const root = mount(
+      <>
+        <HealthChecksPanel />
+        <ModalHost />
+      </>,
+    );
+    await flushPromises();
+    const runBtn = Array.from(root.querySelectorAll('button')).find((b) =>
+      /запустить|провер/i.test(b.textContent || ''),
+    ) as HTMLButtonElement;
+    act(() => runBtn.click());
+    await flushPromises();
+    await flushPromises();
+    expect(root.textContent).toContain('404');
+    expect(root.textContent).toContain('Ctrl+Shift+R');
+  });
 });

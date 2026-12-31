@@ -7508,3 +7508,65 @@ fn test_parse_subscription_payload_via_core_and_resolve_uncached_sources() {
         .join()
         .unwrap();
 }
+
+#[test]
+fn test_proxy_link_dedup_prevents_duplicates_and_collapses_existing() {
+    let make_node = |tag: &str, raw_uri: &str| crate::store::ParsedProxyNode {
+        tag: tag.to_string(),
+        protocol: "vless".to_string(),
+        server: "198.51.100.77".to_string(),
+        server_port: 443,
+        country: "DE".to_string(),
+        raw_uri: raw_uri.to_string(),
+        outbound_json: serde_json::json!({
+            "type": "vless",
+            "tag": tag,
+            "server": "198.51.100.77",
+            "server_port": 443,
+            "uuid": "11111111-1111-1111-1111-111111111111"
+        }),
+    };
+
+    let uri = "vless://11111111-1111-1111-1111-111111111111@198.51.100.77:443#Germany-R5S";
+    let mut src = crate::store::OutboundSource {
+        id: "Master".to_string(),
+        enabled: true,
+        source_type: "proxy_links".to_string(),
+        proxy_links: vec![uri.to_string()],
+        cached_nodes: vec![
+            make_node("Germany-R5S", ""),
+            make_node("Germany-R5S-1", uri),
+        ],
+        ..Default::default()
+    };
+
+    let dropped = CoreManager::dedup_proxy_link_nodes_in_place(&mut src);
+    assert_eq!(dropped, 1);
+    assert_eq!(src.cached_nodes.len(), 1);
+    assert_eq!(src.cached_nodes[0].tag, "Germany-R5S");
+
+    let mut taken_tags: std::collections::HashSet<String> =
+        src.cached_nodes.iter().map(|n| n.tag.clone()).collect();
+    let mut seen_raw_uris = std::collections::HashSet::new();
+    let mut seen_dedup_keys: std::collections::HashMap<String, usize> = src
+        .cached_nodes
+        .iter()
+        .enumerate()
+        .map(|(i, n)| (crate::config_gen::outbound_dedup_key_pub(n), i))
+        .collect();
+
+    CoreManager::merge_parsed_proxy_link_nodes(
+        &mut src,
+        uri,
+        vec![make_node("Germany-R5S", uri)],
+        &mut taken_tags,
+        &mut seen_raw_uris,
+        &mut seen_dedup_keys,
+    );
+    assert_eq!(
+        src.cached_nodes.len(),
+        1,
+        "re-parsing same proxy link must not append duplicate -1 node"
+    );
+    assert_eq!(src.cached_nodes[0].raw_uri, uri);
+}

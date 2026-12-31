@@ -11,6 +11,10 @@ import { tr } from '../../i18n';
 import { appStore } from '../../store/appStore';
 import { showToast } from '../../store/toastStore';
 import { asBool, asNumber, asString } from '../dashboard/helpers';
+import {
+  useLanDeviceChoices,
+  useLanDevices,
+} from '../clients/lanDeviceChoices';
 import { getFieldDesc } from './fieldDescs';
 import {
   BUILT_IN_LST_PRESETS,
@@ -23,7 +27,6 @@ import {
   getClashModeChoices,
   getGeoipModeOptions,
   getInboundServerChoices,
-  getLanDeviceChoices,
   getTrafficProtocolChoices,
   isKeeneticHidden,
   makeId,
@@ -236,18 +239,22 @@ export function ConditionModal({
   ];
 
   const inboundChoices = useMemo(() => getInboundServerChoices(storeSnap), [storeSnap]);
-  const lanChoices = useMemo(() => getLanDeviceChoices(storeSnap), [storeSnap]);
+  const { refresh: refreshLan } = useLanDevices();
+  const lanIpChoices = useLanDeviceChoices('ip', [
+    ...parseStringList(draft.client_ips),
+    ...parseStringList(draft.fully_routed_ips),
+  ]).choices;
+  const lanMacChoices = useLanDeviceChoices('mac', parseStringList(draft.source_macs)).choices;
+  const lanIpOrMacChoices = useLanDeviceChoices('ip_or_mac', parseStringList(draft.exclude_client_ips)).choices;
   const trafficChoices = useMemo(() => getTrafficProtocolChoices(), []);
   const clashChoices = useMemo(() => getClashModeChoices(), []);
   const showKeenetic = !isKeeneticHidden() || parseStringList(draft.source_policies).length > 0;
 
-  const netListFields: Array<[string, string, string, boolean?]> = [
+  const netListFields: Array<[string, string, string]> = [
     ['ports', tr('Порты назначения', 'Destination ports'), '443, 8443'],
     ['source_ports', tr('Порты источника', 'Source ports'), '1024-65535'],
     ['exclude_ports', tr('Исключённые порты', 'Excluded ports'), '80'],
-    ['fully_routed_ips', tr('Полностью маршрутизируемые IP / хосты (напрямую в NFT)', 'Fully routed IPs / hosts (direct in NFT)'), '192.168.1.50', true],
     ['exclude_subnets', tr('Исключённые целевые подсети (CIDR)', 'Excluded destination subnets (CIDR)'), '10.0.0.0/8'],
-    ['exclude_client_ips', tr('Исключённые устройства-источники (IP / MAC клиента)', 'Excluded source devices (client IP / MAC)'), '192.168.1.10', true],
     ['source_hostnames', tr('Имена устройств-источников', 'Source device hostnames'), 'workstation'],
     ['dscp', tr('DSCP-метки (QoS)', 'DSCP tags (QoS)'), '46, 0x2e, 34'],
   ];
@@ -465,8 +472,50 @@ export function ConditionModal({
 
       {tab === 'network' && (
         <div class="ty-schema-form">
-          {rowLst('client_ips', tr('IP-адреса и подсети устройств-источников', 'Source device IPs and subnets'), '192.168.1.50', lanChoices)}
-          {rowLst('source_macs', tr('MAC-адреса устройств-источников', 'Source device MAC addresses'), 'AA:BB:CC:11:22:33')}
+          <FormRow label={tr('IP-адреса и подсети устройств-источников', 'Source device IPs and subnets')} desc={getFieldDesc('client_ips')} dataField="client_ips">
+            <SearchableMultiSelect
+              values={parseStringList(draft.client_ips)}
+              choices={lanIpChoices}
+              allowCustom
+              showChips
+              placeholder="192.168.1.50"
+              onBeforeOpen={() => refreshLan(false)}
+              onChange={(next) => patch({ client_ips: next })}
+            />
+          </FormRow>
+          <FormRow label={tr('MAC-адреса устройств-источников', 'Source device MAC addresses')} desc={getFieldDesc('source_macs')} dataField="source_macs">
+            <SearchableMultiSelect
+              values={parseStringList(draft.source_macs)}
+              choices={lanMacChoices}
+              allowCustom
+              showChips
+              placeholder="AA:BB:CC:11:22:33"
+              onBeforeOpen={() => refreshLan(false)}
+              onChange={(next) => patch({ source_macs: next })}
+            />
+          </FormRow>
+          <FormRow label={tr('Полностью маршрутизируемые IP / хосты (напрямую в NFT)', 'Fully routed IPs / hosts (direct in NFT)')} desc={getFieldDesc('fully_routed_ips')} dataField="fully_routed_ips">
+            <SearchableMultiSelect
+              values={parseStringList(draft.fully_routed_ips)}
+              choices={lanIpChoices}
+              allowCustom
+              showChips
+              placeholder="192.168.1.50"
+              onBeforeOpen={() => refreshLan(false)}
+              onChange={(next) => patch({ fully_routed_ips: next })}
+            />
+          </FormRow>
+          <FormRow label={tr('Исключённые устройства-источники (IP / MAC клиента)', 'Excluded source devices (client IP / MAC)')} desc={getFieldDesc('exclude_client_ips')} dataField="exclude_client_ips">
+            <SearchableMultiSelect
+              values={parseStringList(draft.exclude_client_ips)}
+              choices={lanIpOrMacChoices}
+              allowCustom
+              showChips
+              placeholder="192.168.1.10"
+              onBeforeOpen={() => refreshLan(false)}
+              onChange={(next) => patch({ exclude_client_ips: next })}
+            />
+          </FormRow>
           <FormRow label={tr('Транспортный протокол', 'Transport protocol')} desc={getFieldDesc('l4_proto')}>
             <Select
               value={asString(draft.l4_proto)}
@@ -478,18 +527,16 @@ export function ConditionModal({
               ]}
             />
           </FormRow>
-          {netListFields.map(([key, label, ph, useLan]) =>
+          {netListFields.map(([key, label, ph]) =>
             rowLst(
               key,
               label,
               ph,
-              useLan
-                ? lanChoices
-                : key === 'dscp'
-                  ? DSCP_CHOICES
-                  : key.includes('port')
-                    ? PORT_PRESET_MAP
-                    : undefined,
+              key === 'dscp'
+                ? DSCP_CHOICES
+                : key.includes('port')
+                  ? PORT_PRESET_MAP
+                  : undefined,
             ),
           )}
           {([

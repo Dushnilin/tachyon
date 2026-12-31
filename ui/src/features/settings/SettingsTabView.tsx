@@ -9,6 +9,12 @@ import { draftStore, useDraft } from '../../store/draftStore';
 import type { ScreenProps } from '../../shell/screenRegistry';
 import '../../styles/settings.css';
 import {
+  buildLanDeviceChoicesRecord,
+  buildLanDeviceMultiSelectChoices,
+  extractLanDevices,
+  fetchNetworkInterfacesCached,
+} from '../clients/lanDeviceChoices';
+import {
   ALL_SETTINGS_SCHEMAS,
   SETTINGS_TAB_META,
   buildSettingsFields,
@@ -305,7 +311,32 @@ export default function SettingsTabView({ navKey }: ScreenProps) {
   const appMeta = useAppSelector((s) => s.meta);
   const bootstrap = useAppSelector((s) => s.bootstrap);
   const [interfaces, setInterfaces] = useState<string[]>([]);
-  const [lanClients, setLanClients] = useState<Record<string, string>>({});
+  const [netPayload, setNetPayload] = useState<Record<string, unknown> | null>(null);
+  const store = useAppSelector((s) => s.store);
+  const liveLanDevices = useMemo(
+    () => (bootstrap?.live as Record<string, unknown> | undefined)?.lan_devices,
+    [bootstrap?.live],
+  );
+
+  const refreshLanNet = useCallback((force = false) => {
+    void fetchNetworkInterfacesCached(force).then((resp) => {
+      if (!resp) return;
+      const list = Array.isArray(resp.interfaces)
+        ? (resp.interfaces as Array<string | { name?: string; interface?: string }>)
+        : [];
+      const names = list
+        .map((item) =>
+          typeof item === 'string'
+            ? item
+            : String(item?.name ?? item?.interface ?? ''),
+        )
+        .filter(
+          (n) => Boolean(n) && n !== 'lo' && n !== 'loopback' && !n.startsWith('@'),
+        );
+      if (names.length > 0) setInterfaces(Array.from(new Set(names)));
+      setNetPayload(resp);
+    });
+  }, []);
 
   useEffect(() => {
     if (subTab !== 'network' && subTab !== 'advanced') return;
@@ -327,13 +358,25 @@ export default function SettingsTabView({ navKey }: ScreenProps) {
             (n) => Boolean(n) && n !== 'lo' && n !== 'loopback' && !n.startsWith('@'),
           );
         if (names.length > 0) setInterfaces(Array.from(new Set(names)));
-        setLanClients(extractLanClientChoices(resp));
+        setNetPayload(resp);
       })
       .catch(() => undefined);
     return () => {
       active = false;
     };
   }, [subTab]);
+
+  const lanDevices = useMemo(
+    () => extractLanDevices(store, liveLanDevices, netPayload),
+    [store, liveLanDevices, netPayload],
+  );
+  const lanClients = useMemo(
+    () => ({
+      ...extractLanClientChoices(netPayload ?? {}),
+      ...buildLanDeviceChoicesRecord(lanDevices, 'ip_or_mac'),
+    }),
+    [netPayload, lanDevices],
+  );
 
   const sections = useMemo(() => {
     const arr = Array.isArray(rawSections)
@@ -382,6 +425,18 @@ export default function SettingsTabView({ navKey }: ScreenProps) {
   const uiMode = useAppSelector((s) => s.uiMode);
 
   const values = normalizeSettingsValues(draftStore.getScopeValues('settings'));
+  const lanDeviceChoicesIp = useMemo(
+    () => buildLanDeviceMultiSelectChoices(lanDevices, 'ip', asStringArray(values.game_console_ips)),
+    [lanDevices, values.game_console_ips],
+  );
+  const lanDeviceChoicesIpOrMac = useMemo(
+    () =>
+      buildLanDeviceMultiSelectChoices(lanDevices, 'ip_or_mac', [
+        ...asStringArray(values.excluded_ips),
+        ...asStringArray(values.selective_full_intercept_clients),
+      ]),
+    [lanDevices, values.excluded_ips, values.selective_full_intercept_clients],
+  );
   const displayValues = useMemo(
     () =>
       failClosedSections.length > 0
@@ -562,6 +617,9 @@ export default function SettingsTabView({ navKey }: ScreenProps) {
       keeneticPolicyMode: String(values.keenetic_policy_mode ?? 'all'),
       smartDetectMode: String(values.smart_detect_mode ?? 'default'),
       lanClients,
+      lanDeviceChoicesIp,
+      lanDeviceChoicesIpOrMac,
+      onRefreshLanDevices: () => refreshLanNet(false),
       capabilities,
       failClosedSections,
     };
@@ -605,6 +663,9 @@ export default function SettingsTabView({ navKey }: ScreenProps) {
     values.wan_failover_primary,
     values.wan_failover_backup,
     lanClients,
+    lanDeviceChoicesIp,
+    lanDeviceChoicesIpOrMac,
+    refreshLanNet,
     capabilities,
     failClosedSections,
   ]);

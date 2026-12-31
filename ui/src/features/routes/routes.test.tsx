@@ -2542,4 +2542,104 @@ describe('Task 7: Маршруты (StudioDeck, SectionModal, AmneziaPremium, Ru
     expect(cardHeadMatch).not.toBeNull();
     expect(cardHeadMatch?.[0]).toContain('flex-direction:column');
   });
+
+  it('provides checkbox LAN device pickers for IP and MAC in ConditionModal and SectionModal', async () => {
+    const netSpy = vi.spyOn(endpoints.devices, 'networkInterfaces').mockResolvedValue({
+      ok: true,
+      interfaces: ['br-lan', 'wan'],
+      host_hints: {
+        'AA:BB:CC:11:22:33': { ipaddrs: ['192.168.1.50'], name: 'workstation', offline: false },
+      },
+      dhcp_leases: {
+        dhcp_leases: [
+          { ipaddr: '192.168.1.60', macaddr: 'AA:BB:CC:44:55:66', hostname: 'smart-tv' },
+        ],
+      },
+    });
+    const { resetLanDeviceChoicesCache } = await import('../clients/lanDeviceChoices');
+    resetLanDeviceChoicesCache();
+    const saveCondSpy = vi.spyOn(endpoints.conditions, 'save').mockResolvedValue({ ok: true });
+
+    const condRoot = mount(
+      <ConditionModal initial={null} allConditions={[]} onClose={() => undefined} onSaved={() => undefined} />,
+    );
+    await flushPromises();
+    const netTab = Array.from(condRoot.querySelectorAll('[role="tab"]')).find((el) =>
+      /устройства|devices/i.test(el.textContent || ''),
+    ) as HTMLButtonElement;
+    act(() => netTab.click());
+    await flushPromises();
+
+    // client_ips checkbox selection by IP
+    const clientIpField = condRoot.querySelector('[data-field="client_ips"]') as HTMLElement;
+    act(() => (clientIpField.querySelector('.tachyon-ms__trigger') as HTMLButtonElement).click());
+    await flushPromises();
+    const ipCheck = clientIpField.querySelector('input[type="checkbox"]') as HTMLInputElement;
+    expect(ipCheck).not.toBeNull();
+    expect(clientIpField.textContent).toContain('192.168.1.50');
+    act(() => ipCheck.click());
+    await flushPromises();
+
+    // source_macs checkbox selection by MAC
+    const macField = condRoot.querySelector('[data-field="source_macs"]') as HTMLElement;
+    act(() => (macField.querySelector('.tachyon-ms__trigger') as HTMLButtonElement).click());
+    await flushPromises();
+    const macCheck = macField.querySelector('input[type="checkbox"]') as HTMLInputElement;
+    expect(macCheck).not.toBeNull();
+    expect(macField.textContent).toContain('AA:BB:CC:11:22:33');
+    act(() => macCheck.click());
+    await flushPromises();
+
+    // exclude_client_ips offers both IP and MAC
+    const exclField = condRoot.querySelector('[data-field="exclude_client_ips"]') as HTMLElement;
+    act(() => (exclField.querySelector('.tachyon-ms__trigger') as HTMLButtonElement).click());
+    await flushPromises();
+    expect(exclField.textContent).toContain('192.168.1.60');
+    expect(exclField.textContent).toContain('AA:BB:CC:44:55:66');
+
+    const nameInput = condRoot.querySelector('[data-field="name"]') as HTMLInputElement | null;
+    if (nameInput) {
+      setInputValue(nameInput, 'LAN Rule');
+    } else {
+      const genTab = Array.from(condRoot.querySelectorAll('[role="tab"]'))[0] as HTMLButtonElement;
+      act(() => genTab.click());
+      await flushPromises();
+      setInputValue(condRoot.querySelector('[data-field="name"]') as HTMLInputElement, 'LAN Rule');
+    }
+    const saveBtn = Array.from(condRoot.querySelectorAll('button')).find((b) =>
+      /сохранить|save/i.test(b.textContent || ''),
+    ) as HTMLButtonElement;
+    act(() => saveBtn.click());
+    await flushPromises();
+    expect(saveCondSpy).toHaveBeenCalledTimes(1);
+    const payload = saveCondSpy.mock.calls[0][0] as Record<string, unknown>;
+    expect(payload.client_ips).toHaveLength(1);
+    expect(payload.source_macs).toHaveLength(1);
+
+    // SectionModal also renders checkbox multi-selects for device fields
+    const secRoot = mount(
+      <SectionModal
+        initial={{ id: 's_lan', label: 'LAN Sec', action: 'proxy' }}
+        allSections={[]}
+        conditions={[]}
+        sources={[]}
+        balancers={[]}
+        groups={[]}
+        onClose={() => undefined}
+        onSaved={() => undefined}
+      />,
+    );
+    await flushPromises();
+    const condTab = Array.from(secRoot.querySelectorAll('[role="tab"]')).find((el) =>
+      /условия|conditions/i.test(el.textContent || ''),
+    ) as HTMLButtonElement;
+    act(() => condTab.click());
+    await flushPromises();
+    const secSrcIp = secRoot.querySelector('[data-field="source_ip_cidr"]') as HTMLElement;
+    act(() => (secSrcIp.querySelector('.tachyon-ms__trigger') as HTMLButtonElement).click());
+    await flushPromises();
+    expect(secSrcIp.querySelector('input[type="checkbox"]')).not.toBeNull();
+    expect(secSrcIp.textContent).toContain('192.168.1.50');
+    expect(netSpy).toHaveBeenCalled();
+  });
 });

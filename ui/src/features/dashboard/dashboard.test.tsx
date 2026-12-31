@@ -3118,4 +3118,61 @@ describe('DashboardView (1-to-1 with v2.0.5-beta.8)', () => {
     expect(visibleByDefault).not.toContain('real_dns');
     expect(visibleByDefault).not.toContain('real_hosts');
   });
+
+  it('does not duplicate collision-renamed section_cache nodes with raw cached_nodes tags', () => {
+    const emptyParsed = parseConnectionsSnapshot(null, null, null);
+    const store = {
+      sections: [
+        {
+          id: 'Ai_2',
+          label: 'Ai_Warf',
+          enabled: true,
+          action: 'connection',
+          connection_type: 'proxy',
+          outbound_source_refs: ['Ai'],
+        },
+      ],
+      outbound_sources: [
+        {
+          id: 'Ai',
+          name: 'Ai',
+          enabled: true,
+          source_type: 'proxy_links',
+          cached_nodes: [
+            { tag: 'ru_node03-R5S', protocol: 'vless' },
+            { tag: 'ru_node01-R5S', protocol: 'vless' },
+          ],
+        },
+      ],
+    };
+    const runtimeState = {
+      section_cache: {
+        Ai_2: {
+          outboundMetadata: {
+            names: {
+              'ru_node03-R5S-2': 'ru_node03-R5S-2',
+              'ru_node01-R5S-2': 'ru_node01-R5S-2',
+            },
+            protocols: {
+              'ru_node03-R5S-2': 'vless',
+              'ru_node01-R5S-2': 'vless',
+            },
+          },
+        },
+      },
+    };
+    const withRuntime = buildDashboardSections(store, runtimeState, emptyParsed, new Map(), new Map());
+    expect(withRuntime).toHaveLength(1);
+    expect(withRuntime[0].members.map((m) => m.tag).sort()).toEqual([
+      'ru_node01-R5S-2',
+      'ru_node03-R5S-2',
+    ]);
+
+    const withoutRuntime = buildDashboardSections(store, null, emptyParsed, new Map(), new Map());
+    expect(withoutRuntime).toHaveLength(1);
+    expect(withoutRuntime[0].members.map((m) => m.tag).sort()).toEqual([
+      'ru_node01-R5S',
+      'ru_node03-R5S',
+    ]);
+  });
 });

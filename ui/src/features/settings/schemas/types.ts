@@ -35,6 +35,9 @@ export interface SettingsSchemaContext {
   keeneticPolicyMode?: string;
   smartDetectMode?: string;
   lanClients?: Record<string, string>;
+  lanDeviceChoicesIp?: MultiSelectChoice[];
+  lanDeviceChoicesIpOrMac?: MultiSelectChoice[];
+  onRefreshLanDevices?: () => void;
   dnsCacheSize?: number;
   capabilities?: Record<string, unknown>;
 }
@@ -71,6 +74,7 @@ export interface SettingsFieldSpec {
   inlineDynamicMs?: boolean;
   allowCustom?: boolean;
   showChips?: boolean;
+  dynamicOnBeforeOpen?: (ctx: SettingsSchemaContext) => (() => void) | undefined;
   secret?: boolean;
   disabled?: boolean;
   min?: number;
@@ -476,6 +480,7 @@ export function buildSettingsFields(
       renderItemOutsideRight: spec.dynamicOutsideRight?.(ctx),
       allowCustom: spec.allowCustom,
       showChips: spec.showChips,
+      onBeforeOpen: spec.dynamicOnBeforeOpen?.(ctx),
       min: spec.min,
       max: spec.max,
       step: spec.step,

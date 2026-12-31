@@ -183,11 +183,17 @@ export const NETWORK_SCHEMA: readonly SettingsFieldSpec[] = [
   },
   {
     uciKey: 'selective_full_intercept_clients',
-    type: 'dynlist',
+    type: 'multiselect',
     labelRu: 'Клиенты полного перехвата',
     labelEn: 'Full-interception clients',
     dynamicDesc: () => tr('IP/CIDR/MAC клиентов с полным перехватом в селективном режиме.', 'Client IPs/CIDRs/MACs fully intercepted in selective mode.'),
     placeholder: '192.168.1.50 / AA:BB:CC:DD:EE:FF',
+    allowCustom: true,
+    showChips: true,
+    dynamicChoices: (ctx) =>
+      ctx.lanDeviceChoicesIpOrMac ??
+      Object.entries(ctx.lanClients ?? {}).map(([value, label]) => ({ value, label })),
+    dynamicOnBeforeOpen: (ctx) => ctx.onRefreshLanDevices,
     depends: (values) => {
       const m = asText(values.proxy_mode, 'tproxy');
       return (m === 'tproxy' || m === 'ebpf') && isTruthy(values.selective_tproxy);
@@ -250,12 +256,18 @@ export const NETWORK_SCHEMA: readonly SettingsFieldSpec[] = [
   },
   {
     uciKey: 'game_console_ips',
-    type: 'dynlist',
+    type: 'multiselect',
     labelRu: 'IP игровых консолей',
     labelEn: 'Game Console IPs',
-    dynamicDesc: () => tr('Укажите IP-адреса игровых консолей в локальной сети.', 'Enter the LAN IP addresses of your game consoles.'),
+    dynamicDesc: () => tr('Выберите или укажите IP-адреса игровых консолей в локальной сети.', 'Select or enter the LAN IP addresses of your game consoles.'),
     placeholder: '192.168.1.50',
+    allowCustom: true,
+    showChips: true,
+    dynamicChoices: (ctx) =>
+      ctx.lanDeviceChoicesIp ??
+      Object.entries(ctx.lanClients ?? {}).map(([value, label]) => ({ value, label })),
     dynamicDynlistChoices: (ctx) => ctx.lanClients ?? {},
+    dynamicOnBeforeOpen: (ctx) => ctx.onRefreshLanDevices,
     depends: (values) => isTruthy(values.game_console_optimizer),
     validate: validateIpOrHost(true),
   },
@@ -449,12 +461,18 @@ export const NETWORK_SCHEMA: readonly SettingsFieldSpec[] = [
   },
   {
     uciKey: 'excluded_ips',
-    type: 'dynlist',
+    type: 'multiselect',
     labelRu: 'Глобальные исключения (полный обход)',
     labelEn: 'Global Excluded Devices / IPs',
     dynamicDesc: () => tr('IP/CIDR/MAC, идущие напрямую мимо перехвата и DNS.', 'Client IPs/CIDRs/MACs bypassing interception and DNS.'),
     placeholder: '192.168.1.50, 192.168.10.0/24',
+    allowCustom: true,
+    showChips: true,
+    dynamicChoices: (ctx) =>
+      ctx.lanDeviceChoicesIpOrMac ??
+      Object.entries(ctx.lanClients ?? {}).map(([value, label]) => ({ value, label })),
     dynamicDynlistChoices: (ctx) => ctx.lanClients ?? {},
+    dynamicOnBeforeOpen: (ctx) => ctx.onRefreshLanDevices,
   },
   {
     uciKey: 'enable_output_network_interface',

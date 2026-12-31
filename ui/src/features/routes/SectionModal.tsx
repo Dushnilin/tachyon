@@ -13,6 +13,10 @@ import { showToast } from '../../store/toastStore';
 import { asBool, asNumber, asString } from '../dashboard/helpers';
 import { DNS_SERVER_CHOICES_BY_PROTOCOL, nextDnsServersForProtocol } from '../settings/schemas/dns';
 import { validateDnsServer } from '../settings/schemas/types';
+import {
+  useLanDeviceChoices,
+  useLanDevices,
+} from '../clients/lanDeviceChoices';
 import { DesyncFields } from './DesyncFields';
 import { getFieldDesc } from './fieldDescs';
 import {
@@ -31,7 +35,6 @@ import {
   getClashModeChoices,
   getGeoipModeOptions,
   getInboundServerChoices,
-  getLanDeviceChoices,
   getTrafficProtocolChoices,
   isKeeneticHidden,
   makeId,
@@ -524,7 +527,13 @@ export function SectionModal({
 
   const storeSnap = appStore.getState().store;
   const inboundChoices = useMemo(() => getInboundServerChoices(storeSnap), [storeSnap]);
-  const lanChoices = useMemo(() => getLanDeviceChoices(storeSnap), [storeSnap]);
+  const { refresh: refreshLan } = useLanDevices();
+  const lanIpChoices = useLanDeviceChoices('ip', [
+    ...parseStringList(draft.source_ip_cidr),
+    ...parseStringList(draft.fully_routed_ips),
+  ]).choices;
+  const lanMacChoices = useLanDeviceChoices('mac', parseStringList(draft.source_macs)).choices;
+  const lanIpOrMacChoices = useLanDeviceChoices('ip_or_mac', parseStringList(draft.excluded_ips)).choices;
   const trafficChoices = useMemo(() => getTrafficProtocolChoices(), []);
   const clashChoices = useMemo(() => getClashModeChoices(profileChoices), [profileChoices]);
   const showKeenetic = !isKeeneticHidden() || parseStringList(draft.source_policies).length > 0;
@@ -1205,8 +1214,28 @@ export function SectionModal({
               </FormRow>
               {rowLst('rule_set_urls', tr('Ссылки на наборы правил', 'Rule-set URLs'), 'https://.../list.trs', trsPresetMap)}
               {rowLst('domain_ip_lists', tr('Текстовые списки доменов и IP (.lst / .txt)', 'Text domain and IP lists (.lst / .txt)'), 'https://.../list.txt', BUILT_IN_LST_PRESETS)}
-              {rowLst('source_ip_cidr', tr('Подсети источников (CIDR)', 'Source IP CIDR'), '192.168.1.50', lanChoices)}
-              {rowLst('fully_routed_ips', tr('Полностью маршрутизируемые IP / хосты', 'Fully routed IPs / hosts'), '192.168.1.50', lanChoices)}
+              <FormRow label={tr('Подсети источников (CIDR)', 'Source IP CIDR')} desc={getFieldDesc('source_ip_cidr')} dataField="source_ip_cidr">
+                <SearchableMultiSelect
+                  values={parseStringList(draft.source_ip_cidr)}
+                  choices={lanIpChoices}
+                  allowCustom
+                  showChips
+                  placeholder="192.168.1.50"
+                  onBeforeOpen={() => refreshLan(false)}
+                  onChange={(next) => patch({ source_ip_cidr: next })}
+                />
+              </FormRow>
+              <FormRow label={tr('Полностью маршрутизируемые IP / хосты', 'Fully routed IPs / hosts')} desc={getFieldDesc('fully_routed_ips')} dataField="fully_routed_ips">
+                <SearchableMultiSelect
+                  values={parseStringList(draft.fully_routed_ips)}
+                  choices={lanIpChoices}
+                  allowCustom
+                  showChips
+                  placeholder="192.168.1.50"
+                  onBeforeOpen={() => refreshLan(false)}
+                  onChange={(next) => patch({ fully_routed_ips: next })}
+                />
+              </FormRow>
             </>
           ) : (
             <>
@@ -1231,7 +1260,29 @@ export function SectionModal({
                   k === 'rule_set_urls' ? trsPresetMap : k === 'domain_ip_lists' ? BUILT_IN_LST_PRESETS : undefined,
                 ),
               )}
-              {condListGroups.devices.map(([k, label, ph, useLan]) => rowLst(k, label, ph, useLan ? lanChoices : undefined))}
+              {condListGroups.devices.map(([k, label, ph]) =>
+                k === 'exclude_subnets' ? (
+                  rowLst(k, label, ph)
+                ) : (
+                  <FormRow key={k} label={label} desc={getFieldDesc(k)} dataField={k}>
+                    <SearchableMultiSelect
+                      values={parseStringList(draft[k])}
+                      choices={
+                        k === 'source_macs'
+                          ? lanMacChoices
+                          : k === 'excluded_ips'
+                            ? lanIpOrMacChoices
+                            : lanIpChoices
+                      }
+                      allowCustom
+                      showChips
+                      placeholder={ph}
+                      onBeforeOpen={() => refreshLan(false)}
+                      onChange={(next) => patch({ [k]: next })}
+                    />
+                  </FormRow>
+                ),
+              )}
               {rowLines('exclude_domains', tr('Исключённые домены', 'Excluded domains'), 3, 'example.com')}
               {rowSw('match_all', tr('Маршрутизировать весь трафик (глобальное правило)', 'Route all traffic (global rule)'))}
               {showServersTab && (

@@ -1,5 +1,4 @@
-import { useEffect, useMemo, useState } from 'preact/hooks';
-import { endpoints } from '../../api/endpoints';
+import { useMemo } from 'preact/hooks';
 import type { JsonRecord } from '../../api/types';
 import { SchemaForm, type SchemaField } from '../../components/SchemaForm';
 import { tr } from '../../i18n';
@@ -10,7 +9,10 @@ import '../../styles/routes.css';
 import '../../styles/clients.css';
 import { asRecord } from '../dashboard/helpers';
 import {
-  buildDeviceChoicesRecord,
+  buildLanDeviceMultiSelectChoices,
+  useLanDevices,
+} from './lanDeviceChoices';
+import {
   getDayOptions,
   isValidIpOrMac,
   isValidTimeHHMM,
@@ -36,29 +38,8 @@ function validateIpMacList(val: unknown): true | string {
 
 export default function GuestModeView(_props: ScreenProps) {
   const store = useAppSelector((s) => s.store);
-  const bootstrap = useAppSelector((s) => s.bootstrap);
   const draft = useDraft();
-  const [netPayload, setNetPayload] = useState<JsonRecord | null>(null);
-
-  const liveLanDevices = asRecord(bootstrap?.live).lan_devices;
-
-  useEffect(() => {
-    let active = true;
-    endpoints.devices
-      .networkInterfaces()
-      .then((res) => {
-        if (active) setNetPayload(res);
-      })
-      .catch(() => null);
-    return () => {
-      active = false;
-    };
-  }, []);
-
-  const deviceChoicesRecord = useMemo(
-    () => buildDeviceChoicesRecord(netPayload, store, liveLanDevices),
-    [netPayload, store, liveLanDevices],
-  );
+  const { devices: lanDevices, refresh: refreshLanDevices } = useLanDevices();
 
   const scopeValues = draft.getScopeValues('guest_mode');
   const storeGuest = asRecord(store?.guest_mode);
@@ -84,6 +65,25 @@ export default function GuestModeView(_props: ScreenProps) {
     ...scopeValues,
     ...(storeGuest.notify === undefined && scopeValues.notify === undefined ? { notify: true } : {}),
   };
+
+  const guestDevChoices = useMemo(
+    () =>
+      buildLanDeviceMultiSelectChoices(
+        lanDevices,
+        'ip_or_mac',
+        Array.isArray(mergedValues.guest_devices) ? mergedValues.guest_devices.map(String) : [],
+      ),
+    [lanDevices, mergedValues.guest_devices],
+  );
+  const trustedDevChoices = useMemo(
+    () =>
+      buildLanDeviceMultiSelectChoices(
+        lanDevices,
+        'ip_or_mac',
+        Array.isArray(mergedValues.trusted_devices) ? mergedValues.trusted_devices.map(String) : [],
+      ),
+    [lanDevices, mergedValues.trusted_devices],
+  );
 
   const formValues: JsonRecord = {
     ...mergedValues,
@@ -116,18 +116,24 @@ export default function GuestModeView(_props: ScreenProps) {
       {
         key: 'guest_devices',
         label: tr('Гостевые устройства (MAC / IP)', 'Guest Devices (MAC / IP)'),
-        type: 'dynlist',
+        type: 'multiselect',
         placeholder: '192.168.1.150 or AA:BB:CC:DD:EE:FF',
-        dynlistChoices: deviceChoicesRecord,
+        choices: guestDevChoices,
+        allowCustom: true,
+        showChips: true,
+        onBeforeOpen: () => refreshLanDevices(false),
         depends: (v) => String(v.mode || 'selected') === 'selected',
         validate: validateIpMacList,
       },
       {
         key: 'trusted_devices',
         label: tr('Доверенные устройства (MAC / IP)', 'Trusted Master Devices (MAC / IP)'),
-        type: 'dynlist',
+        type: 'multiselect',
         placeholder: '192.168.1.100 or AA:BB:CC:DD:EE:FF',
-        dynlistChoices: deviceChoicesRecord,
+        choices: trustedDevChoices,
+        allowCustom: true,
+        showChips: true,
+        onBeforeOpen: () => refreshLanDevices(false),
         depends: (v) => String(v.mode) === 'inverted',
         validate: validateIpMacList,
       },
@@ -212,7 +218,7 @@ export default function GuestModeView(_props: ScreenProps) {
       { key: 'days', label: tr('Дни недели', 'Allowed Days of Week'), type: 'multiselect', choices: dayChoices, showChips: true },
       { key: 'notify', label: tr('Уведомления в Telegram', 'Telegram Alerts'), type: 'switch' },
     ],
-    [deviceChoicesRecord, dayChoices],
+    [guestDevChoices, trustedDevChoices, refreshLanDevices, dayChoices],
   );
 
   const handleFieldChange = (key: string, val: unknown) => {
