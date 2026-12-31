@@ -140,6 +140,8 @@ const FROZEN_DOMAIN_LIST_KEYS = [
   'linux_repos',
   'captcha_auth',
   'cloud_gaming_remote',
+  'cloud_phones_emulators',
+  'antidetect_browsers',
   'cloud_storage',
   'security_passwords',
   'smarthome_iot',
@@ -148,12 +150,15 @@ const FROZEN_DOMAIN_LIST_KEYS = [
   'smart_cars',
   'hodca',
   'doh_dot_dns',
+  'cdn_all',
   'cloudflare',
   'cloudfront',
   'aws',
   'gcp',
   'akamai',
   'fastly',
+  'bunny',
+  'cdn77',
   'cdn_web_assets',
   'hetzner',
   'ovh',
@@ -694,9 +699,9 @@ describe('native UI primitives', () => {
       expect(previewSpy).toHaveBeenCalled();
     });
 
-    it('covers every frozen canonical DOMAIN_LIST_OPTIONS key (161/161) and full supersets', () => {
+    it('covers every frozen canonical DOMAIN_LIST_OPTIONS key (166/166) and full supersets', () => {
       const catalogKeys = new Set(LIST_CATALOG.map((item) => item.key));
-      expect(FROZEN_DOMAIN_LIST_KEYS).toHaveLength(161);
+      expect(FROZEN_DOMAIN_LIST_KEYS).toHaveLength(166);
       const missing = FROZEN_DOMAIN_LIST_KEYS.filter((key) => !catalogKeys.has(key));
       expect(missing).toEqual([]);
       expect(COMMUNITY_LIST_SUPERSETS.ru_domains).toContain('geosite_ru');
@@ -814,10 +819,18 @@ describe('native UI primitives', () => {
 
     // 2. CommunityListPicker + Базовый РФ, + Медиа, hint search, ⊂ subsumed badge
     const onListsChange = vi.fn();
-    const pickerRoot = mount(<CommunityListPicker values={['ai_all']} onChange={onListsChange} />);
+    const pickerRoot = mount(<CommunityListPicker values={['ai_all', 'cdn_all']} onChange={onListsChange} />);
     const openaiChip = pickerRoot.querySelector('[data-list-key="openai"]') as HTMLButtonElement;
     if (openaiChip) {
       expect(openaiChip.querySelector('[data-subsumed-by="ai_all"]')?.textContent).toBe('⊂ ai_all');
+    }
+    const bunnyChip = pickerRoot.querySelector('[data-list-key="bunny"]') as HTMLButtonElement;
+    if (bunnyChip) {
+      expect(bunnyChip.querySelector('[data-subsumed-by="cdn_all"]')?.textContent).toBe('⊂ cdn_all');
+    }
+    const cfChip = pickerRoot.querySelector('[data-list-key="cloudflare"]') as HTMLButtonElement;
+    if (cfChip) {
+      expect(cfChip.querySelector('[data-subsumed-by="cdn_all"]')?.textContent).toBe('⊂ cdn_all');
     }
     act(() => {
       (pickerRoot.querySelector('[data-ruleset-preset="base_ru"]') as HTMLButtonElement).click();

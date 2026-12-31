@@ -60,6 +60,8 @@ const COMMUNITY_LIST_PROBE_DOMAINS: Record<string, readonly string[]> = {
   chatgpt: ['chatgpt.com', 'api.openai.com'],
   rutracker: ['rutracker.org'],
   roblox: ['www.roblox.com', 'apis.roblox.com'],
+  cloud_phones_emulators: ['geelark.com', 'vmoscloud.com'],
+  antidetect_browsers: ['dolphin-anty.com', 'multilogin.com'],
 };
 
 const MAX_FUZZER_SECTION_DOMAINS = 20;

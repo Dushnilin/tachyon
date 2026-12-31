@@ -1445,13 +1445,13 @@ pub(crate) const DEFAULT_DISCORD_VOICE_SUBNETS_V4: &[&str] = &[
 pub(crate) const DISCORD_VOICE_SUBNET_V6: &str = "2606:4700::/32";
 pub(crate) const DISCORD_DEDICATED_SUBNETS: &[&str] = &["162.159.128.0/20"];
 pub(crate) const DEFAULT_TELEGRAM_SUBNETS: &[&str] = &[
-    "5.28.192.0/18",
     "91.105.192.0/23",
     "91.108.4.0/22",
     "91.108.8.0/21",
     "91.108.16.0/21",
     "91.108.56.0/22",
     "95.161.64.0/20",
+    "109.239.140.0/24",
     "149.154.160.0/20",
     "185.76.151.0/24",
     "194.221.0.0/16",
@@ -1557,6 +1557,9 @@ pub fn community_service_has_subnet_list(service: &str) -> bool {
             | "roblox"
             | "telegram"
             | "cloudflare"
+            | "cdn_all"
+            | "bunny"
+            | "cdn77"
             | "hetzner"
             | "ovh"
             | "digitalocean"
@@ -4788,6 +4791,8 @@ fn is_known_ip_only_community_ruleset_tag(tag: &str) -> bool {
     matches!(
         rest.to_ascii_lowercase().as_str(),
         "vps_clouds"
+            | "bunny"
+            | "cdn77"
             | "et_spamhaus_block"
             | "hagezi_tif_ip_block"
             | "botnet_attackers_ip_block"

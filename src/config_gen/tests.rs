@@ -19333,4 +19333,19 @@ mod reserved_outbound_tag_tests {
         assert!(is_doh_anti_bypass_domain("doh.dns.google.com."));
         assert!(!is_doh_anti_bypass_domain("youtube.com"));
     }
+
+    #[test]
+    fn test_cdn_ip_ranges_update_subnets_and_telegram_defaults() {
+        assert!(community_service_has_subnet_list("bunny"));
+        assert!(community_service_has_subnet_list("cdn77"));
+        assert!(community_service_has_subnet_list("cdn_all"));
+        assert!(community_subnet_url("bunny").is_some());
+        assert!(community_subnet_url("cdn77").is_some());
+        assert!(community_subnet_url("cdn_all").is_some());
+        assert!(DEFAULT_TELEGRAM_SUBNETS.contains(&"109.239.140.0/24"));
+        assert!(!DEFAULT_TELEGRAM_SUBNETS.contains(&"5.28.192.0/18"));
+        assert!(is_known_ip_only_community_ruleset_tag("trs-bunny"));
+        assert!(is_known_ip_only_community_ruleset_tag("trs-cdn77"));
+        assert!(!is_known_ip_only_community_ruleset_tag("trs-cdn_all"));
+    }
 }

@@ -898,8 +898,8 @@ describe('ConnectionWizard (native 4-step)', () => {
   it('Wave 9: 1-to-1 parity with v2.0.5-beta.8 wizard (initialDirection, presets, custom_proto, IPv6 lock, Step 2 bar, fptn, desync)', async () => {
     const { TRAFFIC_PRESETS, DIRECT_BYPASS_PRESETS, DESYNC_FAKE_SNI_PRESETS, FPTN_BYPASS_MODES, ADBLOCK_DEFAULT_LISTS, applyQuickPresetToDraft, parseOvpnProfile } = await import('./wizardSteps');
     const devCloud = TRAFFIC_PRESETS.find((t) => t.id === 'dev_cloud')!;
-    expect(devCloud.lists.length).toBe(12);
-    expect(devCloud.lists).toEqual(expect.arrayContaining(['akamai', 'fastly', 'cdn_web_assets']));
+    expect(devCloud.lists.length).toBe(14);
+    expect(devCloud.lists).toEqual(expect.arrayContaining(['akamai', 'fastly', 'bunny', 'cdn77', 'cdn_web_assets']));
     expect(DIRECT_BYPASS_PRESETS.length).toBe(21);
     expect(DESYNC_FAKE_SNI_PRESETS.length).toBe(20);
     expect(FPTN_BYPASS_MODES.map(([v]) => v)).toEqual(['obfuscation', 'split', 'auto-sni', 'reality', 'plain']);

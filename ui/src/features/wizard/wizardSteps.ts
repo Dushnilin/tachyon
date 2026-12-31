@@ -263,7 +263,7 @@ export const TRAFFIC_PRESETS: TrafficPreset[] = (
     ['social', 'Соцсети', 'Social', ['meta', 'twitter', 'tiktok', 'pinterest']],
     ['streaming', 'Кино и стримы', 'Streaming', ['spotify', 'netflix', 'twitch', 'hdrezka', 'anime']],
     ['gaming', 'Игры', 'Games', ['roblox', 'supercell', 'origin', 'faceit']],
-    ['dev_cloud', 'Разработка и CDN', 'Dev/CDN', ['github', 'docker', 'cloudflare', 'cloudfront', 'aws', 'gcp', 'akamai', 'fastly', 'cdn_web_assets', 'hetzner', 'ovh', 'digitalocean']],
+    ['dev_cloud', 'Разработка и CDN', 'Dev/CDN', ['github', 'docker', 'cloudflare', 'cloudfront', 'aws', 'gcp', 'akamai', 'fastly', 'bunny', 'cdn77', 'cdn_web_assets', 'hetzner', 'ovh', 'digitalocean']],
     ['ecosystems', 'Экосистемы', 'Ecosystems', ['apple', 'microsoft', 'google_play']],
     ['media_extra', 'СМИ и Tor', 'News/Tor', ['news', 'torrent', 'tor']],
   ] as const
