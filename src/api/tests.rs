@@ -3685,8 +3685,6 @@ fn test_ui_prefs_persists_full_layout_fields() {
                 .unwrap();
             rt.block_on(async {
                 let _guard = crate::ubus_bridge::test_uci_snapshot_lock().lock().await;
-                let prefs_path = crate::ubus_bridge::ui_prefs_file_path();
-                let prev_prefs = std::fs::read(&prefs_path).ok();
                 let dir = std::env::temp_dir().join(format!(
                     "tachyon_ui_prefs_api_{}_{:08x}",
                     std::process::id(),
@@ -3694,6 +3692,7 @@ fn test_ui_prefs_persists_full_layout_fields() {
                 ));
                 let _ = std::fs::remove_dir_all(&dir);
                 std::fs::create_dir_all(&dir).unwrap();
+                let prefs_path = dir.join("ui-prefs.json");
                 let state = AppState::load_or_create(dir.join("tachyon.json")).unwrap();
                 state.data.write().await.settings.panel_auth_enabled = false;
                 let core = Arc::new(CoreManager::new(Arc::clone(&state)));
@@ -3741,6 +3740,11 @@ fn test_ui_prefs_persists_full_layout_fields() {
                     assert_eq!(sv["sections"], "table");
                 }
 
+                assert!(
+                    prefs_path.is_file(),
+                    "expected ui-prefs.json next to store at {}",
+                    prefs_path.display()
+                );
                 let (boot_status, boot_resp) =
                     send_http_request(addr, "GET", "/api/bootstrap", None).await;
                 assert_eq!(boot_status, 200);
@@ -3753,14 +3757,6 @@ fn test_ui_prefs_persists_full_layout_fields() {
                 );
 
                 srv.abort();
-                match prev_prefs {
-                    Some(bytes) => {
-                        let _ = std::fs::write(&prefs_path, bytes);
-                    }
-                    None => {
-                        let _ = std::fs::remove_file(&prefs_path);
-                    }
-                }
                 let _ = std::fs::remove_dir_all(&dir);
             });
         })

@@ -6593,8 +6593,16 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn apply_detected_domains_emits_live_event_for_ordinary_linked_condition_issue_749() {
+    #[test]
+    fn apply_detected_domains_emits_live_event_for_ordinary_linked_condition_issue_749() {
+        std::thread::Builder::new()
+            .stack_size(8 * 1024 * 1024)
+            .spawn(|| {
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap();
+                rt.block_on(async {
         let tmp_dir = std::env::temp_dir().join(format!(
             "tachyon-sd-749-{}",
             std::time::SystemTime::now()
@@ -6707,6 +6715,11 @@ mod tests {
 
         mock_clash.abort();
         let _ = std::fs::remove_dir_all(&tmp_dir);
+                });
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 
     #[test]

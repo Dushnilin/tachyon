@@ -48,7 +48,7 @@ pub(super) async fn dispatch_api(
                     "platform": platform_json,
                     "system": sys,
                     "store": redacted_store,
-                    "ui_prefs": ubus_bridge::read_ui_prefs_json(),
+                    "ui_prefs": ubus_bridge::read_ui_prefs_json_for_store(&state.path),
                     "live": live,
                     "doctor": doctor,
                     "updates": updates,
@@ -5399,7 +5399,7 @@ pub(super) async fn dispatch_api(
                     return send_err(stream, 400, &err.to_string()).await;
                 }
             };
-            let merged = ubus_bridge::write_ui_prefs_patch(&patch);
+            let merged = ubus_bridge::write_ui_prefs_patch_for_store(&state.path, &patch);
             let mut candidate = state.data.read().await.clone();
             ubus_bridge::apply_ui_prefs_to_settings(&mut candidate.settings, &merged);
             let ui_mode = candidate.settings.ui_mode.clone();

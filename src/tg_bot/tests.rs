@@ -2560,54 +2560,68 @@ fn looks_like_proxy_uri_accepts_fptn_variants_and_json() {
     assert!(!looks_like_proxy_uri("{\"not_fptn\": true}"));
 }
 
-#[tokio::test]
-async fn import_fptn_variants_create_fptn_source_not_proxy_links() {
-    use base64::Engine as _;
-    let _guard = prompt_test_lock().lock().await;
-    let admin_id = 91001;
-    let env = TempTestEnv::new("fptn_import", admin_id).await;
+#[test]
+fn import_fptn_variants_create_fptn_source_not_proxy_links() {
+    std::thread::Builder::new()
+        .stack_size(8 * 1024 * 1024)
+        .spawn(|| {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            rt.block_on(async {
+                use base64::Engine as _;
+                let _guard = prompt_test_lock().lock().await;
+                let admin_id = 91001;
+                let env = TempTestEnv::new("fptn_import", admin_id).await;
 
-    let raw_json = serde_json::to_string(&sample_fptn_payload_json()).unwrap();
-    let b64 = base64::engine::general_purpose::STANDARD.encode(raw_json.as_bytes());
+                let raw_json = serde_json::to_string(&sample_fptn_payload_json()).unwrap();
+                let b64 = base64::engine::general_purpose::STANDARD.encode(raw_json.as_bytes());
 
-    let uri = format!("fptn://{b64}");
-    let rep1 = Box::pin(dispatch_text_message(admin_id, &uri, &env.state, &env.core)).await;
-    assert!(rep1.text.contains("[OK]"), "{}", rep1.text);
-    assert!(rep1.text.contains("3 servers"), "{}", rep1.text);
+                let uri = format!("fptn://{b64}");
+                let rep1 =
+                    Box::pin(dispatch_text_message(admin_id, &uri, &env.state, &env.core)).await;
+                assert!(rep1.text.contains("[OK]"), "{}", rep1.text);
+                assert!(rep1.text.contains("3 servers"), "{}", rep1.text);
 
-    let multiline = format!("FPTN://{}\n  {}#label", &b64[..20], &b64[20..]);
-    set_chat_prompt(admin_id, PendingPromptKind::AddSubscriptionOrUri);
-    let rep2 = Box::pin(dispatch_text_message(
-        admin_id, &multiline, &env.state, &env.core,
-    ))
-    .await;
-    assert!(rep2.text.contains("[OK]"), "{}", rep2.text);
+                let multiline = format!("FPTN://{}\n  {}#label", &b64[..20], &b64[20..]);
+                set_chat_prompt(admin_id, PendingPromptKind::AddSubscriptionOrUri);
+                let rep2 = Box::pin(dispatch_text_message(
+                    admin_id, &multiline, &env.state, &env.core,
+                ))
+                .await;
+                assert!(rep2.text.contains("[OK]"), "{}", rep2.text);
 
-    let rep3 = Box::pin(dispatch_text_message(
-        admin_id, &raw_json, &env.state, &env.core,
-    ))
-    .await;
-    assert!(rep3.text.contains("[OK]"), "{}", rep3.text);
+                let rep3 = Box::pin(dispatch_text_message(
+                    admin_id, &raw_json, &env.state, &env.core,
+                ))
+                .await;
+                assert!(rep3.text.contains("[OK]"), "{}", rep3.text);
 
-    let d = env.state.data.read().await;
-    let fptn_sources: Vec<_> = d
-        .outbound_sources
-        .iter()
-        .filter(|s| s.source_type == "fptn")
-        .collect();
-    assert_eq!(fptn_sources.len(), 3);
-    assert!(
-        !d.outbound_sources
-            .iter()
-            .any(|s| s.source_type == "proxy_links"),
-        "FPTN tokens must not be stored as proxy_links"
-    );
-    for s in fptn_sources {
-        assert_eq!(s.name, "FPTN (DemoNet)");
-        assert!(s.fptn_access_token.starts_with("fptn:"));
-        assert!(!s.fptn_access_token.contains('\n'));
-        assert!(!s.fptn_access_token.contains('#'));
-    }
+                let d = env.state.data.read().await;
+                let fptn_sources: Vec<_> = d
+                    .outbound_sources
+                    .iter()
+                    .filter(|s| s.source_type == "fptn")
+                    .collect();
+                assert_eq!(fptn_sources.len(), 3);
+                assert!(
+                    !d.outbound_sources
+                        .iter()
+                        .any(|s| s.source_type == "proxy_links"),
+                    "FPTN tokens must not be stored as proxy_links"
+                );
+                for s in fptn_sources {
+                    assert_eq!(s.name, "FPTN (DemoNet)");
+                    assert!(s.fptn_access_token.starts_with("fptn:"));
+                    assert!(!s.fptn_access_token.contains('\n'));
+                    assert!(!s.fptn_access_token.contains('#'));
+                }
+            });
+        })
+        .unwrap()
+        .join()
+        .unwrap();
 }
 
 #[tokio::test]

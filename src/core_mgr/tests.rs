@@ -6296,11 +6296,14 @@ fn test_probe_tls_and_subscription_benchmark_cli_arg_builders() {
 
 #[test]
 fn test_chapters_1_3_clash_api_modes_metrics_link_reload_plan_and_tailscale_ping() {
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .expect("build tokio rt");
-    rt.block_on(boxed_fut(|| async {
+    std::thread::Builder::new()
+        .stack_size(8 * 1024 * 1024)
+        .spawn(|| {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("build tokio rt");
+            rt.block_on(boxed_fut(|| async {
             let _clash_guard = CoreManager::test_clash_cred_lock().lock().await;
             use tokio::io::{AsyncReadExt, AsyncWriteExt};
             use tokio::net::TcpListener;
@@ -6488,6 +6491,10 @@ fn test_chapters_1_3_clash_api_modes_metrics_link_reload_plan_and_tailscale_ping
             srv.abort();
             let _ = std::fs::remove_dir_all(&dir);
         }));
+        })
+        .unwrap()
+        .join()
+        .unwrap();
 }
 
 #[test]
@@ -7384,8 +7391,16 @@ fn test_core_flight_and_anomalies_query_paths_issue_109() {
     );
 }
 
-#[tokio::test]
-async fn test_parse_subscription_payload_via_core_and_resolve_uncached_sources() {
+#[test]
+fn test_parse_subscription_payload_via_core_and_resolve_uncached_sources() {
+    std::thread::Builder::new()
+        .stack_size(8 * 1024 * 1024)
+        .spawn(|| {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            rt.block_on(async {
     let dir = std::env::temp_dir().join(format!("tachyon_core_sub_parse_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("create temp dir");
@@ -7487,4 +7502,9 @@ async fn test_parse_subscription_payload_via_core_and_resolve_uncached_sources()
     }
 
     let _ = std::fs::remove_dir_all(&dir);
+            });
+        })
+        .unwrap()
+        .join()
+        .unwrap();
 }

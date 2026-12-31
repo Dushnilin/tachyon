@@ -2255,8 +2255,16 @@ mod tests {
         assert_eq!(h3_store.settings.dns_type, "h3");
     }
 
-    #[tokio::test]
-    async fn typed_config_patch_dry_run_apply_and_rollback() {
+    #[test]
+    fn typed_config_patch_dry_run_apply_and_rollback() {
+        std::thread::Builder::new()
+            .stack_size(8 * 1024 * 1024)
+            .spawn(|| {
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap();
+                rt.block_on(async {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         use tokio::net::TcpListener;
 
@@ -2458,6 +2466,11 @@ mod tests {
 
         srv.abort();
         let _ = std::fs::remove_dir_all(&dir);
+                });
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 
     #[tokio::test]

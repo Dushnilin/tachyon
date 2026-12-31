@@ -4761,52 +4761,66 @@ fn test_remediation_helpers_and_routing_rules() {
     let _ = std::fs::remove_dir_all(&sym_dir);
 }
 
-#[tokio::test]
-async fn test_apply_doctor_plan_respects_mode() {
-    let dir = std::env::temp_dir().join(format!("tachyon_plan_test_{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    let state = AppState::load_or_create(dir.join("tachyon.json")).unwrap();
-    let core = CoreManager::new(Arc::clone(&state));
-    // Add a config_change candidate via collect_plan_candidates check (pure)
-    // and verify apply_doctor_plan executes cleanly in SafeOnly mode.
-    let mut rep = DoctorReport::default();
-    rep.findings.push(DoctorFinding {
-        id: "flow_offloading_conflict".into(),
-        severity: "warning".into(),
-        subsystem: "nftables".into(),
-        title: "Flow offloading conflict".into(),
-        quick_fix_id: "disable_flow_offloading".into(),
-        ..Default::default()
-    });
-    rep.findings.push(DoctorFinding {
-        id: "low_memory".into(),
-        severity: "warning".into(),
-        subsystem: "memory".into(),
-        title: "Low memory".into(),
-        quick_fix_id: "trim_core_memory".into(),
-        ..Default::default()
-    });
-    let cands = crate::remediation::collect_plan_candidates(&rep);
-    assert!(cands.iter().any(|c| {
-        c.fix_id == "disable_flow_offloading"
-            && c.risk_tier == crate::remediation::RiskTier::ConfigChange
-    }));
-    let safe_res = Box::pin(crate::remediation::apply_doctor_plan(
-        &state,
-        &core,
-        crate::remediation::DoctorPlanMode::SafeOnly,
-        "test",
-    ))
-    .await;
-    assert!(safe_res.final_report.checks_total > 0);
-    assert_eq!(
-        safe_res.ok,
-        safe_res.failed.is_empty()
-            && (!safe_res.fixed.is_empty()
-                || (safe_res.skipped_needs_confirmation.is_empty()
-                    && safe_res.advisory_only.is_empty()))
-    );
-    let _ = std::fs::remove_dir_all(&dir);
+#[test]
+fn test_apply_doctor_plan_respects_mode() {
+    std::thread::Builder::new()
+        .stack_size(8 * 1024 * 1024)
+        .spawn(|| {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            rt.block_on(async {
+                let dir =
+                    std::env::temp_dir().join(format!("tachyon_plan_test_{}", std::process::id()));
+                let _ = std::fs::remove_dir_all(&dir);
+                let state = AppState::load_or_create(dir.join("tachyon.json")).unwrap();
+                let core = CoreManager::new(Arc::clone(&state));
+                // Add a config_change candidate via collect_plan_candidates check (pure)
+                // and verify apply_doctor_plan executes cleanly in SafeOnly mode.
+                let mut rep = DoctorReport::default();
+                rep.findings.push(DoctorFinding {
+                    id: "flow_offloading_conflict".into(),
+                    severity: "warning".into(),
+                    subsystem: "nftables".into(),
+                    title: "Flow offloading conflict".into(),
+                    quick_fix_id: "disable_flow_offloading".into(),
+                    ..Default::default()
+                });
+                rep.findings.push(DoctorFinding {
+                    id: "low_memory".into(),
+                    severity: "warning".into(),
+                    subsystem: "memory".into(),
+                    title: "Low memory".into(),
+                    quick_fix_id: "trim_core_memory".into(),
+                    ..Default::default()
+                });
+                let cands = crate::remediation::collect_plan_candidates(&rep);
+                assert!(cands.iter().any(|c| {
+                    c.fix_id == "disable_flow_offloading"
+                        && c.risk_tier == crate::remediation::RiskTier::ConfigChange
+                }));
+                let safe_res = Box::pin(crate::remediation::apply_doctor_plan(
+                    &state,
+                    &core,
+                    crate::remediation::DoctorPlanMode::SafeOnly,
+                    "test",
+                ))
+                .await;
+                assert!(safe_res.final_report.checks_total > 0);
+                assert_eq!(
+                    safe_res.ok,
+                    safe_res.failed.is_empty()
+                        && (!safe_res.fixed.is_empty()
+                            || (safe_res.skipped_needs_confirmation.is_empty()
+                                && safe_res.advisory_only.is_empty()))
+                );
+                let _ = std::fs::remove_dir_all(&dir);
+            });
+        })
+        .unwrap()
+        .join()
+        .unwrap();
 }
 
 #[test]

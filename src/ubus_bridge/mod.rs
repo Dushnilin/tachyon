@@ -927,7 +927,7 @@ async fn try_fast_ui_and_settings(
             Some((0, format!("{s}\n"), String::new()))
         }
         "get_ui_prefs" => {
-            let prefs = read_uci_ui_prefs();
+            let prefs = read_ui_prefs_json_for_store(&state.path);
             let s = serde_json::to_string(&prefs).unwrap_or_else(|_| "{}".to_string());
             Some((0, format!("{s}\n"), String::new()))
         }
@@ -935,7 +935,7 @@ async fn try_fast_ui_and_settings(
             if let Some(patch_str) = rest.first()
                 && let Ok(patch) = serde_json::from_str::<Value>(patch_str)
             {
-                let merged = write_uci_ui_prefs(&patch);
+                let merged = write_ui_prefs_patch_for_store(&state.path, &patch);
                 {
                     let mut d = state.data.write().await;
                     apply_ui_prefs_to_settings(&mut d.settings, &merged);
@@ -6842,11 +6842,19 @@ fn collect_infra_from_json_value(
 
 use crate::store::url_encode_component;
 
-pub(crate) fn ui_prefs_file_path() -> PathBuf {
+fn ui_prefs_file_path() -> PathBuf {
     json_sections_path()
         .parent()
         .map(|p| p.join("ui-prefs.json"))
         .unwrap_or_else(|| crate::platform::paths().data_dir.join("ui-prefs.json"))
+}
+
+pub(crate) fn ui_prefs_file_path_for_store(store_path: &Path) -> PathBuf {
+    store_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(|p| p.join("ui-prefs.json"))
+        .unwrap_or_else(ui_prefs_file_path)
 }
 
 fn read_ui_prefs_from_path(path: &Path) -> Option<Value> {
@@ -6864,12 +6872,20 @@ fn write_ui_prefs_to_path(path: &Path, val: &Value) {
     let _ = crypto_gen::write_json_if_changed(path, val);
 }
 
-pub(crate) fn read_ui_prefs_json() -> Value {
-    read_uci_ui_prefs()
+pub(crate) fn read_ui_prefs_json_for_store(store_path: &Path) -> Value {
+    read_ui_prefs_from_path(&ui_prefs_file_path_for_store(store_path)).unwrap_or_else(|| json!({}))
 }
 
-pub(crate) fn write_ui_prefs_patch(patch: &Value) -> Value {
-    write_uci_ui_prefs(patch)
+pub(crate) fn write_ui_prefs_patch_for_store(store_path: &Path, patch: &Value) -> Value {
+    let path = ui_prefs_file_path_for_store(store_path);
+    let mut current = read_ui_prefs_from_path(&path).unwrap_or_else(|| json!({}));
+    if let (Some(cur_obj), Some(patch_obj)) = (current.as_object_mut(), patch.as_object()) {
+        for (k, v) in patch_obj {
+            cur_obj.insert(k.clone(), v.clone());
+        }
+    }
+    write_ui_prefs_to_path(&path, &current);
+    current
 }
 
 pub(crate) fn apply_ui_prefs_to_settings(
@@ -6908,21 +6924,6 @@ pub(crate) fn apply_ui_prefs_to_settings(
             settings.studio_views_json = raw.to_string();
         }
     }
-}
-
-fn read_uci_ui_prefs() -> Value {
-    read_ui_prefs_from_path(&ui_prefs_file_path()).unwrap_or_else(|| json!({}))
-}
-
-fn write_uci_ui_prefs(patch: &Value) -> Value {
-    let mut current = read_uci_ui_prefs();
-    if let (Some(cur_obj), Some(patch_obj)) = (current.as_object_mut(), patch.as_object()) {
-        for (k, v) in patch_obj {
-            cur_obj.insert(k.clone(), v.clone());
-        }
-    }
-    write_ui_prefs_to_path(&ui_prefs_file_path(), &current);
-    current
 }
 
 #[cfg(feature = "ai-doctor")]
