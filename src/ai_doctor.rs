@@ -1783,7 +1783,7 @@ async fn run_openai_compat_loop(
                 let parsed_args = parse_openai_tool_arguments(tc.pointer("/function/arguments"));
                 let t0 = Instant::now();
                 let (result, summary) =
-                    execute_readonly_tool(state, core, tool_name, &parsed_args).await;
+                    Box::pin(execute_readonly_tool(state, core, tool_name, &parsed_args)).await;
                 let dur_ms = u64::try_from(t0.elapsed().as_millis()).unwrap_or(0);
                 tool_trace.push(json!({
                     "step": step + 1,
@@ -1946,7 +1946,8 @@ async fn run_anthropic_loop(
                 let name = tu.get("name").and_then(Value::as_str).unwrap_or("");
                 let args = tu.get("input").cloned().unwrap_or_else(|| json!({}));
                 let t0 = Instant::now();
-                let (res, summary) = execute_readonly_tool(state, core, name, &args).await;
+                let (res, summary) =
+                    Box::pin(execute_readonly_tool(state, core, name, &args)).await;
                 let dur_ms = u64::try_from(t0.elapsed().as_millis()).unwrap_or(0);
                 tool_trace.push(json!({
                     "step": step + 1,
@@ -2137,7 +2138,8 @@ async fn run_gemini_loop(
                 let name = fc.get("name").and_then(Value::as_str).unwrap_or("");
                 let args = fc.get("args").cloned().unwrap_or_else(|| json!({}));
                 let t0 = Instant::now();
-                let (res, summary) = execute_readonly_tool(state, core, name, &args).await;
+                let (res, summary) =
+                    Box::pin(execute_readonly_tool(state, core, name, &args)).await;
                 let dur_ms = u64::try_from(t0.elapsed().as_millis()).unwrap_or(0);
                 tool_trace.push(json!({
                     "step": step + 1,
@@ -3307,14 +3309,14 @@ mod tests {
             enable_ai_doctor: true,
         };
         let mut trace = Vec::new();
-        let (ant_text, ant_mode) = run_anthropic_loop(
+        let (ant_text, ant_mode) = Box::pin(run_anthropic_loop(
             &state,
             &core,
             &ant_target,
             "sys",
             &[json!({ "role": "user", "content": "hi" })],
             &mut trace,
-        )
+        ))
         .await
         .expect("anthropic synthesis must succeed");
         assert_eq!(ant_mode, "llm_agent");
@@ -3387,14 +3389,14 @@ mod tests {
             enable_ai_doctor: true,
         };
         let mut gtrace = Vec::new();
-        let (gem_text, gem_mode) = run_gemini_loop(
+        let (gem_text, gem_mode) = Box::pin(run_gemini_loop(
             &state,
             &core,
             &gem_target,
             "sys",
             &[json!({ "role": "user", "content": "hi" })],
             &mut gtrace,
-        )
+        ))
         .await
         .expect("gemini synthesis must succeed");
         assert_eq!(gem_mode, "llm_agent");
