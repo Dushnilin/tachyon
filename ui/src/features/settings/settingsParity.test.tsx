@@ -1488,6 +1488,22 @@ describe('Settings 9 tabs (100% parity + widgets + Updates + Telegram)', () => {
     expect(updRoot.textContent).not.toContain('TorrServer Direct');
     expect(updRoot.querySelector('[data-safe-update-errors]')?.textContent).toContain('Insufficient disk space');
     expect(updRoot.querySelector('[data-safe-update-warnings]')?.textContent).toContain('Low RAM');
+
+    // When safe_update_enabled is false, preflight warnings must stay hidden
+    vi.spyOn(endpoints.updates, 'safeUpdateStatus').mockResolvedValue({
+      ok: true,
+      pending: false,
+      safe_update_enabled: false,
+      safe_update_confirm_mins: 10,
+      preflight: {
+        ready: true,
+        errors: [],
+        warnings: ["предыдущий резервный комплект 'tachyon-core' отсутствует и будет создан перед установкой"],
+      },
+    });
+    const updDisabledRoot = mount(<UpdatesView navKey="updates" />);
+    await flushPromises(10);
+    expect(updDisabledRoot.querySelector('[data-safe-update-warnings]')).toBeNull();
     expect(updRoot.textContent).toContain('Ядро: Full');
     expect(updRoot.textContent).toContain('Переключить ядро на Full');
     expect(updRoot.textContent).toContain('Telegram');

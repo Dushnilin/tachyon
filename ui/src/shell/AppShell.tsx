@@ -54,6 +54,7 @@ import { showToast } from '../store/toastStore';
 import { getAllThemes, loadThemeConfig } from '../theme/engine';
 import {
   nextHolidayGreeting,
+  openHolidayLauncher,
   triggerHolidayFireworks,
   useHolidayState,
 } from '../theme/holiday';
@@ -1271,6 +1272,7 @@ export function AppShell({ onOpenWizard, children }: AppShellProps) {
       brandClicksRef.current = [];
       if (holiday.active) {
         triggerHolidayFireworks(3200);
+        openHolidayLauncher(true);
         showToast(nextHolidayGreeting(), 'info');
       }
     } else {

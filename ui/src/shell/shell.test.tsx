@@ -865,6 +865,7 @@ describe('native AppShell & chrome', () => {
   });
 
   it('omits holiday effects off-season and enables garland, santa cap, lazy canvas, 5-click toast, Konami turbo, and midnight fireworks in holiday window', async () => {
+    await import('../effects/holidayCanvas');
     vi.useFakeTimers();
     try {
       setHolidayMode('auto');
@@ -951,7 +952,7 @@ describe('native AppShell & chrome', () => {
         await Promise.resolve();
       });
       expect(localStorage.getItem('tachyon_ny_celebrated_2027')).toBe('1');
-      expect(getToasts().some((t) => t.message.includes('00:00 — С Новым годом!'))).toBe(true);
+      expect(getToasts().some((t) => t.message.includes('00:00! С Новым годом!'))).toBe(true);
     } finally {
       delete document.documentElement.dataset.holidayTurbo;
       setHolidayMode('auto');
@@ -1032,6 +1033,104 @@ describe('native AppShell & chrome', () => {
       });
       await flushPromises();
       expect(document.documentElement.getAttribute('data-tachyon-theme')).toBe('winter-frost');
+    } finally {
+      setHolidayMode('auto');
+      vi.useRealTimers();
+    }
+  });
+
+  it('opens secret modes launcher on 5 brand clicks and launches/closes arcade, matrix, trace2027, countdown, and interactive fireworks via CommandPalette', async () => {
+    await import('../effects/holidayCanvas');
+    vi.useFakeTimers();
+    try {
+      setHolidayMode('on');
+      const shellRoot = mount(
+        <>
+          <AppShell />
+          <ToastHost />
+        </>,
+      );
+      for (let i = 0; i < 30 && !shellRoot.querySelector('.ty-holiday-canvas'); i++) {
+        await act(async () => {
+          vi.advanceTimersByTime(10);
+          await Promise.resolve();
+        });
+      }
+      expect(shellRoot.querySelector('.ty-holiday-canvas')).not.toBeNull();
+
+      // 5 rapid clicks on brand logo open secret launcher
+      const logo = shellRoot.querySelector('.tachyon-sidebar__logo-wrap') as HTMLElement;
+      expect(logo).not.toBeNull();
+      for (let i = 0; i < 5; i++) {
+        act(() => {
+          logo.click();
+        });
+      }
+      await flushPromises();
+      expect(shellRoot.querySelector('[data-holiday-launcher="1"]')).not.toBeNull();
+
+      // Escape closes launcher
+      act(() => {
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      });
+      await flushPromises();
+      expect(shellRoot.querySelector('[data-holiday-launcher="1"]')).toBeNull();
+
+      // CommandPalette query 'easter' reveals all interactive modes
+      act(() => {
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true }));
+      });
+      const input = document.querySelector('.tachyon-cmdk-input') as HTMLInputElement;
+      act(() => {
+        input.value = 'easter';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      const labels = Array.from(document.querySelectorAll('.tachyon-cmdk-item')).map(
+        (el) => el.textContent || '',
+      );
+      expect(labels.some((t) => t.includes('Packet Defender'))).toBe(true);
+      expect(labels.some((t) => t.includes('Matrix-поток'))).toBe(true);
+      expect(labels.some((t) => t.includes('traceroute 2027'))).toBe(true);
+      expect(labels.some((t) => t.includes('Обратный отсчёт'))).toBe(true);
+      expect(labels.some((t) => t.includes('Интерактивный салют'))).toBe(true);
+
+      // Close palette before launching modes through it
+      act(() => {
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      });
+
+      for (const [matchText, modeAttr] of [
+        ['Packet Defender', 'arcade'],
+        ['Matrix-поток', 'matrix'],
+        ['traceroute 2027', 'trace2027'],
+        ['Обратный отсчёт', 'countdown'],
+        ['Новогоднее поздравление 2027', 'greeting'],
+        ['Интерактивный салют', 'fireworks_interactive'],
+      ] as const) {
+        act(() => {
+          window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true }));
+        });
+        const inp = document.querySelector('.tachyon-cmdk-input') as HTMLInputElement;
+        act(() => {
+          inp.value = 'easter';
+          inp.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        const btn = Array.from(document.querySelectorAll('.tachyon-cmdk-item')).find((el) =>
+          el.textContent?.includes(matchText),
+        ) as HTMLButtonElement;
+        expect(btn).toBeDefined();
+        act(() => {
+          btn.click();
+        });
+        await flushPromises();
+        expect(shellRoot.querySelector(`[data-holiday-overlay="${modeAttr}"]`)).not.toBeNull();
+
+        act(() => {
+          window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        });
+        await flushPromises();
+        expect(shellRoot.querySelector(`[data-holiday-overlay="${modeAttr}"]`)).toBeNull();
+      }
     } finally {
       setHolidayMode('auto');
       vi.useRealTimers();

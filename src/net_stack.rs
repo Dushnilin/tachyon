@@ -983,10 +983,6 @@ fn collect_community_subnet_tokens_for_selective(
     }
 }
 
-pub(crate) fn collect_selective_tproxy_targets(store: &RouterStoreData) -> SelectiveTproxyTargets {
-    collect_selective_tproxy_targets_with_ipv6(store, true)
-}
-
 fn load_custom_ruleset_cidrs_for_selective(
     store: &RouterStoreData,
     raw_ref: &str,

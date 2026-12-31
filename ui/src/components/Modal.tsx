@@ -91,6 +91,11 @@ export function ModalHost() {
               aria-label={modal.title}
               data-modal-id={modal.id}
               onClick={(event) => event.stopPropagation()}
+              onScroll={(event) => {
+                const el = event.currentTarget as HTMLDivElement;
+                if (el.scrollTop !== 0) el.scrollTop = 0;
+                if (el.scrollLeft !== 0) el.scrollLeft = 0;
+              }}
             >
               <div class="ty-modal__header">
                 <h3 class="ty-modal__title">{modal.title}</h3>

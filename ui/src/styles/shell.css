@@ -2130,3 +2130,539 @@
   font-weight: 500;
   color: var(--accent-text);
 }
+
+/* Interactive Holiday Modes (/unslop graphite + hairline + 4px grid) */
+.ty-holiday-canvas.is-showtime {
+  z-index: 9520;
+}
+
+.ty-holiday-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 9500;
+  display: flex;
+  flex-direction: column;
+  background: rgba(9, 12, 18, 0.78);
+  backdrop-filter: blur(4px);
+  font-variant-numeric: tabular-nums;
+}
+
+.ty-holiday-window-wrap,
+.ty-holiday-trace-wrap,
+.ty-holiday-countdown-wrap {
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+}
+
+.ty-holiday-greeting-wrap {
+  z-index: 9550;
+  align-items: center;
+  justify-content: flex-end;
+  padding: 20px 16px 28px;
+  background: rgba(9, 12, 18, 0.56);
+  backdrop-filter: none;
+}
+
+.ty-holiday-window {
+  display: flex;
+  flex-direction: column;
+  border-radius: 12px;
+  background: #12151c;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  overflow: hidden;
+  box-shadow: 0 20px 56px rgba(0, 0, 0, 0.52);
+}
+
+.ty-holiday-arcade-win {
+  width: min(760px, calc(100vw - 32px));
+  height: min(540px, calc(100vh - 64px));
+}
+
+.ty-holiday-matrix-win {
+  width: min(840px, calc(100vw - 32px));
+  height: min(520px, calc(100vh - 64px));
+}
+
+.ty-holiday-arcade__stage,
+.ty-holiday-matrix__stage {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+}
+
+.ty-holiday-arcade__canvas,
+.ty-holiday-matrix__canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.ty-holiday-arcade__hud {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 16px;
+  background: #161a23;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  color: #cbd5e1;
+  font-size: 12px;
+}
+
+.ty-holiday-arcade__title,
+.ty-holiday-matrix-bar__title {
+  font-weight: 600;
+  color: #f1f5f9;
+}
+
+.ty-holiday-arcade__stat strong,
+.ty-holiday-matrix-bar__stat strong {
+  color: #f8fafc;
+  font-weight: 500;
+}
+
+.ty-holiday-arcade__lives {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  vertical-align: middle;
+}
+
+.ty-holiday-arcade__life {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.12);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+}
+
+.ty-holiday-arcade__life.is-active {
+  background: var(--success, #34d399);
+  border-color: var(--success, #34d399);
+}
+
+.ty-holiday-arcade__badge {
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid #fbbf24;
+  color: #fbbf24;
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.ty-holiday-arcade__actions,
+.ty-holiday-matrix-bar__actions {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ty-holiday-arcade__modal {
+  position: relative;
+  z-index: 3;
+  margin: auto;
+  width: min(340px, calc(100% - 32px));
+  padding: 20px;
+  border-radius: 12px;
+  background: #161a23;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  color: #e2e8f0;
+}
+
+.ty-holiday-arcade__modal h3 {
+  margin: 0 0 12px;
+  font-size: 16px;
+  font-weight: 500;
+}
+
+.ty-holiday-arcade__summary {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-bottom: 16px;
+  font-size: 12px;
+}
+
+.ty-holiday-arcade__summary > div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: #1d222e;
+}
+
+.ty-holiday-arcade__summary span {
+  color: #94a3b8;
+}
+
+.ty-holiday-arcade__summary strong {
+  font-size: 14px;
+  font-weight: 500;
+  color: #f8fafc;
+}
+
+.ty-holiday-arcade__modal-actions {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+}
+
+.ty-holiday-matrix-bar {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 16px;
+  background: #161a23;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  color: #cbd5e1;
+  font-size: 12px;
+}
+
+.ty-holiday-matrix-bar__tag {
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: rgba(56, 189, 248, 0.12);
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: #f8fafc;
+}
+
+.ty-holiday-matrix-bar__hint {
+  color: #94a3b8;
+}
+
+.ty-holiday-trace {
+  width: min(760px, calc(100vw - 32px));
+  border-radius: 12px;
+  background: #12151c;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  overflow: hidden;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: #e2e8f0;
+  box-shadow: 0 20px 56px rgba(0, 0, 0, 0.52);
+}
+
+.ty-holiday-trace__head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 16px;
+  background: #161a23;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  font-size: 12px;
+}
+
+.ty-holiday-trace__prompt {
+  color: var(--accent, #38bdf8);
+  font-weight: 500;
+}
+
+.ty-holiday-trace__clock {
+  color: #f8fafc;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.ty-holiday-trace__body {
+  padding: 16px;
+  min-height: 224px;
+  font-size: 12px;
+  line-height: 1.65;
+  overflow-x: auto;
+}
+
+.ty-holiday-trace__meta {
+  color: #94a3b8;
+  margin-bottom: 8px;
+}
+
+.ty-holiday-trace__line {
+  white-space: pre;
+}
+
+.ty-holiday-trace__line.is-final {
+  color: var(--success, #34d399);
+  font-weight: 500;
+}
+
+.ty-holiday-trace__cursor {
+  color: var(--accent, #38bdf8);
+  margin-top: 4px;
+}
+
+.ty-holiday-trace__done {
+  margin-top: 12px;
+  padding-top: 8px;
+  border-top: 1px dashed rgba(255, 255, 255, 0.14);
+  color: var(--success, #34d399);
+}
+
+.ty-holiday-trace__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 12px 16px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  background: #161a23;
+}
+
+.ty-holiday-countdown {
+  position: relative;
+  z-index: 9550;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 16px;
+  padding: 28px 32px;
+  border-radius: 14px;
+  background: rgba(18, 21, 28, 0.94);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  color: #e2e8f0;
+  text-align: center;
+}
+
+.ty-holiday-countdown__ring {
+  position: relative;
+  width: 136px;
+  height: 136px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.ty-holiday-countdown__num {
+  position: absolute;
+  font-size: 48px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: #f8fafc;
+}
+
+.ty-holiday-countdown__label {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  color: #94a3b8;
+}
+
+.ty-holiday-countdown__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: center;
+}
+
+.ty-holiday-greeting {
+  position: relative;
+  z-index: 9560;
+  display: flex;
+  flex-direction: column;
+  width: min(640px, calc(100vw - 32px));
+  max-height: min(76vh, 680px);
+  padding: 20px 24px;
+  border-radius: 14px;
+  background: rgba(16, 19, 26, 0.90);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  color: #e2e8f0;
+  text-align: left;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.56);
+}
+
+.ty-holiday-greeting__meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  color: #94a3b8;
+}
+
+.ty-holiday-greeting__dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--success, #34d399);
+}
+
+.ty-holiday-greeting__title {
+  margin: 0 0 10px;
+  font-size: 22px;
+  line-height: 1.25;
+  font-weight: 500;
+  color: #f8fafc;
+}
+
+.ty-holiday-greeting__copy {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 16px;
+  padding-right: 4px;
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: #cbd5e1;
+}
+
+.ty-holiday-greeting__copy p {
+  margin: 0;
+}
+
+.ty-holiday-greeting__stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 16px;
+}
+
+.ty-holiday-greeting__stat {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.ty-holiday-greeting__stat span {
+  font-size: 11px;
+  color: #94a3b8;
+}
+
+.ty-holiday-greeting__stat strong {
+  font-size: 16px;
+  font-weight: 500;
+  color: #f8fafc;
+  font-variant-numeric: tabular-nums;
+}
+
+.ty-holiday-greeting__foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-top: 16px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.ty-holiday-greeting__sig {
+  font-size: 12px;
+  color: #94a3b8;
+}
+
+.ty-holiday-greeting__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.ty-holiday-hud {
+  position: fixed;
+  left: 50%;
+  transform: translateX(-50%);
+  bottom: 20px;
+  right: auto;
+  z-index: 9600;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: 12px;
+  background: rgba(18, 21, 28, 0.94);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  color: #e2e8f0;
+  font-size: 12px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.44);
+}
+
+.ty-holiday-hud__text {
+  margin-right: 4px;
+}
+
+.ty-holiday-launcher {
+  position: fixed;
+  left: 50%;
+  transform: translateX(-50%);
+  bottom: 20px;
+  right: auto;
+  z-index: 9600;
+  width: min(440px, calc(100vw - 32px));
+  padding: 12px 16px;
+  border-radius: 12px;
+  background: rgba(18, 21, 28, 0.96);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  color: #e2e8f0;
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.48);
+}
+
+.ty-holiday-launcher__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 12px;
+}
+
+.ty-holiday-launcher__title {
+  font-size: 13px;
+  font-weight: 500;
+  color: #f1f5f9;
+}
+
+.ty-holiday-launcher__close {
+  background: transparent;
+  border: none;
+  color: #94a3b8;
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0 4px;
+}
+
+.ty-holiday-launcher__close:hover {
+  color: #f8fafc;
+}
+
+.ty-holiday-launcher__grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.ty-holiday-launcher__foot {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+@media (max-width: 560px) {
+  .ty-holiday-launcher__grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .ty-holiday-greeting__stats {
+    grid-template-columns: 1fr;
+  }
+}

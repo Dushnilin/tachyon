@@ -1677,38 +1677,46 @@ function extractTransportFromOutboundJson(rawJson: unknown): string {
 }
 
 function classifySection(raw: JsonRecord): keyof DashboardSectionTypeFilter {
-  const connType = asString(
-    raw.connection_type ?? raw.engine ?? raw.mode ?? raw.action,
-  )
+  const connType = asString(raw.connection_type ?? raw.engine ?? raw.mode)
     .trim()
     .toLowerCase();
   const action = asString(raw.action).trim().toLowerCase();
-  const id = asString(raw.id ?? raw.name).trim().toLowerCase();
+  const effective = connType || action;
   if (
-    connType.includes('desync') ||
-    connType === 'dpi' ||
-    Boolean(raw.desync_preset)
+    effective.includes('desync') ||
+    effective === 'dpi' ||
+    action.includes('desync') ||
+    action === 'dpi'
   ) {
     return 'dpi';
   }
   if (
-    connType === 'block' ||
-    connType === 'reject' ||
+    effective === 'block' ||
+    effective === 'reject' ||
     action === 'block' ||
-    action === 'reject' ||
-    id.includes('block')
+    action === 'reject'
   ) {
     return 'block';
   }
   if (
-    connType === 'direct' ||
-    connType === 'bypass' ||
+    effective === 'direct' ||
+    effective === 'bypass' ||
     action === 'direct' ||
-    id === 'bypass'
+    action === 'bypass'
   ) {
     return 'direct';
   }
-  if (connType === 'dns' || connType === 'hosts' || id.includes('dns')) return 'dns';
+  if (
+    effective === 'dns' ||
+    effective === 'hosts' ||
+    action === 'dns' ||
+    action === 'hosts'
+  ) {
+    return 'dns';
+  }
+  if (!effective && Boolean(raw.desync_preset)) {
+    return 'dpi';
+  }
   return 'proxy';
 }
 

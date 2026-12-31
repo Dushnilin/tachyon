@@ -819,11 +819,13 @@ export default function UpdatesView(_props: ScreenProps) {
                 tr('Откат не готов к безопасному обновлению', 'Rollback prerequisites are not met')}
             </div>
           )}
-          {safeUpdate?.preflightWarnings && safeUpdate.preflightWarnings.length > 0 && (
-            <div class="tachyon-ipv6-warning-banner" role="status" data-safe-update-warnings>
-              {safeUpdate.preflightWarnings.join(' · ')}
-            </div>
-          )}
+          {safeUpdate?.safe_update_enabled &&
+            safeUpdate.preflightWarnings &&
+            safeUpdate.preflightWarnings.length > 0 && (
+              <div class="tachyon-ipv6-warning-banner" role="status" data-safe-update-warnings>
+                {safeUpdate.preflightWarnings.join(' · ')}
+              </div>
+            )}
         </div>
       </section>
 

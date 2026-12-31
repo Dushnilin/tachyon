@@ -3008,4 +3008,114 @@ describe('DashboardView (1-to-1 with v2.0.5-beta.8)', () => {
     expect(sumRoot.querySelectorAll('.tachyon-summary-row').length).toBe(10);
     expect(sumRoot.textContent).toContain('aarch64-openwrt');
   });
+
+  it('classifies sections strictly by connection_type/action rather than id substrings or stale desync_preset', () => {
+    const emptyParsed = parseConnectionsSnapshot(null);
+    const sections = buildDashboardSections(
+      {
+        sections: [
+          {
+            id: 'ir_blocked',
+            label: 'IR-BLOCKED',
+            enabled: true,
+            action: 'connection',
+            connection_type: 'proxy',
+          },
+          {
+            id: 'dns_service',
+            label: 'DNS-SERVICE',
+            enabled: true,
+            action: 'connection',
+            connection_type: 'proxy',
+          },
+          {
+            id: 'bypass',
+            label: 'Bypass ID Proxy',
+            enabled: true,
+            action: 'connection',
+            connection_type: 'proxy',
+          },
+          {
+            id: 'stale_desync_proxy',
+            label: 'Stale Desync Proxy',
+            enabled: true,
+            action: 'connection',
+            connection_type: 'proxy',
+            desync_preset: 'custom_cli',
+          },
+          {
+            id: 'real_block',
+            label: 'SECURITY',
+            enabled: true,
+            action: 'block',
+            connection_type: 'block',
+          },
+          {
+            id: 'real_direct',
+            label: 'DIRECT',
+            enabled: true,
+            action: 'bypass',
+            connection_type: 'direct',
+          },
+          {
+            id: 'real_dns',
+            label: 'DNS',
+            enabled: true,
+            action: 'dns',
+            connection_type: 'dns',
+          },
+          {
+            id: 'real_hosts',
+            label: 'HOSTS',
+            enabled: true,
+            action: 'hosts',
+            connection_type: 'hosts',
+          },
+          {
+            id: 'real_desync',
+            label: 'YouTube',
+            enabled: true,
+            action: 'connection',
+            connection_type: 'desync',
+            desync_preset: 'custom_cli',
+          },
+          {
+            id: 'legacy_preset_only',
+            label: 'Legacy Desync',
+            enabled: true,
+            desync_preset: 'custom_cli',
+          },
+        ],
+      },
+      null,
+      emptyParsed,
+      new Map(),
+      new Map(),
+    );
+
+    const byId = new Map(sections.map((s) => [s.id, s.category]));
+    expect(byId.get('ir_blocked')).toBe('proxy');
+    expect(byId.get('dns_service')).toBe('proxy');
+    expect(byId.get('bypass')).toBe('proxy');
+    expect(byId.get('stale_desync_proxy')).toBe('proxy');
+    expect(byId.get('real_block')).toBe('block');
+    expect(byId.get('real_direct')).toBe('direct');
+    expect(byId.get('real_dns')).toBe('dns');
+    expect(byId.get('real_hosts')).toBe('dns');
+    expect(byId.get('real_desync')).toBe('dpi');
+    expect(byId.get('legacy_preset_only')).toBe('dpi');
+
+    const visibleByDefault = sections
+      .filter((s) => DEFAULT_SECTION_TYPE_FILTER[s.category])
+      .map((s) => s.id);
+    expect(visibleByDefault).toContain('ir_blocked');
+    expect(visibleByDefault).toContain('dns_service');
+    expect(visibleByDefault).toContain('bypass');
+    expect(visibleByDefault).toContain('stale_desync_proxy');
+    expect(visibleByDefault).toContain('real_desync');
+    expect(visibleByDefault).not.toContain('real_block');
+    expect(visibleByDefault).not.toContain('real_direct');
+    expect(visibleByDefault).not.toContain('real_dns');
+    expect(visibleByDefault).not.toContain('real_hosts');
+  });
 });

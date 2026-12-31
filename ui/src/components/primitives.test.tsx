@@ -917,4 +917,24 @@ describe('native UI primitives', () => {
     expect(histRoot.querySelector('[data-rollback-id="rev-u"]')?.getAttribute('data-rollback-mode')).toBe('before');
     expect(histRoot.querySelector('[data-rollback-id="rev-w"]')?.getAttribute('data-rollback-mode')).toBe('after');
   });
+
+  it('resets outer .ty-modal scrollTop/scrollLeft back to 0 on stray container scroll', () => {
+    const root = mount(<ModalHost />);
+    act(() => {
+      openModal({
+        id: 'scroll-guard-test',
+        title: 'Секция: Proxy',
+        content: <div>content</div>,
+      });
+    });
+    const modal = root.querySelector('.ty-modal') as HTMLDivElement;
+    expect(modal).not.toBeNull();
+    modal.scrollTop = 320;
+    modal.scrollLeft = 18;
+    act(() => {
+      modal.dispatchEvent(new Event('scroll'));
+    });
+    expect(modal.scrollTop).toBe(0);
+    expect(modal.scrollLeft).toBe(0);
+  });
 });

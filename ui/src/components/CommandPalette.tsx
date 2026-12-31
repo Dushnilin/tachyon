@@ -8,6 +8,8 @@ import { IconSearch } from './Icons';
 import { applyAndBroadcastTheme, useActiveTheme } from '../theme/activeTheme';
 import {
   isHolidayActive,
+  openHolidayFeature,
+  openHolidayLauncher,
   setHolidayMode,
   triggerHolidayBlizzard,
   triggerHolidayFireworks,
@@ -426,6 +428,126 @@ export function CommandPalette({
           run: () => {
             if (!isHolidayActive()) setHolidayMode('on');
             triggerHolidayFireworks(3500);
+          },
+        });
+      }
+      const matchEaster = /easter|пасхалк|секрет|secret/i.test(q);
+      if (matchEaster) {
+        filtered.push({
+          id: 'holiday:launcher',
+          group: holidayGroup,
+          title: tr('Открыть панель секретных режимов', 'Open secret modes launcher'),
+          subtitle: tr(
+            'Быстрый запуск мини-игры, салюта, матрицы и курантов',
+            'Quick launch for arcade, fireworks, matrix, and chime',
+          ),
+          badge: tr('Лаунчер', 'Launcher'),
+          keywords: 'easter пасхалк секрет secret launcher',
+          run: () => {
+            if (!isHolidayActive()) setHolidayMode('on');
+            openHolidayLauncher(true);
+          },
+        });
+      }
+      if (matchEaster || /arcade|game|игра|defender|аркада/i.test(q)) {
+        filtered.push({
+          id: 'holiday:arcade',
+          group: holidayGroup,
+          title: tr('Packet Defender (мини-игра)', 'Packet Defender (mini-game)'),
+          subtitle: tr(
+            'Лови полезные пакеты, уворачивайся от RST и DROP',
+            'Catch good packets, dodge RST and DROP',
+          ),
+          badge: tr('Аркада', 'Arcade'),
+          keywords: 'arcade game игра defender аркада easter пасхалк секрет',
+          run: () => {
+            if (!isHolidayActive()) setHolidayMode('on');
+            openHolidayFeature('arcade');
+          },
+        });
+      }
+      if (matchEaster || /fireworks|салют|фейерверк/i.test(q)) {
+        filtered.push({
+          id: 'holiday:fireworks-interactive',
+          group: holidayGroup,
+          title: tr('Интерактивный салют по клику', 'Interactive click fireworks'),
+          subtitle: tr(
+            'Каждый клик по экрану запускает ракету с разрывом',
+            'Every click launches a firework rocket',
+          ),
+          badge: tr('Салют', 'Fireworks'),
+          keywords: 'fireworks салют фейерверк easter пасхалк секрет',
+          run: () => {
+            if (!isHolidayActive()) setHolidayMode('on');
+            openHolidayFeature('fireworks_interactive');
+          },
+        });
+      }
+      if (matchEaster || /matrix|матрица|поток|дождь/i.test(q)) {
+        filtered.push({
+          id: 'holiday:matrix',
+          group: holidayGroup,
+          title: tr('Matrix-поток соединений', 'Matrix connection stream'),
+          subtitle: tr(
+            'Живые домены, секции и задержки роутера в стиле терминала',
+            'Live router domains, sections, and latency rain',
+          ),
+          badge: tr('Терминал', 'Terminal'),
+          keywords: 'matrix матрица поток дождь easter пасхалк секрет',
+          run: () => {
+            if (!isHolidayActive()) setHolidayMode('on');
+            openHolidayFeature('matrix');
+          },
+        });
+      }
+      if (matchEaster || /поздравление|greeting|2027|новый год|newyear/i.test(q)) {
+        filtered.push({
+          id: 'holiday:greeting',
+          group: holidayGroup,
+          title: tr('Новогоднее поздравление 2027 и салют', 'New Year 2027 greeting & fireworks'),
+          subtitle: tr(
+            'Карточка с поздравлением и живым залпом салюта',
+            'Greeting card with continuous fireworks show',
+          ),
+          badge: '2027',
+          keywords: 'поздравление greeting 2027 новый год newyear easter пасхалк секрет',
+          run: () => {
+            if (!isHolidayActive()) setHolidayMode('on');
+            openHolidayFeature('greeting');
+          },
+        });
+      }
+      if (matchEaster || /trace2027|2027|traceroute|трасс/i.test(q)) {
+        filtered.push({
+          id: 'holiday:trace2027',
+          group: holidayGroup,
+          title: tr('Трассировка traceroute 2027', 'Traceroute 2027'),
+          subtitle: tr(
+            'Пошаговая трассировка маршрута до 2027.01.01 00:00',
+            'Step-by-step route trace to 2027.01.01 00:00',
+          ),
+          badge: tr('Сеть', 'Trace'),
+          keywords: 'trace2027 2027 traceroute трасс easter пасхалк секрет',
+          run: () => {
+            if (!isHolidayActive()) setHolidayMode('on');
+            openHolidayFeature('trace2027');
+          },
+        });
+      }
+      if (matchEaster || /countdown|куранты|отсчет|отсчёт|полночь|chime/i.test(q)) {
+        filtered.push({
+          id: 'holiday:countdown',
+          group: holidayGroup,
+          title: tr('Обратный отсчёт и куранты (10 сек)', 'Countdown and chime (10s)'),
+          subtitle: tr(
+            '10-секундный таймер с перезвоном и залпом салюта',
+            '10-second timer with chimes and fireworks salvo',
+          ),
+          badge: tr('Таймер', 'Timer'),
+          keywords: 'countdown куранты отсчет отсчёт полночь chime easter пасхалк секрет',
+          run: () => {
+            if (!isHolidayActive()) setHolidayMode('on');
+            openHolidayFeature('countdown');
           },
         });
       }

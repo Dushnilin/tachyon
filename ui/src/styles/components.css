@@ -1112,6 +1112,7 @@ select::-ms-expand {
   padding: 16px;
   background: var(--modal-backdrop);
   overflow: hidden;
+  overflow: clip;
   overscroll-behavior: contain;
   animation: tachyonUiBackdropFadeIn 0.16s ease-out;
 }
@@ -1132,6 +1133,7 @@ select::-ms-expand {
   color: var(--text);
   box-shadow: var(--shadow-modal);
   overflow: hidden;
+  overflow: clip;
   animation: tachyonUiModalScaleIn 0.2s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
@@ -1157,6 +1159,7 @@ select::-ms-expand {
 
 .ty-modal__header {
   display: flex;
+  flex-shrink: 0;
   align-items: center;
   justify-content: space-between;
   gap: 10px;

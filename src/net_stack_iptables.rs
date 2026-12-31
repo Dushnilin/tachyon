@@ -47,6 +47,14 @@ pub const IPSET_EXCL_SRC_V4: &str = "tachyon_excl_src_v4";
 pub const IPSET_EXCL_MAC: &str = "tachyon_excl_mac";
 pub const IPSET_LOCAL_V6: &str = "tachyon_local_v6";
 pub const IPSET_EXCL_SRC_V6: &str = "tachyon_excl_src_v6";
+pub const IPSET_SEL_DST_V4: &str = "tachyon_sel_dst_v4";
+pub const IPSET_SEL_DST_V6: &str = "tachyon_sel_dst_v6";
+pub const IPSET_SEL_SRC_V4: &str = "tachyon_sel_src_v4";
+pub const IPSET_SEL_SRC_V6: &str = "tachyon_sel_src_v6";
+pub const IPSET_SEL_SRC_MAC: &str = "tachyon_sel_src_mac";
+
+const IPTABLES_SELECTIVE_INLINE_LIMIT: usize = 8;
+const IPTABLES_SELECTIVE_NO_IPSET_MAX_CIDRS: usize = 128;
 
 const IPTABLES_BIN_CANDIDATES: &[&str] = &[
     "/usr/sbin/iptables",
@@ -527,6 +535,40 @@ pub(crate) fn split_excluded_client_entries(
     (v4, v6, macs)
 }
 
+fn normalize_ipset_net_entries(entries: Vec<String>, ipv6: bool) -> Vec<String> {
+    if ipv6 {
+        if entries
+            .iter()
+            .any(|ip| matches!(crate::store::parse_ipv6_cidr(ip), Some((_, 0))))
+        {
+            vec!["::/1".into(), "8000::/1".into()]
+        } else {
+            entries
+        }
+    } else if entries
+        .iter()
+        .any(|ip| matches!(crate::store::parse_ipv4_cidr(ip), Some((_, 0))))
+    {
+        vec!["0.0.0.0/1".into(), "128.0.0.0/1".into()]
+    } else {
+        entries
+    }
+}
+
+fn selective_ipset_net_spec(ipv6: bool, count: usize) -> String {
+    let family = if ipv6 { "inet6" } else { "inet" };
+    let maxelem = count.saturating_add(1024).next_power_of_two().max(131072);
+    format!("hash:net family {family} maxelem {maxelem}")
+}
+
+fn selective_scoped_dst_ipset_name(idx: usize, ipv6: bool) -> String {
+    format!("tachyon_sel_sd{}_{idx}", if ipv6 { 6 } else { 4 })
+}
+
+fn selective_scoped_src_ipset_name(idx: usize, ipv6: bool) -> String {
+    format!("tachyon_sel_ss{}_{idx}", if ipv6 { 6 } else { 4 })
+}
+
 fn append_atomic_ipset(out: &mut String, name: &str, set_type_spec: &str, entries: &[String]) {
     let tmp = format!("{name}_tmp");
     let _ = writeln!(out, "create {tmp} {set_type_spec} -exist");
@@ -541,23 +583,16 @@ fn append_atomic_ipset(out: &mut String, name: &str, set_type_spec: &str, entrie
 
 /// Compile a streaming `ipset restore -!` script with atomic `<set>_tmp` swap/destroy.
 pub fn compile_ipset_restore_script(store: &RouterStoreData, ipv6_active: bool) -> String {
-    let (mut excl_v4, mut excl_v6, excl_mac) =
+    let (raw_excl_v4, raw_excl_v6, excl_mac) =
         split_excluded_client_entries(&store.settings.excluded_ips);
     // hash:net rejects /0. Two /1 entries cover the same address family,
     // including all of its narrower exclusions. Keep iptables rules unchanged.
-    if excl_v4
-        .iter()
-        .any(|ip| matches!(crate::store::parse_ipv4_cidr(ip), Some((_, 0))))
-    {
-        excl_v4 = vec!["0.0.0.0/1".into(), "128.0.0.0/1".into()];
-    }
-    if ipv6_active
-        && excl_v6
-            .iter()
-            .any(|ip| matches!(crate::store::parse_ipv6_cidr(ip), Some((_, 0))))
-    {
-        excl_v6 = vec!["::/1".into(), "8000::/1".into()];
-    }
+    let excl_v4 = normalize_ipset_net_entries(raw_excl_v4, false);
+    let excl_v6 = if ipv6_active {
+        normalize_ipset_net_entries(raw_excl_v6, true)
+    } else {
+        raw_excl_v6
+    };
     let mut out = String::with_capacity(1024);
 
     let local_v4: Vec<String> = [
@@ -605,6 +640,71 @@ pub fn compile_ipset_restore_script(store: &RouterStoreData, ipv6_active: bool) 
             "hash:net family inet6",
             &excl_v6,
         );
+    }
+
+    if crate::net_stack::selective_tproxy_active(store) {
+        let targets =
+            crate::net_stack::collect_selective_tproxy_targets_with_ipv6(store, ipv6_active);
+        let families: &[bool] = if ipv6_active {
+            &[false, true]
+        } else {
+            &[false]
+        };
+        for &ipv6 in families {
+            let (raw_dst, raw_src, dst_name, src_name) = if ipv6 {
+                (
+                    &targets.dst_v6,
+                    &targets.src_v6,
+                    IPSET_SEL_DST_V6,
+                    IPSET_SEL_SRC_V6,
+                )
+            } else {
+                (
+                    &targets.dst_v4,
+                    &targets.src_v4,
+                    IPSET_SEL_DST_V4,
+                    IPSET_SEL_SRC_V4,
+                )
+            };
+            let dst = expand_iptables_ip_spec_list(raw_dst, ipv6);
+            if dst.len() > IPTABLES_SELECTIVE_INLINE_LIMIT {
+                let norm = normalize_ipset_net_entries(dst, ipv6);
+                let spec = selective_ipset_net_spec(ipv6, norm.len());
+                append_atomic_ipset(&mut out, dst_name, &spec, &norm);
+            }
+            let src = expand_iptables_ip_spec_list(raw_src, ipv6);
+            if src.len() > IPTABLES_SELECTIVE_INLINE_LIMIT {
+                let norm = normalize_ipset_net_entries(src, ipv6);
+                let spec = selective_ipset_net_spec(ipv6, norm.len());
+                append_atomic_ipset(&mut out, src_name, &spec, &norm);
+            }
+        }
+        if targets.src_macs.len() > IPTABLES_SELECTIVE_INLINE_LIMIT {
+            append_atomic_ipset(&mut out, IPSET_SEL_SRC_MAC, "hash:mac", &targets.src_macs);
+        }
+        for (idx, scoped) in targets.scoped_rules.iter().enumerate() {
+            for &ipv6 in families {
+                let (raw_dst, raw_src) = if ipv6 {
+                    (&scoped.dst_v6, &scoped.src_v6)
+                } else {
+                    (&scoped.dst_v4, &scoped.src_v4)
+                };
+                let dst = expand_iptables_ip_spec_list(raw_dst, ipv6);
+                if dst.len() > IPTABLES_SELECTIVE_INLINE_LIMIT {
+                    let norm = normalize_ipset_net_entries(dst, ipv6);
+                    let spec = selective_ipset_net_spec(ipv6, norm.len());
+                    let name = selective_scoped_dst_ipset_name(idx, ipv6);
+                    append_atomic_ipset(&mut out, &name, &spec, &norm);
+                }
+                let src = expand_iptables_ip_spec_list(raw_src, ipv6);
+                if src.len() > IPTABLES_SELECTIVE_INLINE_LIMIT {
+                    let norm = normalize_ipset_net_entries(src, ipv6);
+                    let spec = selective_ipset_net_spec(ipv6, norm.len());
+                    let name = selective_scoped_src_ipset_name(idx, ipv6);
+                    append_atomic_ipset(&mut out, &name, &spec, &norm);
+                }
+            }
+        }
     }
 
     out
@@ -1440,6 +1540,7 @@ fn scoped_rule_has_exclusions(rule: &crate::net_stack::SelectiveScopedRule, ipv6
 fn append_selective_scoped_iptables_rules(
     out: &mut String,
     chain: &str,
+    rule_idx: usize,
     rule: &crate::net_stack::SelectiveScopedRule,
     ipv6: bool,
     tproxy_on_ip: &str,
@@ -1482,10 +1583,13 @@ fn append_selective_scoped_iptables_rules(
 
     let raw_dsts = if ipv6 { &rule.dst_v6 } else { &rule.dst_v4 };
     let dst_clauses: Vec<String> = if !raw_dsts.is_empty() {
-        expand_iptables_ip_spec_list(raw_dsts, ipv6)
-            .into_iter()
-            .map(|d| format!(" -d {d}"))
-            .collect()
+        let expanded = expand_iptables_ip_spec_list(raw_dsts, ipv6);
+        if caps.has_set && expanded.len() > IPTABLES_SELECTIVE_INLINE_LIMIT {
+            let set_name = selective_scoped_dst_ipset_name(rule_idx, ipv6);
+            vec![format!(" -m set --match-set {set_name} dst")]
+        } else {
+            expanded.into_iter().map(|d| format!(" -d {d}")).collect()
+        }
     } else if has_any_dst {
         return;
     } else {
@@ -1494,8 +1598,14 @@ fn append_selective_scoped_iptables_rules(
 
     let raw_srcs = if ipv6 { &rule.src_v6 } else { &rule.src_v4 };
     let mut src_clauses: Vec<String> = Vec::new();
-    for s in expand_iptables_ip_spec_list(raw_srcs, ipv6) {
-        src_clauses.push(format!(" -s {s}"));
+    let expanded_srcs = expand_iptables_ip_spec_list(raw_srcs, ipv6);
+    if caps.has_set && expanded_srcs.len() > IPTABLES_SELECTIVE_INLINE_LIMIT {
+        let set_name = selective_scoped_src_ipset_name(rule_idx, ipv6);
+        src_clauses.push(format!(" -m set --match-set {set_name} src"));
+    } else {
+        for s in expanded_srcs {
+            src_clauses.push(format!(" -s {s}"));
+        }
     }
     if caps.has_mac {
         for mac in &rule.src_macs {
@@ -1602,11 +1712,46 @@ fn compile_tproxy_family_ruleset(
     let selected = store.settings.selected_policies();
     let use_multi_src_chain =
         selected || (!source_ifaces.is_empty() && allowed_src_ifaces.len() > 1);
-    let has_scoped_excl = crate::net_stack::selective_tproxy_active(store)
-        && crate::net_stack::collect_selective_tproxy_targets(store)
-            .scoped_rules
-            .iter()
-            .any(|r| scoped_rule_has_exclusions(r, ipv6));
+    let selective_targets = if crate::net_stack::selective_tproxy_active(store) {
+        Some(crate::net_stack::collect_selective_tproxy_targets_with_ipv6(store, ipv6))
+    } else {
+        None
+    };
+    let selective_dst_expanded = selective_targets.as_ref().map(|t| {
+        let raw = if ipv6 { &t.dst_v6 } else { &t.dst_v4 };
+        expand_iptables_ip_spec_list(raw, ipv6)
+    });
+    let selective_src_expanded = selective_targets.as_ref().map(|t| {
+        let raw = if ipv6 { &t.src_v6 } else { &t.src_v4 };
+        expand_iptables_ip_spec_list(raw, ipv6)
+    });
+    let use_selective = if let Some(ref t) = selective_targets {
+        if caps.has_set {
+            true
+        } else {
+            let mut total = selective_dst_expanded.as_ref().map_or(0, Vec::len)
+                + selective_src_expanded.as_ref().map_or(0, Vec::len);
+            for scoped in &t.scoped_rules {
+                let sd = if ipv6 { &scoped.dst_v6 } else { &scoped.dst_v4 };
+                let ss = if ipv6 { &scoped.src_v6 } else { &scoped.src_v4 };
+                total = total
+                    .saturating_add(expand_iptables_ip_spec_list(sd, ipv6).len())
+                    .saturating_add(expand_iptables_ip_spec_list(ss, ipv6).len());
+                if total > IPTABLES_SELECTIVE_NO_IPSET_MAX_CIDRS {
+                    break;
+                }
+            }
+            total <= IPTABLES_SELECTIVE_NO_IPSET_MAX_CIDRS
+        }
+    } else {
+        false
+    };
+    let has_scoped_excl = use_selective
+        && selective_targets.as_ref().is_some_and(|t| {
+            t.scoped_rules
+                .iter()
+                .any(|r| scoped_rule_has_exclusions(r, ipv6))
+        });
     if use_multi_src_chain {
         let _ = writeln!(out, ":TACHYON_TPROXY - [0:0]");
     }
@@ -1873,46 +2018,101 @@ fn compile_tproxy_family_ruleset(
     }
 
     // TPROXY interception: selective (FakeIP + explicit subnets/sources) or catch-all
-    if crate::net_stack::selective_tproxy_active(store) {
-        let targets = crate::net_stack::collect_selective_tproxy_targets(store);
-        let (dst, src) = if ipv6 {
-            (&targets.dst_v6, &targets.src_v6)
+    if use_selective && let Some(ref targets) = selective_targets {
+        let dsts = selective_dst_expanded.as_deref().unwrap_or(&[]);
+        let srcs = selective_src_expanded.as_deref().unwrap_or(&[]);
+        if caps.has_set && dsts.len() > IPTABLES_SELECTIVE_INLINE_LIMIT {
+            let sel_dst_set = if ipv6 {
+                IPSET_SEL_DST_V6
+            } else {
+                IPSET_SEL_DST_V4
+            };
+            append_iptables_tproxy_rule(
+                &mut out,
+                target_pre_chain,
+                &format!("-p tcp -m set --match-set {sel_dst_set} dst"),
+                tproxy_on_ip,
+                caps,
+            );
+            append_iptables_tproxy_rule(
+                &mut out,
+                target_pre_chain,
+                &format!("-p udp -m set --match-set {sel_dst_set} dst"),
+                tproxy_on_ip,
+                caps,
+            );
         } else {
-            (&targets.dst_v4, &targets.src_v4)
-        };
-        for dst in expand_iptables_ip_spec_list(dst, ipv6) {
-            append_iptables_tproxy_rule(
-                &mut out,
-                target_pre_chain,
-                &format!("-p tcp -d {dst}"),
-                tproxy_on_ip,
-                caps,
-            );
-            append_iptables_tproxy_rule(
-                &mut out,
-                target_pre_chain,
-                &format!("-p udp -d {dst}"),
-                tproxy_on_ip,
-                caps,
-            );
+            for dst in dsts {
+                append_iptables_tproxy_rule(
+                    &mut out,
+                    target_pre_chain,
+                    &format!("-p tcp -d {dst}"),
+                    tproxy_on_ip,
+                    caps,
+                );
+                append_iptables_tproxy_rule(
+                    &mut out,
+                    target_pre_chain,
+                    &format!("-p udp -d {dst}"),
+                    tproxy_on_ip,
+                    caps,
+                );
+            }
         }
-        for src in expand_iptables_ip_spec_list(src, ipv6) {
+        if caps.has_set && srcs.len() > IPTABLES_SELECTIVE_INLINE_LIMIT {
+            let sel_src_set = if ipv6 {
+                IPSET_SEL_SRC_V6
+            } else {
+                IPSET_SEL_SRC_V4
+            };
             append_iptables_tproxy_rule(
                 &mut out,
                 target_pre_chain,
-                &format!("-p tcp -s {src}"),
+                &format!("-p tcp -m set --match-set {sel_src_set} src"),
                 tproxy_on_ip,
                 caps,
             );
             append_iptables_tproxy_rule(
                 &mut out,
                 target_pre_chain,
-                &format!("-p udp -s {src}"),
+                &format!("-p udp -m set --match-set {sel_src_set} src"),
                 tproxy_on_ip,
                 caps,
             );
+        } else {
+            for src in srcs {
+                append_iptables_tproxy_rule(
+                    &mut out,
+                    target_pre_chain,
+                    &format!("-p tcp -s {src}"),
+                    tproxy_on_ip,
+                    caps,
+                );
+                append_iptables_tproxy_rule(
+                    &mut out,
+                    target_pre_chain,
+                    &format!("-p udp -s {src}"),
+                    tproxy_on_ip,
+                    caps,
+                );
+            }
         }
-        if caps.has_mac {
+        if caps.has_set && targets.src_macs.len() > IPTABLES_SELECTIVE_INLINE_LIMIT {
+            append_iptables_tproxy_rule(
+                &mut out,
+                target_pre_chain,
+                &format!("-m set --match-set {IPSET_SEL_SRC_MAC} src -p tcp"),
+                tproxy_on_ip,
+                caps,
+            );
+            append_iptables_tproxy_rule(
+                &mut out,
+                target_pre_chain,
+                &format!("-m set --match-set {IPSET_SEL_SRC_MAC} src -p udp"),
+                tproxy_on_ip,
+                caps,
+            );
+        } else if caps.has_mac {
             for mac in &targets.src_macs {
                 append_iptables_tproxy_rule(
                     &mut out,
@@ -1930,10 +2130,11 @@ fn compile_tproxy_family_ruleset(
                 );
             }
         }
-        for scoped in &targets.scoped_rules {
+        for (rule_idx, scoped) in targets.scoped_rules.iter().enumerate() {
             append_selective_scoped_iptables_rules(
                 &mut out,
                 target_pre_chain,
+                rule_idx,
                 scoped,
                 ipv6,
                 tproxy_on_ip,
@@ -2079,22 +2280,33 @@ fn compile_tproxy_family_ruleset(
                 "-A TACHYON_OUTPUT -p tcp ! --syn -m connmark ! --mark {CT_TPROXY_MARK_MASKED} -j RETURN"
             );
         }
-        if crate::net_stack::selective_tproxy_active(store) {
-            let targets = crate::net_stack::collect_selective_tproxy_targets(store);
-            let dsts = if ipv6 {
-                expand_iptables_ip_spec_list(&targets.dst_v6, true)
+        if use_selective && let Some(ref targets) = selective_targets {
+            let dsts = selective_dst_expanded.as_deref().unwrap_or(&[]);
+            if caps.has_set && dsts.len() > IPTABLES_SELECTIVE_INLINE_LIMIT {
+                let sel_dst_set = if ipv6 {
+                    IPSET_SEL_DST_V6
+                } else {
+                    IPSET_SEL_DST_V4
+                };
+                let _ = writeln!(
+                    out,
+                    "-A TACHYON_OUTPUT -p tcp -m set --match-set {sel_dst_set} dst -j MARK --set-mark {ROUTER_TPROXY_FWMARK}"
+                );
+                let _ = writeln!(
+                    out,
+                    "-A TACHYON_OUTPUT -p udp -m set --match-set {sel_dst_set} dst -j MARK --set-mark {ROUTER_TPROXY_FWMARK}"
+                );
             } else {
-                expand_iptables_ip_spec_list(&targets.dst_v4, false)
-            };
-            for dst in dsts {
-                let _ = writeln!(
-                    out,
-                    "-A TACHYON_OUTPUT -p tcp -d {dst} -j MARK --set-mark {ROUTER_TPROXY_FWMARK}"
-                );
-                let _ = writeln!(
-                    out,
-                    "-A TACHYON_OUTPUT -p udp -d {dst} -j MARK --set-mark {ROUTER_TPROXY_FWMARK}"
-                );
+                for dst in dsts {
+                    let _ = writeln!(
+                        out,
+                        "-A TACHYON_OUTPUT -p tcp -d {dst} -j MARK --set-mark {ROUTER_TPROXY_FWMARK}"
+                    );
+                    let _ = writeln!(
+                        out,
+                        "-A TACHYON_OUTPUT -p udp -d {dst} -j MARK --set-mark {ROUTER_TPROXY_FWMARK}"
+                    );
+                }
             }
             if !targets.scoped_rules.is_empty() {
                 let _ = writeln!(
@@ -4194,6 +4406,11 @@ async fn teardown_iptables_network_stack_without_fakeip_v6(cleanup_v6_stack: boo
             IPSET_EXCL_MAC,
             IPSET_LOCAL_V6,
             IPSET_EXCL_SRC_V6,
+            IPSET_SEL_DST_V4,
+            IPSET_SEL_DST_V6,
+            IPSET_SEL_SRC_V4,
+            IPSET_SEL_SRC_V6,
+            IPSET_SEL_SRC_MAC,
         ] {
             let mut cmd = Command::new(&ipset_bin);
             cmd.args(["destroy", set_name])
@@ -4201,6 +4418,32 @@ async fn teardown_iptables_network_stack_without_fakeip_v6(cleanup_v6_stack: boo
                 .stdout(Stdio::null())
                 .stderr(Stdio::null());
             let _ = run_status_with_timeout(&mut cmd, CMD_TIMEOUT).await;
+        }
+        let mut list_cmd = Command::new(&ipset_bin);
+        list_cmd
+            .args(["list", "-n"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        if let Ok(Ok(list_out)) = tokio::time::timeout(CMD_TIMEOUT, list_cmd.output()).await
+            && list_out.status.success()
+        {
+            for line in String::from_utf8_lossy(&list_out.stdout).lines() {
+                let name = line.trim();
+                if name.starts_with("tachyon_sel_sd4_")
+                    || name.starts_with("tachyon_sel_sd6_")
+                    || name.starts_with("tachyon_sel_ss4_")
+                    || name.starts_with("tachyon_sel_ss6_")
+                {
+                    let mut cmd = Command::new(&ipset_bin);
+                    cmd.args(["destroy", name])
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null());
+                    let _ = run_status_with_timeout(&mut cmd, CMD_TIMEOUT).await;
+                }
+            }
         }
     }
     cleanup_policy_rules_v4().await;
@@ -7297,6 +7540,88 @@ Chain TACHYON_OUTPUT (1 references)
         store.settings.bittorrent_policy = "block".into();
         let (v4_block, _) = compile_iptables_tproxy_ruleset_with_caps(&store, false, 1053, &caps);
         assert!(!v4_block.contains("--dport 50000:50250 -j RETURN"));
+    }
+
+    #[test]
+    fn test_iptables_selective_tproxy_uses_ipset_for_large_block_subnet_lists() {
+        let mut store = RouterStoreData::empty_base();
+        store.settings.proxy_mode = "tproxy".to_string();
+        store.settings.selective_tproxy = true;
+        store.settings.route_router_traffic = true;
+        store.settings.fakeip_enabled = true;
+        let cidrs: Vec<String> = (0..150).map(|i| format!("198.51.100.{i}/32")).collect();
+        store.sections.push(crate::store::RoutingSection {
+            id: "Block_Ads".to_string(),
+            label: "Block_Ads".to_string(),
+            enabled: true,
+            action: "block".to_string(),
+            connection_type: "block".to_string(),
+            user_subnets: cidrs.clone(),
+            ..Default::default()
+        });
+
+        // With ipset available, large CIDR list stays O(1) via hash:net with maxelem >= 131072
+        let caps = EntwareNetCaps::full_for_preview();
+        let ipset_script = compile_ipset_restore_script(&store, false);
+        assert!(
+            ipset_script.contains(
+                "create tachyon_sel_dst_v4_tmp hash:net family inet maxelem 131072 -exist"
+            ),
+            "missing selective dst ipset creation:\n{ipset_script}"
+        );
+        for c in &cidrs {
+            assert!(
+                ipset_script.contains(&format!("add tachyon_sel_dst_v4_tmp {c} -exist")),
+                "missing {c} in selective dst ipset"
+            );
+        }
+        assert!(ipset_script.contains("swap tachyon_sel_dst_v4_tmp tachyon_sel_dst_v4"));
+
+        let (v4, _) = compile_iptables_tproxy_ruleset_with_caps(&store, false, 1053, &caps);
+        let mangle_lines: Vec<&str> = v4
+            .lines()
+            .skip_while(|l| *l != "*mangle")
+            .take_while(|l| *l != "COMMIT")
+            .collect();
+        assert!(
+            mangle_lines.len() < 80,
+            "mangle table bloated to {} lines:\n{}",
+            mangle_lines.len(),
+            mangle_lines.join("\n")
+        );
+        assert!(v4.contains("-p tcp -m set --match-set tachyon_sel_dst_v4 dst -j TPROXY"));
+        assert!(v4.contains("-p udp -m set --match-set tachyon_sel_dst_v4 dst -j TPROXY"));
+        assert!(v4.contains(
+            "-A TACHYON_OUTPUT -p tcp -m set --match-set tachyon_sel_dst_v4 dst -j MARK"
+        ));
+        assert!(v4.contains(
+            "-A TACHYON_OUTPUT -p udp -m set --match-set tachyon_sel_dst_v4 dst -j MARK"
+        ));
+
+        // Without ipset and > 128 CIDRs, fall back to catch-all TPROXY instead of bloating mangle
+        let mut no_ipset_caps = caps.clone();
+        no_ipset_caps.has_set = false;
+        let (v4_fallback, _) =
+            compile_iptables_tproxy_ruleset_with_caps(&store, false, 1053, &no_ipset_caps);
+        let fallback_mangle: Vec<&str> = v4_fallback
+            .lines()
+            .skip_while(|l| *l != "*mangle")
+            .take_while(|l| *l != "COMMIT")
+            .collect();
+        assert!(
+            fallback_mangle.len() < 80,
+            "fallback mangle table bloated to {} lines",
+            fallback_mangle.len()
+        );
+        assert!(v4_fallback.contains("-p tcp -j TPROXY"));
+        assert!(v4_fallback.contains("-p udp -j TPROXY"));
+
+        // /0 inside a large selective list is normalized to two /1 prefixes (never /0)
+        store.sections[0].user_subnets.push("0.0.0.0/0".to_string());
+        let zero_script = compile_ipset_restore_script(&store, false);
+        assert!(zero_script.contains("add tachyon_sel_dst_v4_tmp 0.0.0.0/1 -exist"));
+        assert!(zero_script.contains("add tachyon_sel_dst_v4_tmp 128.0.0.0/1 -exist"));
+        assert!(!zero_script.contains("0.0.0.0/0"));
     }
 
     #[test]
