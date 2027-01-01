@@ -17513,6 +17513,74 @@ mod reserved_outbound_tag_tests {
     }
 
     #[test]
+    fn test_hash_comment_lines_in_domains_and_subnets_are_ignored_issue_761() {
+        let store = RouterStoreData {
+            conditions: vec![TrafficCondition {
+                id: "cond_761".to_string(),
+                enabled: true,
+                name: "Issue 761".to_string(),
+                condition_type: "atomic".to_string(),
+                domains: vec![
+                    "#### 4pda ####".to_string(),
+                    "# comment".to_string(),
+                    "4pda.ws # inline".to_string(),
+                    "// slash comment".to_string(),
+                ],
+                user_subnets: vec![
+                    "#### subnets ####".to_string(),
+                    "1.1.1.0/24 # cloudflare".to_string(),
+                ],
+                ..Default::default()
+            }],
+            sections: vec![RoutingSection {
+                id: "sec_761".to_string(),
+                enabled: true,
+                label: "DNS 761".to_string(),
+                action: "dns".to_string(),
+                connection_type: "dns".to_string(),
+                dns_servers: vec!["1.1.1.1".to_string()],
+                domains: vec![
+                    "#### heading ####".to_string(),
+                    "example.org # inline".to_string(),
+                ],
+                condition_refs: vec!["cond_761".to_string()],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let cfg = compile_core_config_with_wan6(&store, false).expect("compile issue 761");
+        let rules_json = serde_json::to_string(&cfg["route"]["rules"]).unwrap();
+        assert!(
+            !rules_json.contains("4pda ####"),
+            "heading leaked: {rules_json}"
+        );
+        assert!(
+            !rules_json.contains("# comment"),
+            "comment leaked: {rules_json}"
+        );
+        assert!(
+            !rules_json.contains("slash comment"),
+            "slash comment leaked: {rules_json}"
+        );
+        assert!(
+            !rules_json.contains("heading ####"),
+            "dns heading leaked: {rules_json}"
+        );
+        assert!(
+            !rules_json.contains("#### subnets"),
+            "subnet heading leaked: {rules_json}"
+        );
+        assert!(
+            rules_json.contains("4pda.ws"),
+            "4pda.ws missing: {rules_json}"
+        );
+        assert!(
+            rules_json.contains("example.org"),
+            "example.org missing: {rules_json}"
+        );
+    }
+
+    #[test]
     fn test_fakeip_v6_config_gen_default_and_legacy_preservation() {
         let mut store = RouterStoreData::default();
         store.settings.ipv6_mode = "full".to_string();

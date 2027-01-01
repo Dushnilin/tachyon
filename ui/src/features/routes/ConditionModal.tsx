@@ -16,6 +16,7 @@ import {
   useLanDevices,
 } from '../clients/lanDeviceChoices';
 import { getFieldDesc } from './fieldDescs';
+import { LinesTextarea } from './LinesTextarea';
 import {
   DSCP_CHOICES,
   GEOIP_COUNTRY_CHOICES,
@@ -30,7 +31,6 @@ import {
   getTrafficProtocolChoices,
   isKeeneticHidden,
   makeId,
-  parseLineList,
   parseStringList,
   readStoreEntities,
 } from './types';
@@ -441,30 +441,30 @@ export function ConditionModal({
                   {tr('Убрать дубликаты', 'Deduplicate')}
                 </button>
               </div>
-              <textarea
-                class="ty-input"
+              <LinesTextarea
+                className="ty-input"
                 rows={3}
-                value={parseStringList(draft.domains).join('\n')}
+                values={parseStringList(draft.domains)}
                 placeholder="example.com"
-                onInput={(e) => patch({ domains: parseLineList((e.currentTarget as HTMLTextAreaElement).value) })}
+                onChange={(next) => patch({ domains: next })}
               />
             </div>
           </FormRow>
           <FormRow label={tr('Автоопределённые домены', 'Auto-detected domains')} desc={getFieldDesc('user_domains')}>
-            <textarea
-              class="ty-input mono"
+            <LinesTextarea
+              className="ty-input mono"
               rows={2}
-              data-field="user_domains"
-              value={parseStringList(draft.user_domains).join('\n')}
-              onInput={(e) => patch({ user_domains: parseLineList((e.currentTarget as HTMLTextAreaElement).value) })}
+              dataField="user_domains"
+              values={parseStringList(draft.user_domains)}
+              onChange={(next) => patch({ user_domains: next })}
             />
           </FormRow>
           <FormRow label={tr('Исключённые домены', 'Excluded domains')} desc={getFieldDesc('exclude_domains')}>
-            <textarea
-              class="ty-input"
+            <LinesTextarea
+              className="ty-input"
               rows={2}
-              value={parseStringList(draft.exclude_domains).join('\n')}
-              onInput={(e) => patch({ exclude_domains: parseLineList((e.currentTarget as HTMLTextAreaElement).value) })}
+              values={parseStringList(draft.exclude_domains)}
+              onChange={(next) => patch({ exclude_domains: next })}
             />
           </FormRow>
           {listFields.map(([key, label, ph]) =>
@@ -480,7 +480,7 @@ export function ConditionModal({
             ),
           )}
           <FormRow label={tr('IP-адреса и подсети назначения (CIDR)', 'Destination IPs and subnets (CIDR)')} desc={getFieldDesc('user_subnets')}>
-            <textarea class="ty-textarea mono" rows={3} data-field="user_subnets" value={parseStringList(draft.user_subnets).join('\n')} placeholder="1.1.1.0/24" onInput={(e) => patch({ user_subnets: parseLineList((e.currentTarget as HTMLTextAreaElement).value) })} />
+            <LinesTextarea className="ty-textarea mono" rows={3} dataField="user_subnets" values={parseStringList(draft.user_subnets)} placeholder="1.1.1.0/24" onChange={(next) => patch({ user_subnets: next })} />
           </FormRow>
           <SwitchRow
             label={tr('Встроенный Rule-Set (type: inline)', 'Inline Rule-Set (type: inline)')}

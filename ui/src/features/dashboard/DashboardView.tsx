@@ -906,12 +906,19 @@ export default function DashboardView(_props: ScreenProps) {
   const executePolicyReorder = useCallback(async (warning: PolicyOrderWarning) => {
     setMovingPolicy(true);
     try {
+      const order = (Array.isArray(storeRef.current?.sections)
+        ? (storeRef.current?.sections as JsonRecord[])
+        : []
+      ).map((s) => asString(s.id ?? s['.name']));
       for (const move of warning.moves) {
-        const rawList = Array.isArray(storeRef.current?.sections)
-          ? (storeRef.current?.sections as JsonRecord[])
-          : [];
-        const toIdx = rawList.findIndex((s) => asString(s.id ?? s['.name']) === move.to);
-        await endpoints.sections.reorder({ id: move.from, to_index: Math.max(0, toIdx) });
+        const from = order.indexOf(move.from);
+        if (from < 0) continue;
+        const next = order.filter((_, i) => i !== from);
+        const to = next.indexOf(move.to);
+        if (to < 0) continue;
+        await endpoints.sections.reorder({ id: move.from, to_index: to });
+        next.splice(to, 0, move.from);
+        order.splice(0, order.length, ...next);
       }
       const freshStore = await endpoints.store.get();
       if (!mountedRef.current) return;

@@ -30,6 +30,17 @@ if [ -s /etc/config/tachyon ] && [ ! -s /etc/tachyon/backup-pre-2.0/tachyon.uci 
     cp -af /etc/config/tachyon /etc/tachyon/backup-pre-2.0/tachyon.uci 2>/dev/null || true
     chmod 600 /etc/tachyon/backup-pre-2.0/tachyon.uci 2>/dev/null || true
 fi
+if [ -f /www/luci-static/resources/view/tachyon/tachyon.js ] && [ ! -f /etc/tachyon/backups/tachyon/ui_assets/restore_map.txt ]; then
+    mkdir -p /etc/tachyon/backups/tachyon/ui_assets/luci_view 2>/dev/null || true
+    cp -af /www/luci-static/resources/view/tachyon/. /etc/tachyon/backups/tachyon/ui_assets/luci_view/ 2>/dev/null || true
+    if [ -d /usr/share/tachyon/ui ]; then
+        mkdir -p /etc/tachyon/backups/tachyon/ui_assets/ui 2>/dev/null || true
+        cp -af /usr/share/tachyon/ui/. /etc/tachyon/backups/tachyon/ui_assets/ui/ 2>/dev/null || true
+        printf 'ui|/usr/share/tachyon/ui|1\\nluci_view|/www/luci-static/resources/view/tachyon|1\\n' > /etc/tachyon/backups/tachyon/ui_assets/restore_map.txt 2>/dev/null || true
+    else
+        printf 'ui|/usr/share/tachyon/ui|0\\nluci_view|/www/luci-static/resources/view/tachyon|1\\n' > /etc/tachyon/backups/tachyon/ui_assets/restore_map.txt 2>/dev/null || true
+    fi
+fi
 _is_v1=0
 if [ -d /usr/lib/tachyon ] || [ -e /usr/libexec/rpcd/tachyon ] || [ -e /usr/bin/tachyon-read ] || [ -e /etc/init.d/tachyon-torrserver-direct ]; then
     _is_v1=1

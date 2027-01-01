@@ -20,6 +20,12 @@ import {
 } from '../clients/lanDeviceChoices';
 import { DesyncFields } from './DesyncFields';
 import { getFieldDesc } from './fieldDescs';
+import { LinesTextarea } from './LinesTextarea';
+import {
+  openBalancerSectionSettingsModal,
+  parseBalancerSettingsMap,
+  summarizeSectionBalancerSettings,
+} from './BalancerSectionSettingsModal';
 import {
   COMMON_COUNTRY_CHOICES,
   DSCP_CHOICES,
@@ -41,7 +47,6 @@ import {
   mapPairs,
   normalizeKeepSocket,
   normalizeSourceType,
-  parseLineList,
   parseStringList,
   sectionActionValue,
   useNetworkInterfaces,
@@ -209,7 +214,7 @@ export function SectionModal({
       ? 'desync'
       : asString(base.connection_type).toLowerCase() || (initAction === 'connection' ? 'proxy' : action);
     const out: JsonRecord = { ...base };
-    for (const k of 'description icon_domain prefix_text condition_expression section_health_url fail_policy outbound_detour_section ipv6_support bind_interface desync_fooling desync_fake_sni desync_fake_payload nfqws2_opt fptn_access_token fptn_sni dns_hosts dns_detour_section fptn_preferred_server desync_udp_fake_payload desync_udp_out_range desync_opts fail_policy_expected_status packet_encoding override_address udp_timeout mixed_proxy_username mixed_proxy_password dashboard_filter_mode dashboard_detect_server_country'.split(' ')) out[k] = asString(base[k], '');
+    for (const k of 'description icon_domain prefix_text condition_expression section_health_url fail_policy outbound_detour_section ipv6_support bind_interface desync_fooling desync_fake_sni desync_fake_payload nfqws2_opt fptn_access_token fptn_sni dns_hosts dns_detour_section fptn_preferred_server desync_udp_fake_payload desync_udp_out_range desync_opts fail_policy_expected_status packet_encoding override_address udp_timeout mixed_proxy_username mixed_proxy_password dashboard_filter_mode dashboard_detect_server_country balancer_settings'.split(' ')) out[k] = asString(base[k], '');
     for (const k of 'mixed_proxy_port desync_fake_ttl desync_repeats desync_split_delay_ms desync_seqovl desync_wsize desync_udp_repeats desync_udp_fake_ttl desync_udplen fail_policy_timeout fail_policy_threshold fail_policy_recover_threshold fail_policy_cooldown fail_policy_check_interval fail_policy_recover_interval override_port'.split(' ')) out[k] = asNumber(base[k], 0);
     for (const k of 'hidden selector_auto_failover outbound_detour_enabled mixed_proxy_enabled routed_dns_enabled routed_dns_use_global dns_use_wan disable_fakeip desync_tlsrec_first desync_host_fake desync_syndata desync_ipfrag hosts_list_auto_update dns_detour_enabled sort_by_latency resolve_real_ip_for_routing match_all mixed_proxy_auth_enabled dashboard_hide_na_servers dashboard_include_proxy_parameters dashboard_exclude_proxy_parameters'.split(' ')) out[k] = asBool(base[k], false);
     for (const k of 'condition_refs outbound_source_refs balancer_refs outbound_group_refs outbound_group_levels routed_dns_servers dns_servers domains ports hosts_list_urls hosts_list_disabled fail_policy_urls community_lists domain_ip_lists global_rules user_domains source_ip_cidr excluded_ips exclude_subnets source_macs dscp default_interface_address interface_address protocol excluded_protocol source_inbounds server_domain_rules anycast_ip_overrides source_hostnames source_policies clash_modes section_include_prefixes section_exclude_prefixes section_include_countries section_exclude_countries section_include_regex section_exclude_regex interfaces desync_sni_pool dashboard_include_countries dashboard_exclude_countries dashboard_include_protocols dashboard_exclude_protocols dashboard_include_outbounds dashboard_exclude_outbounds dashboard_include_groups dashboard_exclude_groups dashboard_include_transports dashboard_exclude_transports dashboard_include_securities dashboard_exclude_securities dashboard_include_ports dashboard_exclude_ports dashboard_include_regex dashboard_exclude_regex'.split(' ')) out[k] = parseStringList(base[k]);
@@ -518,6 +523,7 @@ export function SectionModal({
         label,
         connection_type: saveConnType,
         action: saveAction,
+        balancer_settings: asString(draft.balancer_settings, ''),
         override_port: Math.max(0, Math.min(65535, Math.floor(Number(draft.override_port) || 0))),
         desync_udp_keep_socket: normalizeKeepSocket(draft.desync_udp_keep_socket),
         desync_wscale: draft.desync_wscale === '' || draft.desync_wscale == null ? null : Math.min(14, Math.max(0, Math.floor(Number(draft.desync_wscale) || 0))),
@@ -709,7 +715,14 @@ export function SectionModal({
   );
   const rowLines = (k: string, lbl: string, rows: number, ph?: string, df?: string) => (
     <FormRow key={k} label={lbl} desc={getFieldDesc(k)}>
-      <textarea class="ty-textarea mono" rows={rows} data-field={df ?? k} value={parseStringList(draft[k]).join('\n')} placeholder={ph} onInput={(e) => patch({ [k]: parseLineList((e.currentTarget as HTMLTextAreaElement).value) })} />
+      <LinesTextarea
+        className="ty-textarea mono"
+        rows={rows}
+        dataField={df ?? k}
+        values={parseStringList(draft[k])}
+        placeholder={ph}
+        onChange={(next) => patch({ [k]: next })}
+      />
     </FormRow>
   );
   const rowSel = (k: string, lbl: string, options: Array<{ value: string; label: string }>, def = '') => (
@@ -1442,6 +1455,85 @@ export function SectionModal({
         <div class="ty-schema-form">
           {rowMulti('outbound_source_refs', tr('Подключения из пула (по порядку приоритета)', 'Pool connections (in priority order)'), poolSourceChoices, tr('Выберите источники…', 'Select sources…'), false, 'outbound_source_refs')}
           {rowMulti('balancer_refs', tr('Балансировщики (URLTest / Priority)', 'Balancers (URLTest / Priority)'), balancerChoices, tr('Выберите балансировщики…', 'Select balancers…'), false, 'balancer_refs')}
+          {parseStringList(draft.balancer_refs).length > 0 && (() => {
+            const balSettingsMap = parseBalancerSettingsMap(draft.balancer_settings);
+            const balById = new Map(balancers.map((b) => [entityId(b), b]));
+            return (
+              <div class="ty-stack" data-section-balancer-settings-list style={{ gap: '6px', marginTop: '-4px' }}>
+                {parseStringList(draft.balancer_refs).map((balId) => {
+                  const bal = balById.get(balId);
+                  const balType = asString(bal?.balancer_type, 'urltest').toUpperCase();
+                  const balLabel = bal ? entityLabel(bal) : balId;
+                  const summary = summarizeSectionBalancerSettings(balSettingsMap, bal, balId);
+                  return (
+                    <div
+                      key={balId}
+                      data-balancer-settings-row={balId}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: '8px',
+                        padding: '6px 10px',
+                        borderRadius: 'var(--r-btn)',
+                        border: '1px solid var(--border)',
+                        background: 'var(--bg)',
+                      }}
+                    >
+                      <div style={{ minWidth: 0, flex: '1 1 auto' }}>
+                        <div style={{ fontSize: '12.5px', fontWeight: 500, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {`[${balType}] ${balLabel}`}
+                        </div>
+                        <div class="ty-muted" data-balancer-settings-summary={balId} style={{ fontSize: '11.5px' }}>
+                          {summary}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        class="btn btn-sm"
+                        data-balancer-settings-btn={balId}
+                        aria-label={tr('Настройки балансировщика', 'Balancer settings')}
+                        title={tr(
+                          'Выбрать серверы или ступени приоритета для этого балансировщика в секции',
+                          'Select servers or priority tiers for this balancer in this section',
+                        )}
+                        onClick={() => {
+                          const curMap = parseBalancerSettingsMap(draft.balancer_settings);
+                          openBalancerSectionSettingsModal({
+                            balId,
+                            balancer: bal,
+                            initialEntry: curMap[balId],
+                            groupLevelChoices,
+                            poolServerChoices,
+                            onApply: (nextEntry) => {
+                              setDraft((prev) => {
+                                const nextMap = parseBalancerSettingsMap(prev.balancer_settings);
+                                if (nextEntry && Object.keys(nextEntry).length > 0) {
+                                  nextMap[balId] = nextEntry;
+                                } else {
+                                  delete nextMap[balId];
+                                }
+                                return {
+                                  ...prev,
+                                  balancer_settings:
+                                    Object.keys(nextMap).length > 0 ? JSON.stringify(nextMap) : '',
+                                };
+                              });
+                            },
+                          });
+                        }}
+                      >
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                          <circle cx="12" cy="12" r="3" />
+                          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+                        </svg>
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            );
+          })()}
           {rowMulti('outbound_group_refs', tr('Группы серверов из пула (опционально)', 'Pool server groups (optional)'), groupChoices, tr('Выберите группы…', 'Select groups…'), false, 'outbound_group_refs')}
           {(groupLevelsList.length > 0 || selMode === 'priority_failover') && (
             <FormRow label={tr('Ступени приоритета (группы / источники / серверы)', 'Priority tiers (groups / sources / servers)')} desc={getFieldDesc('outbound_group_levels')} dataField="outbound_group_levels">

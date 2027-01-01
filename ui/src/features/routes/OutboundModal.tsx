@@ -15,6 +15,7 @@ import { asBool, asNumber, asString } from '../dashboard/helpers';
 import { AmneziaPremiumPanel } from './AmneziaPremiumPanel';
 import { DesyncFields } from './DesyncFields';
 import { getFieldDesc } from './fieldDescs';
+import { LinesTextarea } from './LinesTextarea';
 /* @tachyon-full-only:start */
 import { WarpAutoWizardPanel } from '../wizard/WarpAutoWizardPanel';
 import { createInitialWizardDraft } from '../wizard/wizardSteps';
@@ -1111,12 +1112,12 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
 
           {sourceType === 'proxy_links' && (
             <FormRow label={tr('Ссылки прокси (по одной на строку)', 'Proxy links (one per line)')} desc={getFieldDesc('proxy_links')}>
-              <textarea
-                class="ty-input mono"
+              <LinesTextarea
+                className="ty-input mono"
                 rows={6}
-                value={parseStringList(draft.proxy_links).join('\n')}
+                values={parseStringList(draft.proxy_links)}
                 placeholder="vless://...&#10;hysteria2://..."
-                onInput={(e) => patch({ proxy_links: parseLineList((e.currentTarget as HTMLTextAreaElement).value) })}
+                onChange={(next) => patch({ proxy_links: next })}
               />
             </FormRow>
           )}

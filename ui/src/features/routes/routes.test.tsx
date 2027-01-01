@@ -2775,4 +2775,188 @@ describe('Task 7: Маршруты (StudioDeck, SectionModal, AmneziaPremium, Ru
     expect(root.querySelector('[data-section-card="DesyncPlain"] .tachyon-studio-card__order-warn')).toBeNull();
     expect(root.querySelector('[data-section-card="DesyncUdp"] .tachyon-studio-card__order-warn')).not.toBeNull();
   });
+
+  it('preserves trailing Enter newline and #### heading comments in ConditionModal and SectionModal (#761)', async () => {
+    const condSaveSpy = vi.spyOn(endpoints.conditions, 'save').mockResolvedValue({ ok: true });
+    const condRoot = mount(
+      <ConditionModal
+        initial={{ id: 'cond_761', name: 'C761', enabled: true, domains: [] }}
+        allConditions={[]}
+        onClose={() => undefined}
+        onSaved={() => undefined}
+      />,
+    );
+    const domTab = Array.from(condRoot.querySelectorAll('[role="tab"]')).find((b) =>
+      /домены|domains/i.test(b.textContent || ''),
+    ) as HTMLButtonElement;
+    act(() => domTab.click());
+    await flushPromises();
+    const condTa = condRoot.querySelector('textarea') as HTMLTextAreaElement;
+    act(() => {
+      condTa.value = '#### 4pda ####\n4pda.ws\n';
+      condTa.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await flushPromises();
+    expect(condTa.value).toBe('#### 4pda ####\n4pda.ws\n');
+    const condSaveBtn = Array.from(condRoot.querySelectorAll('button')).find((b) =>
+      /сохранить|save/i.test(b.textContent || ''),
+    ) as HTMLButtonElement;
+    act(() => condSaveBtn.click());
+    await flushPromises();
+    expect(condSaveSpy).toHaveBeenCalled();
+    expect((condSaveSpy.mock.calls[0][0] as { domains?: string[] }).domains).toEqual([
+      '#### 4pda ####',
+      '4pda.ws',
+    ]);
+
+    const secSaveSpy = vi.spyOn(endpoints.sections, 'save').mockResolvedValue({ ok: true });
+    const secRoot = mount(
+      <SectionModal
+        initial={{ id: 'sec_761', label: 'S761', action: 'proxy', domains: [] }}
+        allSections={[]}
+        conditions={[]}
+        sources={[]}
+        balancers={[]}
+        groups={[]}
+        onClose={() => undefined}
+        onSaved={() => undefined}
+      />,
+    );
+    const secCondTab = Array.from(secRoot.querySelectorAll('[role="tab"]'))[1] as HTMLButtonElement;
+    act(() => secCondTab.click());
+    await flushPromises();
+    const secTa = secRoot.querySelector('textarea[data-field="domains"]') as HTMLTextAreaElement;
+    act(() => {
+      secTa.value = '#### Heading ####\nexample.com\n';
+      secTa.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await flushPromises();
+    expect(secTa.value).toBe('#### Heading ####\nexample.com\n');
+    const secSaveBtn = Array.from(secRoot.querySelectorAll('button')).find((b) =>
+      /сохранить|save/i.test(b.textContent || ''),
+    ) as HTMLButtonElement;
+    act(() => secSaveBtn.click());
+    await flushPromises();
+    expect(secSaveSpy).toHaveBeenCalled();
+    expect((secSaveSpy.mock.calls[0][0] as { domains?: string[] }).domains).toEqual([
+      '#### Heading ####',
+      'example.com',
+    ]);
+  });
+
+  it('opens per-section balancer settings gear modal for urltest and priority balancers (#914)', async () => {
+    const saveSpy = vi.spyOn(endpoints.sections, 'save').mockResolvedValue({ ok: true });
+    const balancers = [
+      { id: 'bal_url', name: 'Fast EU', balancer_type: 'urltest', enabled: true },
+      { id: 'bal_prio', name: 'Cascade', balancer_type: 'priority', enabled: true, outbound_group_levels: ['src_eu'] },
+    ];
+    const sources = [
+      { id: 'src_eu', name: 'EU Sub', source_type: 'subscription', cached_nodes: [{ tag: 'NL-1', name: 'NL-1' }] },
+    ];
+
+    const root = mount(
+      <>
+        <SectionModal
+          initial={{
+            id: 'sec_914',
+            label: 'Sec914',
+            action: 'connection',
+            connection_type: 'proxy',
+            outbound_source_refs: ['src_eu'],
+            balancer_refs: ['bal_url', 'bal_prio'],
+            balancer_settings: '',
+          }}
+          initialTab="servers"
+          allSections={[]}
+          conditions={[]}
+          sources={sources}
+          balancers={balancers}
+          groups={[]}
+          onClose={() => undefined}
+          onSaved={() => undefined}
+        />
+        <ModalHost />
+      </>,
+    );
+    await flushPromises();
+
+    // URLTest gear modal: filter_mode=include + include_outbounds=["NL-1"]
+    const urlBtn = root.querySelector('[data-balancer-settings-btn="bal_url"]') as HTMLButtonElement;
+    expect(urlBtn).not.toBeNull();
+    act(() => urlBtn.click());
+    await flushPromises();
+    const urlModal = document.querySelector('[data-balancer-settings-modal="bal_url"]') as HTMLElement;
+    expect(urlModal).not.toBeNull();
+    const filterSel = urlModal.querySelector('[data-field="filter_mode"] button, [data-field="filter_mode"] select') as HTMLElement;
+    expect(filterSel).not.toBeNull();
+    if (filterSel.tagName === 'SELECT') {
+      (filterSel as HTMLSelectElement).value = 'include';
+      act(() => {
+        filterSel.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+    } else {
+      act(() => filterSel.click());
+      await flushPromises();
+      const incOpt = Array.from(document.querySelectorAll('[role="option"], .ty-select__option')).find((el) =>
+        /включить только выбранные|include selected/i.test(el.textContent || ''),
+      ) as HTMLElement;
+      expect(incOpt).not.toBeNull();
+      act(() => incOpt.click());
+    }
+    await flushPromises();
+    const incOutTrigger = urlModal.querySelector('[data-field="include_outbounds"] .tachyon-ms__trigger') as HTMLButtonElement;
+    expect(incOutTrigger).not.toBeNull();
+    act(() => incOutTrigger.click());
+    await flushPromises();
+    const nlOpt = Array.from(urlModal.querySelectorAll('[data-field="include_outbounds"] [role="option"]')).find((el) =>
+      (el.textContent || '').includes('NL-1'),
+    ) as HTMLElement;
+    expect(nlOpt).not.toBeNull();
+    act(() => nlOpt.click());
+    await flushPromises();
+    const applyUrl = document.querySelector('[data-bal-settings-save]') as HTMLButtonElement;
+    act(() => applyUrl.click());
+    await flushPromises();
+
+    // Priority gear modal: enable override, add tier, verify saved JSON
+    const prioBtn = root.querySelector('[data-balancer-settings-btn="bal_prio"]') as HTMLButtonElement;
+    expect(prioBtn).not.toBeNull();
+    act(() => prioBtn.click());
+    await flushPromises();
+    const prioModal = document.querySelector('[data-balancer-settings-modal="bal_prio"]') as HTMLElement;
+    expect(prioModal).not.toBeNull();
+    const overrideToggle = prioModal.querySelector('input[type="checkbox"], [role="switch"]') as HTMLButtonElement | HTMLInputElement;
+    act(() => overrideToggle.click());
+    await flushPromises();
+    const tierInput = prioModal.querySelector('input[type="text"], input:not([type="checkbox"])') as HTMLInputElement;
+    act(() => {
+      tierInput.value = 'direct';
+      tierInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await flushPromises();
+    act(() => (prioModal.querySelector('[data-bal-settings-add-tier]') as HTMLButtonElement).click());
+    await flushPromises();
+    act(() => (document.querySelector('[data-bal-settings-save]') as HTMLButtonElement).click());
+    await flushPromises();
+
+    const saveBtn = Array.from(root.querySelectorAll('button')).find((b) =>
+      /сохранить|save/i.test(b.textContent || ''),
+    ) as HTMLButtonElement;
+    act(() => saveBtn.click());
+    await flushPromises();
+    expect(saveSpy).toHaveBeenCalled();
+    const parsed = JSON.parse((saveSpy.mock.calls[0][0] as { balancer_settings: string }).balancer_settings);
+    expect(parsed.bal_url.filter_mode).toBe('include');
+    expect(parsed.bal_url.include_outbounds).toEqual(['NL-1']);
+    expect(parsed.bal_prio.outbound_group_levels).toEqual(['direct']);
+
+    // Reset override clears bal_prio from balancer_settings
+    act(() => prioBtn.click());
+    await flushPromises();
+    act(() => (document.querySelector('[data-bal-settings-reset-tiers]') as HTMLButtonElement).click());
+    await flushPromises();
+    act(() => (document.querySelector('[data-bal-settings-save]') as HTMLButtonElement).click());
+    await flushPromises();
+    expect(root.querySelector('[data-balancer-settings-summary="bal_prio"]')?.textContent).toMatch(/из балансировщика|inherited/i);
+  });
 });

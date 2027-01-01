@@ -140,15 +140,25 @@ export function buildTrsUrl(name: string): string {
   return `${TRS_BASE_URL}/${clean}.trs`;
 }
 
+function isCommentLine(line: string): boolean {
+  return line.startsWith('#') || line.startsWith('//');
+}
+
 export function parseStringList(value: unknown): string[] {
   if (Array.isArray(value)) {
-    return Array.from(
-      new Set(
-        value
-          .map((item) => String(item ?? '').trim())
-          .filter(Boolean),
-      ),
-    );
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const item of value) {
+      const s = String(item ?? '').trim();
+      if (!s) continue;
+      if (isCommentLine(s)) {
+        out.push(s);
+      } else if (!seen.has(s)) {
+        seen.add(s);
+        out.push(s);
+      }
+    }
+    return out;
   }
   if (typeof value === 'string') {
     return Array.from(
@@ -164,14 +174,19 @@ export function parseStringList(value: unknown): string[] {
 }
 
 export function parseLineList(value: string): string[] {
-  return Array.from(
-    new Set(
-      value
-        .split(/\r?\n/)
-        .map((s) => s.trim())
-        .filter(Boolean),
-    ),
-  );
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of value.split(/\r?\n/)) {
+    const s = raw.trim();
+    if (!s) continue;
+    if (isCommentLine(s)) {
+      out.push(s);
+    } else if (!seen.has(s)) {
+      seen.add(s);
+      out.push(s);
+    }
+  }
+  return out;
 }
 
 export function makeId(prefix: string): string {

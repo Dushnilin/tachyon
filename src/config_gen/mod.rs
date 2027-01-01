@@ -5856,9 +5856,12 @@ fn compile_core_config_with_rt_dir(
                     std::collections::HashSet::new();
                 // Inline domains on the section itself (including domain targets from user_port_rules).
                 for d in sec.user_domains.iter().chain(sec.domains.iter()) {
-                    let t = d.trim().to_string();
-                    if !t.is_empty() && seen_dns_domains.insert(t.to_ascii_lowercase()) {
-                        dns_sec_domains.push(d.trim().to_string());
+                    let t = d.split('#').next().unwrap_or("").trim();
+                    if !t.is_empty()
+                        && !t.starts_with("//")
+                        && seen_dns_domains.insert(t.to_ascii_lowercase())
+                    {
+                        dns_sec_domains.push(t.to_string());
                     }
                 }
                 for raw_pr in &sec.user_port_rules {
@@ -5876,9 +5879,12 @@ fn compile_core_config_with_rt_dir(
                             continue;
                         }
                         for d in cond.user_domains.iter().chain(cond.domains.iter()) {
-                            let t = d.trim().to_string();
-                            if !t.is_empty() && seen_dns_domains.insert(t.to_ascii_lowercase()) {
-                                dns_sec_domains.push(d.trim().to_string());
+                            let t = d.split('#').next().unwrap_or("").trim();
+                            if !t.is_empty()
+                                && !t.starts_with("//")
+                                && seen_dns_domains.insert(t.to_ascii_lowercase())
+                            {
+                                dns_sec_domains.push(t.to_string());
                             }
                         }
                     }
@@ -8273,8 +8279,14 @@ fn compile_core_config_with_rt_dir(
             for sec in &store.sections {
                 if sec.enabled && matches!(sec.action.as_str(), "block" | "reject") {
                     for d in &sec.exclude_domains {
-                        let low = d.trim().trim_matches('.').to_ascii_lowercase();
-                        if !low.is_empty() {
+                        let low = d
+                            .split('#')
+                            .next()
+                            .unwrap_or("")
+                            .trim()
+                            .trim_matches('.')
+                            .to_ascii_lowercase();
+                        if !low.is_empty() && !low.starts_with("//") {
                             excluded_doh_hosts.push(low);
                         }
                     }
@@ -16326,7 +16338,11 @@ fn collect_atomic_condition_parts_with_tables(
     let mut keyword_domains = Vec::new();
     let mut regex_domains = Vec::new();
     for raw in cond.domains.iter().chain(cond.user_domains.iter()) {
-        let trimmed = raw.trim().trim_end_matches(',').trim();
+        let line_no_comment = raw.split('#').next().unwrap_or("").trim();
+        if line_no_comment.is_empty() || line_no_comment.starts_with("//") {
+            continue;
+        }
+        let trimmed = line_no_comment.trim_end_matches(',').trim();
         if trimmed.is_empty() {
             continue;
         }
@@ -16355,7 +16371,11 @@ fn collect_atomic_condition_parts_with_tables(
     }
     let mut user_ip_cidrs = Vec::new();
     for sub in &cond.user_subnets {
-        if let Some(cidr) = parse_valid_cidr_token(sub) {
+        let sub_no_comment = sub.split('#').next().unwrap_or("").trim();
+        if sub_no_comment.is_empty() || sub_no_comment.starts_with("//") {
+            continue;
+        }
+        if let Some(cidr) = parse_valid_cidr_token(sub_no_comment) {
             if !enable_ipv6 && cidr.contains(':') {
                 continue;
             }

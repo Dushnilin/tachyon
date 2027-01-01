@@ -1315,6 +1315,45 @@ describe('DashboardView (1-to-1 with v2.0.5-beta.8)', () => {
     await flushPromises();
     expect(reorderSpy).toHaveBeenCalledWith({ id: 'sec_block', to_index: 0 });
 
+    // Multi-move reorder (#915): moving BlockA then BypassB above Main must produce [BlockA, BypassB, Main]
+    reorderSpy.mockClear();
+    const prevSectionsStore = appStore.getState().store!;
+    appStore.setState({
+      store: {
+        ...curStore,
+        sections: [
+          { id: 'sec_main', name: 'Main', label: 'Main', enabled: true, connection_type: 'proxy', outbound_source_refs: ['src_eu'], server_domain_rules: [] },
+          { id: 'sec_block_a', name: 'BlockA', label: 'BlockA', enabled: true, connection_type: 'block' },
+          { id: 'sec_bypass_b', name: 'BypassB', label: 'BypassB', enabled: true, connection_type: 'bypass' },
+        ],
+      },
+    });
+    const multiWarn = computePolicySectionOrderWarning(appStore.getState().store!);
+    expect(multiWarn?.moves).toEqual([
+      { from: 'sec_block_a', to: 'sec_main' },
+      { from: 'sec_bypass_b', to: 'sec_main' },
+    ]);
+    await flushPromises();
+    await act(async () => {
+      (root.querySelector('[data-section-order-move-above="1"]') as HTMLButtonElement).click();
+    });
+    await flushPromises();
+    const confirmModal2 = document.querySelector('[data-modal-id="policy-reorder-confirm"]');
+    expect(confirmModal2).not.toBeNull();
+    await act(async () => {
+      const applyBtn2 = Array.from(confirmModal2!.querySelectorAll('button')).find((b) =>
+        b.textContent?.includes('Применить всё равно'),
+      ) as HTMLButtonElement;
+      applyBtn2.click();
+    });
+    await flushPromises();
+    expect(reorderSpy.mock.calls.map((c) => c[0])).toEqual([
+      { id: 'sec_block_a', to_index: 0 },
+      { id: 'sec_bypass_b', to_index: 1 },
+    ]);
+    appStore.setState({ store: prevSectionsStore });
+    await flushPromises();
+
     // Temp override pill visible on section row + banner in accordion + revert works
     expect(root.querySelector('[data-temp-override-row-pill="sec_media"]')).not.toBeNull();
     act(() => {
