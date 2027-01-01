@@ -3305,4 +3305,86 @@ describe('DashboardView (1-to-1 with v2.0.5-beta.8)', () => {
     expect(btn).not.toBeNull();
     expect(btn.textContent).toContain('(1)');
   });
+
+  it('sorts section members by ascending latency when sort_by_latency is enabled', async () => {
+    const emptyParsed = parseConnectionsSnapshot(null, null, null);
+    const makeStore = (sortByLatency: boolean) => ({
+      sections: [
+        {
+          id: 'Main',
+          label: 'Main',
+          enabled: true,
+          action: 'connection',
+          connection_type: 'proxy',
+          sort_by_latency: sortByLatency,
+          outbound_source_refs: ['src_1'],
+        },
+      ],
+      outbound_sources: [
+        {
+          id: 'src_1',
+          name: 'Sub 1',
+          enabled: true,
+          source_type: 'proxy_links',
+          cached_nodes: [
+            { tag: 'n-slow', protocol: 'vless', name: 'Slow' },
+            { tag: 'n-err', protocol: 'vless', name: 'Err' },
+            { tag: 'n-fast', protocol: 'vless', name: 'Fast' },
+            { tag: 'n-none', protocol: 'vless', name: 'None' },
+            { tag: 'n-mid', protocol: 'vless', name: 'Mid' },
+          ],
+        },
+      ],
+    });
+    const latencies = new Map<string, number>([
+      ['n-slow', 120],
+      ['n-err', -1],
+      ['n-fast', 49],
+      ['n-none', 0],
+      ['n-mid', 78],
+    ]);
+
+    const unsorted = buildDashboardSections(makeStore(false), null, emptyParsed, latencies, new Map());
+    expect(unsorted[0].members.map((m) => m.tag)).toEqual([
+      'n-slow',
+      'n-err',
+      'n-fast',
+      'n-none',
+      'n-mid',
+    ]);
+
+    const sorted = buildDashboardSections(makeStore(true), null, emptyParsed, latencies, new Map());
+    expect(sorted[0].members.map((m) => m.tag)).toEqual([
+      'n-fast',
+      'n-mid',
+      'n-slow',
+      'n-err',
+      'n-none',
+    ]);
+
+    localStorage.setItem(NODES_VIEW_STORAGE_KEY, 'table');
+    const root = mount(
+      <SectionAccordion
+        section={sorted[0]}
+        onSelectNode={() => {}}
+        onTestSectionLatency={() => {}}
+        onTestNodeLatency={() => {}}
+        onRefreshSubs={() => {}}
+        onCopyNodeLink={() => {}}
+        onPinSites={() => {}}
+        onProbeExitCountry={() => {}}
+        onOpenAutoGroupDetails={() => {}}
+        onOpenRoutes={() => {}}
+      />,
+    );
+    const rows = Array.from(root.querySelectorAll('.tachyon-dashboard-nodes-table tbody tr'));
+    expect(rows.map((r) => r.getAttribute('data-outbound-tag'))).toEqual([
+      'n-fast',
+      'n-mid',
+      'n-slow',
+      'n-err',
+      'n-none',
+    ]);
+    localStorage.removeItem(NODES_VIEW_STORAGE_KEY);
+  });
 });

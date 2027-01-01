@@ -2514,6 +2514,17 @@ export function buildDashboardSections(
       for (const m of members) {
         m.active = Boolean(activeSelectorTag && m.tag === activeSelectorTag);
       }
+      if (asBool(raw.sort_by_latency, false) && members.length > 1) {
+        members.sort((a, b) =>
+          a.latencyMs > 0 && b.latencyMs > 0
+            ? a.latencyMs - b.latencyMs
+            : a.latencyMs > 0
+              ? -1
+              : b.latencyMs > 0
+                ? 1
+                : 0,
+        );
+      }
 
       const activeMember =
         members.find((m) => m.active) ??
