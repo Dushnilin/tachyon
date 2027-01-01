@@ -511,10 +511,12 @@ fn push_unique_str_with_seen(
     s: &str,
 ) {
     let clean = s.trim();
-    if clean.is_empty() || !seen.insert(clean.to_string()) {
+    if clean.is_empty() || seen.contains(clean) {
         return;
     }
-    vec.push(clean.to_string());
+    let owned = clean.to_string();
+    seen.insert(owned.clone());
+    vec.push(owned);
 }
 pub fn compile_plain_ruleset_text(
     raw: &str,
@@ -575,6 +577,14 @@ pub fn compile_plain_ruleset_text(
             push_unique_str_with_seen(&mut suffix_domains, &mut seen_suffix_domains, &lower);
         }
     }
+
+    drop((
+        seen_cidrs,
+        seen_exact_domains,
+        seen_suffix_domains,
+        seen_keyword_domains,
+        seen_regex_domains,
+    ));
 
     let mut rule_map = Map::new();
     if !exact_domains.is_empty() {

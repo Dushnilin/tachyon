@@ -19990,7 +19990,6 @@ mod reserved_outbound_tag_tests {
     }
 }
 
-#[cfg(test)]
 mod large_remote_list_tests {
     use std::time::Instant;
 
@@ -20023,7 +20022,9 @@ mod large_remote_list_tests {
     fn test_dedupe_keeps_first_occurrence_and_order() {
         let raw = "example.com\nduplicate.test\nexample.com\nwww.example.com\n\
                    duplicate.test\nfull:exact.test\nfull:exact.test\n";
-        let dir = std::env::temp_dir().join("tachyon-dedupe-order-test");
+        let dir =
+            std::env::temp_dir().join(format!("tachyon-dedupe-order-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
         let doc = compile_to_json(raw, "test_dedupe_order", dir.to_str().unwrap());
 
         assert_eq!(
@@ -20031,6 +20032,7 @@ mod large_remote_list_tests {
             vec!["example.com", "duplicate.test", "www.example.com"]
         );
         assert_eq!(bucket(&doc, "domain"), vec!["exact.test"]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -20048,7 +20050,11 @@ mod large_remote_list_tests {
             raw.push_str(".large-list.test\n");
         }
 
-        let dir = std::env::temp_dir().join("tachyon-large-list-perf-test");
+        let dir = std::env::temp_dir().join(format!(
+            "tachyon-large-list-perf-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
         let started = Instant::now();
         let doc = compile_to_json(&raw, "test_large_list", dir.to_str().unwrap());
         let elapsed = started.elapsed();
@@ -20059,5 +20065,6 @@ mod large_remote_list_tests {
             elapsed.as_millis() < 5_000,
             "plain ruleset compile went quadratic again: {elapsed:?} for {N} entries"
         );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
