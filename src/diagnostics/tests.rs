@@ -6019,3 +6019,42 @@ fn test_doctor_core_process_ok_when_health_present_and_err_without_health() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_issue_921_explain_route_respects_block_before_dns_section() {
+    let mut store = RouterStoreData::empty_base();
+    store.settings.proxy_mode = "tproxy".to_string();
+    store.settings.selective_tproxy = true;
+    store.settings.fakeip_enabled = true;
+    store.sections = vec![
+        RoutingSection {
+            id: "sec_block".to_string(),
+            enabled: true,
+            label: "Block Ads".to_string(),
+            action: "block".to_string(),
+            connection_type: "block".to_string(),
+            user_domains: vec!["an.yandex.ru".to_string()],
+            ..Default::default()
+        },
+        RoutingSection {
+            id: "sec_dns".to_string(),
+            enabled: true,
+            label: "Custom DNS".to_string(),
+            action: "dns".to_string(),
+            connection_type: "dns".to_string(),
+            dns_type: "udp".to_string(),
+            dns_servers: vec!["77.88.8.8".to_string()],
+            user_domains: vec!["yandex.ru".to_string()],
+            ..Default::default()
+        },
+    ];
+
+    let blocked = explain_route(&store, "192.168.1.50", "an.yandex.ru", 443, "tcp");
+    assert_eq!(blocked.matched_section_id, "sec_block");
+    assert_eq!(blocked.resolved_outbound, "block");
+
+    let allowed = explain_route(&store, "192.168.1.50", "ya.yandex.ru", 443, "tcp");
+    assert_eq!(allowed.matched_section_id, "sec_dns");
+    assert_eq!(allowed.resolved_outbound, "direct");
+    assert_eq!(allowed.matched_condition_id, "dns_section_domain");
+}

@@ -5714,6 +5714,7 @@ fn compile_core_config_with_rt_dir(
             && !matches!(s.connection_type.as_str(), "hosts" | "block" | "dns")
             && (s.routed_dns_use_global || !resolve_routed_dns_servers(s).is_empty())
     });
+    let selective_tproxy = crate::net_stack::selective_tproxy_active(store);
     let mut emitted_mixed_ports: HashSet<u16> = HashSet::new();
     for inb in &inbounds {
         if let Some(p) = inb.get("listen_port").and_then(Value::as_u64)
@@ -6919,6 +6920,18 @@ fn compile_core_config_with_rt_dir(
                 .iter()
                 .any(|ov| ov.behavior.trim().eq_ignore_ascii_case("direct"));
 
+        let should_emit_fakeip_plan = store.settings.fakeip_enabled
+            && section_eligible_for_fakeip_dns(sec)
+            && (selective_tproxy
+                || (!sec.match_all
+                    && ordered_sections[sec_idx + 1..].iter().any(|later| {
+                        section_emits_realip_or_custom_dns(
+                            later,
+                            store.settings.fakeip_enabled,
+                            any_routed_dns_section,
+                        )
+                    })));
+
         if sec_routed_dns_enabled {
             section_dns_plans.push(SectionDnsPlan::RoutedDns {
                 sec,
@@ -6936,6 +6949,17 @@ fn compile_core_config_with_rt_dir(
             && has_direct_mode_override
         {
             section_dns_plans.push(SectionDnsPlan::OverrideBypassRealIp {
+                sec,
+                section_matched_any: section_has_route_matchers,
+            });
+            if should_emit_fakeip_plan {
+                section_dns_plans.push(SectionDnsPlan::FakeIp {
+                    sec,
+                    section_matched_any: section_has_route_matchers,
+                });
+            }
+        } else if should_emit_fakeip_plan {
+            section_dns_plans.push(SectionDnsPlan::FakeIp {
                 sec,
                 section_matched_any: section_has_route_matchers,
             });
@@ -8361,27 +8385,122 @@ fn compile_core_config_with_rt_dir(
         };
         let eff_dns_strategy = crate::store::effective_dns_strategy(&store.settings, ipv6_state);
         let expand_v4_mapped = has_source_dns && ipv6_active;
-        // Explicit custom DNS sections (e.g. IPv6 overlay resolvers) must evaluate before
-        // the global `!ipv6_active` AAAA -> NOERROR rule so AAAA lookups still reach them.
-        if !section_dns_plans.is_empty() {
-            let mut custom_ctx = CustomDnsEmitCtx {
-                store,
-                cond_map,
-                section_outbound_tags,
-                rule_sets,
-                seen_rule_sets,
-                dns_servers_vec: &mut dns_servers_vec,
-                dns_rules_vec: &mut dns_rules_vec,
-                ipv6_active,
-                bind_default_iface_pre,
-                out_iface_pre,
-                wan_dns: &wan_dns,
-                eff_dns_strategy: &eff_dns_strategy,
-                expand_v4_mapped,
-            };
-            for plan in section_dns_plans {
-                if let SectionDnsPlan::CustomDns(sec) = plan {
-                    emit_custom_dns_plan(&mut custom_ctx, sec, true);
+        // Explicit custom DNS sections with IPv6 literal servers (e.g. IPv6 overlay resolvers)
+        // must evaluate their AAAA lookups before the global `!ipv6_active` AAAA -> NOERROR rule.
+        // Emit any higher-priority Block section AAAA -> NOERROR guard ahead of them so a lower
+        // overlay DNS section never overrides an earlier Block rule.
+        if !ipv6_active && !section_dns_plans.is_empty() {
+            let last_v6_idx = section_dns_plans.iter().rposition(|plan| match plan {
+                SectionDnsPlan::CustomDns(sec) => {
+                    let (servers, _, has_explicit) = resolve_section_dns_servers_ex(
+                        sec,
+                        &wan_dns,
+                        ipv6_active,
+                        &eff_dns_strategy,
+                        !store.settings.dns_dhcp_fallback,
+                    );
+                    has_explicit && servers.iter().any(|s| extract_host_only(s).contains(':'))
+                }
+                _ => false,
+            });
+            if let Some(last_v6_idx) = last_v6_idx {
+                let mut custom_ctx = CustomDnsEmitCtx {
+                    store,
+                    cond_map,
+                    section_outbound_tags,
+                    rule_sets,
+                    seen_rule_sets,
+                    dns_servers_vec: &mut dns_servers_vec,
+                    dns_rules_vec: &mut dns_rules_vec,
+                    ipv6_active,
+                    bind_default_iface_pre,
+                    out_iface_pre,
+                    wan_dns: &wan_dns,
+                    eff_dns_strategy: &eff_dns_strategy,
+                    expand_v4_mapped,
+                };
+                for plan in &section_dns_plans[..=last_v6_idx] {
+                    match plan {
+                        SectionDnsPlan::FakeIp { sec, .. }
+                            if sec.action.trim().eq_ignore_ascii_case("block")
+                                || sec.connection_type.trim().eq_ignore_ascii_case("block") =>
+                        {
+                            let start_idx = custom_ctx.dns_rules_vec.len();
+                            collect_section_aaaa_noerror_dns_rules(
+                                sec,
+                                custom_ctx.cond_map,
+                                &custom_ctx.store.settings.rulesets_dir,
+                                &custom_ctx.store.settings.github_mirror,
+                                custom_ctx.rule_sets,
+                                custom_ctx.seen_rule_sets,
+                                custom_ctx.ipv6_active,
+                                true,
+                                custom_ctx.dns_rules_vec,
+                            );
+                            let mut sec_exc_domains = sec.exclude_domains.clone();
+                            for cref in &sec.condition_refs {
+                                if let Some(cond) = custom_ctx.cond_map.get(cref.as_str()).copied()
+                                    && cond.enabled
+                                {
+                                    for d in &cond.exclude_domains {
+                                        if !sec_exc_domains.contains(d) {
+                                            sec_exc_domains.push(d.clone());
+                                        }
+                                    }
+                                }
+                            }
+                            let mut sec_exc_dom_and_src_subs =
+                                build_excluded_domain_subrules(&sec_exc_domains);
+                            sec_exc_dom_and_src_subs.extend(build_excluded_source_ip_subrules(
+                                &sec.excluded_ips,
+                                custom_ctx.ipv6_active,
+                            ));
+                            if !sec_exc_dom_and_src_subs.is_empty() || custom_ctx.expand_v4_mapped {
+                                for r in &mut custom_ctx.dns_rules_vec[start_idx..] {
+                                    let mut wrapped = if !sec_exc_dom_and_src_subs.is_empty() {
+                                        wrap_rule_with_inverted_subrules(
+                                            r.clone(),
+                                            &sec_exc_dom_and_src_subs,
+                                            &[],
+                                        )
+                                    } else {
+                                        r.clone()
+                                    };
+                                    if custom_ctx.expand_v4_mapped {
+                                        expand_source_cidrs_with_v4_mapped(&mut wrapped);
+                                    }
+                                    *r = wrapped;
+                                }
+                            }
+                            let excl_modes: Vec<String> = sec
+                                .mode_overrides
+                                .iter()
+                                .filter(|ov| {
+                                    matches!(
+                                        ov.behavior.trim().to_ascii_lowercase().as_str(),
+                                        "direct" | "disable"
+                                    )
+                                })
+                                .filter_map(|ov| crate::store::normalize_profile_slug(&ov.mode))
+                                .collect();
+                            if !sec.clash_modes.is_empty() || !excl_modes.is_empty() {
+                                scope_dns_rules_with_modes(
+                                    custom_ctx.dns_rules_vec,
+                                    start_idx,
+                                    &sec.clash_modes,
+                                    &excl_modes,
+                                );
+                            }
+                        }
+                        SectionDnsPlan::CustomDns(sec) => {
+                            emit_custom_dns_plan(
+                                &mut custom_ctx,
+                                sec,
+                                CustomDnsEmitMode::AaaaOverlayOnly,
+                            );
+                        }
+                        _ => {}
+                    }
                 }
             }
         }
@@ -8413,55 +8532,187 @@ fn compile_core_config_with_rt_dir(
                 Some(store.settings.dns_rewrite_ttl),
             ));
         }
-        if !section_dns_plans.is_empty() {
-            for plan in section_dns_plans {
-                match plan {
-                    SectionDnsPlan::CustomDns(sec) => {
-                        let mut custom_ctx = CustomDnsEmitCtx {
-                            store,
-                            cond_map,
-                            section_outbound_tags,
-                            rule_sets,
-                            seen_rule_sets,
-                            dns_servers_vec: &mut dns_servers_vec,
-                            dns_rules_vec: &mut dns_rules_vec,
-                            ipv6_active,
-                            bind_default_iface_pre,
-                            out_iface_pre,
-                            wan_dns: &wan_dns,
-                            eff_dns_strategy: &eff_dns_strategy,
-                            expand_v4_mapped,
-                        };
-                        emit_custom_dns_plan(&mut custom_ctx, sec, false);
+        if has_excluded_dns_bypass(store) {
+            dns_rules_vec.push(json!({
+                "action": "route",
+                "inbound": ["excluded-dns-in"],
+                "server": "dns-remote"
+            }));
+        }
+        if store.settings.fakeip_enabled {
+            #[cfg_attr(not(feature = "server-inbounds"), allow(unused_mut))]
+            let mut server_dns_inbounds: Vec<String> = Vec::new();
+            #[cfg(feature = "server-inbounds")]
+            for srv in store.servers.iter().filter(|s| s.enabled) {
+                if srv.protocol == "tailscale" || srv.is_native_tailscale() {
+                    continue;
+                }
+                for inb_tag in server_effective_inbound_tags(srv) {
+                    if emitted_server_tags.contains(&inb_tag)
+                        && !server_dns_inbounds.contains(&inb_tag)
+                    {
+                        server_dns_inbounds.push(inb_tag);
                     }
-                    SectionDnsPlan::BypassRealIp {
+                }
+            }
+            if !server_dns_inbounds.is_empty() {
+                dns_rules_vec.push(json!({
+                    "action": "route",
+                    "inbound": server_dns_inbounds,
+                    "server": "dns-remote"
+                }));
+            }
+        }
+        if !ts_dns_metas.is_empty() {
+            let mut has_ts_net_rule = false;
+            for meta in ts_dns_metas {
+                if !meta.accept_dns {
+                    continue;
+                }
+                let safe_ep = safe_tailscale_id(&meta.ep_tag);
+                let dns_tag = format!("dns-{safe_ep}");
+                if !dns_servers_vec
+                    .iter()
+                    .any(|s| s.get("tag").and_then(Value::as_str) == Some(dns_tag.as_str()))
+                {
+                    dns_servers_vec.push(json!({
+                        "type": "tailscale",
+                        "tag": dns_tag,
+                        "endpoint": meta.ep_tag,
+                        "accept_default_resolvers": meta.accept_default_resolvers,
+                    }));
+                }
+                if meta.is_server && !meta.advertise_exit_node {
+                    dns_rules_vec.push(json!({
+                        "inbound": [meta.ep_tag],
+                        "server": dns_tag,
+                    }));
+                }
+                if !has_ts_net_rule {
+                    has_ts_net_rule = true;
+                    dns_rules_vec.push(json!({
+                        "domain_suffix": ["ts.net"],
+                        "server": dns_tag,
+                    }));
+                }
+                if is_tachyon_core {
+                    dns_rules_vec.push(json!({
+                        "preferred_by": meta.ep_tag,
+                        "server": dns_tag,
+                    }));
+                }
+            }
+        }
+        if !section_dns_plans.is_empty() {
+            let mut custom_ctx = CustomDnsEmitCtx {
+                store,
+                cond_map,
+                section_outbound_tags,
+                rule_sets,
+                seen_rule_sets,
+                dns_servers_vec: &mut dns_servers_vec,
+                dns_rules_vec: &mut dns_rules_vec,
+                ipv6_active,
+                bind_default_iface_pre,
+                out_iface_pre,
+                wan_dns: &wan_dns,
+                eff_dns_strategy: &eff_dns_strategy,
+                expand_v4_mapped,
+            };
+            let mut idx = 0usize;
+            while idx < section_dns_plans.len() {
+                if matches!(
+                    section_dns_plans[idx],
+                    SectionDnsPlan::CustomDns(_) | SectionDnsPlan::BypassRealIp { .. }
+                ) {
+                    let seg_start = idx;
+                    while idx < section_dns_plans.len()
+                        && matches!(
+                            section_dns_plans[idx],
+                            SectionDnsPlan::CustomDns(_) | SectionDnsPlan::BypassRealIp { .. }
+                        )
+                    {
+                        idx += 1;
+                    }
+                    let seg = &section_dns_plans[seg_start..idx];
+                    for plan in seg {
+                        if let SectionDnsPlan::CustomDns(sec) = plan {
+                            emit_custom_dns_plan(&mut custom_ctx, sec, CustomDnsEmitMode::Full);
+                        }
+                    }
+                    for plan in seg {
+                        if let SectionDnsPlan::BypassRealIp {
+                            sec,
+                            section_matched_any,
+                        } = plan
+                        {
+                            let start_idx = custom_ctx.dns_rules_vec.len();
+                            collect_custom_dns_section_rules(
+                                sec,
+                                "dns-remote",
+                                custom_ctx.store.settings.dns_rewrite_ttl,
+                                custom_ctx.cond_map,
+                                &custom_ctx.store.settings.rulesets_dir,
+                                &custom_ctx.store.settings.github_mirror,
+                                custom_ctx.rule_sets,
+                                custom_ctx.seen_rule_sets,
+                                custom_ctx.ipv6_active,
+                                *section_matched_any,
+                                custom_ctx.expand_v4_mapped,
+                                custom_ctx.dns_rules_vec,
+                            );
+                            let excl_modes: Vec<String> = sec
+                                .mode_overrides
+                                .iter()
+                                .filter(|ov| !matches!(ov.behavior.as_str(), "inherit" | "direct"))
+                                .filter_map(|ov| crate::store::normalize_profile_slug(&ov.mode))
+                                .collect();
+                            if !sec.clash_modes.is_empty() || !excl_modes.is_empty() {
+                                scope_dns_rules_with_modes(
+                                    custom_ctx.dns_rules_vec,
+                                    start_idx,
+                                    &sec.clash_modes,
+                                    &excl_modes,
+                                );
+                            }
+                        }
+                    }
+                    continue;
+                }
+                match &section_dns_plans[idx] {
+                    SectionDnsPlan::FakeIp {
                         sec,
                         section_matched_any,
                     } => {
-                        let start_idx = dns_rules_vec.len();
+                        let start_idx = custom_ctx.dns_rules_vec.len();
                         collect_custom_dns_section_rules(
                             sec,
-                            "dns-remote",
-                            store.settings.dns_rewrite_ttl,
-                            cond_map,
-                            &store.settings.rulesets_dir,
-                            &store.settings.github_mirror,
-                            rule_sets,
-                            seen_rule_sets,
-                            ipv6_active,
+                            "dns-fakeip",
+                            custom_ctx.store.settings.dns_rewrite_ttl,
+                            custom_ctx.cond_map,
+                            &custom_ctx.store.settings.rulesets_dir,
+                            &custom_ctx.store.settings.github_mirror,
+                            custom_ctx.rule_sets,
+                            custom_ctx.seen_rule_sets,
+                            custom_ctx.ipv6_active,
                             *section_matched_any,
-                            expand_v4_mapped,
-                            &mut dns_rules_vec,
+                            custom_ctx.expand_v4_mapped,
+                            custom_ctx.dns_rules_vec,
                         );
                         let excl_modes: Vec<String> = sec
                             .mode_overrides
                             .iter()
-                            .filter(|ov| !matches!(ov.behavior.as_str(), "inherit" | "direct"))
+                            .filter(|ov| {
+                                matches!(
+                                    ov.behavior.trim().to_ascii_lowercase().as_str(),
+                                    "direct" | "disable"
+                                )
+                            })
                             .filter_map(|ov| crate::store::normalize_profile_slug(&ov.mode))
                             .collect();
                         if !sec.clash_modes.is_empty() || !excl_modes.is_empty() {
                             scope_dns_rules_with_modes(
-                                &mut dns_rules_vec,
+                                custom_ctx.dns_rules_vec,
                                 start_idx,
                                 &sec.clash_modes,
                                 &excl_modes,
@@ -8479,23 +8730,23 @@ fn compile_core_config_with_rt_dir(
                             .filter_map(|ov| crate::store::normalize_profile_slug(&ov.mode))
                             .collect();
                         if !direct_modes.is_empty() {
-                            let start_idx = dns_rules_vec.len();
+                            let start_idx = custom_ctx.dns_rules_vec.len();
                             collect_custom_dns_section_rules(
                                 sec,
                                 "dns-remote",
-                                store.settings.dns_rewrite_ttl,
-                                cond_map,
-                                &store.settings.rulesets_dir,
-                                &store.settings.github_mirror,
-                                rule_sets,
-                                seen_rule_sets,
-                                ipv6_active,
+                                custom_ctx.store.settings.dns_rewrite_ttl,
+                                custom_ctx.cond_map,
+                                &custom_ctx.store.settings.rulesets_dir,
+                                &custom_ctx.store.settings.github_mirror,
+                                custom_ctx.rule_sets,
+                                custom_ctx.seen_rule_sets,
+                                custom_ctx.ipv6_active,
                                 *section_matched_any,
-                                expand_v4_mapped,
-                                &mut dns_rules_vec,
+                                custom_ctx.expand_v4_mapped,
+                                custom_ctx.dns_rules_vec,
                             );
                             scope_dns_rules_with_modes(
-                                &mut dns_rules_vec,
+                                custom_ctx.dns_rules_vec,
                                 start_idx,
                                 &direct_modes,
                                 &[],
@@ -8517,72 +8768,75 @@ fn compile_core_config_with_rt_dir(
                         };
                         let mut entries = build_section_routed_dns_entries(
                             sec,
-                            &store.settings,
+                            &custom_ctx.store.settings,
                             detour,
-                            ipv6_active,
+                            custom_ctx.ipv6_active,
                         );
-                        if entries.is_empty() {
-                            continue;
-                        }
-                        let base_tag = format!("dns-routed-{}", sec.id);
-                        let target_server_tag = if entries.len() == 1 {
-                            let mut entry = entries.remove(0);
-                            entry.set_val("tag", json!(base_tag));
-                            dns_servers_vec.push(entry);
-                            base_tag
-                        } else {
-                            let mut server_tags = Vec::with_capacity(entries.len());
-                            for (i, mut entry) in entries.into_iter().enumerate() {
-                                let tag_name = format!("{base_tag}-{}", i + 1);
-                                entry.set_val("tag", json!(tag_name));
-                                dns_servers_vec.push(entry);
-                                server_tags.push(tag_name);
+                        if !entries.is_empty() {
+                            let base_tag = format!("dns-routed-{}", sec.id);
+                            let target_server_tag = if entries.len() == 1 {
+                                let mut entry = entries.remove(0);
+                                entry.set_val("tag", json!(base_tag));
+                                custom_ctx.dns_servers_vec.push(entry);
+                                base_tag
+                            } else {
+                                let mut server_tags = Vec::with_capacity(entries.len());
+                                for (i, mut entry) in entries.into_iter().enumerate() {
+                                    let tag_name = format!("{base_tag}-{}", i + 1);
+                                    entry.set_val("tag", json!(tag_name));
+                                    custom_ctx.dns_servers_vec.push(entry);
+                                    server_tags.push(tag_name);
+                                }
+                                let routed_mode = resolve_dns_group_mode_str(
+                                    &sec.dns_upstream_mode,
+                                    &custom_ctx.store.settings.dns_upstream_mode,
+                                );
+                                custom_ctx.dns_servers_vec.push(json!({
+                                    "type": "group",
+                                    "tag": base_tag,
+                                    "mode": routed_mode,
+                                    "error_ttl": "30s",
+                                    "timeout": "8s",
+                                    "servers": server_tags
+                                }));
+                                base_tag
+                            };
+                            let start_idx = custom_ctx.dns_rules_vec.len();
+                            collect_custom_dns_section_rules(
+                                sec,
+                                &target_server_tag,
+                                custom_ctx.store.settings.dns_rewrite_ttl,
+                                custom_ctx.cond_map,
+                                &custom_ctx.store.settings.rulesets_dir,
+                                &custom_ctx.store.settings.github_mirror,
+                                custom_ctx.rule_sets,
+                                custom_ctx.seen_rule_sets,
+                                custom_ctx.ipv6_active,
+                                *section_matched_any,
+                                custom_ctx.expand_v4_mapped,
+                                custom_ctx.dns_rules_vec,
+                            );
+                            let excl_modes: Vec<String> = sec
+                                .mode_overrides
+                                .iter()
+                                .filter(|ov| matches!(ov.behavior.as_str(), "disable" | "block"))
+                                .filter_map(|ov| crate::store::normalize_profile_slug(&ov.mode))
+                                .collect();
+                            if !sec.clash_modes.is_empty() || !excl_modes.is_empty() {
+                                scope_dns_rules_with_modes(
+                                    custom_ctx.dns_rules_vec,
+                                    start_idx,
+                                    &sec.clash_modes,
+                                    &excl_modes,
+                                );
                             }
-                            let routed_mode = resolve_dns_group_mode_str(
-                                &sec.dns_upstream_mode,
-                                &store.settings.dns_upstream_mode,
-                            );
-                            dns_servers_vec.push(json!({
-                                "type": "group",
-                                "tag": base_tag,
-                                "mode": routed_mode,
-                                "error_ttl": "30s",
-                                "timeout": "8s",
-                                "servers": server_tags
-                            }));
-                            base_tag
-                        };
-                        let start_idx = dns_rules_vec.len();
-                        collect_custom_dns_section_rules(
-                            sec,
-                            &target_server_tag,
-                            store.settings.dns_rewrite_ttl,
-                            cond_map,
-                            &store.settings.rulesets_dir,
-                            &store.settings.github_mirror,
-                            rule_sets,
-                            seen_rule_sets,
-                            ipv6_active,
-                            *section_matched_any,
-                            expand_v4_mapped,
-                            &mut dns_rules_vec,
-                        );
-                        let excl_modes: Vec<String> = sec
-                            .mode_overrides
-                            .iter()
-                            .filter(|ov| matches!(ov.behavior.as_str(), "disable" | "block"))
-                            .filter_map(|ov| crate::store::normalize_profile_slug(&ov.mode))
-                            .collect();
-                        if !sec.clash_modes.is_empty() || !excl_modes.is_empty() {
-                            scope_dns_rules_with_modes(
-                                &mut dns_rules_vec,
-                                start_idx,
-                                &sec.clash_modes,
-                                &excl_modes,
-                            );
                         }
                     }
+                    SectionDnsPlan::CustomDns(_) | SectionDnsPlan::BypassRealIp { .. } => {
+                        unreachable!()
+                    }
                 }
+                idx += 1;
             }
         }
         let mut local_dns_inbounds = lan_accessible_inbounds.to_vec();
@@ -8714,46 +8968,6 @@ fn compile_core_config_with_rt_dir(
                 }),
             );
         }
-        if !ts_dns_metas.is_empty() {
-            let mut has_ts_net_rule = false;
-            for meta in ts_dns_metas {
-                if !meta.accept_dns {
-                    continue;
-                }
-                let safe_ep = safe_tailscale_id(&meta.ep_tag);
-                let dns_tag = format!("dns-{safe_ep}");
-                if !dns_servers_vec
-                    .iter()
-                    .any(|s| s.get("tag").and_then(Value::as_str) == Some(dns_tag.as_str()))
-                {
-                    dns_servers_vec.push(json!({
-                        "type": "tailscale",
-                        "tag": dns_tag,
-                        "endpoint": meta.ep_tag,
-                        "accept_default_resolvers": meta.accept_default_resolvers,
-                    }));
-                }
-                if meta.is_server && !meta.advertise_exit_node {
-                    dns_rules_vec.push(json!({
-                        "inbound": [meta.ep_tag],
-                        "server": dns_tag,
-                    }));
-                }
-                if !has_ts_net_rule {
-                    has_ts_net_rule = true;
-                    dns_rules_vec.push(json!({
-                        "domain_suffix": ["ts.net"],
-                        "server": dns_tag,
-                    }));
-                }
-                if is_tachyon_core {
-                    dns_rules_vec.push(json!({
-                        "preferred_by": meta.ep_tag,
-                        "server": dns_tag,
-                    }));
-                }
-            }
-        }
         if is_tachyon_core {
             emit_tunnel_vpn_dns_servers_and_rules(
                 store,
@@ -8802,68 +9016,8 @@ fn compile_core_config_with_rt_dir(
                 "action": "respond"
             }));
         }
-        if has_excluded_dns_bypass(store) {
-            dns_rules_vec.push(json!({
-                "action": "route",
-                "inbound": ["excluded-dns-in"],
-                "server": "dns-remote"
-            }));
-        }
         if store.settings.fakeip_enabled {
-            #[cfg_attr(not(feature = "server-inbounds"), allow(unused_mut))]
-            let mut server_dns_inbounds: Vec<String> = Vec::new();
-            #[cfg(feature = "server-inbounds")]
-            for srv in store.servers.iter().filter(|s| s.enabled) {
-                if srv.protocol == "tailscale" || srv.is_native_tailscale() {
-                    continue;
-                }
-                for inb_tag in server_effective_inbound_tags(srv) {
-                    if emitted_server_tags.contains(&inb_tag)
-                        && !server_dns_inbounds.contains(&inb_tag)
-                    {
-                        server_dns_inbounds.push(inb_tag);
-                    }
-                }
-            }
-            if !server_dns_inbounds.is_empty() {
-                dns_rules_vec.push(json!({
-                    "action": "route",
-                    "inbound": server_dns_inbounds,
-                    "server": "dns-remote"
-                }));
-            }
             if crate::net_stack::selective_tproxy_active(store) {
-                let expand_v4_mapped = has_source_dns && ipv6_active;
-                for sec in store.sections.iter().filter(|s| s.enabled) {
-                    if sec.disable_fakeip
-                        || sec.routed_dns_enabled
-                        || is_section_bypass_or_direct(sec)
-                        || matches!(
-                            sec.action.trim().to_ascii_lowercase().as_str(),
-                            "hosts" | "dns"
-                        )
-                        || matches!(
-                            sec.connection_type.trim().to_ascii_lowercase().as_str(),
-                            "hosts" | "dns"
-                        )
-                    {
-                        continue;
-                    }
-                    collect_custom_dns_section_rules(
-                        sec,
-                        "dns-fakeip",
-                        store.settings.dns_rewrite_ttl,
-                        cond_map,
-                        &store.settings.rulesets_dir,
-                        &store.settings.github_mirror,
-                        rule_sets,
-                        seen_rule_sets,
-                        ipv6_active,
-                        true,
-                        expand_v4_mapped,
-                        &mut dns_rules_vec,
-                    );
-                }
                 dns_rules_vec.push(json!({
                     "domain": [crate::diagnostics::FAKEIP_PROBE_DOMAIN],
                     "query_type": if ipv6_active {
@@ -9345,12 +9499,60 @@ struct CustomDnsEmitCtx<'a> {
     expand_v4_mapped: bool,
 }
 
-#[inline(never)]
-fn emit_custom_dns_plan(
+enum CustomDnsEmitMode {
+    Full,
+    AaaaOverlayOnly,
+}
+
+fn section_eligible_for_fakeip_dns(sec: &RoutingSection) -> bool {
+    let act = sec.action.trim().to_ascii_lowercase();
+    let ctype = sec.connection_type.trim().to_ascii_lowercase();
+    !sec.disable_fakeip
+        && !sec.routed_dns_enabled
+        && !is_section_bypass_or_direct(sec)
+        && !matches!(act.as_str(), "hosts" | "dns")
+        && !matches!(ctype.as_str(), "hosts" | "dns")
+}
+
+fn section_emits_realip_or_custom_dns(
+    sec: &RoutingSection,
+    fakeip_enabled: bool,
+    any_routed_dns_section: bool,
+) -> bool {
+    if !sec.enabled {
+        return false;
+    }
+    let act = sec.action.trim().to_ascii_lowercase();
+    let ctype = sec.connection_type.trim().to_ascii_lowercase();
+    if act == "dns" || ctype == "dns" {
+        return true;
+    }
+    if sec.routed_dns_enabled
+        && !matches!(act.as_str(), "hosts" | "block" | "dns")
+        && !matches!(ctype.as_str(), "hosts" | "block" | "dns")
+        && (sec.routed_dns_use_global || !resolve_routed_dns_servers(sec).is_empty())
+    {
+        return true;
+    }
+    (fakeip_enabled || any_routed_dns_section)
+        && (sec.disable_fakeip
+            || is_section_bypass_or_direct(sec)
+            || sec
+                .mode_overrides
+                .iter()
+                .any(|ov| ov.behavior.trim().eq_ignore_ascii_case("direct")))
+}
+
+fn dns_server_tag_exists(servers: &[Value], tag: &str) -> bool {
+    servers
+        .iter()
+        .any(|s| s.get("tag").and_then(Value::as_str) == Some(tag))
+}
+
+fn ensure_custom_dns_server_registered(
     ctx: &mut CustomDnsEmitCtx<'_>,
     sec: &RoutingSection,
-    require_explicit: bool,
-) {
+) -> Option<(String, bool, bool)> {
     let (servers, wan_set, has_explicit) = resolve_section_dns_servers_ex(
         sec,
         ctx.wan_dns,
@@ -9358,29 +9560,30 @@ fn emit_custom_dns_plan(
         ctx.eff_dns_strategy,
         !ctx.store.settings.dns_dhcp_fallback,
     );
-    if has_explicit != require_explicit {
-        return;
-    }
+    let has_explicit_ipv6_server =
+        has_explicit && servers.iter().any(|s| extract_host_only(s).contains(':'));
     let mut target_is_wan_or_plain = false;
+    let base_tag = format!("dns-sec-{}", sec.id);
     let target_server_tag = if servers.is_empty() {
         if sec.dns_use_wan && ctx.store.settings.dns_dhcp_fallback {
             target_is_wan_or_plain = true;
-            let base_tag = format!("dns-sec-{}", sec.id);
-            let mut dhcp_entry = json!({
-                "type": "dhcp",
-                "tag": base_tag
-            });
-            if ctx.bind_default_iface_pre {
-                dhcp_entry.set_val("interface", json!(ctx.out_iface_pre));
+            if !dns_server_tag_exists(ctx.dns_servers_vec, &base_tag) {
+                let mut dhcp_entry = json!({
+                    "type": "dhcp",
+                    "tag": base_tag
+                });
+                if ctx.bind_default_iface_pre {
+                    dhcp_entry.set_val("interface", json!(ctx.out_iface_pre));
+                }
+                ctx.dns_servers_vec.push(dhcp_entry);
             }
-            ctx.dns_servers_vec.push(dhcp_entry);
             base_tag
         } else if ctx.store.settings.fakeip_enabled
             && (sec.disable_fakeip || sec.action == "dns" || sec.connection_type == "dns")
         {
             "dns-remote".to_string()
         } else {
-            return;
+            return None;
         }
     } else {
         let configured_type = if !sec.dns_type.trim().is_empty() {
@@ -9399,7 +9602,7 @@ fn emit_custom_dns_plan(
         } else {
             None
         };
-        let base_tag = format!("dns-sec-{}", sec.id);
+        let already_exists = dns_server_tag_exists(ctx.dns_servers_vec, &base_tag);
         if servers.len() == 1 {
             let srv_val = &servers[0];
             let eff_type = if wan_set.contains(srv_val) || (sec.dns_use_wan && !has_explicit) {
@@ -9413,8 +9616,10 @@ fn emit_custom_dns_plan(
             {
                 target_is_wan_or_plain = true;
             }
-            ctx.dns_servers_vec
-                .push(build_dns_server_entry(&base_tag, eff_type, srv_val, detour));
+            if !already_exists {
+                ctx.dns_servers_vec
+                    .push(build_dns_server_entry(&base_tag, eff_type, srv_val, detour));
+            }
             base_tag
         } else {
             let mut server_tags = Vec::with_capacity(servers.len());
@@ -9431,25 +9636,90 @@ fn emit_custom_dns_plan(
                 {
                     target_is_wan_or_plain = true;
                 }
-                ctx.dns_servers_vec
-                    .push(build_dns_server_entry(&tag_name, eff_type, srv_val, detour));
+                if !dns_server_tag_exists(ctx.dns_servers_vec, &tag_name) {
+                    ctx.dns_servers_vec
+                        .push(build_dns_server_entry(&tag_name, eff_type, srv_val, detour));
+                }
                 server_tags.push(tag_name);
             }
-            let sec_mode = resolve_dns_group_mode_str(
-                &sec.dns_upstream_mode,
-                &ctx.store.settings.dns_upstream_mode,
-            );
-            ctx.dns_servers_vec.push(json!({
-                "type": "group",
-                "tag": base_tag,
-                "mode": sec_mode,
-                "error_ttl": "30s",
-                "timeout": "8s",
-                "servers": server_tags
-            }));
+            if !already_exists {
+                let sec_mode = resolve_dns_group_mode_str(
+                    &sec.dns_upstream_mode,
+                    &ctx.store.settings.dns_upstream_mode,
+                );
+                ctx.dns_servers_vec.push(json!({
+                    "type": "group",
+                    "tag": base_tag,
+                    "mode": sec_mode,
+                    "error_ttl": "30s",
+                    "timeout": "8s",
+                    "servers": server_tags
+                }));
+            }
             base_tag
         }
     };
+    Some((
+        target_server_tag,
+        target_is_wan_or_plain,
+        has_explicit_ipv6_server,
+    ))
+}
+
+#[inline(never)]
+fn emit_custom_dns_plan(
+    ctx: &mut CustomDnsEmitCtx<'_>,
+    sec: &RoutingSection,
+    mode: CustomDnsEmitMode,
+) {
+    if matches!(mode, CustomDnsEmitMode::AaaaOverlayOnly) {
+        let (servers, _, has_explicit) = resolve_section_dns_servers_ex(
+            sec,
+            ctx.wan_dns,
+            ctx.ipv6_active,
+            ctx.eff_dns_strategy,
+            !ctx.store.settings.dns_dhcp_fallback,
+        );
+        let has_explicit_ipv6_server =
+            has_explicit && servers.iter().any(|s| extract_host_only(s).contains(':'));
+        if !has_explicit_ipv6_server {
+            return;
+        }
+    }
+    let Some((target_server_tag, target_is_wan_or_plain, has_explicit_ipv6_server)) =
+        ensure_custom_dns_server_registered(ctx, sec)
+    else {
+        return;
+    };
+    if matches!(mode, CustomDnsEmitMode::AaaaOverlayOnly) {
+        if !has_explicit_ipv6_server {
+            return;
+        }
+        let mut overlay_rules = Vec::new();
+        collect_custom_dns_section_rules(
+            sec,
+            &target_server_tag,
+            ctx.store.settings.dns_rewrite_ttl,
+            ctx.cond_map,
+            &ctx.store.settings.rulesets_dir,
+            &ctx.store.settings.github_mirror,
+            ctx.rule_sets,
+            ctx.seen_rule_sets,
+            ctx.ipv6_active,
+            false,
+            ctx.expand_v4_mapped,
+            &mut overlay_rules,
+        );
+        for mut rule in overlay_rules {
+            if let Some(obj) = rule.as_object_mut() {
+                obj.insert("query_type".into(), json!(["AAAA"]));
+            }
+            if !ctx.dns_rules_vec.contains(&rule) {
+                ctx.dns_rules_vec.push(rule);
+            }
+        }
+        return;
+    }
     let before_len = ctx.dns_rules_vec.len();
     collect_custom_dns_section_rules(
         sec,
@@ -11796,6 +12066,10 @@ fn apply_section_rule_augmentations(
 
 enum SectionDnsPlan<'a> {
     CustomDns(&'a RoutingSection),
+    FakeIp {
+        sec: &'a RoutingSection,
+        section_matched_any: bool,
+    },
     BypassRealIp {
         sec: &'a RoutingSection,
         section_matched_any: bool,
@@ -12937,6 +13211,16 @@ fn collect_custom_dns_section_rules(
             "action": "route",
             "server": server_tag
         });
+        if server_tag == "dns-fakeip" {
+            fallback.set_val(
+                "query_type",
+                if enable_ipv6 {
+                    json!(["A", "AAAA"])
+                } else {
+                    json!(["A"])
+                },
+            );
+        }
         if rewrite_ttl > 0 {
             fallback.set_val("rewrite_ttl", json!(rewrite_ttl));
         }

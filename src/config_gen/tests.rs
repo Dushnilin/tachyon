@@ -19686,4 +19686,306 @@ mod reserved_outbound_tag_tests {
             vec!["leaf_nl".to_string(), "leaf_de".to_string()]
         );
     }
+
+    #[test]
+    fn test_issue_921_selective_tproxy_block_precedes_lower_bypass_and_dns_section() {
+        let make_block = |id: &str, domain: &str| RoutingSection {
+            id: id.to_string(),
+            enabled: true,
+            label: "Block Ads".to_string(),
+            action: "block".to_string(),
+            connection_type: "block".to_string(),
+            user_domains: vec![domain.to_string()],
+            ..Default::default()
+        };
+        let make_bypass = |id: &str, domain: &str| RoutingSection {
+            id: id.to_string(),
+            enabled: true,
+            label: "Bypass RU".to_string(),
+            action: "bypass".to_string(),
+            connection_type: "bypass".to_string(),
+            user_domains: vec![domain.to_string()],
+            ..Default::default()
+        };
+        let make_dns = |id: &str, domain: &str, servers: Vec<&str>| RoutingSection {
+            id: id.to_string(),
+            enabled: true,
+            label: "Custom DNS".to_string(),
+            action: "dns".to_string(),
+            connection_type: "dns".to_string(),
+            dns_type: "udp".to_string(),
+            dns_servers: servers.into_iter().map(str::to_string).collect(),
+            user_domains: vec![domain.to_string()],
+            ..Default::default()
+        };
+
+        // 1. Exact #921 scenario: Selective TProxy + FakeIP, IPv4-only, dns_response_guard = true,
+        //    order: Block -> Bypass -> DNS.
+        let mut store = RouterStoreData::empty_base();
+        store.settings.proxy_mode = "tproxy".to_string();
+        store.settings.selective_tproxy = true;
+        store.settings.fakeip_enabled = true;
+        store.settings.ipv6_mode = "off".to_string();
+        store.settings.dns_response_guard = true;
+        store.sections = vec![
+            make_block("sec_block", "an.yandex.ru"),
+            make_bypass("sec_bypass", "yandex.ru"),
+            make_dns("sec_dns", "yandex.ru", vec!["77.88.8.8"]),
+        ];
+
+        let cfg = compile_core_config_with_wan6(&store, false).expect("compile #921 exact");
+        let dns_rules = cfg["dns"]["rules"].as_array().unwrap();
+        let idx_global_aaaa = dns_rules
+            .iter()
+            .position(|r| {
+                r["query_type"] == json!(["AAAA"])
+                    && r["action"] == "predefined"
+                    && r["rcode"] == "NOERROR"
+            })
+            .expect("global AAAA NOERROR guard");
+        let idx_block_fakeip = dns_rules
+            .iter()
+            .position(|r| {
+                r["server"] == "dns-fakeip" && r["domain_suffix"] == json!(["an.yandex.ru"])
+            })
+            .expect("Block rule must emit dns-fakeip");
+        let idx_dns_custom = dns_rules
+            .iter()
+            .position(|r| {
+                r["server"] == "dns-sec-sec_dns"
+                    && matches!(r["action"].as_str(), Some("route" | "evaluate"))
+                    && r["domain_suffix"] == json!(["yandex.ru"])
+            })
+            .expect("Custom DNS rule for yandex.ru");
+        let idx_dns_respond = dns_rules
+            .iter()
+            .position(|r| {
+                r["action"] == "respond"
+                    && r["match_response"] == json!(true)
+                    && r["domain_suffix"] == json!(["yandex.ru"])
+            })
+            .expect("match_response respond rule for guarded plain DNS");
+        let idx_bypass_remote = dns_rules
+            .iter()
+            .position(|r| r["server"] == "dns-remote" && r["domain_suffix"] == json!(["yandex.ru"]))
+            .expect("Bypass rule must emit dns-remote");
+
+        assert!(
+            idx_global_aaaa < idx_block_fakeip,
+            "plain IPv4 custom DNS must not pull rules ahead of global AAAA guard"
+        );
+        assert!(
+            idx_block_fakeip < idx_dns_custom,
+            "Block ({idx_block_fakeip}) must precede lower Custom DNS ({idx_dns_custom})"
+        );
+        assert!(
+            idx_block_fakeip < idx_dns_respond,
+            "Block ({idx_block_fakeip}) must precede lower Custom DNS respond ({idx_dns_respond})"
+        );
+        assert!(
+            idx_dns_custom < idx_bypass_remote,
+            "Custom DNS ({idx_dns_custom}) must precede BypassRealIp ({idx_bypass_remote}) for non-blocked domains"
+        );
+        assert!(
+            idx_block_fakeip < idx_bypass_remote,
+            "Block ({idx_block_fakeip}) must precede BypassRealIp ({idx_bypass_remote})"
+        );
+
+        // 2a. Block -> DNS (without Bypass) under Selective TProxy.
+        store.sections = vec![
+            make_block("sec_block", "an.yandex.ru"),
+            make_dns("sec_dns", "yandex.ru", vec!["77.88.8.8"]),
+        ];
+        let cfg_bd = compile_core_config_with_wan6(&store, false).expect("compile Block -> DNS");
+        let rules_bd = cfg_bd["dns"]["rules"].as_array().unwrap();
+        let idx_bd_block = rules_bd
+            .iter()
+            .position(|r| {
+                r["server"] == "dns-fakeip" && r["domain_suffix"] == json!(["an.yandex.ru"])
+            })
+            .expect("Block dns-fakeip in Block -> DNS");
+        let idx_bd_dns = rules_bd
+            .iter()
+            .position(|r| r["server"] == "dns-sec-sec_dns")
+            .expect("Custom DNS in Block -> DNS");
+        assert!(idx_bd_block < idx_bd_dns);
+
+        // 2b. Block -> Bypass (without DNS) under Selective TProxy.
+        store.sections = vec![
+            make_block("sec_block", "an.yandex.ru"),
+            make_bypass("sec_bypass", "yandex.ru"),
+        ];
+        let cfg_bb = compile_core_config_with_wan6(&store, false).expect("compile Block -> Bypass");
+        let rules_bb = cfg_bb["dns"]["rules"].as_array().unwrap();
+        let idx_bb_block = rules_bb
+            .iter()
+            .position(|r| {
+                r["server"] == "dns-fakeip" && r["domain_suffix"] == json!(["an.yandex.ru"])
+            })
+            .expect("Block dns-fakeip in Block -> Bypass");
+        let idx_bb_bypass = rules_bb
+            .iter()
+            .position(|r| r["server"] == "dns-remote" && r["domain_suffix"] == json!(["yandex.ru"]))
+            .expect("Bypass dns-remote in Block -> Bypass");
+        assert!(idx_bb_block < idx_bb_bypass);
+
+        // 3. Non-selective TProxy + FakeIP with Block -> Bypass -> DNS.
+        let mut store_full = store.clone();
+        store_full.settings.selective_tproxy = false;
+        store_full.sections = vec![
+            make_block("sec_block", "an.yandex.ru"),
+            make_bypass("sec_bypass", "yandex.ru"),
+            make_dns("sec_dns", "yandex.ru", vec!["77.88.8.8"]),
+        ];
+        let cfg_full = compile_core_config_with_wan6(&store_full, false)
+            .expect("compile non-selective Block -> Bypass -> DNS");
+        let rules_full = cfg_full["dns"]["rules"].as_array().unwrap();
+        let idx_f_block = rules_full
+            .iter()
+            .position(|r| {
+                r["server"] == "dns-fakeip" && r["domain_suffix"] == json!(["an.yandex.ru"])
+            })
+            .expect("Block dns-fakeip in non-selective mode");
+        let idx_f_dns = rules_full
+            .iter()
+            .position(|r| r["server"] == "dns-sec-sec_dns")
+            .expect("Custom DNS in non-selective mode");
+        let idx_f_bypass = rules_full
+            .iter()
+            .position(|r| r["server"] == "dns-remote" && r["domain_suffix"] == json!(["yandex.ru"]))
+            .expect("Bypass dns-remote in non-selective mode");
+        let idx_f_catchall = rules_full
+            .iter()
+            .position(|r| r["server"] == "dns-fakeip" && r.get("domain_suffix").is_none())
+            .expect("final catch-all dns-fakeip");
+        assert!(idx_f_block < idx_f_dns);
+        assert!(idx_f_dns < idx_f_bypass);
+        assert!(idx_f_bypass < idx_f_catchall);
+
+        // 4. Reverse order Bypass -> DNS -> Proxy(match_all) under Selective TProxy.
+        let mut store_rev = store.clone();
+        store_rev.outbound_sources = vec![OutboundSource {
+            id: "src_p".to_string(),
+            enabled: true,
+            source_type: "proxy_links".to_string(),
+            proxy_links: vec![
+                "vless://11111111-1111-4111-8111-111111111111@vpn.example.org:443?security=tls#VPN"
+                    .to_string(),
+            ],
+            cached_nodes: vec![make_test_vless_node(
+                "VPN",
+                "vpn.example.org",
+                443,
+                "11111111-1111-4111-8111-111111111111",
+            )],
+            ..Default::default()
+        }];
+        store_rev.sections = vec![
+            make_bypass("sec_bypass", "yandex.ru"),
+            make_dns("sec_dns", "yandex.ru", vec!["77.88.8.8"]),
+            RoutingSection {
+                id: "sec_proxy_all".to_string(),
+                enabled: true,
+                label: "Proxy All".to_string(),
+                action: "proxy".to_string(),
+                connection_type: "proxy".to_string(),
+                outbound_source_refs: vec!["src_p".to_string()],
+                match_all: true,
+                ..Default::default()
+            },
+        ];
+        let cfg_rev =
+            compile_core_config_with_wan6(&store_rev, false).expect("compile reverse order");
+        let rules_rev = cfg_rev["dns"]["rules"].as_array().unwrap();
+        let idx_r_dns = rules_rev
+            .iter()
+            .position(|r| r["server"] == "dns-sec-sec_dns")
+            .expect("Custom DNS in reverse order");
+        let idx_r_bypass = rules_rev
+            .iter()
+            .position(|r| r["server"] == "dns-remote" && r["domain_suffix"] == json!(["yandex.ru"]))
+            .expect("Bypass dns-remote in reverse order");
+        let idx_r_proxy = rules_rev
+            .iter()
+            .position(|r| r["server"] == "dns-fakeip" && r.get("domain_suffix").is_none())
+            .expect("Proxy match_all dns-fakeip in reverse order");
+        assert!(idx_r_dns < idx_r_bypass);
+        assert!(idx_r_bypass < idx_r_proxy);
+        assert_eq!(rules_rev[idx_r_proxy]["query_type"], json!(["A"]));
+
+        // 5. IPv6 overlay: Block (ads.ygg) -> DNS (alfis_dns: .ygg) with ipv6_mode = "disabled".
+        let mut store_v6 = RouterStoreData::empty_base();
+        store_v6.settings.proxy_mode = "tproxy".to_string();
+        store_v6.settings.selective_tproxy = true;
+        store_v6.settings.fakeip_enabled = true;
+        store_v6.settings.ipv6_mode = "disabled".to_string();
+        store_v6.settings.dns_response_guard = true;
+        store_v6.sections = vec![
+            make_block("sec_block_ygg", "ads.ygg"),
+            RoutingSection {
+                id: "alfis_dns".to_string(),
+                enabled: true,
+                label: "AlfisDNS".to_string(),
+                action: "dns".to_string(),
+                connection_type: "dns".to_string(),
+                dns_type: "udp".to_string(),
+                dns_servers: vec!["udp://[308:84:68:55::]:53".to_string()],
+                domains: vec![".ygg".to_string()],
+                ..Default::default()
+            },
+        ];
+        let cfg_v6 = compile_core_config_with_wan6(&store_v6, false).expect("compile ipv6 overlay");
+        let dns_servers_v6 = cfg_v6["dns"]["servers"].as_array().unwrap();
+        let alfis_server_count = dns_servers_v6
+            .iter()
+            .filter(|s| s["tag"] == "dns-sec-alfis_dns")
+            .count();
+        assert_eq!(
+            alfis_server_count, 1,
+            "dns-sec-alfis_dns must be registered exactly once: {dns_servers_v6:?}"
+        );
+        let rules_v6 = cfg_v6["dns"]["rules"].as_array().unwrap();
+        let idx_v6_block_aaaa = rules_v6
+            .iter()
+            .position(|r| {
+                r["action"] == "predefined"
+                    && r["rcode"] == "NOERROR"
+                    && r["query_type"] == json!(["AAAA"])
+                    && r["domain_suffix"] == json!(["ads.ygg"])
+            })
+            .expect("Block AAAA guard before IPv6 overlay DNS");
+        let idx_v6_alfis_aaaa = rules_v6
+            .iter()
+            .position(|r| {
+                r["server"] == "dns-sec-alfis_dns"
+                    && r["query_type"] == json!(["AAAA"])
+                    && r["domain_suffix"] == json!([".ygg"])
+            })
+            .expect("AlfisDNS AAAA overlay rule");
+        let idx_v6_global_aaaa = rules_v6
+            .iter()
+            .position(|r| {
+                r["action"] == "predefined"
+                    && r["rcode"] == "NOERROR"
+                    && r["query_type"] == json!(["AAAA"])
+                    && r.get("domain_suffix").is_none()
+            })
+            .expect("global AAAA NOERROR guard");
+        let idx_v6_block_a = rules_v6
+            .iter()
+            .position(|r| r["server"] == "dns-fakeip" && r["domain_suffix"] == json!(["ads.ygg"]))
+            .expect("Block dns-fakeip rule for A queries");
+        let idx_v6_alfis_full = rules_v6
+            .iter()
+            .position(|r| {
+                r["server"] == "dns-sec-alfis_dns"
+                    && r.get("query_type").is_none()
+                    && r["domain_suffix"] == json!([".ygg"])
+            })
+            .expect("AlfisDNS full rule for A queries");
+        assert!(idx_v6_block_aaaa < idx_v6_alfis_aaaa);
+        assert!(idx_v6_alfis_aaaa < idx_v6_global_aaaa);
+        assert!(idx_v6_global_aaaa < idx_v6_block_a);
+        assert!(idx_v6_block_a < idx_v6_alfis_full);
+    }
 }
