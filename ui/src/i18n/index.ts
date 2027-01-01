@@ -72,25 +72,27 @@ async function ensureRuDictionary(): Promise<void> {
       : String(Date.now());
 
   loadPromise = (async () => {
-    try {
-      const res = await fetch(
-        `/i18n/ru.json?v=${encodeURIComponent(buildId)}`,
-        { cache: 'no-cache' },
-      );
-      if (!res.ok) return;
-      const parsed = (await res.json()) as unknown;
-      if (Array.isArray(parsed)) {
-        ruList = parsed.map((v) => String(v ?? ''));
-        ruLoaded = true;
-      } else if (parsed && typeof parsed === 'object') {
-        dictionary = parsed as Record<string, string>;
-        ruLoaded = true;
+    const url = `/i18n/ru.json?v=${encodeURIComponent(buildId)}`;
+    for (let i = 0; i < 2; i += 1) {
+      try {
+        const res = await fetch(url, { cache: 'no-cache' });
+        if (res.ok) {
+          const parsed = (await res.json()) as unknown;
+          if (Array.isArray(parsed)) {
+            ruList = parsed.map((v) => String(v ?? ''));
+            ruLoaded = true;
+          } else if (parsed && typeof parsed === 'object') {
+            dictionary = parsed as Record<string, string>;
+            ruLoaded = true;
+          }
+          break;
+        }
+      } catch {
+        // Retry once below.
       }
-    } catch {
-      // Keep fallback keys visible if dictionary request fails.
-    } finally {
-      loadPromise = null;
+      if (i === 0) await new Promise((r) => setTimeout(r, 250));
     }
+    loadPromise = null;
   })();
 
   return loadPromise;

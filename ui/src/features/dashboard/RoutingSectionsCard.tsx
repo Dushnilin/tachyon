@@ -609,7 +609,7 @@ export function RoutingSectionsCard({
                   data-section-id={section.id}
                   onClick={() => handleRowActivate(section)}
                 >
-                  <span class="ty-row" style={{ gap: '6px', minWidth: 0 }}>
+                  <span class="ty-row" style={{ gap: '6px', minWidth: 0, flex: '1 1 auto', overflow: 'hidden' }}>
                     <span class="tachyon-routing-row__icon">
                       <SectionGlyph section={section} />
                     </span>

@@ -1295,6 +1295,11 @@
   cursor: pointer;
 }
 
+.tachyon-routing-compact-tile .tachyon-routing-row__name {
+  flex-shrink: 1;
+  min-width: 0;
+}
+
 @media (max-width: 820px) {
   .tachyon-routing-row {
     grid-template-columns: minmax(0, 1fr) auto;

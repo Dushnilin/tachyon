@@ -3603,4 +3603,54 @@ describe('DashboardView (1-to-1 with v2.0.5-beta.8)', () => {
     expect(root.textContent).not.toContain('de_edge (+DE)');
     localStorage.removeItem(collapseKey);
   });
+
+  it('compact_tiles clips long section title wrapper so it does not overlap status indicator', async () => {
+    const { RoutingSectionsCard } = await import('./RoutingSectionsCard');
+    const sec = buildDashboardSections(
+      {
+        sections: [
+          {
+            id: 'adblock',
+            label: 'Блокировка рекламы и телеметрии',
+            enabled: true,
+            action: 'block',
+            connection_type: 'block',
+          },
+        ],
+        outbound_sources: [],
+      },
+      { section_cache: {} },
+      parseConnectionsSnapshot([], null, {}),
+      new Map(),
+      new Map(),
+      {},
+      [],
+    );
+    const root = mount(
+      <RoutingSectionsCard
+        sections={sec}
+        typeFilter={{ ...DEFAULT_SECTION_TYPE_FILTER, block: true }}
+        viewMode="compact_tiles"
+        showHidden={false}
+        testingAll={false}
+        latencyFetchingId={null}
+        onOpenSectionTypes={() => {}}
+        onToggleShowHidden={() => {}}
+        onTestAll={() => {}}
+        onOpenStrategyModal={() => {}}
+        onTestSectionLatency={() => {}}
+        onTestNodeLatency={() => {}}
+        onSelectNode={() => {}}
+        onRefreshSubs={() => {}}
+        onCopyNodeLink={() => {}}
+        onPinSites={() => {}}
+        onProbeExitCountry={() => {}}
+        onOpenRoutes={() => {}}
+      />,
+    );
+    const titleWrap = root.querySelector('.tachyon-routing-compact-tile .ty-row') as HTMLElement;
+    expect(titleWrap).not.toBeNull();
+    expect(titleWrap.style.minWidth).toBe('0px');
+    expect(titleWrap.style.overflow).toBe('hidden');
+  });
 });

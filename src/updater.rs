@@ -3368,9 +3368,47 @@ fn clear_luci_tmp_caches() {
     }
 }
 
-fn sync_staged_luci_assets(stage_dir: &Path, target_root: &Path) -> usize {
+fn prune_stale_staged_ui_files(ui_root: &Path, pairs: &[(PathBuf, PathBuf)]) -> usize {
+    let mut kept = std::collections::HashSet::new();
+    let mut has_index = false;
+    let mut has_assets = false;
+    let assets_dir = ui_root.join("assets");
+    for (_, dst) in pairs {
+        if let Ok(rel) = dst.strip_prefix(ui_root) {
+            kept.insert(dst.clone());
+            if rel == Path::new("index.html") || rel == Path::new("index.html.gz") {
+                has_index = true;
+            }
+            if dst.starts_with(&assets_dir) {
+                has_assets = true;
+            }
+        }
+    }
+    if !has_index || !has_assets {
+        return 0;
+    }
+    let mut removed = 0usize;
+    for sub in ["assets", "i18n"] {
+        let dir = ui_root.join(sub);
+        let Ok(rd) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in rd.flatten() {
+            let p = entry.path();
+            if p.is_file() && !kept.contains(&p) && std::fs::remove_file(&p).is_ok() {
+                removed += 1;
+            }
+        }
+    }
+    removed
+}
+
+fn sync_staged_luci_assets_report(stage_dir: &Path, target_root: &Path) -> (usize, usize) {
+    let pairs = collect_staged_luci_sync_pairs(stage_dir, target_root);
+    let _ = prune_stale_staged_ui_files(&target_root.join("usr/share/tachyon/ui"), &pairs);
     let mut updated = 0usize;
-    for (src, dst) in collect_staged_luci_sync_pairs(stage_dir, target_root) {
+    let mut failed = 0usize;
+    for (src, dst) in pairs {
         let dst_slash = dst.to_string_lossy().replace('\\', "/");
         let mode = if dst_slash.ends_with("/etc/init.d/tachyon")
             || dst_slash.ends_with("/etc/hotplug.d/iface/99-tachyon-wan-monitor")
@@ -3380,16 +3418,30 @@ fn sync_staged_luci_assets(stage_dir: &Path, target_root: &Path) -> usize {
         } else {
             0o644
         };
-        if let Ok(bytes) = std::fs::read(&src)
-            && crypto_gen::write_bytes_with_mode_if_changed(&dst, &bytes, mode).unwrap_or(false)
+        match std::fs::read(&src)
+            .map_err(anyhow::Error::from)
+            .and_then(|bytes| crypto_gen::write_bytes_with_mode_if_changed(&dst, &bytes, mode))
         {
-            updated += 1;
+            Ok(true) => updated += 1,
+            Ok(false) => {}
+            Err(e) => {
+                failed += 1;
+                eprintln!(
+                    "[tachyon] updater failed to write UI asset {}: {e}",
+                    dst.display()
+                );
+            }
         }
     }
     if updated > 0 && target_root == Path::new("/") {
         clear_luci_tmp_caches();
     }
-    updated
+    (updated, failed)
+}
+
+#[cfg(test)]
+fn sync_staged_luci_assets(stage_dir: &Path, target_root: &Path) -> usize {
+    sync_staged_luci_assets_report(stage_dir, target_root).0
 }
 
 pub fn collect_staged_entware_sync_pairs(
@@ -3499,65 +3551,94 @@ fn snapshot_existing_ndm_templates(
     out
 }
 
-pub fn sync_staged_entware_assets(
+fn sync_staged_entware_assets_report(
     stage_dir: &Path,
     paths: &crate::platform::PlatformPaths,
-) -> usize {
+) -> (usize, usize) {
+    let pairs = collect_staged_entware_sync_pairs(stage_dir, paths);
+    let _ = prune_stale_staged_ui_files(&paths.share_dir.join("www/ui"), &pairs);
     let mut updated = 0usize;
+    let mut failed = 0usize;
     let prev_ndm_templates = snapshot_existing_ndm_templates(&paths.share_dir);
-    for (src, dst) in collect_staged_entware_sync_pairs(stage_dir, paths) {
+    for (src, dst) in pairs {
         let dst_slash = dst.to_string_lossy().replace('\\', "/");
         let is_exec = dst == paths.init_script
             || dst_slash.ends_with(".sh")
             || dst_slash.contains("/etc/ndm/");
-        if let Ok(mut bytes) = std::fs::read(&src) {
-            if dst.starts_with(&paths.ndm_dir)
-                && let Ok(text) = std::str::from_utf8(&bytes)
-            {
-                let rendered =
-                    crate::net_stack_iptables::render_ndm_hook_for_root(text, &paths.root);
-                if dst.symlink_metadata().is_ok() {
-                    let Ok(existing) = std::fs::read_to_string(&dst) else {
-                        continue;
-                    };
-                    if existing == rendered {
-                        set_unix_mode(&dst, 0o755);
-                        continue;
+        match std::fs::read(&src) {
+            Ok(mut bytes) => {
+                if dst.starts_with(&paths.ndm_dir)
+                    && let Ok(text) = std::str::from_utf8(&bytes)
+                {
+                    let rendered =
+                        crate::net_stack_iptables::render_ndm_hook_for_root(text, &paths.root);
+                    if dst.symlink_metadata().is_ok() {
+                        let Ok(existing) = std::fs::read_to_string(&dst) else {
+                            continue;
+                        };
+                        if existing == rendered {
+                            set_unix_mode(&dst, 0o755);
+                            continue;
+                        }
+                        let rel_ndm = dst.strip_prefix(&paths.ndm_dir).ok();
+                        let prev_tpl =
+                            rel_ndm.and_then(|r| prev_ndm_templates.get(r).map(String::as_str));
+                        let rel_key = rel_ndm
+                            .map(|r| r.to_string_lossy().replace('\\', "/"))
+                            .unwrap_or_default();
+                        if !crate::net_stack_iptables::is_unmodified_shipped_ndm_hook(
+                            &existing,
+                            &paths.root,
+                            &rel_key,
+                            prev_tpl,
+                        ) {
+                            eprintln!(
+                                "[tachyon] preserving user-modified NDM hook during update: {}",
+                                dst.display()
+                            );
+                            continue;
+                        }
                     }
-                    let rel_ndm = dst.strip_prefix(&paths.ndm_dir).ok();
-                    let prev_tpl =
-                        rel_ndm.and_then(|r| prev_ndm_templates.get(r).map(String::as_str));
-                    let rel_key = rel_ndm
-                        .map(|r| r.to_string_lossy().replace('\\', "/"))
-                        .unwrap_or_default();
-                    if !crate::net_stack_iptables::is_unmodified_shipped_ndm_hook(
-                        &existing,
-                        &paths.root,
-                        &rel_key,
-                        prev_tpl,
-                    ) {
+                    bytes = rendered.into_bytes();
+                }
+                match crate::platform::write_file_if_changed_durable(&dst, &bytes) {
+                    Ok(changed) => {
+                        if is_exec {
+                            set_unix_mode(&dst, 0o755);
+                        } else if changed {
+                            set_unix_mode(&dst, 0o644);
+                        }
+                        if changed {
+                            updated += 1;
+                        }
+                    }
+                    Err(e) => {
+                        failed += 1;
                         eprintln!(
-                            "[tachyon] preserving user-modified NDM hook during update: {}",
+                            "[tachyon] updater failed to write UI asset {}: {e}",
                             dst.display()
                         );
-                        continue;
                     }
                 }
-                bytes = rendered.into_bytes();
             }
-            let changed =
-                crate::platform::write_file_if_changed_durable(&dst, &bytes).unwrap_or(false);
-            if is_exec {
-                set_unix_mode(&dst, 0o755);
-            } else if changed {
-                set_unix_mode(&dst, 0o644);
-            }
-            if changed {
-                updated += 1;
+            Err(e) => {
+                failed += 1;
+                eprintln!(
+                    "[tachyon] updater failed to read staged UI asset {}: {e}",
+                    src.display()
+                );
             }
         }
     }
-    updated
+    (updated, failed)
+}
+
+#[cfg(test)]
+pub fn sync_staged_entware_assets(
+    stage_dir: &Path,
+    paths: &crate::platform::PlatformPaths,
+) -> usize {
+    sync_staged_entware_assets_report(stage_dir, paths).0
 }
 
 fn prepare_binary_durable<'a>(
@@ -5227,20 +5308,22 @@ async fn install_tachyon_release(
         );
     }
 
-    let luci_updated = if is_entware {
+    let (luci_updated, luci_failed) = if is_entware {
         let stage_sync = stage_dir.clone();
-        tokio::task::spawn_blocking(move || sync_staged_entware_assets(&stage_sync, p_layout))
-            .await
-            .unwrap_or(0)
-    } else {
-        let stage_sync = stage_dir.clone();
-        let updated = tokio::task::spawn_blocking(move || {
-            sync_staged_luci_assets(&stage_sync, Path::new("/"))
+        tokio::task::spawn_blocking(move || {
+            sync_staged_entware_assets_report(&stage_sync, p_layout)
         })
         .await
-        .unwrap_or(0);
+        .unwrap_or((0, 0))
+    } else {
+        let stage_sync = stage_dir.clone();
+        let res = tokio::task::spawn_blocking(move || {
+            sync_staged_luci_assets_report(&stage_sync, Path::new("/"))
+        })
+        .await
+        .unwrap_or((0, 0));
         sync_apk_pkg_db(job_id, &archive_path, false).await;
-        updated
+        res
     };
     let _ = std::fs::remove_dir_all(&stage_dir);
     if luci_updated > 0 {
@@ -5248,6 +5331,15 @@ async fn install_tachyon_release(
             job_id,
             Some("installing"),
             &format!("[OK] Обновлено статических файлов веб-интерфейса: {luci_updated}"),
+        );
+    }
+    if luci_failed > 0 {
+        append_job_log(
+            job_id,
+            Some("installing"),
+            &format!(
+                "[WARN] Не удалось записать файлов веб-интерфейса: {luci_failed} (проверьте свободное место во флеш-памяти)"
+            ),
         );
     }
 
@@ -10056,6 +10148,104 @@ arch mipsel-3.4_kn 20
                 .unwrap();
         assert!(template_hook.contains("TACHYON_ROOT=\"${TACHYON_ROOT:-/opt}\""));
         assert_eq!(sync_staged_entware_assets(&stage, &paths), 0);
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn test_sync_staged_luci_assets_prunes_stale_assets_and_i18n() {
+        let base = std::env::temp_dir().join(format!(
+            "tachyon_prune_luci_{}_{:08x}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let stage = base.join("stage");
+        let root = base.join("root");
+        let old_ui = root.join("usr/share/tachyon/ui");
+        std::fs::create_dir_all(old_ui.join("assets")).unwrap();
+        std::fs::create_dir_all(old_ui.join("i18n")).unwrap();
+        std::fs::write(old_ui.join("assets/index-OLD.js.gz"), b"old").unwrap();
+        std::fs::write(old_ui.join("i18n/ru.json"), b"{}").unwrap();
+
+        let new_ui = stage.join("usr/share/tachyon/ui");
+        std::fs::create_dir_all(new_ui.join("assets")).unwrap();
+        std::fs::create_dir_all(new_ui.join("i18n")).unwrap();
+        std::fs::write(new_ui.join("index.html"), b"<html></html>").unwrap();
+        std::fs::write(new_ui.join("assets/index-NEW.js.gz"), b"new").unwrap();
+        std::fs::write(new_ui.join("i18n/ru.json.gz"), b"gz-ru").unwrap();
+
+        assert_eq!(sync_staged_luci_assets(&stage, &root), 3);
+        assert!(!old_ui.join("assets/index-OLD.js.gz").exists());
+        assert!(!old_ui.join("i18n/ru.json").exists());
+        assert!(old_ui.join("assets/index-NEW.js.gz").exists());
+        assert!(old_ui.join("i18n/ru.json.gz").exists());
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn test_sync_staged_luci_assets_skips_prune_when_stage_incomplete() {
+        let base = std::env::temp_dir().join(format!(
+            "tachyon_prune_guard_{}_{:08x}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let stage = base.join("stage");
+        let root = base.join("root");
+        let old_ui = root.join("usr/share/tachyon/ui");
+        std::fs::create_dir_all(old_ui.join("assets")).unwrap();
+        std::fs::create_dir_all(old_ui.join("i18n")).unwrap();
+        std::fs::write(old_ui.join("assets/index-KEEP.js.gz"), b"keep").unwrap();
+        std::fs::write(old_ui.join("i18n/ru.json"), b"keep-ru").unwrap();
+
+        let partial_ui = stage.join("usr/share/tachyon/ui");
+        std::fs::create_dir_all(partial_ui.join("i18n")).unwrap();
+        std::fs::write(partial_ui.join("i18n/ru.json.gz"), b"new-ru").unwrap();
+
+        assert_eq!(sync_staged_luci_assets(&stage, &root), 1);
+        assert!(old_ui.join("assets/index-KEEP.js.gz").exists());
+        assert!(old_ui.join("i18n/ru.json").exists());
+        assert!(old_ui.join("i18n/ru.json.gz").exists());
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn test_sync_staged_entware_assets_prunes_stale_ui_files() {
+        let base = std::env::temp_dir().join(format!(
+            "tachyon_prune_entware_{}_{:08x}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let stage = base.join("stage");
+        let root = base.join("opt");
+        let paths = crate::platform::resolve_paths_for(
+            crate::platform::PlatformKind::KeeneticEntware,
+            Some(&root.to_string_lossy()),
+            None,
+            base.join("tmpfs"),
+        );
+        let old_ui = paths.share_dir.join("www/ui");
+        std::fs::create_dir_all(old_ui.join("assets")).unwrap();
+        std::fs::create_dir_all(old_ui.join("i18n")).unwrap();
+        std::fs::write(old_ui.join("assets/index-OLD.js.gz"), b"old").unwrap();
+        std::fs::write(old_ui.join("i18n/ru.json"), b"{}").unwrap();
+
+        let new_ui = stage.join("share/tachyon/www/ui");
+        std::fs::create_dir_all(new_ui.join("assets")).unwrap();
+        std::fs::create_dir_all(new_ui.join("i18n")).unwrap();
+        std::fs::write(new_ui.join("index.html"), b"<html></html>").unwrap();
+        std::fs::write(new_ui.join("assets/index-NEW.js.gz"), b"new").unwrap();
+        std::fs::write(new_ui.join("i18n/ru.json.gz"), b"gz-ru").unwrap();
+
+        assert_eq!(sync_staged_entware_assets(&stage, &paths), 3);
+        assert!(!old_ui.join("assets/index-OLD.js.gz").exists());
+        assert!(!old_ui.join("i18n/ru.json").exists());
+        assert!(old_ui.join("assets/index-NEW.js.gz").exists());
+        assert!(old_ui.join("i18n/ru.json.gz").exists());
 
         let _ = std::fs::remove_dir_all(&base);
     }

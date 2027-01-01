@@ -40,6 +40,18 @@ describe('i18n compact array runtime', () => {
     expect(tr(0, 'Save')).toBe('Save');
     expect(tr('Сохранить', 'Save')).toBe('Save');
   });
+
+  it('retries ru.json fetch once after transient failure', async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockRejectedValueOnce(new Error('network reset'))
+      .mockResolvedValueOnce(mockJsonResponse(['Готово']));
+    globalThis.fetch = fetchMock;
+
+    await initI18n('ru');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(tr(0, 'Done')).toBe('Готово');
+  });
 });
 
 describe('i18n AST extraction helper', () => {
