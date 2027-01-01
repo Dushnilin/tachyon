@@ -504,6 +504,18 @@ pub(super) fn write_empty_source_ruleset_placeholder(
     Some(json_path.to_string_lossy().into_owned())
 }
 
+/// Dedupe via a hash set so large plain lists stay linear-time; first occurrence order is kept.
+fn push_unique_str_with_seen(
+    vec: &mut Vec<String>,
+    seen: &mut std::collections::HashSet<String>,
+    s: &str,
+) {
+    let clean = s.trim();
+    if clean.is_empty() || !seen.insert(clean.to_string()) {
+        return;
+    }
+    vec.push(clean.to_string());
+}
 pub fn compile_plain_ruleset_text(
     raw: &str,
     tag: &str,
@@ -511,10 +523,19 @@ pub fn compile_plain_ruleset_text(
     enable_ipv6: bool,
 ) -> Option<String> {
     let mut ip_cidrs: Vec<String> = Vec::new();
+    let mut seen_cidrs: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut exact_domains: Vec<String> = Vec::new();
+    let mut seen_exact_domains: std::collections::HashSet<String> =
+        std::collections::HashSet::new();
     let mut suffix_domains: Vec<String> = Vec::new();
+    let mut seen_suffix_domains: std::collections::HashSet<String> =
+        std::collections::HashSet::new();
     let mut keyword_domains: Vec<String> = Vec::new();
+    let mut seen_keyword_domains: std::collections::HashSet<String> =
+        std::collections::HashSet::new();
     let mut regex_domains: Vec<String> = Vec::new();
+    let mut seen_regex_domains: std::collections::HashSet<String> =
+        std::collections::HashSet::new();
 
     for raw_line in raw.lines() {
         let trimmed = raw_line.trim();
@@ -531,27 +552,27 @@ pub fn compile_plain_ruleset_text(
         }
         if let Some(cidr) = parse_valid_cidr_token(line) {
             if enable_ipv6 || !cidr.contains(':') {
-                push_unique_str(&mut ip_cidrs, &cidr);
+                push_unique_str_with_seen(&mut ip_cidrs, &mut seen_cidrs, &cidr);
             }
             continue;
         }
         let lower = line.to_ascii_lowercase();
         if let Some(rest) = lower.strip_prefix("full:") {
-            push_unique_str(&mut exact_domains, rest);
+            push_unique_str_with_seen(&mut exact_domains, &mut seen_exact_domains, rest);
         } else if let Some(rest) = lower.strip_prefix("domain:") {
-            push_unique_str(&mut suffix_domains, rest);
+            push_unique_str_with_seen(&mut suffix_domains, &mut seen_suffix_domains, rest);
         } else if let Some(rest) = lower.strip_prefix("domain_suffix:") {
-            push_unique_str(&mut suffix_domains, rest);
+            push_unique_str_with_seen(&mut suffix_domains, &mut seen_suffix_domains, rest);
         } else if let Some(rest) = lower.strip_prefix("keyword:") {
-            push_unique_str(&mut keyword_domains, rest);
+            push_unique_str_with_seen(&mut keyword_domains, &mut seen_keyword_domains, rest);
         } else if let Some(rest) = lower.strip_prefix("domain_keyword:") {
-            push_unique_str(&mut keyword_domains, rest);
+            push_unique_str_with_seen(&mut keyword_domains, &mut seen_keyword_domains, rest);
         } else if lower.starts_with("regex:") {
-            push_unique_str(&mut regex_domains, &line[6..]);
+            push_unique_str_with_seen(&mut regex_domains, &mut seen_regex_domains, &line[6..]);
         } else if lower.starts_with("domain_regex:") {
-            push_unique_str(&mut regex_domains, &line[13..]);
+            push_unique_str_with_seen(&mut regex_domains, &mut seen_regex_domains, &line[13..]);
         } else {
-            push_unique_str(&mut suffix_domains, &lower);
+            push_unique_str_with_seen(&mut suffix_domains, &mut seen_suffix_domains, &lower);
         }
     }
 

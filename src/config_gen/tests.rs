@@ -19989,3 +19989,75 @@ mod reserved_outbound_tag_tests {
         assert!(idx_v6_block_a < idx_v6_alfis_full);
     }
 }
+
+#[cfg(test)]
+mod large_remote_list_tests {
+    use std::time::Instant;
+
+    fn compile_to_json(raw: &str, tag: &str, dir: &str) -> serde_json::Value {
+        std::fs::create_dir_all(dir).expect("temp rulesets dir");
+        let path = super::rulesets::compile_plain_ruleset_text(raw, tag, dir, false)
+            .expect("plain ruleset should compile");
+        let written = std::fs::read_to_string(&path).expect("compiled ruleset file should exist");
+        serde_json::from_str(&written).expect("compiled ruleset file must be valid JSON")
+    }
+
+    fn bucket(doc: &serde_json::Value, key: &str) -> Vec<String> {
+        let rule = doc["rules"]
+            .as_array()
+            .expect("rules array")
+            .first()
+            .and_then(|r| r.as_object())
+            .expect("first rule object");
+        rule.get(key)
+            .and_then(|v| v.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn test_dedupe_keeps_first_occurrence_and_order() {
+        let raw = "example.com\nduplicate.test\nexample.com\nwww.example.com\n\
+                   duplicate.test\nfull:exact.test\nfull:exact.test\n";
+        let dir = std::env::temp_dir().join("tachyon-dedupe-order-test");
+        let doc = compile_to_json(raw, "test_dedupe_order", dir.to_str().unwrap());
+
+        assert_eq!(
+            bucket(&doc, "domain_suffix"),
+            vec!["example.com", "duplicate.test", "www.example.com"]
+        );
+        assert_eq!(bucket(&doc, "domain"), vec!["exact.test"]);
+    }
+
+    #[test]
+    fn test_large_unique_list_compiles_quickly() {
+        const N: usize = 200_000;
+        let mut raw = String::with_capacity(N * 28);
+        for i in 0..N {
+            raw.push_str("host");
+            raw.push_str(&i.to_string());
+            raw.push_str(".large-list.test\n");
+        }
+        for i in 0..(N / 4) {
+            raw.push_str("host");
+            raw.push_str(&i.to_string());
+            raw.push_str(".large-list.test\n");
+        }
+
+        let dir = std::env::temp_dir().join("tachyon-large-list-perf-test");
+        let started = Instant::now();
+        let doc = compile_to_json(&raw, "test_large_list", dir.to_str().unwrap());
+        let elapsed = started.elapsed();
+
+        assert_eq!(bucket(&doc, "domain_suffix").len(), N);
+        // Quadratic dedupe costs tens of seconds on this input; the linear one costs milliseconds.
+        assert!(
+            elapsed.as_millis() < 5_000,
+            "plain ruleset compile went quadratic again: {elapsed:?} for {N} entries"
+        );
+    }
+}
