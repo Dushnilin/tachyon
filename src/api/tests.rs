@@ -3692,7 +3692,7 @@ fn test_ui_prefs_persists_full_layout_fields() {
                 ));
                 let _ = std::fs::remove_dir_all(&dir);
                 std::fs::create_dir_all(&dir).unwrap();
-                let prefs_path = dir.join("ui-prefs.json");
+                let prefs_path = dir.join("ui-prefs.yaml");
                 let state = AppState::load_or_create(dir.join("tachyon.json")).unwrap();
                 state.data.write().await.settings.panel_auth_enabled = false;
                 let core = Arc::new(CoreManager::new(Arc::clone(&state)));
@@ -3742,7 +3742,7 @@ fn test_ui_prefs_persists_full_layout_fields() {
 
                 assert!(
                     prefs_path.is_file(),
-                    "expected ui-prefs.json next to store at {}",
+                    "expected ui-prefs.yaml next to store at {}",
                     prefs_path.display()
                 );
                 let (boot_status, boot_resp) =

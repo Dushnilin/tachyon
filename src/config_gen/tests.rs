@@ -17615,6 +17615,76 @@ mod reserved_outbound_tag_tests {
     }
 
     #[test]
+    fn test_priority_with_direct_and_nested_urltest_section_override() {
+        let store = RouterStoreData {
+            outbound_sources: vec![OutboundSource {
+                id: "src_eu".to_string(),
+                name: "EU Sub".to_string(),
+                enabled: true,
+                source_type: "subscription".to_string(),
+                cached_nodes: vec![crate::store::ParsedProxyNode {
+                    tag: "NL-1".to_string(),
+                    protocol: "vless".to_string(),
+                    outbound_json: json!({
+                        "type": "vless",
+                        "tag": "NL-1",
+                        "server": "198.51.100.10",
+                        "server_port": 443,
+                        "uuid": "00000000-0000-0000-0000-000000000001"
+                    }),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            balancers: vec![
+                BalancerConfig {
+                    id: "bal_url".to_string(),
+                    name: "Fast".to_string(),
+                    enabled: true,
+                    balancer_type: "urltest".to_string(),
+                    ..Default::default()
+                },
+                BalancerConfig {
+                    id: "bal_prio".to_string(),
+                    name: "Cascade".to_string(),
+                    enabled: true,
+                    balancer_type: "priority".to_string(),
+                    ..Default::default()
+                },
+            ],
+            sections: vec![RoutingSection {
+                id: "sec_p".to_string(),
+                enabled: true,
+                label: "Prio".to_string(),
+                action: "connection".to_string(),
+                connection_type: "proxy".to_string(),
+                outbound_source_refs: vec!["src_eu".to_string()],
+                balancer_refs: vec!["bal_prio".to_string()],
+                balancer_settings: r#"{"bal_prio":{"outbound_group_levels":["direct","bal_url"]}}"#
+                    .to_string(),
+                domains: vec!["example.com".to_string()],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let cfg = compile_core_config_with_wan6(&store, false).expect("compile priority nested");
+        let obs = cfg["outbounds"].as_array().expect("outbounds array");
+        assert!(
+            obs.iter().any(|o| o["tag"] == "bal-sec_p-bal_url"),
+            "nested urltest outbound missing: {obs:?}"
+        );
+        let prio = obs
+            .iter()
+            .find(|o| o["tag"] == "bal-sec_p-bal_prio")
+            .expect("priority outbound");
+        let prio_json = serde_json::to_string(prio).unwrap();
+        assert!(
+            prio_json.contains("direct") && prio_json.contains("bal-sec_p-bal_url"),
+            "priority must contain direct and nested urltest: {prio_json}"
+        );
+    }
+
+    #[test]
     fn test_fakeip_v6_config_gen_default_and_legacy_preservation() {
         let mut store = RouterStoreData::default();
         store.settings.ipv6_mode = "full".to_string();

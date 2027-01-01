@@ -2453,6 +2453,31 @@ pub async fn sync_amnezia_premium_source(
         src.sub_last_error = msg.clone();
         anyhow::bail!("{msg}");
     }
+    const AMNEZIA_SYNC_MIN_COOLDOWN_SECS: i64 = 60;
+    if !src.cached_nodes.is_empty()
+        && let Some(prev_meta) = src.amnezia_premium_meta.as_deref()
+        && prev_meta.last_sync_unix > 0
+        && now_unix.saturating_sub(prev_meta.last_sync_unix) < AMNEZIA_SYNC_MIN_COOLDOWN_SECS
+        && normalize_selected_countries(&src.amnezia_premium_countries)
+            == normalize_selected_countries(&prev_meta.active_countries)
+    {
+        let protocols: Vec<String> = src
+            .cached_nodes
+            .iter()
+            .map(|n| n.protocol.clone())
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .collect();
+        src.sub_last_error.clear();
+        return Ok(AmneziaPremiumSyncReport {
+            source_id: src.id.clone(),
+            node_count: src.cached_nodes.len(),
+            locations: prev_meta.locations.clone(),
+            protocols,
+            meta: prev_meta.clone(),
+            warnings: Vec::new(),
+        });
+    }
 
     let acct_val = match fetch_account_info(
         core,

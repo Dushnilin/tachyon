@@ -3975,7 +3975,10 @@ async fn stage_release_binary(
                 "updated_at": now,
             });
             attach_build_metadata(&mut ok, &local_sha, &remote_sha, &local_fp, &remote_fp);
-            write_component_check_cache(canon, &ok);
+            let mut cache_ok = ok.clone();
+            cache_ok.set_bool("changed", false);
+            cache_ok.set_bool("update_available", false);
+            write_component_check_cache(canon, &cache_ok);
             invalidate_releases_cache_for_component(canon);
             return Err(ok);
         }
@@ -4721,7 +4724,10 @@ async fn install_core_binary_release(
         &staged.remote_fingerprint,
         &staged.remote_fingerprint,
     );
-    write_component_check_cache(canon, &ok);
+    let mut cache_ok = ok.clone();
+    cache_ok.set_bool("changed", false);
+    cache_ok.set_bool("update_available", false);
+    write_component_check_cache(canon, &cache_ok);
     invalidate_releases_cache_for_component(canon);
     if let Some(pending) = maybe_arm_safe_update_after_install(
         core,
@@ -5306,7 +5312,10 @@ async fn install_tachyon_release(
         &staged.remote_fingerprint,
         &staged.remote_fingerprint,
     );
-    write_component_check_cache(canon, &ok);
+    let mut cache_ok = ok.clone();
+    cache_ok.set_bool("changed", false);
+    cache_ok.set_bool("update_available", false);
+    write_component_check_cache(canon, &cache_ok);
     invalidate_releases_cache_for_component(canon);
     if let Some(pending) = maybe_arm_safe_update_after_install(
         core,

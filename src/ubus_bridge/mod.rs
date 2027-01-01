@@ -6849,21 +6849,25 @@ use crate::store::url_encode_component;
 fn ui_prefs_file_path() -> PathBuf {
     json_sections_path()
         .parent()
-        .map(|p| p.join("ui-prefs.json"))
-        .unwrap_or_else(|| crate::platform::paths().data_dir.join("ui-prefs.json"))
+        .map(|p| p.join("ui-prefs.yaml"))
+        .unwrap_or_else(|| crate::platform::paths().data_dir.join("ui-prefs.yaml"))
 }
 
 pub(crate) fn ui_prefs_file_path_for_store(store_path: &Path) -> PathBuf {
     store_path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
-        .map(|p| p.join("ui-prefs.json"))
+        .map(|p| p.join("ui-prefs.yaml"))
         .unwrap_or_else(ui_prefs_file_path)
+}
+
+fn legacy_ui_prefs_json_path(yaml_path: &Path) -> PathBuf {
+    yaml_path.with_file_name("ui-prefs.json")
 }
 
 fn read_ui_prefs_from_path(path: &Path) -> Option<Value> {
     let raw = std::fs::read_to_string(path).ok()?;
-    let val = serde_json::from_str::<Value>(&raw).ok()?;
+    let val = crate::yaml_codec::parse_json_or_yaml(&raw)?;
     val.is_object().then_some(val)
 }
 
@@ -6873,11 +6877,19 @@ fn write_ui_prefs_to_path(path: &Path, val: &Value) {
     {
         let _ = std::fs::create_dir_all(parent);
     }
-    let _ = crypto_gen::write_json_if_changed(path, val);
+    let yaml_text = crate::yaml_codec::to_yaml_string(val);
+    let _ = crypto_gen::write_file_if_changed(path, yaml_text.as_bytes());
+    let legacy = legacy_ui_prefs_json_path(path);
+    if legacy != path && legacy.is_file() {
+        let _ = std::fs::remove_file(&legacy);
+    }
 }
 
 pub(crate) fn read_ui_prefs_json_for_store(store_path: &Path) -> Value {
-    read_ui_prefs_from_path(&ui_prefs_file_path_for_store(store_path)).unwrap_or_else(|| json!({}))
+    let yaml_path = ui_prefs_file_path_for_store(store_path);
+    read_ui_prefs_from_path(&yaml_path)
+        .or_else(|| read_ui_prefs_from_path(&legacy_ui_prefs_json_path(&yaml_path)))
+        .unwrap_or_else(|| json!({}))
 }
 
 pub(crate) fn write_ui_prefs_patch_for_store(store_path: &Path, patch: &Value) -> Value {
@@ -7504,7 +7516,23 @@ async fn execute_cli_part_early(
                 "www.youtube.com",
             ))
             .await;
-            let dns_ok = dns_probe_succeeded(&dns_probe);
+            let mut dns_ok = dns_probe_succeeded(&dns_probe);
+            let mut dns_probe_fallback: Option<&'static str> = None;
+            if !dns_ok && live.core_running {
+                let target = crate::watchdog::watchdog_dns_probe_target_for(
+                    crate::platform::detect_platform(),
+                    &d.settings,
+                );
+                let (local_ok, _) = crate::watchdog::probe_local_dns_health_multi(
+                    target,
+                    &["connectivitycheck.gstatic.com", "www.youtube.com"],
+                )
+                .await;
+                if local_ok {
+                    dns_ok = true;
+                    dns_probe_fallback = Some("local_dns");
+                }
+            }
             let boot_target = resolve_dns_bench_target(&boot_srv, "udp");
             let boot_ok = tokio::time::timeout(
                 Duration::from_millis(800),
@@ -7512,7 +7540,9 @@ async fn execute_cli_part_early(
             )
             .await
             .is_ok_and(|r| r.is_ok())
-                || boot_srv.parse::<std::net::IpAddr>().is_ok() && dns_ok;
+                || (dns_ok
+                    && (d.settings.dns_detour_enabled
+                        || boot_srv.parse::<std::net::IpAddr>().is_ok()));
             let is_entware = crate::platform::is_entware();
             let (dns_on_router, dhcp_config_status, dns_router_label, dhcp_config_label) =
                 if is_entware {
@@ -7564,6 +7594,7 @@ async fn execute_cli_part_early(
                 "dns_on_router": i32::from(dns_on_router),
                 "dhcp_config_status": i32::from(dhcp_config_status),
                 "dont_touch_dhcp": i32::from(d.settings.dont_touch_dhcp || (is_entware && normalize_entware_dns_mode(&d.settings.entware_dns_mode) == "manual")),
+                "dns_probe_fallback": dns_probe_fallback,
                 "probe": dns_probe,
             });
             #[cfg(feature = "monitoring-full")]

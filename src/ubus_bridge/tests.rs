@@ -3856,7 +3856,7 @@ fn ui_prefs_file_persistence_preserves_dashboard_layout_and_section_types() {
         rand::random::<u32>()
     ));
     std::fs::create_dir_all(&tmp).unwrap();
-    let prefs_path = tmp.join("ui-prefs.json");
+    let prefs_path = tmp.join("ui-prefs.yaml");
     assert!(read_ui_prefs_from_path(&prefs_path).is_none());
 
     let payload = json!({
@@ -3868,7 +3868,7 @@ fn ui_prefs_file_persistence_preserves_dashboard_layout_and_section_types() {
         }
     });
     write_ui_prefs_to_path(&prefs_path, &payload);
-    let reloaded = read_ui_prefs_from_path(&prefs_path).expect("persisted ui-prefs.json");
+    let reloaded = read_ui_prefs_from_path(&prefs_path).expect("persisted ui-prefs.yaml");
     assert_eq!(reloaded["dashboard_layout"]["preset"], json!("custom"));
     assert_eq!(
         reloaded["dashboard_layout"]["sectionTypes"]["direct"],
@@ -3878,6 +3878,18 @@ fn ui_prefs_file_persistence_preserves_dashboard_layout_and_section_types() {
         reloaded["dashboard_layout"]["widgets"][0]["enabled"],
         json!(false)
     );
+
+    // Legacy ui-prefs.json migration: read fallback works and write deletes old JSON file.
+    let mig_dir = tmp.join("mig");
+    std::fs::create_dir_all(&mig_dir).unwrap();
+    let legacy_json = mig_dir.join("ui-prefs.json");
+    let fake_store = mig_dir.join("tachyon.yaml");
+    std::fs::write(&legacy_json, r#"{"ui_mode":"advanced"}"#).unwrap();
+    let from_legacy = read_ui_prefs_json_for_store(&fake_store);
+    assert_eq!(from_legacy["ui_mode"], json!("advanced"));
+    write_ui_prefs_to_path(&ui_prefs_file_path_for_store(&fake_store), &from_legacy);
+    assert!(mig_dir.join("ui-prefs.yaml").is_file());
+    assert!(!legacy_json.exists());
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
