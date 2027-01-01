@@ -84,7 +84,7 @@ export default defineConfig(({ mode }) => {
                 !norm.includes('SearchableMultiSelect') &&
                 !norm.includes('DynamicList') &&
                 !norm.includes('FormRow')) ||
-              norm.includes('/src/helpers/') ||
+              (norm.includes('/src/helpers/') && !norm.includes('yamlSerialize')) ||
               norm.includes('/src/i18n/') ||
               norm.includes('/src/shell/') ||
               norm.includes('/src/store/') ||

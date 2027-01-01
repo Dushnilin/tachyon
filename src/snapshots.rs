@@ -1529,6 +1529,14 @@ fn cache_export_json(ascii_json: &str) {
         let ui_dir = crate::store::runtime_state_dir().join("ui-state");
         let _ = std::fs::create_dir_all(&ui_dir);
         let _ = crypto_gen::write_file_if_changed(
+            ui_dir.join("snapshot-export.yaml"),
+            ascii_json.as_bytes(),
+        );
+        let _ = crypto_gen::write_file_if_changed(
+            Path::new("/tmp/tachyon-snapshot-export.yaml"),
+            ascii_json.as_bytes(),
+        );
+        let _ = crypto_gen::write_file_if_changed(
             ui_dir.join("snapshot-export.json"),
             ascii_json.as_bytes(),
         );
@@ -1885,7 +1893,8 @@ fn is_allowed_snapshot_import_path(path: &Path) -> bool {
         return false;
     }
     let rt_dir = crate::store::runtime_state_dir();
-    let allowed = path == Path::new("/tmp/tachyon-snapshot-import.json")
+    let allowed = path == Path::new("/tmp/tachyon-snapshot-import.yaml")
+        || path == Path::new("/tmp/tachyon-snapshot-import.json")
         || path.starts_with("/tmp/tachyon-snapshots")
         || path.starts_with("/var/run/tachyon")
         || path.starts_with(&rt_dir)
@@ -1960,17 +1969,31 @@ fn read_import_tar_gz_json(path: &Path) -> anyhow::Result<String> {
 
 fn read_import_target_text(target: &str) -> anyhow::Result<String> {
     let trimmed = target.trim();
-    if trimmed.is_empty() || trimmed == "/tmp/tachyon-snapshot-import.json" {
-        if cfg!(target_os = "linux")
-            && let Ok(meta) = std::fs::metadata("/tmp/tachyon-snapshot-import.json")
-            && meta.len() > 0
-        {
-            if meta.len() as usize > MAX_IMPORT_BYTES {
-                anyhow::bail!("Превышен лимит импорта (4 МБ)");
+    if trimmed.is_empty()
+        || trimmed == "/tmp/tachyon-snapshot-import.yaml"
+        || trimmed == "/tmp/tachyon-snapshot-import.json"
+    {
+        let primary = if trimmed == "/tmp/tachyon-snapshot-import.json" {
+            "/tmp/tachyon-snapshot-import.json"
+        } else {
+            "/tmp/tachyon-snapshot-import.yaml"
+        };
+        let fallback = if primary == "/tmp/tachyon-snapshot-import.yaml" {
+            "/tmp/tachyon-snapshot-import.json"
+        } else {
+            "/tmp/tachyon-snapshot-import.yaml"
+        };
+        if cfg!(target_os = "linux") {
+            for cand in [primary, fallback] {
+                if let Ok(meta) = std::fs::metadata(cand)
+                    && meta.len() > 0
+                {
+                    if meta.len() as usize > MAX_IMPORT_BYTES {
+                        anyhow::bail!("Превышен лимит импорта (4 МБ)");
+                    }
+                    return Ok(std::fs::read_to_string(cand)?);
+                }
             }
-            return Ok(std::fs::read_to_string(
-                "/tmp/tachyon-snapshot-import.json",
-            )?);
         }
         if let Ok(mut guard) = import_buffer().lock()
             && !guard.is_empty()
@@ -1979,7 +2002,8 @@ fn read_import_target_text(target: &str) -> anyhow::Result<String> {
             guard.shrink_to(0);
             return Ok(String::from_utf8(bytes)?);
         }
-        let content = std::fs::read_to_string("/tmp/tachyon-snapshot-import.json")?;
+        let content =
+            std::fs::read_to_string(primary).or_else(|_| std::fs::read_to_string(fallback))?;
         if content.len() > MAX_IMPORT_BYTES {
             anyhow::bail!("Превышен лимит импорта (4 МБ)");
         }
@@ -2451,7 +2475,7 @@ async fn snapshot_import_with_options_inner(
     arg: Option<&str>,
     preserve_subscriptions: Option<bool>,
 ) -> ImportOutcome {
-    let raw_arg = arg.unwrap_or("/tmp/tachyon-snapshot-import.json").trim();
+    let raw_arg = arg.unwrap_or("/tmp/tachyon-snapshot-import.yaml").trim();
 
     if raw_arg == "chunk-init" {
         if let Ok(mut guard) = import_buffer().lock() {
@@ -2460,10 +2484,11 @@ async fn snapshot_import_with_options_inner(
         }
         if cfg!(target_os = "linux") {
             let _ = crypto_gen::write_bytes_with_mode_if_changed(
-                Path::new("/tmp/tachyon-snapshot-import.json"),
+                Path::new("/tmp/tachyon-snapshot-import.yaml"),
                 b"",
                 0o600,
             );
+            let _ = std::fs::remove_file("/tmp/tachyon-snapshot-import.json");
         }
         return ImportOutcome::ResponseOnly(json!({ "success": true }));
     }
@@ -2483,7 +2508,7 @@ async fn snapshot_import_with_options_inner(
         };
         if cfg!(target_os = "linux") {
             return match append_import_chunk_to_file(
-                Path::new("/tmp/tachyon-snapshot-import.json"),
+                Path::new("/tmp/tachyon-snapshot-import.yaml"),
                 &decoded,
             ) {
                 Ok(total_len) => ImportOutcome::ResponseOnly(json!({
@@ -2612,7 +2637,7 @@ async fn snapshot_import_with_options_inner(
     // Profile JSON import into the snapshots list (used by "Import Profile" button in settings.ts)
     let (prefix_preserve, clean_arg) = parse_preserve_prefix(raw_arg);
     let raw_arg_owned = if clean_arg.is_empty() {
-        "/tmp/tachyon-snapshot-import.json".to_string()
+        "/tmp/tachyon-snapshot-import.yaml".to_string()
     } else {
         clean_arg.to_string()
     };

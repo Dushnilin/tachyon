@@ -1866,7 +1866,7 @@ describe('Settings 9 tabs (100% parity + widgets + Updates + Telegram)', () => {
     const configPathSpec = ALL_SETTINGS_SCHEMAS.advanced.find((f) => f.uciKey === 'config_path');
     expect(configPathSpec?.defaultValue).toBe('/etc/tachyon/tachyon.yaml');
     expect(configPathSpec?.options?.[0]?.labelRu).toBe('Flash (/etc/tachyon/tachyon.yaml)');
-    expect(configPathSpec?.options?.[2]?.labelRu).toContain('legacy');
+    expect(configPathSpec?.options?.every((o) => o.value.endsWith('.yaml'))).toBe(true);
 
     seedBaseStore({ core_config_path: '/etc/tachyon-core/config.json' });
     const advRoot = mount(<SettingsTabView navKey="settings:advanced" />);

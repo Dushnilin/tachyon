@@ -1021,7 +1021,7 @@ pub(super) fn first_existing_runtime_core_config_path(configured: &str) -> Strin
         }
     }
     if configured.trim().is_empty() {
-        "/etc/tachyon-core/config.json".to_string()
+        "/etc/tachyon/tachyon.yaml".to_string()
     } else {
         configured.trim().to_string()
     }

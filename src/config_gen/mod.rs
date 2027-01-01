@@ -6062,8 +6062,14 @@ fn compile_core_config_with_rt_dir(
                     .map(|d| d.trim().to_string())
                     .filter(|d| !d.is_empty())
                     .collect();
-                let final_st = resolved_tag.unwrap_or_else(|| st_raw.to_string());
-                if !final_st.is_empty() && !doms.is_empty() {
+                let final_st = match resolved_tag {
+                    Some(tag) => tag,
+                    None if matches!(st_raw, "direct" | "block" | "reject" | "dns-out") => {
+                        st_raw.to_string()
+                    }
+                    None => continue,
+                };
+                if !doms.is_empty() {
                     rules.push(wrap_rule_with_inverted_subrules(
                         json!({
                             "domain_suffix": doms,

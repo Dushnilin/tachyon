@@ -485,7 +485,7 @@ fn encode_dns_a_query(txid: u16, domain: &str) -> Vec<u8> {
 }
 
 /// Pure-Rust UDP DNS A-query probe (2000ms timeout), validating txid, QR flag, and rcode != SERVFAIL.
-pub async fn probe_local_dns_health(addr: SocketAddr, domain: &str) -> (bool, u64) {
+async fn probe_local_dns_health_once(addr: SocketAddr, domain: &str) -> (bool, u64) {
     let bind_addr: SocketAddr = if addr.is_ipv6() {
         SocketAddr::new(IpAddr::V6(std::net::Ipv6Addr::UNSPECIFIED), 0)
     } else {
@@ -525,6 +525,16 @@ pub async fn probe_local_dns_health(addr: SocketAddr, domain: &str) -> (bool, u6
             u64::try_from(t0.elapsed().as_millis()).unwrap_or(2000),
         ),
     }
+}
+
+/// Probe local DNS health with one quick retry to avoid false restarts on a single dropped UDP packet.
+pub async fn probe_local_dns_health(addr: SocketAddr, domain: &str) -> (bool, u64) {
+    let (ok, ms) = Box::pin(probe_local_dns_health_once(addr, domain)).await;
+    if ok {
+        return (true, ms);
+    }
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    Box::pin(probe_local_dns_health_once(addr, domain)).await
 }
 
 /// Probe multiple probe domains sequentially, returning healthy on the first passing response.

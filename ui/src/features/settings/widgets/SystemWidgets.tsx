@@ -9,6 +9,8 @@ import { draftStore } from '../../../store/draftStore';
 import { closeModal, openModal } from '../../../store/modalStore';
 import { showToast } from '../../../store/toastStore';
 import { downloadBlobFile } from '../../analytics/helpers';
+import { toYaml } from '../../../helpers/yamlSerialize';
+import { parseYamlOrJsonObject } from '../../../helpers/yamlSerialize';
 
 export function WatchdogWidget() {
   const [status, setStatus] = useState<Record<string, unknown> | null>(null);
@@ -239,22 +241,16 @@ function formatTransferCountsSummary(
 
 function normalizeTransferInput(rawText: string): string {
   const trimmed = rawText.trim();
-  if (trimmed.startsWith('{')) {
-    try {
-      const parsed = JSON.parse(trimmed) as Record<string, unknown>;
-      if (parsed && typeof parsed === 'object') {
-        if (typeof parsed.code === 'string' && parsed.code.trim()) {
-          return parsed.code.trim();
-        }
-        if (typeof parsed.transfer_code === 'string' && parsed.transfer_code.trim()) {
-          return parsed.transfer_code.trim();
-        }
-        if (typeof parsed.ticket === 'string' && parsed.ticket.trim()) {
-          return parsed.ticket.trim();
-        }
-      }
-    } catch {
-      // Keep raw text when not valid JSON.
+  const parsed = parseYamlOrJsonObject(trimmed);
+  if (parsed && typeof parsed === 'object') {
+    if (typeof parsed.code === 'string' && parsed.code.trim()) {
+      return parsed.code.trim();
+    }
+    if (typeof parsed.transfer_code === 'string' && parsed.transfer_code.trim()) {
+      return parsed.transfer_code.trim();
+    }
+    if (typeof parsed.ticket === 'string' && parsed.ticket.trim()) {
+      return parsed.ticket.trim();
     }
   }
   return trimmed;
@@ -278,7 +274,7 @@ async function uploadTransferCodeIfNeeded(rawCode: string): Promise<string> {
     const slice = bytes.subarray(offset, Math.min(bytes.length, offset + chunkByteSize));
     await endpoints.snapshots.importSnapshot({ spec: `chunk-append:${bytesToBase64(slice)}` });
   }
-  return '/tmp/tachyon-snapshot-import.json';
+  return '/tmp/tachyon-snapshot-import.yaml';
 }
 
 async function fetchScopedTransferCode(
@@ -369,23 +365,19 @@ function CopyTransferCodeModalContent() {
 
   const downloadCodeFile = () => {
     if (!code) return;
-    const payload = JSON.stringify(
-      {
-        format: 'tachyon-transfer-v1',
-        scope,
-        created_at: new Date().toISOString(),
-        code,
-      },
-      null,
-      2,
-    );
+    const payload = toYaml({
+      format: 'tachyon-transfer-v1',
+      scope,
+      created_at: new Date().toISOString(),
+      code,
+    });
     const filename =
       scope === 'routes'
-        ? 'tachyon-routes.json'
+        ? 'tachyon-routes.yaml'
         : scope === 'template'
-          ? 'tachyon-template.json'
-          : 'tachyon-config.json';
-    downloadBlobFile(payload, filename, 'application/json;charset=utf-8');
+          ? 'tachyon-template.yaml'
+          : 'tachyon-config.yaml';
+    downloadBlobFile(payload, filename, 'text/yaml;charset=utf-8');
   };
 
   return (
@@ -557,7 +549,7 @@ function PasteTransferCodeModalContent({ onApplied }: { onApplied: () => Promise
     <div class="ty-stack" data-paste-transfer-modal>
       <div class="ty-row" style={{ justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
         <span class="ty-muted" style={{ fontSize: '12.5px' }}>
-          {tr('Вставьте код переноса или загрузите JSON-файл.', 'Paste a transfer code or load a JSON file.')}
+          {tr('Вставьте код переноса или загрузите YAML-файл.', 'Paste a transfer code or load a YAML file.')}
         </span>
         <button type="button" class="btn btn-sm" disabled={busy} onClick={() => fileRef.current?.click()}>
           {tr('Загрузить из файла', 'Load from File')}
@@ -565,7 +557,7 @@ function PasteTransferCodeModalContent({ onApplied }: { onApplied: () => Promise
         <input
           ref={fileRef}
           type="file"
-          accept=".json,.txt,application/json,text/plain"
+          accept=".yaml,.yml,.json,.txt,text/yaml,application/json,text/plain"
           style={{ display: 'none' }}
           onChange={(ev) => {
             const input = ev.currentTarget as HTMLInputElement;

@@ -3909,6 +3909,13 @@ async fn stage_release_binary(
         .trim()
         .to_string();
     let target_ver = tag.trim_start_matches(['v', 'V']).to_string();
+    if canon == "tachyon"
+        && let Err(msg) = check_legacy_major_upgrade_guard(&current, &target_ver)
+    {
+        return Err(component_error_payload(
+            canon, action, job_id, &current, msg,
+        ));
+    }
     let release_url = rel
         .get("html_url")
         .and_then(Value::as_str)
@@ -5015,6 +5022,33 @@ pub(crate) fn schedule_tachyon_service_restart() -> Result<(), String> {
         let _ = (init, self_bin, has_init, has_self);
         Ok(())
     }
+}
+
+pub(crate) fn check_legacy_major_upgrade_guard(current: &str, target: &str) -> Result<(), String> {
+    let parse_major_minor = |raw: &str| -> Option<(u64, u64)> {
+        let core = raw
+            .trim()
+            .trim_start_matches(['v', 'V'])
+            .split(['-', '+'])
+            .next()
+            .unwrap_or("");
+        let mut it = core.split('.');
+        let major = it.next()?.parse::<u64>().ok()?;
+        let minor = it.next().unwrap_or("0").parse::<u64>().ok()?;
+        Some((major, minor))
+    };
+    let Some((cur_maj, cur_min)) = parse_major_minor(current) else {
+        return Ok(());
+    };
+    let Some((tgt_maj, _)) = parse_major_minor(target) else {
+        return Ok(());
+    };
+    if cur_maj == 1 && cur_min < 9 && tgt_maj >= 2 {
+        return Err(format!(
+            "Прямое обновление с {current} на {target} не поддерживается. Сначала обновитесь до 1.9.0 или выполните установку через install.sh."
+        ));
+    }
+    Ok(())
 }
 
 async fn install_tachyon_release(
@@ -8546,6 +8580,15 @@ pub async fn safe_update_rollback(state: &Arc<store::AppState>, core: &Arc<CoreM
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_legacy_major_upgrade_guard_blocks_1_8_to_2_x() {
+        assert!(check_legacy_major_upgrade_guard("1.8.9", "2.0.5").is_err());
+        assert!(check_legacy_major_upgrade_guard("v1.5.2", "v2.0.0").is_err());
+        assert!(check_legacy_major_upgrade_guard("1.9.0", "2.0.5").is_ok());
+        assert!(check_legacy_major_upgrade_guard("2.0.4", "2.0.5").is_ok());
+        assert!(check_legacy_major_upgrade_guard("1.8.9", "1.9.0").is_ok());
+    }
 
     #[test]
     fn core_binary_changes_only_on_commit() {

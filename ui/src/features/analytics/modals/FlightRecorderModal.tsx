@@ -4,6 +4,7 @@ import type { JsonRecord } from '../../../api/types';
 import { IconCopy, IconDownload, IconRefresh, IconRoute, IconTrash } from '../../../components/Icons';
 import { ModalActions } from '../../../components/Modal';
 import { tr } from '../../../i18n';
+import { toYaml } from '../../../helpers/yamlSerialize';
 import { closeModal, openModal } from '../../../store/modalStore';
 import { showToast } from '../../../store/toastStore';
 import { openRouteExplainModal } from '../diagnostic/RoutingModals';
@@ -343,10 +344,10 @@ function FlightRecorderModalContent({ modalId, options }: { modalId: string; opt
           type="button"
           class="btn btn-sm"
           disabled={!filtered.length}
-          onClick={() => downloadBlobFile(JSON.stringify(filtered, null, 2), 'flight-recorder.json', 'application/json;charset=utf-8')}
+          onClick={() => downloadBlobFile(toYaml(filtered), 'flight-recorder.yaml', 'text/yaml;charset=utf-8')}
         >
           <IconDownload size={12} />
-          {tr('Скачать', 'Download')} JSON
+          {tr('Скачать', 'Download')} YAML
         </button>
         <button type="button" class="btn btn-sm" disabled={!filtered.length} onClick={() => copyJson(filtered)}>
           <IconCopy size={12} />

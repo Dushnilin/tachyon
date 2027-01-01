@@ -17581,6 +17581,40 @@ mod reserved_outbound_tag_tests {
     }
 
     #[test]
+    fn test_disabled_subscription_server_domain_pin_is_skipped() {
+        let store = RouterStoreData {
+            sections: vec![RoutingSection {
+                id: "sec_pin".to_string(),
+                enabled: true,
+                label: "Pin Test".to_string(),
+                action: "connection".to_string(),
+                connection_type: "proxy".to_string(),
+                server_domain_rules: vec![
+                    "DeadSubNode=stale.example".to_string(),
+                    "direct=keep-direct.example".to_string(),
+                ],
+                domains: vec!["ok.example".to_string()],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let cfg = compile_core_config_with_wan6(&store, false).expect("compile pin test");
+        let rules_json = serde_json::to_string(&cfg["route"]["rules"]).unwrap();
+        assert!(
+            !rules_json.contains("DeadSubNode"),
+            "stale node pin leaked: {rules_json}"
+        );
+        assert!(
+            !rules_json.contains("stale.example"),
+            "stale domain leaked: {rules_json}"
+        );
+        assert!(
+            rules_json.contains("keep-direct.example"),
+            "built-in direct pin missing: {rules_json}"
+        );
+    }
+
+    #[test]
     fn test_fakeip_v6_config_gen_default_and_legacy_preservation() {
         let mut store = RouterStoreData::default();
         store.settings.ipv6_mode = "full".to_string();

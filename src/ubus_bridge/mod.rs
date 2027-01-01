@@ -146,6 +146,8 @@ pub(crate) fn is_allowed_bridge_read_path(p: &str) -> bool {
             | "/etc/config/tachyon"
             | "/var/run/tachyon/section-errors.json"
             | "/var/run/tachyon/rule-conflicts.json"
+            | "/tmp/tachyon-snapshot-export.yaml"
+            | "/var/run/tachyon/ui-state/snapshot-export.yaml"
             | "/tmp/tachyon-snapshot-export.json"
             | "/var/run/tachyon/ui-state/snapshot-export.json"
     ) || p.starts_with("/var/run/tachyon/")

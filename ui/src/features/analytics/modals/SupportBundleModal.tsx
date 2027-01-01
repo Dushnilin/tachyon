@@ -5,6 +5,7 @@ import { ModalActions } from '../../../components/Modal';
 import { tr } from '../../../i18n';
 import { closeModal, openModal } from '../../../store/modalStore';
 import { showToast } from '../../../store/toastStore';
+import { toYaml } from '../../../helpers/yamlSerialize';
 import {
   asArray,
   asRecord,
@@ -62,7 +63,7 @@ function SupportBundleModalContent({ modalId }: { modalId: string }) {
 
   const handleBundleDownload = () => {
     if (!bundle) return;
-    downloadBlobFile(JSON.stringify(bundle, null, 2), 'tachyon-support-bundle.json', 'application/json;charset=utf-8');
+    downloadBlobFile(toYaml(bundle), 'tachyon-support-bundle.yaml', 'text/yaml;charset=utf-8');
   };
 
   return (
@@ -79,7 +80,7 @@ function SupportBundleModalContent({ modalId }: { modalId: string }) {
         </button>
         {bundle && (
           <button type="button" class="btn btn-sm" onClick={handleBundleDownload}>
-            {tr('Скачать JSON', 'Download JSON')}
+            {tr('Скачать YAML', 'Download YAML')}
           </button>
         )}
       </div>
@@ -100,7 +101,7 @@ function SupportBundleModalContent({ modalId }: { modalId: string }) {
 
       {bundle && (
         <pre class="config-pre" style={{ maxHeight: '240px', fontSize: '11.5px', margin: 0 }}>
-          {JSON.stringify(bundle, null, 2)}
+          {toYaml(bundle)}
         </pre>
       )}
 

@@ -7,19 +7,28 @@ import {
   CUSTOM_THEME_COLOR_FIELDS,
   computeThemeCssVars,
   deleteCustomTheme,
-  exportThemeJson,
   inferSchemeFromBg,
   normalizeHexColor,
+  normalizeThemeColors,
   parseThemeImportText,
   upsertCustomTheme,
   type TachyonThemeColors,
   type TachyonThemeDefinition,
   type ThemeScheme,
 } from '../theme/catalog';
+import { parseYamlOrJsonObject, toYaml } from '../helpers/yamlSerialize';
 import { applyThemeConfig, resolveActiveTheme } from '../theme/engine';
 import { ModalActions } from './Modal';
 import { applyAndBroadcastTheme } from '../theme/activeTheme';
 import { downloadBlobFile } from '../features/analytics/helpers';
+
+function exportThemeYaml(theme: TachyonThemeDefinition): string {
+  return toYaml({
+    name: theme.name,
+    scheme: theme.scheme,
+    colors: normalizeThemeColors(theme.colors),
+  });
+}
 
 export interface ThemeBuilderProps {
   editingTheme?: TachyonThemeDefinition | null;
@@ -41,7 +50,7 @@ export function ThemeBuilderModalContent({
   const [scheme, setScheme] = useState<ThemeScheme>(base.scheme);
   const [colors, setColors] = useState<TachyonThemeColors>({ ...base.colors });
   const [showJson, setShowJson] = useState(openJsonInitially);
-  const [jsonText, setJsonText] = useState(() => exportThemeJson(base));
+  const [jsonText, setJsonText] = useState(() => exportThemeYaml(base));
   const [jsonError, setJsonError] = useState('');
   const [jsonOk, setJsonOk] = useState('');
   const [hexDrafts, setHexDrafts] = useState<Partial<Record<keyof TachyonThemeColors, string>>>({});
@@ -76,7 +85,12 @@ export function ThemeBuilderModalContent({
 
   const applyJsonImport = (raw: string, sourceLabel?: string) => {
     try {
-      const parsed = parseThemeImportText(raw);
+      const trimmed = String(raw ?? '').trim();
+      const asJson =
+        trimmed.startsWith('{') || trimmed.startsWith('/*') || trimmed.startsWith('//')
+          ? trimmed
+          : JSON.stringify(parseYamlOrJsonObject(trimmed));
+      const parsed = parseThemeImportText(asJson);
       setColors(parsed.colors);
       setHexDrafts({});
       if (parsed.scheme) setScheme(parsed.scheme);
@@ -85,18 +99,18 @@ export function ThemeBuilderModalContent({
       setJsonOk(
         sourceLabel
           ? tr(`Импортировано из ${sourceLabel}`, `Imported from ${sourceLabel}`)
-          : tr('JSON успешно применён', 'JSON imported successfully'),
+          : tr('YAML успешно применён', 'YAML imported successfully'),
       );
     } catch {
       setJsonOk('');
       setJsonError(
-        tr('Некорректный JSON/JSONC темы', 'Invalid theme JSON/JSONC'),
+        tr('Некорректный YAML/JSON темы', 'Invalid theme YAML/JSON'),
       );
     }
   };
 
   const handleCopyJson = async () => {
-    const text = exportThemeJson({
+    const text = exportThemeYaml({
       id: editingTheme?.id ?? 'custom',
       name: name.trim() || 'Custom Theme',
       scheme,
@@ -105,15 +119,15 @@ export function ThemeBuilderModalContent({
     setJsonText(text);
     try {
       await navigator.clipboard?.writeText(text);
-      showToast(tr('JSON темы скопирован', 'Theme JSON copied'), 'success');
+      showToast(tr('YAML темы скопирован', 'Theme YAML copied'), 'success');
     } catch {
       setShowJson(true);
-      showToast(tr('Скопируйте JSON из поля ниже', 'Copy JSON from the field below'), 'info');
+      showToast(tr('Скопируйте YAML из поля ниже', 'Copy YAML from the field below'), 'info');
     }
   };
 
   const handleDownloadJson = () => {
-    const text = exportThemeJson({
+    const text = exportThemeYaml({
       id: editingTheme?.id ?? 'custom',
       name: name.trim() || 'Custom Theme',
       scheme,
@@ -121,8 +135,8 @@ export function ThemeBuilderModalContent({
     });
     downloadBlobFile(
       text,
-      `${(name.trim() || 'custom-theme').toLowerCase().replace(/[^a-z0-9_-]+/g, '-')}.json`,
-      'application/json;charset=utf-8',
+      `${(name.trim() || 'custom-theme').toLowerCase().replace(/[^a-z0-9_-]+/g, '-')}.yaml`,
+      'text/yaml;charset=utf-8',
     );
   };
 
@@ -299,7 +313,7 @@ export function ThemeBuilderModalContent({
           onClick={() => {
             if (!showJson) {
               setJsonText(
-                exportThemeJson({
+                exportThemeYaml({
                   id: editingTheme?.id ?? 'custom',
                   name: name.trim() || 'Custom Theme',
                   scheme,
@@ -311,26 +325,26 @@ export function ThemeBuilderModalContent({
           }}
         >
           {showJson
-            ? tr('Скрыть JSON', 'Hide JSON')
-            : tr('Импорт / экспорт JSON', 'Import / Export JSON')}
+            ? tr('Скрыть YAML', 'Hide YAML')
+            : tr('Импорт / экспорт YAML', 'Import / Export YAML')}
         </button>
         <button type="button" class="btn btn-sm" onClick={() => void handleCopyJson()}>
-          {tr('Копировать JSON', 'Copy JSON')}
+          {tr('Копировать YAML', 'Copy YAML')}
         </button>
         <button type="button" class="btn btn-sm" onClick={handleDownloadJson}>
-          {tr('Скачать .json', 'Download .json')}
+          {tr('Скачать .yaml', 'Download .yaml')}
         </button>
         <button
           type="button"
           class="btn btn-sm"
           onClick={() => fileRef.current?.click()}
         >
-          {tr('Загрузить .json', 'Load .json')}
+          {tr('Загрузить .yaml', 'Load .yaml')}
         </button>
         <input
           ref={fileRef}
           type="file"
-          accept=".json,.jsonc,application/json"
+          accept=".yaml,.yml,.json,.jsonc,text/yaml,application/json"
           style={{ display: 'none' }}
           onChange={(ev) => {
             const file = (ev.currentTarget as HTMLInputElement).files?.[0];

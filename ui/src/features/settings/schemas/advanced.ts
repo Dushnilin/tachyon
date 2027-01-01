@@ -55,8 +55,6 @@ export const ADVANCED_SCHEMA: readonly SettingsFieldSpec[] = [
     options: [
       { value: '/etc/tachyon/tachyon.yaml', labelRu: 'Flash (/etc/tachyon/tachyon.yaml)' },
       { value: '/tmp/tachyon-core/tachyon.yaml', labelRu: 'RAM (/tmp/tachyon-core/tachyon.yaml)' },
-      { value: '/etc/tachyon-core/config.json', labelRu: 'Flash (/etc/tachyon-core/config.json, legacy)' },
-      { value: '/tmp/tachyon-core/config.json', labelRu: 'RAM (/tmp/tachyon-core/config.json, legacy)' },
     ],
   },
   {
@@ -274,7 +272,7 @@ export const ADVANCED_SCHEMA: readonly SettingsFieldSpec[] = [
     type: 'text',
     labelRu: 'Файл-оверлей конфигурации (--overlay)',
     labelEn: 'Config Overlay File (--overlay)',
-    dynamicDesc: () => tr('JSON-оверлей поверх конфигурации ядра.', 'Optional JSON overlay merged onto generated core config.'),
-    placeholder: '/etc/tachyon/overlay.json',
+    dynamicDesc: () => tr('YAML-оверлей поверх конфигурации ядра (поддерживается импорт JSON).', 'Optional YAML overlay merged onto generated core config (JSON import supported).'),
+    placeholder: '/etc/tachyon/overlay.yaml',
   },
 ];

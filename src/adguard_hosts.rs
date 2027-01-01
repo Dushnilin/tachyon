@@ -3613,8 +3613,7 @@ pub fn spawn_adguard_hosts_loop(state: Arc<AppState>, core: Arc<CoreManager>) {
                 let active_urls = collect_active_hosts_list_urls(&store);
                 let has_hosts_secs = has_active_hosts_sections(&store);
                 let active = has_active_adguard_or_hosts_config(&store, &active_urls, &rt_dir);
-                let cleanup =
-                    active_urls.is_empty() && !has_hosts_secs && !store.settings.block_doh;
+                let cleanup = active_urls.is_empty() && !has_hosts_secs;
                 (active_urls, auto_update_schedule(&store), active, cleanup)
             };
             if should_cleanup_orphans && cleanup_orphan_adguard_files_in(&rt_dir) {
@@ -4966,6 +4965,31 @@ example.com#%#//scriptlet('noop')
         let stats = query_dns_block_stats_in(&rt_dir, "24h", now + 5, &HashMap::new()).unwrap();
         assert_eq!(stats.total_blocked, 1);
         assert_eq!(stats.top_domains[0].domain, "ads.explicit.example");
+        let _ = std::fs::remove_dir_all(&rt_dir);
+    }
+
+    #[test]
+    fn test_block_doh_does_not_prevent_orphan_adguard_cleanup() {
+        let rt_dir = std::env::temp_dir().join(format!(
+            "tachyon_adguard_orphan_doh_{}_{}",
+            std::process::id(),
+            crate::crypto_gen::generate_hex(4)
+        ));
+        std::fs::create_dir_all(&rt_dir).expect("mkdir");
+        let orphan_trs = rt_dir.join(format!("{TAG_BLOCK}.trs"));
+        let orphan_json = rt_dir.join(format!("{TAG_BLOCK}.json"));
+        std::fs::write(&orphan_trs, b"TSRS").expect("write trs");
+        std::fs::write(&orphan_json, b"{}").expect("write json");
+
+        let mut store = RouterStoreData::default();
+        store.settings.block_doh = true;
+        let active_urls = collect_active_hosts_list_urls(&store);
+        let has_hosts_secs = has_active_hosts_sections(&store);
+        assert!(active_urls.is_empty());
+        assert!(!has_hosts_secs);
+        assert!(cleanup_orphan_adguard_files_in(&rt_dir));
+        assert!(!orphan_trs.exists());
+        assert!(!orphan_json.exists());
         let _ = std::fs::remove_dir_all(&rt_dir);
     }
 }
