@@ -232,8 +232,8 @@ export function BalancerSectionSettingsModal({
         'changes made to the balancer apply automatically',
       )})`
     : tr(
-        'Общие ступени для этого балансировщика пока не заданы. Настройте их на вкладке «Балансировщики» или включите переопределение ниже.',
-        'No shared tiers configured on this balancer yet. Configure shared tiers on the Balancers page or enable a section override below.',
+        'Общие ступени для этого балансировщика пока не заданы. Настройте их на вкладке «Балансировщики» или включите переопределение выше.',
+        'No shared tiers configured on this balancer yet. Configure shared tiers on the Balancers page or enable a section override above.',
       );
 
   const rowDyn = (k: string, label: string, ph: string, choices?: Record<string, string>) => (
