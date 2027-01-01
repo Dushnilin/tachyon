@@ -122,4 +122,9 @@ button.tachyon-studio-chip{cursor:pointer}
 .ty-amnezia-card{border-radius:var(--r-card);border:1px solid var(--accent-ring);background:var(--surface-glass);padding:14px 16px}
 .tachyon-studio-card--source,.tachyon-studio-deck--outbound-groups{min-width:0}
 .tachyon-studio-filter-option.is-checked{background:var(--accent-soft);color:var(--accent-text)}
+.ty-route-busy-bar{position:sticky;top:0;z-index:10;height:2px;width:100%;overflow:hidden;border-radius:2px;background:var(--accent-soft)}
+.ty-route-busy-bar::after{content:'';display:block;height:100%;width:35%;background:var(--accent);animation:ty-busy-slide 1s ease-in-out infinite}
+@keyframes ty-busy-slide{0%{transform:translateX(-100%)}100%{transform:translateX(300%)}}
+@media (prefers-reduced-motion:reduce){.ty-route-busy-bar::after{width:100%;animation:none}}
+.ty-card-busy{opacity:.62;pointer-events:none;transition:opacity .15s}
 @media (max-width:640px){.tachyon-studio-body--cards{grid-template-columns:1fr}.tachyon-studio-card__pipe-arrow{display:none}.tachyon-studio-source-compact__right{flex-wrap:wrap}.tachyon-studio-body--pipeline .tachyon-studio-card:not(.tachyon-studio-card--source-compact):not(.tachyon-studio-card--group)>.tachyon-studio-card__head{max-width:none;min-width:0}}

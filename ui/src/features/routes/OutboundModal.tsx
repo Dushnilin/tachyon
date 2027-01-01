@@ -446,11 +446,16 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
   const detourSectionOpts = useMemo(
     () => [
       { value: '', label: '—' },
-      ...enabledTunnelSections
-        .filter((s) => !parseStringList(s.outbound_source_refs).includes(selfId))
+      ...allStoreSections
+        .filter(
+          (s) =>
+            isEnabled(s) &&
+            (isTunnelSection(s) || isDesyncSection(s)) &&
+            !parseStringList(s.outbound_source_refs).includes(selfId),
+        )
         .map((s) => ({ value: entityId(s), label: entityLabel(s) })),
     ],
-    [enabledTunnelSections, selfId],
+    [allStoreSections, selfId],
   );
   const netIfaces = useNetworkInterfaces();
   const ifaceOptsFor = (cur: string) => {

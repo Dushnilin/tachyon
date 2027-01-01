@@ -1940,7 +1940,13 @@ export function buildDashboardSections(
       const rawSubMeta = Array.isArray(cache.subscriptionMetadata)
         ? cache.subscriptionMetadata
         : [];
-      const subscriptionMeta: SubscriptionMetaItem[] = rawSubMeta.map((item, idx) => {
+      const subscriptionMeta: SubscriptionMetaItem[] = rawSubMeta
+        .filter((item) => {
+          const sid = asString(asRecord(item).sourceId).trim();
+          const src = sid ? sourcesById.get(sid) : undefined;
+          return !src || src.enabled === undefined || asBool(src.enabled, true);
+        })
+        .map((item, idx) => {
         const rec = asRecord(item);
         const trRec = asRecord(rec.traffic);
         const sIdx = asNumber(rec.sourceIndex, idx + 1);
@@ -2028,7 +2034,7 @@ export function buildDashboardSections(
         if (!cleanSid || visitedSourceIds.has(cleanSid)) return;
         visitedSourceIds.add(cleanSid);
         const src = sourcesById.get(cleanSid);
-        if (!src) return;
+        if (!src || (src.enabled !== undefined && !asBool(src.enabled, true))) return;
         referencedSourceIds.add(cleanSid);
         const sm = sourceMetaById.get(cleanSid);
         if (sm) {

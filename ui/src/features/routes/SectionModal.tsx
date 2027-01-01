@@ -304,8 +304,8 @@ export function SectionModal({
     () => allSections.filter((s) => entityId(s) !== entityId(draft)),
     [allSections, draft],
   );
-  const tunnelOtherSections = useMemo(
-    () => otherSections.filter((s) => !isSectionDesync(s) && !NON_TUNNEL_RE.test(sectionActionValue(s))),
+  const detourOtherSections = useMemo(
+    () => otherSections.filter((s) => isSectionDesync(s) || !NON_TUNNEL_RE.test(sectionActionValue(s))),
     [otherSections],
   );
   const dnsProtocol = asString(draft.dns_type, 'udp').toLowerCase();
@@ -897,7 +897,7 @@ export function SectionModal({
                     onChange={(val) => patch({ dns_detour_section: val })}
                     options={[
                       { value: '', label: '—' },
-                      ...tunnelOtherSections.map((s) => ({ value: entityId(s), label: entityLabel(s) })),
+                      ...detourOtherSections.map((s) => ({ value: entityId(s), label: entityLabel(s) })),
                     ]}
                   />
                 </FormRow>
@@ -1620,7 +1620,7 @@ export function SectionModal({
           {showServersTab && (
             <>
               {rowSw('outbound_detour_enabled', tr('Каскадное подключение', 'Cascade connection'))}
-              {asBool(draft.outbound_detour_enabled, false) && rowSel('outbound_detour_section', tr('Каскадное подключение через секцию', 'Connect via section'), [{ value: '', label: '—' }, ...tunnelOtherSections.map((s) => ({ value: entityId(s), label: entityLabel(s) }))])}
+              {asBool(draft.outbound_detour_enabled, false) && rowSel('outbound_detour_section', tr('Каскадное подключение через секцию', 'Connect via section'), [{ value: '', label: '—' }, ...detourOtherSections.map((s) => ({ value: entityId(s), label: entityLabel(s) }))])}
             </>
           )}
           {FILTER_CAPABLE_RE.test(action) && (

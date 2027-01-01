@@ -13,6 +13,7 @@ import { asBool, asNumber, asRecord, asString } from '../dashboard/helpers';
 import '../../styles/routes.css';
 import { BalancerModal } from './BalancerModal';
 import {
+  RouteBusyBar,
   StudioCardActions,
   StudioDeckBody,
   StudioOrderControls,
@@ -22,6 +23,7 @@ import {
   formatBalancerModeBadge,
   indexRefsByEntity,
   renderActionGlyph,
+  useRouteActionBusy,
 } from './studioHelpers';
 import { StudioDeckHeader } from './StudioDeckHeader';
 /* @tachyon-full-only:start */
@@ -51,6 +53,7 @@ export default function BalancersView(_props: ScreenProps) {
   const [dragOverId, setDragOverId] = useState<string | null>(null);
   const dragIdRef = useRef<string | null>(null);
 
+  const { isBusy } = useRouteActionBusy();
   const entities = useMemo(() => readStoreEntities(store), [store]);
 
   const usageByBalancer = useMemo(
@@ -121,10 +124,18 @@ export default function BalancersView(_props: ScreenProps) {
   };
 
   const handleToggle = (bal: JsonRecord, next: boolean) =>
-    execRouteSave(endpoints.balancers.save({ ...bal, enabled: next }));
+    execRouteSave(() => endpoints.balancers.save({ ...bal, enabled: next }), undefined, undefined, {
+      busyKey: entityId(bal),
+    });
 
   const handleDelete = (bal: JsonRecord) =>
-    deleteRouteEntity(tr('Удалить балансировщик?', 'Delete balancer?'), entityLabel(bal), () => endpoints.balancers.delete(entityId(bal)), tr('Удалено', 'Deleted'));
+    deleteRouteEntity(
+      tr('Удалить балансировщик?', 'Delete balancer?'),
+      entityLabel(bal),
+      () => endpoints.balancers.delete(entityId(bal)),
+      tr('Удалено', 'Deleted'),
+      entityId(bal),
+    );
 
   const handleMove = (id: string, dir: number, toIndex?: number) => {
     const prevStore = appStore.getState().store;
@@ -222,8 +233,9 @@ export default function BalancersView(_props: ScreenProps) {
             handleMove(fromId, 0, globalIdx);
           }
         }}
-        class={`tachyon-studio-card${enabled ? '' : ' is-disabled'}${dragOverId === bid ? ' is-drag-over' : ''}`}
+        class={`tachyon-studio-card${enabled ? '' : ' is-disabled'}${isBusy(bid) ? ' ty-card-busy' : ''}${dragOverId === bid ? ' is-drag-over' : ''}`}
         data-balancer-card={bid}
+        data-busy={isBusy(bid) ? '1' : undefined}
       >
         <div class="tachyon-studio-card__head">
           <div class="tachyon-studio-card__identity">
@@ -322,6 +334,7 @@ export default function BalancersView(_props: ScreenProps) {
 
   return (
     <section class="tachyon-studio-deck" data-view-mode={viewMode}>
+      <RouteBusyBar />
       <StudioDeckHeader
         kicker={tr('ВЫБОР УЗЛА И РЕЗЕРВИРОВАНИЕ', 'NODE SELECTION & FAILOVER')}
         title={tr('Настройки балансировщиков', 'Balancers')}

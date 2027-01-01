@@ -11,6 +11,7 @@ import { asNumber, asRecord, asString, prettyBytes } from '../dashboard/helpers'
 import '../../styles/routes.css';
 import { SectionModal } from './SectionModal';
 import {
+  RouteBusyBar,
   StudioCardActions,
   StudioDeckBody,
   StudioOrderControls,
@@ -21,6 +22,7 @@ import {
   extractSourceNodes,
   renderActionGlyph,
   renderServiceGlyph,
+  useRouteActionBusy,
 } from './studioHelpers';
 import { StudioDeckHeader } from './StudioDeckHeader';
 import {
@@ -83,6 +85,7 @@ export default function SectionsView(_props: ScreenProps) {
   const [traceBusy, setTraceBusy] = useState(false);
   const [traceResult, setTraceResult] = useState<string>('');
 
+  const { isBusy } = useRouteActionBusy();
   const entities = useMemo(() => readStoreEntities(store), [store]);
   const proxyMode = asString(asRecord(store?.settings).proxy_mode, 'redirect').toLowerCase();
 
@@ -181,8 +184,10 @@ export default function SectionsView(_props: ScreenProps) {
           community_lists: ['gaming_mods_stats', 'faceit', 'epicgames', 'riot', 'cs2_dota2'],
         };
     void execRouteSave(
-      endpoints.sections.save(next),
+      () => endpoints.sections.save(next),
       acEnabled ? tr('Отключено', 'Disabled') : tr('Сохранено', 'Saved'),
+      undefined,
+      { busyKey: 'sec_anticheat_bypass', pendingMsg: tr('Сохранение…', 'Saving…') },
     );
   };
 
@@ -211,7 +216,9 @@ export default function SectionsView(_props: ScreenProps) {
   };
 
   const handleToggle = (sec: JsonRecord, next: boolean) =>
-    execRouteSave(endpoints.sections.save({ ...sec, enabled: next }));
+    execRouteSave(() => endpoints.sections.save({ ...sec, enabled: next }), undefined, undefined, {
+      busyKey: entityId(sec),
+    });
 
   const handleClone = (sec: JsonRecord) =>
     cloneRouteEntity(sec, 'sec', endpoints.sections.save, tr('Клонировано', 'Cloned'));
@@ -238,7 +245,13 @@ export default function SectionsView(_props: ScreenProps) {
     setReordering(true);
     try {
       const ok = await execRouteSave(
-        endpoints.sections.reorder(toIndex !== undefined || finalIdx !== fromIdx + dir ? { id, to_index: finalIdx } : { id, dir }),
+        () =>
+          endpoints.sections.reorder(
+            toIndex !== undefined || finalIdx !== fromIdx + dir ? { id, to_index: finalIdx } : { id, dir },
+          ),
+        undefined,
+        undefined,
+        { busyKey: id },
       );
       if (!ok && prevStore) appStore.setState({ store: prevStore });
     } finally {
@@ -247,7 +260,13 @@ export default function SectionsView(_props: ScreenProps) {
   };
 
   const handleDelete = (sec: JsonRecord) =>
-    deleteRouteEntity(tr('Удалить секцию?', 'Delete section?'), entityLabel(sec), () => endpoints.sections.delete(entityId(sec)), tr('Удалено', 'Deleted'));
+    deleteRouteEntity(
+      tr('Удалить секцию?', 'Delete section?'),
+      entityLabel(sec),
+      () => endpoints.sections.delete(entityId(sec)),
+      tr('Удалено', 'Deleted'),
+      entityId(sec),
+    );
 
   const renderSectionCard = (sec: JsonRecord) => {
     const sid = entityId(sec);
@@ -387,8 +406,9 @@ export default function SectionsView(_props: ScreenProps) {
             void handleMove(fromId, 0, globalIdx);
           }
         }}
-        class={`tachyon-studio-card${enabled ? '' : ' is-disabled'}${dragOverId === sid ? ' is-drag-over' : ''}`}
+        class={`tachyon-studio-card${enabled ? '' : ' is-disabled'}${isBusy(sid) ? ' ty-card-busy' : ''}${dragOverId === sid ? ' is-drag-over' : ''}`}
         data-section-card={sid}
+        data-busy={isBusy(sid) ? '1' : undefined}
         data-pipeline-row={viewMode === 'pipeline' ? sid : undefined}
       >
         <div class="tachyon-studio-card__head">
@@ -594,6 +614,7 @@ export default function SectionsView(_props: ScreenProps) {
 
   return (
     <section class="tachyon-studio-deck" data-view-mode={viewMode}>
+      <RouteBusyBar />
       <StudioDeckHeader
         kicker={tr('МАРШРУТИЗАЦИЯ', 'ROUTING')}
         title={tr('Настройки секций маршрутизации', 'Routing Sections')}

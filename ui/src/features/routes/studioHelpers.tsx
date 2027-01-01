@@ -10,7 +10,7 @@ import { qrSvgDataUri } from '../../helpers/qr';
 import { tr } from '../../i18n';
 import { appStore } from '../../store/appStore';
 import { closeModal, openModal } from '../../store/modalStore';
-import { showToast } from '../../store/toastStore';
+import { dismissToast, showToast } from '../../store/toastStore';
 import { asNumber, asString, decodeSubHeaderValue, prettyBytes } from '../dashboard/helpers';
 import { entityId, entityLabel, makeId, parseStringList, refreshStoreSnapshot } from './types';
 
@@ -38,13 +38,54 @@ export function pluralRu(n: number, one: string, few: string, many: string): str
   return a >= 11 && a <= 19 ? many : r === 1 ? one : r >= 2 && r <= 4 ? few : many;
 }
 
+const routeBusyKeys = new Set<string>();
+let routePendingOps = 0;
+const routeBusyListeners = new Set<() => void>();
+
+function emitRouteBusy(): void {
+  for (const fn of routeBusyListeners) fn();
+}
+
+export function useRouteActionBusy(): { pendingOps: number; isBusy: (key?: string) => boolean } {
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    const fn = () => setTick((t) => t + 1);
+    routeBusyListeners.add(fn);
+    return () => {
+      routeBusyListeners.delete(fn);
+    };
+  }, []);
+  return {
+    pendingOps: routePendingOps,
+    isBusy: (key?: string) => (key ? routeBusyKeys.has(key) : routePendingOps > 0),
+  };
+}
+
+export function RouteBusyBar() {
+  const { pendingOps } = useRouteActionBusy();
+  if (pendingOps <= 0) return null;
+  return <div class="ty-route-busy-bar" data-route-busy-bar role="progressbar" aria-busy="true" />;
+}
+
+export interface RouteSaveOpts {
+  busyKey?: string;
+  pendingMsg?: string;
+}
+
 export async function execRouteSave(
-  req: Promise<JsonRecord>,
+  req: Promise<JsonRecord> | (() => Promise<JsonRecord>),
   okMsg?: string,
   failMsg?: string,
+  opts?: RouteSaveOpts,
 ): Promise<boolean> {
+  const key = opts?.busyKey?.trim();
+  if (key && routeBusyKeys.has(key)) return false;
+  if (key) routeBusyKeys.add(key);
+  routePendingOps += 1;
+  emitRouteBusy();
+  const pendingId = opts?.pendingMsg ? showToast(opts.pendingMsg, 'info', 0) : '';
   try {
-    const resp = await req;
+    const resp = await (typeof req === 'function' ? req() : req);
     if (resp.ok === false) {
       showToast(asString(resp.error, failMsg ?? tr('Ошибка', 'Error')), 'error');
       return false;
@@ -55,6 +96,11 @@ export async function execRouteSave(
   } catch (err) {
     showToast(err instanceof Error ? err.message : String(err), 'error');
     return false;
+  } finally {
+    if (pendingId) dismissToast(pendingId);
+    routePendingOps = Math.max(0, routePendingOps - 1);
+    if (key) routeBusyKeys.delete(key);
+    emitRouteBusy();
   }
 }
 
@@ -63,6 +109,7 @@ export const cloneRouteEntity = (
   prefix: string,
   save: (p: JsonRecord) => Promise<JsonRecord>,
   okMsg: string,
+  busyKey?: string,
 ) => {
   const title = `${entityLabel(rec)} (${tr('копия', 'copy')})`;
   const copy: JsonRecord = { ...rec, id: makeId(prefix) };
@@ -74,7 +121,10 @@ export const cloneRouteEntity = (
     copy.name = title;
     delete copy.label;
   }
-  return execRouteSave(save(copy), okMsg);
+  return execRouteSave(() => save(copy), okMsg, undefined, {
+    busyKey: busyKey ?? entityId(rec),
+    pendingMsg: tr('Клонирование…', 'Cloning…'),
+  });
 };
 
 export async function deleteRouteEntity(
@@ -82,9 +132,13 @@ export async function deleteRouteEntity(
   message: string,
   del: () => Promise<JsonRecord>,
   okMsg: string,
+  busyKey?: string,
 ): Promise<boolean> {
   return (await confirmDialog({ title, message, danger: true, confirmLabel: tr('Удалить', 'Delete') }))
-    ? execRouteSave(del(), okMsg)
+    ? execRouteSave(() => del(), okMsg, undefined, {
+        busyKey,
+        pendingMsg: tr('Удаление…', 'Deleting…'),
+      })
     : false;
 }
 

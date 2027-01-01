@@ -18,6 +18,7 @@ import '../../styles/routes.css';
 import { OutboundGroupsPanel } from './OutboundGroupsPanel';
 import { OutboundModal } from './OutboundModal';
 import {
+  RouteBusyBar,
   StudioCardActions,
   StudioDeckBody,
   StudioNodeTable,
@@ -35,6 +36,7 @@ import {
   indexRefsByEntity,
   renderActionGlyph,
   shortenUrl,
+  useRouteActionBusy,
 } from './studioHelpers';
 import { StudioDeckHeader } from './StudioDeckHeader';
 import {
@@ -85,6 +87,7 @@ export default function OutboundsView(_props: ScreenProps) {
   const [probeSummary, setProbeSummary] = useState<string | null>(null);
   const [probeRows, setProbeRows] = useState<ProbeRow[]>([]);
 
+  const { isBusy } = useRouteActionBusy();
   const entities = useMemo(() => readStoreEntities(store), [store]);
 
   const sectionsBySource = useMemo(
@@ -159,8 +162,10 @@ export default function OutboundsView(_props: ScreenProps) {
     setBusyId(sid);
     try {
       await execRouteSave(
-        endpoints.sources.amneziaSync({ id: sid, key, protocol: asString(src.amnezia_premium_protocol, 'auto'), countries }),
+        () => endpoints.sources.amneziaSync({ id: sid, key, protocol: asString(src.amnezia_premium_protocol, 'auto'), countries }),
         tr('Синхронизировано', 'Synced'),
+        undefined,
+        { busyKey: sid, pendingMsg: tr('Сохранение…', 'Saving…') },
       );
     } finally {
       setBusyId(null);
@@ -168,7 +173,9 @@ export default function OutboundsView(_props: ScreenProps) {
   };
 
   const handleToggle = (src: JsonRecord, next: boolean) =>
-    execRouteSave(endpoints.sources.save({ ...src, enabled: next }));
+    execRouteSave(() => endpoints.sources.save({ ...src, enabled: next }), undefined, undefined, {
+      busyKey: entityId(src),
+    });
 
   const handleClone = (src: JsonRecord) =>
     cloneRouteEntity(src, 'src', endpoints.sources.save, tr('Клонировано', 'Cloned'));
@@ -176,7 +183,10 @@ export default function OutboundsView(_props: ScreenProps) {
   const handleRefresh = async (id: string) => {
     setBusyId(id || '__all__');
     try {
-      await execRouteSave(endpoints.sources.refresh({ id }), tr('Обновлено', 'Updated'));
+      await execRouteSave(() => endpoints.sources.refresh({ id }), tr('Обновлено', 'Updated'), undefined, {
+        busyKey: id || '__all__',
+        pendingMsg: tr('Обновление…', 'Updating…'),
+      });
     } finally {
       setBusyId(null);
     }
@@ -236,7 +246,13 @@ export default function OutboundsView(_props: ScreenProps) {
   };
 
   const handleDelete = (src: JsonRecord) =>
-    deleteRouteEntity(tr('Удалить источник?', 'Delete source?'), entityLabel(src), () => endpoints.sources.delete(entityId(src)), tr('Удалено', 'Deleted'));
+    deleteRouteEntity(
+      tr('Удалить источник?', 'Delete source?'),
+      entityLabel(src),
+      () => endpoints.sources.delete(entityId(src)),
+      tr('Удалено', 'Deleted'),
+      entityId(src),
+    );
 
   const handleProbeUrl = async () => {
     const url = probeUrl.trim();
@@ -414,8 +430,9 @@ export default function OutboundsView(_props: ScreenProps) {
             handleMove(fromId, 0, globalIdx);
           }
         }}
-        class={`tachyon-studio-card tachyon-studio-card--source tachyon-studio-card--source-compact${enabled ? '' : ' is-disabled'}${expanded ? ' is-expanded' : ''}${dragOverId === sid ? ' is-drag-over' : ''}`}
+        class={`tachyon-studio-card tachyon-studio-card--source tachyon-studio-card--source-compact${enabled ? '' : ' is-disabled'}${isBusy(sid) ? ' ty-card-busy' : ''}${expanded ? ' is-expanded' : ''}${dragOverId === sid ? ' is-drag-over' : ''}`}
         data-source-card={sid}
+        data-busy={isBusy(sid) ? '1' : undefined}
       >
         <div class="tachyon-studio-card__head">
           <div class="tachyon-studio-card__identity ty-ptr" onClick={toggleExpanded}>
@@ -560,6 +577,7 @@ export default function OutboundsView(_props: ScreenProps) {
 
   return (
     <section class="tachyon-studio-deck" data-view-mode={viewMode}>
+      <RouteBusyBar />
       <StudioDeckHeader
         kicker={tr('ИСХОДЯЩИЕ УЗЛЫ', 'OUTBOUND SOURCES')}
         title={tr('Узлы и подписки', 'Nodes & Subscriptions')}

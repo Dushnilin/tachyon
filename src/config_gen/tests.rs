@@ -17720,6 +17720,103 @@ mod reserved_outbound_tag_tests {
     }
 
     #[test]
+    fn test_proxy_section_and_source_can_detour_through_desync_section() {
+        let mut store = RouterStoreData::factory_defaults();
+        store.outbound_sources = vec![
+            OutboundSource {
+                id: "src_desync".into(),
+                enabled: true,
+                name: "MyDesync".into(),
+                source_type: "desync".into(),
+                desync_preset: "adaptive".into(),
+                ..Default::default()
+            },
+            OutboundSource {
+                id: "src_vless_sec".into(),
+                enabled: true,
+                name: "VlessSec".into(),
+                source_type: "vless".into(),
+                server: "198.51.100.10".into(),
+                server_port: 443,
+                uuid: "11111111-1111-1111-1111-111111111111".into(),
+                ..Default::default()
+            },
+            OutboundSource {
+                id: "src_vless_detour".into(),
+                enabled: true,
+                name: "VlessDetour".into(),
+                source_type: "vless".into(),
+                server: "198.51.100.20".into(),
+                server_port: 443,
+                uuid: "22222222-2222-2222-2222-222222222222".into(),
+                outbound_detour_enabled: true,
+                outbound_detour_section: "sec_ds".into(),
+                ..Default::default()
+            },
+        ];
+        store.sections = vec![
+            RoutingSection {
+                id: "sec_ds".into(),
+                enabled: true,
+                label: "DesyncPipe".into(),
+                connection_type: "desync".into(),
+                action: "desync".into(),
+                outbound_source_refs: vec!["src_desync".into()],
+                user_domains: vec!["ds.example".into()],
+                ..Default::default()
+            },
+            RoutingSection {
+                id: "sec_vpn".into(),
+                enabled: true,
+                label: "VpnViaDs".into(),
+                connection_type: "proxy".into(),
+                action: "connection".into(),
+                outbound_source_refs: vec!["src_vless_sec".into()],
+                outbound_detour_enabled: true,
+                outbound_detour_section: "sec_ds".into(),
+                user_domains: vec!["vpn.example".into()],
+                ..Default::default()
+            },
+            RoutingSection {
+                id: "sec_vpn2".into(),
+                enabled: true,
+                label: "VpnSrcViaDs".into(),
+                connection_type: "proxy".into(),
+                action: "connection".into(),
+                outbound_source_refs: vec!["src_vless_detour".into()],
+                user_domains: vec!["vpn2.example".into()],
+                ..Default::default()
+            },
+        ];
+
+        let cfg = compile_core_config(&store).expect("compile detour via desync");
+        let obs = cfg["outbounds"].as_array().expect("outbounds");
+        let ds_tag = obs
+            .iter()
+            .find(|o| o["type"] == "desync")
+            .and_then(|o| o["tag"].as_str())
+            .expect("desync outbound present");
+        let vless_sec = obs
+            .iter()
+            .find(|o| o["type"] == "vless" && o["server"] == "198.51.100.10")
+            .expect("section vless outbound");
+        let vless_src = obs
+            .iter()
+            .find(|o| o["type"] == "vless" && o["server"] == "198.51.100.20")
+            .expect("source vless outbound");
+        assert_eq!(
+            vless_sec["detour"].as_str(),
+            Some(ds_tag),
+            "section detour should resolve sec_ds to {ds_tag}: {vless_sec}"
+        );
+        assert_eq!(
+            vless_src["detour"].as_str(),
+            Some(ds_tag),
+            "source detour should resolve sec_ds to {ds_tag}: {vless_src}"
+        );
+    }
+
+    #[test]
     fn break_outbound_detour_cycles_strips_self_loop_and_group_cycle_and_keeps_acyclic_chain() {
         // 1. Direct OpenVPN self-detour via section ID (#832) + OpenVPN .ovpn profile with
         //    udp:4545, auth SHA512, tls-crypt, no explicit cipher.

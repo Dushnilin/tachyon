@@ -3653,4 +3653,58 @@ describe('DashboardView (1-to-1 with v2.0.5-beta.8)', () => {
     expect(titleWrap.style.minWidth).toBe('0px');
     expect(titleWrap.style.overflow).toBe('hidden');
   });
+
+  it('excludes disabled sources from active section subscriptionMeta, nodes, and protocols (#35683)', () => {
+    const sections = buildDashboardSections(
+      {
+        sections: [
+          {
+            id: 'sec_main',
+            label: 'Main Rule',
+            enabled: true,
+            action: 'connection',
+            connection_type: 'proxy',
+            outbound_source_refs: ['sub_on', 'sub_off'],
+          },
+        ],
+        outbound_sources: [
+          {
+            id: 'sub_on',
+            name: 'Sub On',
+            source_type: 'subscription',
+            enabled: true,
+            cached_nodes: [{ tag: 'EnabledNode', type: 'vless', transport: 'tcp' }],
+          },
+          {
+            id: 'sub_off',
+            name: 'Sub Off',
+            source_type: 'subscription',
+            enabled: false,
+            cached_nodes: [{ tag: 'DisabledNode', type: 'hysteria2', transport: 'quic' }],
+          },
+        ],
+      },
+      {
+        section_cache: {
+          sec_main: {
+            subscriptionMetadata: [
+              { sourceId: 'sub_on', sourceIndex: 1, title: 'Sub On', nodeCount: 1, totalCount: 1 },
+              { sourceId: 'sub_off', sourceIndex: 2, title: 'Sub Off', nodeCount: 1, totalCount: 1 },
+            ],
+          },
+        },
+      },
+      parseConnectionsSnapshot([], null, {}),
+      new Map(),
+      new Map(),
+      {},
+      [],
+    );
+    expect(sections).toHaveLength(1);
+    const sec = sections[0];
+    expect(sec.subscriptionMeta.map((m) => m.sourceId)).toEqual(['sub_on']);
+    expect(sec.members.map((n) => n.tag)).toContain('EnabledNode');
+    expect(sec.members.map((n) => n.tag)).not.toContain('DisabledNode');
+    expect(sec.protocolSummary.toLowerCase()).not.toContain('hysteria2');
+  });
 });

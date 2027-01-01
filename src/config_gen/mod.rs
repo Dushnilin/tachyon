@@ -7624,6 +7624,13 @@ fn compile_core_config_with_rt_dir(
             }
         }
 
+        apply_section_outbound_detours(
+            &store.sections,
+            section_outbound_tags,
+            outbounds,
+            endpoints,
+        );
+
         // Resolve any `detour` referencing a RoutingSection ID to its compiled outbound tag.
         for item in outbounds.iter_mut().chain(endpoints.iter_mut()) {
             if let Some(obj) = item.as_object_mut()
@@ -11750,6 +11757,116 @@ fn apply_route_overrides_to_rule(
 
 /// Remove any `detour` field on an outbound or endpoint that creates a self-loop
 /// or cycle (directly via `detour` chains or indirectly through group `outbounds`).
+fn collect_reachable_tags(
+    root: &str,
+    group_members: &HashMap<String, Vec<String>>,
+) -> HashSet<String> {
+    let mut visited = HashSet::new();
+    let mut stack = vec![root.to_string()];
+    while let Some(tag) = stack.pop() {
+        if !visited.insert(tag.clone()) {
+            continue;
+        }
+        if let Some(members) = group_members.get(&tag) {
+            for m in members {
+                if !visited.contains(m) {
+                    stack.push(m.clone());
+                }
+            }
+        }
+    }
+    visited
+}
+
+fn apply_section_outbound_detours(
+    sections: &[RoutingSection],
+    section_outbound_tags: &HashMap<String, String>,
+    outbounds: &mut [Value],
+    endpoints: &mut [Value],
+) {
+    let mut group_members: HashMap<String, Vec<String>> = HashMap::new();
+    for item in outbounds.iter() {
+        let Some(obj) = item.as_object() else {
+            continue;
+        };
+        let otype = obj.get("type").and_then(Value::as_str).unwrap_or("");
+        if !matches!(
+            otype,
+            "selector" | "urltest" | "fallback" | "priority" | "loadbalance"
+        ) {
+            continue;
+        }
+        let Some(tag) = obj.get("tag").and_then(Value::as_str) else {
+            continue;
+        };
+        let members: Vec<String> = obj
+            .get("outbounds")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(String::from)
+                    .collect()
+            })
+            .unwrap_or_default();
+        if !members.is_empty() {
+            group_members.insert(tag.to_string(), members);
+        }
+    }
+
+    for sec in sections {
+        if !sec.enabled || !sec.outbound_detour_enabled {
+            continue;
+        }
+        let det_ref = sec.outbound_detour_section.trim();
+        if det_ref.is_empty() || det_ref == sec.id {
+            continue;
+        }
+        let Some(sec_root) = section_outbound_tags.get(&sec.id).map(String::as_str) else {
+            continue;
+        };
+        let det_tag = section_outbound_tags
+            .get(det_ref)
+            .map(String::as_str)
+            .unwrap_or(det_ref);
+        if det_tag.is_empty() || matches!(det_tag, "direct" | "block") || det_tag == sec_root {
+            continue;
+        }
+        let sec_leaves = collect_reachable_tags(sec_root, &group_members);
+        let det_reachable = collect_reachable_tags(det_tag, &group_members);
+        for item in outbounds.iter_mut().chain(endpoints.iter_mut()) {
+            let Some(obj) = item.as_object_mut() else {
+                continue;
+            };
+            let Some(tag) = obj.get("tag").and_then(Value::as_str) else {
+                continue;
+            };
+            if !sec_leaves.contains(tag) || tag == det_tag || det_reachable.contains(tag) {
+                continue;
+            }
+            if obj.contains_key("detour") {
+                continue;
+            }
+            let otype = obj.get("type").and_then(Value::as_str).unwrap_or("");
+            if matches!(
+                otype,
+                "" | "direct"
+                    | "block"
+                    | "dns"
+                    | "desync"
+                    | "selector"
+                    | "urltest"
+                    | "fallback"
+                    | "priority"
+                    | "loadbalance"
+            ) {
+                continue;
+            }
+            obj.set_val("detour", json!(det_tag));
+        }
+    }
+}
+
 fn break_outbound_detour_cycles(outbounds: &mut [Value], endpoints: &mut [Value]) {
     fn tag_of(item: &Value) -> Option<String> {
         item.get("tag")

@@ -2508,6 +2508,7 @@ fn collect_section_sources_with_owner<'a>(
     let mut seen_global: std::collections::HashSet<&str> = std::collections::HashSet::new();
     let mut result = Vec::new();
     let include_all = section.is_empty() || section == "all" || section == "_sources";
+    let allow_disabled = section == "_sources";
 
     let source_by_id: std::collections::HashMap<&str, &'a crate::store::OutboundSource> = store
         .outbound_sources
@@ -2524,14 +2525,19 @@ fn collect_section_sources_with_owner<'a>(
     let sec_by_id: std::collections::HashMap<&str, &'a crate::store::RoutingSection> =
         store.sections.iter().map(|s| (s.id.as_str(), s)).collect();
 
+    #[allow(clippy::too_many_arguments)]
     fn push_source<'a>(
         owner_sec: &str,
         src: &'a crate::store::OutboundSource,
         sec_hidden: bool,
+        allow_disabled: bool,
         seen: &mut std::collections::HashSet<(String, &'a str)>,
         seen_global: &mut std::collections::HashSet<&'a str>,
         result: &mut Vec<(String, &'a crate::store::OutboundSource, bool)>,
     ) {
+        if !allow_disabled && !src.enabled {
+            return;
+        }
         if seen.insert((owner_sec.to_string(), src.id.as_str())) {
             seen_global.insert(src.id.as_str());
             result.push((owner_sec.to_string(), src, src.hidden || sec_hidden));
@@ -2543,6 +2549,7 @@ fn collect_section_sources_with_owner<'a>(
         owner_sec: &str,
         gref: &str,
         sec_hidden: bool,
+        allow_disabled: bool,
         store: &'a crate::store::RouterStoreData,
         group_by_id: &std::collections::HashMap<&str, &'a crate::store::OutboundGroup>,
         source_by_id: &std::collections::HashMap<&str, &'a crate::store::OutboundSource>,
@@ -2562,7 +2569,15 @@ fn collect_section_sources_with_owner<'a>(
                 && grp.backup_refs.is_empty());
         if is_wildcard {
             for src in store.outbound_sources.iter().filter(|src| src.enabled) {
-                push_source(owner_sec, src, sec_hidden, seen, seen_global, result);
+                push_source(
+                    owner_sec,
+                    src,
+                    sec_hidden,
+                    allow_disabled,
+                    seen,
+                    seen_global,
+                    result,
+                );
             }
         }
         for sref in grp
@@ -2572,7 +2587,15 @@ fn collect_section_sources_with_owner<'a>(
             .chain(grp.backup_refs.iter())
         {
             if let Some(src) = source_by_id.get(sref.as_str()).copied() {
-                push_source(owner_sec, src, sec_hidden, seen, seen_global, result);
+                push_source(
+                    owner_sec,
+                    src,
+                    sec_hidden,
+                    allow_disabled,
+                    seen,
+                    seen_global,
+                    result,
+                );
             }
         }
     }
@@ -2582,6 +2605,7 @@ fn collect_section_sources_with_owner<'a>(
         owner_sec: &str,
         sec: &'a crate::store::RoutingSection,
         depth: usize,
+        allow_disabled: bool,
         visited: &mut std::collections::HashSet<&'a str>,
         store: &'a crate::store::RouterStoreData,
         source_by_id: &std::collections::HashMap<&str, &'a crate::store::OutboundSource>,
@@ -2598,7 +2622,15 @@ fn collect_section_sources_with_owner<'a>(
         let before = result.len();
         for sref in &sec.outbound_source_refs {
             if let Some(src) = source_by_id.get(sref.as_str()).copied() {
-                push_source(owner_sec, src, sec.hidden, seen, seen_global, result);
+                push_source(
+                    owner_sec,
+                    src,
+                    sec.hidden,
+                    allow_disabled,
+                    seen,
+                    seen_global,
+                    result,
+                );
             }
         }
         for gref in std::iter::once(&sec.outbound_group_ref)
@@ -2610,6 +2642,7 @@ fn collect_section_sources_with_owner<'a>(
                     owner_sec,
                     gref.as_str(),
                     sec.hidden,
+                    allow_disabled,
                     store,
                     group_by_id,
                     source_by_id,
@@ -2618,7 +2651,15 @@ fn collect_section_sources_with_owner<'a>(
                     result,
                 );
                 if let Some(src) = source_by_id.get(gref.as_str()).copied() {
-                    push_source(owner_sec, src, sec.hidden, seen, seen_global, result);
+                    push_source(
+                        owner_sec,
+                        src,
+                        sec.hidden,
+                        allow_disabled,
+                        seen,
+                        seen_global,
+                        result,
+                    );
                 }
             }
         }
@@ -2637,6 +2678,7 @@ fn collect_section_sources_with_owner<'a>(
                         owner_sec,
                         t,
                         sec.hidden,
+                        allow_disabled,
                         store,
                         group_by_id,
                         source_by_id,
@@ -2645,7 +2687,15 @@ fn collect_section_sources_with_owner<'a>(
                         result,
                     );
                     if let Some(src) = source_by_id.get(t).copied() {
-                        push_source(owner_sec, src, sec.hidden, seen, seen_global, result);
+                        push_source(
+                            owner_sec,
+                            src,
+                            sec.hidden,
+                            allow_disabled,
+                            seen,
+                            seen_global,
+                            result,
+                        );
                     }
                 }
             }
@@ -2657,6 +2707,7 @@ fn collect_section_sources_with_owner<'a>(
                     owner_sec,
                     child_sec,
                     depth + 1,
+                    allow_disabled,
                     visited,
                     store,
                     source_by_id,
@@ -2672,6 +2723,7 @@ fn collect_section_sources_with_owner<'a>(
                     owner_sec,
                     trimmed,
                     sec.hidden,
+                    allow_disabled,
                     store,
                     group_by_id,
                     source_by_id,
@@ -2680,7 +2732,15 @@ fn collect_section_sources_with_owner<'a>(
                     result,
                 );
             } else if let Some(src) = source_by_id.get(trimmed).copied() {
-                push_source(owner_sec, src, sec.hidden, seen, seen_global, result);
+                push_source(
+                    owner_sec,
+                    src,
+                    sec.hidden,
+                    allow_disabled,
+                    seen,
+                    seen_global,
+                    result,
+                );
             }
         }
         // Proxy/group section with no explicit refs falls back to the enabled source pool
@@ -2698,7 +2758,15 @@ fn collect_section_sources_with_owner<'a>(
         {
             for src in &store.outbound_sources {
                 if src.enabled {
-                    push_source(owner_sec, src, sec.hidden, seen, seen_global, result);
+                    push_source(
+                        owner_sec,
+                        src,
+                        sec.hidden,
+                        allow_disabled,
+                        seen,
+                        seen_global,
+                        result,
+                    );
                 }
             }
         }
@@ -2720,6 +2788,7 @@ fn collect_section_sources_with_owner<'a>(
             &sec.id,
             sec,
             0,
+            allow_disabled,
             &mut visited,
             store,
             &source_by_id,
@@ -2739,6 +2808,9 @@ fn collect_section_sources_with_owner<'a>(
             .map(|s| s.id.clone())
             .unwrap_or_else(|| "Main".to_string());
         for src in &store.outbound_sources {
+            if !allow_disabled && !src.enabled {
+                continue;
+            }
             if seen_global.insert(src.id.as_str()) {
                 result.push((fallback_sec.clone(), src, src.hidden));
             }
@@ -3429,14 +3501,17 @@ fn read_pure_rust_subscription_metadata_with_prepared(
             owned_built.as_slice()
         };
         let visible_count = built.iter().filter(|(_, _, vis)| *vis).count();
-        let (effective_node_count, hidden_count, total_count) =
-            if !src.enabled && built.is_empty() && !src.cached_nodes.is_empty() {
-                let total = src.cached_nodes.len();
-                (total, 0, total)
-            } else {
-                let total = built.len();
-                (visible_count, total.saturating_sub(visible_count), total)
-            };
+        let (effective_node_count, hidden_count, total_count) = if section == "_sources"
+            && !src.enabled
+            && built.is_empty()
+            && !src.cached_nodes.is_empty()
+        {
+            let total = src.cached_nodes.len();
+            (total, 0, total)
+        } else {
+            let total = built.len();
+            (visible_count, total.saturating_sub(visible_count), total)
+        };
         obj.insert("nodeCount".into(), json!(effective_node_count));
         obj.insert("hiddenCount".into(), json!(hidden_count));
         obj.insert("totalCount".into(), json!(total_count));

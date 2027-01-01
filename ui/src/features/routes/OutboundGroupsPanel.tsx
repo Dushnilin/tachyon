@@ -451,9 +451,12 @@ export function OutboundGroupsPanel({
                           <Switch
                             checked={enabled}
                             onChange={(next) =>
-                              void execRouteSave(endpoints.groups.save({ ...grp, enabled: next })).then(
-                                (ok) => ok && onChanged(),
-                              )
+                              void execRouteSave(
+                                () => endpoints.groups.save({ ...grp, enabled: next }),
+                                undefined,
+                                undefined,
+                                { busyKey: gid },
+                              ).then((ok) => ok && onChanged())
                             }
                           />
                         }

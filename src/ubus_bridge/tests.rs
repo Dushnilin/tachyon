@@ -28,6 +28,84 @@ async fn lightweight_cli_log_handler_uses_only_recent_log_snapshot() {
 }
 
 #[test]
+fn test_disabled_source_excluded_from_active_section_metadata_kept_in_sources() {
+    use crate::store::{OutboundGroup, ParsedProxyNode, RouterStoreData};
+
+    let mk_node = |tag: &str, ip: &str| ParsedProxyNode {
+        tag: tag.into(),
+        protocol: "vless".into(),
+        server: ip.into(),
+        server_port: 443,
+        ..Default::default()
+    };
+
+    let mut store = RouterStoreData::default();
+    store.sections.clear();
+    store.outbound_sources.clear();
+    store.outbound_groups.clear();
+
+    store.outbound_sources.push(OutboundSource {
+        id: "sub_on".into(),
+        name: "Sub On".into(),
+        source_type: "subscription".into(),
+        enabled: true,
+        cached_nodes: vec![mk_node("node-on", "1.1.1.1")],
+        ..Default::default()
+    });
+    store.outbound_sources.push(OutboundSource {
+        id: "sub_off".into(),
+        name: "Sub Off".into(),
+        source_type: "subscription".into(),
+        enabled: false,
+        cached_nodes: vec![
+            mk_node("node-off-1", "2.2.2.2"),
+            mk_node("node-off-2", "3.3.3.3"),
+        ],
+        ..Default::default()
+    });
+    store.outbound_sources.push(OutboundSource {
+        id: "sub_off_grp".into(),
+        name: "Sub Off Grp".into(),
+        source_type: "subscription".into(),
+        enabled: false,
+        cached_nodes: vec![mk_node("node-off-grp", "4.4.4.4")],
+        ..Default::default()
+    });
+    store.outbound_groups.push(OutboundGroup {
+        id: "grp_mixed".into(),
+        name: "Mixed".into(),
+        enabled: true,
+        source_refs: vec!["sub_off_grp".into()],
+        ..Default::default()
+    });
+    store.sections.push(RoutingSection {
+        id: "sec_main".into(),
+        label: "Main".into(),
+        enabled: true,
+        action: "connection".into(),
+        connection_type: "proxy".into(),
+        outbound_source_refs: vec!["sub_on".into(), "sub_off".into()],
+        outbound_group_refs: vec!["grp_mixed".into()],
+        ..Default::default()
+    });
+
+    let sec_meta = read_pure_rust_subscription_metadata_with_prepared(&store, "sec_main", None);
+    let sec_arr = sec_meta.as_array().expect("sec_meta array");
+    assert_eq!(sec_arr.len(), 1);
+    assert_eq!(sec_arr[0]["sourceId"], "sub_on");
+    assert_eq!(sec_arr[0]["sourceIndex"], 1);
+
+    let all_meta = read_pure_rust_subscription_metadata_with_prepared(&store, "_sources", None);
+    let all_arr = all_meta.as_array().expect("all_meta array");
+    assert_eq!(all_arr.len(), 3);
+    let off = all_arr
+        .iter()
+        .find(|v| v["sourceId"] == "sub_off")
+        .expect("sub_off in _sources");
+    assert_eq!(off["nodeCount"], 2);
+}
+
+#[test]
 fn read_log_tail_returns_last_lines_even_when_file_is_large() {
     let path = std::env::temp_dir().join(format!(
         "tachyon-log-tail-{}-{}.log",
@@ -963,12 +1041,14 @@ fn resolve_subscription_cli_target_selects_individual_source() {
         id: "sub_one".to_string(),
         name: "First".to_string(),
         source_type: "subscription".to_string(),
+        enabled: true,
         ..Default::default()
     });
     store.outbound_sources.push(crate::store::OutboundSource {
         id: "sub_two".to_string(),
         name: "Second".to_string(),
         source_type: "subscription".to_string(),
+        enabled: true,
         ..Default::default()
     });
     store.sections.clear();
@@ -1367,16 +1447,19 @@ fn resolve_clash_proxy_for_target_resolves_section_and_selector_tags() {
         crate::store::OutboundSource {
             id: "src_TrustTunnel".to_string(),
             source_type: "trusttunnel".to_string(),
+            enabled: true,
             ..Default::default()
         },
         crate::store::OutboundSource {
             id: "src_mieru_DeluxHost_Miery".to_string(),
             source_type: "mieru".to_string(),
+            enabled: true,
             ..Default::default()
         },
         crate::store::OutboundSource {
             id: "src_awg_WARP".to_string(),
             source_type: "amneziawg".to_string(),
+            enabled: true,
             ..Default::default()
         },
     ];
@@ -1881,6 +1964,7 @@ fn resolve_subscription_cli_target_resolves_single_source_and_case_insensitive_s
         .map(|id| crate::store::OutboundSource {
             id: id.to_string(),
             source_type: "subscription".to_string(),
+            enabled: true,
             ..Default::default()
         })
         .collect();

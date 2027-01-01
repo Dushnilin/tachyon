@@ -2139,7 +2139,7 @@ describe('Task 7: Маршруты (StudioDeck, SectionModal, AmneziaPremium, Ru
     expect(detourOpts).toContain('sec_tunnel');
     expect(detourOpts).not.toContain('sec_blk');
     expect(detourOpts).not.toContain('sec_dns');
-    expect(detourOpts).not.toContain('sec_desync_other');
+    expect(detourOpts).toContain('sec_desync_other');
 
     // Switch action back on settings -> wait: test auto-reset when action changes externally or via settings
     act(() => (Array.from(proxyRoot.querySelectorAll('[role="tab"]'))[0] as HTMLButtonElement).click());
@@ -3052,5 +3052,126 @@ describe('Task 7: Маршруты (StudioDeck, SectionModal, AmneziaPremium, Ru
     const geoipSelect = rulesModalRoot.querySelector('[data-field="geoip_mode"] select') as HTMLSelectElement;
     expect(geoipSelect).not.toBeNull();
     expect(geoipSelect.value).toBe('include');
+  });
+
+  it('includes enabled desync sections in outbound_detour_section picker (#35673)', async () => {
+    const allSections = [
+      { id: 'sec_self', label: 'Self', enabled: true, action: 'connection', connection_type: 'proxy' },
+      { id: 'sec_vpn2', label: 'VPN2', enabled: true, action: 'connection', connection_type: 'proxy' },
+      { id: 'sec_ds', label: 'MyDesync', enabled: true, action: 'desync', connection_type: 'desync' },
+      { id: 'sec_blk', label: 'Blk', enabled: true, action: 'block', connection_type: 'block' },
+      { id: 'sec_byp', label: 'Byp', enabled: true, action: 'bypass', connection_type: 'direct' },
+    ];
+    const secRoot = mount(
+      <SectionModal
+        initial={{
+          id: 'sec_self',
+          label: 'Self',
+          enabled: true,
+          action: 'connection',
+          connection_type: 'proxy',
+          outbound_detour_enabled: true,
+          outbound_detour_section: '',
+        }}
+        initialTab="servers"
+        allSections={allSections}
+        conditions={[]}
+        sources={[]}
+        balancers={[]}
+        groups={[]}
+        onClose={() => undefined}
+        onSaved={() => undefined}
+      />,
+    );
+    await flushPromises();
+    const secDetourSel = secRoot.querySelector('[data-field="outbound_detour_section"] select') as HTMLSelectElement;
+    expect(secDetourSel).not.toBeNull();
+    const secVals = Array.from(secDetourSel.options).map((o) => o.value);
+    expect(secVals).toContain('sec_vpn2');
+    expect(secVals).toContain('sec_ds');
+    expect(secVals).not.toContain('sec_blk');
+    expect(secVals).not.toContain('sec_byp');
+    expect(secVals).not.toContain('sec_self');
+
+    appStore.setState({
+      store: { ...(appStore.getState().store ?? {}), sections: allSections },
+    });
+    const srcRoot = mount(
+      <OutboundModal
+        initial={{
+          id: 'src_sub1',
+          name: 'Sub1',
+          enabled: true,
+          source_type: 'subscription',
+          outbound_detour_enabled: true,
+          outbound_detour_section: '',
+        }}
+        onClose={() => undefined}
+        onSaved={() => undefined}
+      />,
+    );
+    await flushPromises();
+    const advTab = Array.from(srcRoot.querySelectorAll('[role="tab"]')).find((b) =>
+      b.textContent?.includes('Доп') || b.textContent?.includes('Advanced') || b.textContent?.includes('Сеть'),
+    ) as HTMLButtonElement | undefined;
+    if (advTab) act(() => advTab.click());
+    await flushPromises();
+    const srcDetourSel = srcRoot.querySelector('[data-field="outbound_detour_section"] select') as HTMLSelectElement;
+    expect(srcDetourSel).not.toBeNull();
+    const srcVals = Array.from(srcDetourSel.options).map((o) => o.value);
+    expect(srcVals).toContain('sec_vpn2');
+    expect(srcVals).toContain('sec_ds');
+    expect(srcVals).not.toContain('sec_blk');
+    expect(srcVals).not.toContain('sec_byp');
+  });
+
+  it('locks duplicate clicks and renders progress bar, busy card, and pending toast during route clone (#35677)', async () => {
+    const { ToastHost } = await import('../../components/ToastHost');
+    let resolveSave: ((v: JsonRecord) => void) | undefined;
+    const saveSpy = vi.spyOn(endpoints.sections, 'save').mockImplementation(
+      () =>
+        new Promise<JsonRecord>((resolve) => {
+          resolveSave = resolve;
+        }),
+    );
+    appStore.setState({
+      store: {
+        ...(appStore.getState().store ?? {}),
+        sections: [{ id: 'sec_clone_test', label: 'CloneMe', enabled: true, action: 'connection', connection_type: 'proxy' }],
+      },
+    });
+    const root = mount(
+      <>
+        <SectionsView navKey="routes:sections" />
+        <ToastHost />
+      </>,
+    );
+    await flushPromises();
+    const card = root.querySelector('[data-section-card="sec_clone_test"]') as HTMLElement;
+    expect(card).not.toBeNull();
+    const cloneBtn = Array.from(card.querySelectorAll('button')).find((b) =>
+      /клон|clone/i.test(b.textContent || b.getAttribute('title') || b.getAttribute('aria-label') || ''),
+    ) as HTMLButtonElement;
+    expect(cloneBtn).toBeDefined();
+
+    act(() => {
+      cloneBtn.click();
+      cloneBtn.click();
+    });
+    await flushPromises(2);
+
+    expect(saveSpy).toHaveBeenCalledTimes(1);
+    expect(root.querySelector('[data-route-busy-bar]')).not.toBeNull();
+    expect(card.classList.contains('ty-card-busy')).toBe(true);
+    expect(document.body.textContent).toMatch(/Клонирование…|Cloning…/);
+
+    await act(async () => {
+      resolveSave?.({ ok: true });
+    });
+    await flushPromises(6);
+
+    expect(root.querySelector('[data-route-busy-bar]')).toBeNull();
+    expect(card.classList.contains('ty-card-busy')).toBe(false);
+    expect(document.body.textContent).toMatch(/Клонировано|Cloned/);
   });
 });

@@ -11,6 +11,7 @@ import '../../styles/routes.css';
 import { ConditionModal } from './ConditionModal';
 import { RuleTracerCard } from './RuleTracerCard';
 import {
+  RouteBusyBar,
   StudioCardActions,
   StudioDeckBody,
   StudioOrderControls,
@@ -20,6 +21,7 @@ import {
   indexRefsByEntity,
   renderActionGlyph,
   renderServiceGlyph,
+  useRouteActionBusy,
 } from './studioHelpers';
 import { StudioDeckHeader } from './StudioDeckHeader';
 import {
@@ -58,6 +60,7 @@ export default function ConditionsView(_props: ScreenProps) {
   const [dragOverId, setDragOverId] = useState<string | null>(null);
   const dragIdRef = useRef<string | null>(null);
 
+  const { isBusy } = useRouteActionBusy();
   const entities = useMemo(() => readStoreEntities(store), [store]);
 
   const usageByCondition = useMemo(
@@ -119,7 +122,9 @@ export default function ConditionsView(_props: ScreenProps) {
   };
 
   const handleToggle = (cond: JsonRecord, next: boolean) =>
-    execRouteSave(endpoints.conditions.save({ ...cond, enabled: next }));
+    execRouteSave(() => endpoints.conditions.save({ ...cond, enabled: next }), undefined, undefined, {
+      busyKey: entityId(cond),
+    });
 
   const openQuickCreate = () => {
     void import('./QuickCreateModal').then((mod) => {
@@ -128,7 +133,13 @@ export default function ConditionsView(_props: ScreenProps) {
   };
 
   const handleDelete = (cond: JsonRecord) =>
-    deleteRouteEntity(tr('Удалить условие?', 'Delete condition?'), entityLabel(cond), () => endpoints.conditions.delete(entityId(cond)), tr('Удалено', 'Deleted'));
+    deleteRouteEntity(
+      tr('Удалить условие?', 'Delete condition?'),
+      entityLabel(cond),
+      () => endpoints.conditions.delete(entityId(cond)),
+      tr('Удалено', 'Deleted'),
+      entityId(cond),
+    );
 
   const handleMove = (id: string, dir: number, toIndex?: number) => {
     const prevStore = appStore.getState().store;
@@ -221,8 +232,9 @@ export default function ConditionsView(_props: ScreenProps) {
             handleMove(fromId, 0, globalIdx);
           }
         }}
-        class={`tachyon-studio-card${enabled ? '' : ' is-disabled'}${dragOverId === cid ? ' is-drag-over' : ''}`}
+        class={`tachyon-studio-card${enabled ? '' : ' is-disabled'}${isBusy(cid) ? ' ty-card-busy' : ''}${dragOverId === cid ? ' is-drag-over' : ''}`}
         data-condition-card={cid}
+        data-busy={isBusy(cid) ? '1' : undefined}
       >
         <div class="tachyon-studio-card__head">
           <div class="tachyon-studio-card__identity">
@@ -332,6 +344,7 @@ export default function ConditionsView(_props: ScreenProps) {
 
   return (
     <section class="tachyon-studio-deck" data-view-mode={viewMode}>
+      <RouteBusyBar />
       <StudioDeckHeader
         kicker={tr('ПРАВИЛА ТРАФИКА', 'TRAFFIC RULES')}
         title={tr('Настройки условий и списков', 'Traffic Conditions & Lists')}
