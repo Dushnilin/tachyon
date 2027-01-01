@@ -12375,6 +12375,14 @@ pub(crate) async fn flush_conntrack_best_effort() -> bool {
 }
 
 /// Mode-aware variant of `check_nft_table_active` used by watchdog/reconciler on iptables platforms.
+pub(crate) fn nft_table_output_has_tproxy_chain(text: &str) -> bool {
+    text.contains("chain prerouting") && text.contains("tproxy ")
+}
+
+pub(crate) fn nft_tables_list_has_tachyon_table(text: &str) -> bool {
+    text.lines().any(|l| l.trim() == "table inet TachyonTable")
+}
+
 pub async fn check_nft_table_active_for_mode(proxy_mode: &str) -> bool {
     if crate::platform::firewall_kind() == crate::platform::FirewallKind::Iptables {
         return crate::net_stack_iptables::check_iptables_active(proxy_mode).await;
@@ -12382,21 +12390,47 @@ pub async fn check_nft_table_active_for_mode(proxy_mode: &str) -> bool {
     if cfg!(not(target_os = "linux")) {
         return true;
     }
-    let mut cmd = Command::new("nft");
-    cmd.args(["list", "table", "inet", "TachyonTable"])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    let out = match tokio::time::timeout(std::time::Duration::from_secs(5), cmd.output()).await {
-        Ok(Ok(o)) if o.status.success() => o,
-        _ => return false,
-    };
     let mode_lc = proxy_mode.trim().to_ascii_lowercase();
     let require_tproxy_chain =
         mode_lc == "tproxy" || (mode_lc == "ebpf" && ebpf_runtime_fallback_active());
-    if require_tproxy_chain {
-        let text = String::from_utf8_lossy(&out.stdout);
-        if !text.contains("chain prerouting") || !text.contains("tproxy ") {
-            return false;
+
+    let mut terse_cmd = Command::new("nft");
+    terse_cmd
+        .args(["-t", "list", "table", "inet", "TachyonTable"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    match tokio::time::timeout(std::time::Duration::from_secs(5), terse_cmd.output()).await {
+        Ok(Ok(o)) if o.status.success() => {
+            if require_tproxy_chain {
+                let text = String::from_utf8_lossy(&o.stdout);
+                if !nft_table_output_has_tproxy_chain(&text) {
+                    return false;
+                }
+            }
+        }
+        _ => {
+            let mut fb_cmd = Command::new("nft");
+            if require_tproxy_chain {
+                fb_cmd.args(["list", "chain", "inet", "TachyonTable", "prerouting"]);
+            } else {
+                fb_cmd.args(["list", "tables"]);
+            }
+            fb_cmd.stdout(Stdio::piped()).stderr(Stdio::null());
+            let out = match tokio::time::timeout(std::time::Duration::from_secs(5), fb_cmd.output())
+                .await
+            {
+                Ok(Ok(o)) if o.status.success() => o,
+                _ => return false,
+            };
+            let text = String::from_utf8_lossy(&out.stdout);
+            let ok = if require_tproxy_chain {
+                nft_table_output_has_tproxy_chain(&text)
+            } else {
+                nft_tables_list_has_tachyon_table(&text)
+            };
+            if !ok {
+                return false;
+            }
         }
     }
     if mode_lc == "tproxy" || mode_lc == "ebpf" {
@@ -12421,6 +12455,25 @@ mod tests {
             "table inet TachyonTable {\n meta mark & 0x20000000 == 0x20000000 accept\n}"
         ));
         assert!(!nft_text_has_legacy_bypass_notrack(""));
+    }
+
+    #[test]
+    fn test_nft_terse_and_tables_active_detection() {
+        let terse = "table inet TachyonTable {\n\tset selective_dst_v4 {\n\t\ttype ipv4_addr\n\t\tflags interval\n\t}\n\tchain prerouting {\n\t\tmeta l4proto tcp tproxy to :1602 accept\n\t}\n}\n";
+        assert!(nft_table_output_has_tproxy_chain(terse));
+
+        let chain_only = "table inet TachyonTable {\n\tchain prerouting {\n\t\tmeta l4proto udp tproxy to :1602 accept\n\t}\n}\n";
+        assert!(nft_table_output_has_tproxy_chain(chain_only));
+
+        let missing_tproxy =
+            "table inet TachyonTable {\n\tchain prerouting {\n\t\taccept\n\t}\n}\n";
+        assert!(!nft_table_output_has_tproxy_chain(missing_tproxy));
+
+        let tables = "table inet fw4\ntable inet TachyonTable\n";
+        assert!(nft_tables_list_has_tachyon_table(tables));
+        assert!(!nft_tables_list_has_tachyon_table(
+            "table inet fw4\ntable ip nat\n"
+        ));
     }
 
     #[test]
