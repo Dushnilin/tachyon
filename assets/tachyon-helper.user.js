@@ -251,6 +251,7 @@ __TACHYON_CONNECT_LINE__
       for (const [k, v] of Object.entries(attrs)) {
         if (v === undefined || v === null || v === false) continue;
         if (k === 'class') el.className = String(v);
+        else if (k === 'style') el.style.cssText = String(v);
         else if (k === 'text') el.textContent = String(v);
         else if (k === 'checked') el.checked = Boolean(v);
         else if (k === 'disabled') el.disabled = Boolean(v);
