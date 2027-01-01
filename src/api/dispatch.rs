@@ -4577,7 +4577,15 @@ pub(super) async fn dispatch_api(
         ("POST", "/api/nodes/delay") => {
             let val = serde_json::from_slice::<Value>(body).unwrap_or_else(|_| json!({}));
             let tag = val.get("tag").and_then(Value::as_str).unwrap_or("");
-            let ms = core.probe_single_node_rtt(tag).await;
+            let timeout_ms = val
+                .get("timeout")
+                .and_then(Value::as_u64)
+                .filter(|&ms| ms > 0)
+                .unwrap_or(3500)
+                .clamp(500, 15_000);
+            let ms = core
+                .probe_single_node_rtt_with_timeout(tag, timeout_ms)
+                .await;
             send_json(
                 stream,
                 200,

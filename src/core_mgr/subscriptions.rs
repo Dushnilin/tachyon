@@ -2353,14 +2353,21 @@ impl CoreManager {
     }
 
     /// Probe RTT for a single node via `tachyon-core` `GET /proxies/:name/delay`.
+    #[allow(dead_code)]
     pub async fn probe_single_node_rtt(&self, tag: &str) -> u32 {
+        self.probe_single_node_rtt_with_timeout(tag, 3500).await
+    }
+
+    /// Probe RTT for a single node with an explicit timeout in milliseconds.
+    pub async fn probe_single_node_rtt_with_timeout(&self, tag: &str, timeout_ms: u64) -> u32 {
+        let clamped_timeout = timeout_ms.clamp(500, 15_000);
         let latency_url = {
             let d = self.state.data.read().await;
             d.settings.latency_test_url.clone()
         };
         let encoded = crate::store::url_encode_component(tag);
         let encoded_url = crate::store::url_encode_component(&latency_url);
-        let path = format!("/proxies/{encoded}/delay?url={encoded_url}&timeout=3500");
+        let path = format!("/proxies/{encoded}/delay?url={encoded_url}&timeout={clamped_timeout}");
         if let Ok(resp) = self.clash_request("GET", &path, None).await
             && let Some(ms) = resp.get("delay").and_then(Value::as_u64)
             && ms > 0

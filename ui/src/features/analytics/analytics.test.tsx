@@ -3877,4 +3877,59 @@ describe('v2.0.5-beta.8 parity fixes for Diagnostic & Monitoring modals', () => 
     expect(root.textContent).toContain('76ms');
     expect(root.textContent).not.toContain('Нет ответа');
   });
+
+  it('resolves single amnezia_config source tag from store when section_cache is empty', async () => {
+    appStore.setState({
+      store: {
+        sections: [
+          {
+            id: 'Main',
+            label: 'Main',
+            enabled: true,
+            action: 'connection',
+            connection_type: 'proxy',
+            outbound_source_refs: ['src_rtest'],
+          },
+        ],
+        outbound_sources: [
+          {
+            id: 'src_rtest',
+            name: 'rtest',
+            enabled: true,
+            source_type: 'amnezia_config',
+          },
+        ],
+      },
+      bootstrap: { system: { firewall_backend: 'nftables' } },
+    });
+    vi.spyOn(endpoints.diagnostics, 'dnsAvailable').mockResolvedValue({ ok: true, dns_status: true, bootstrap_dns_status: true, dns_on_router: true, dhcp_config_status: true });
+    vi.spyOn(endpoints.diagnostics, 'coreCheck').mockResolvedValue({ ok: true, tachyon_core_installed: true, tachyon_core_version_ok: true, tachyon_core_service_exist: true, tachyon_core_autostart_disabled: true, tachyon_core_process_running: true, tachyon_core_ports_listening: true });
+    vi.spyOn(endpoints.diagnostics, 'nftCheck').mockResolvedValue({ ok: true, not_applicable: 1 });
+    vi.spyOn(endpoints.diagnostics, 'inboundsCheck').mockResolvedValue({ ok: true, enabled_count: 0, items: [] });
+    vi.spyOn(endpoints.dns, 'fakeipCheck').mockResolvedValue({ ok: true, fakeip_enabled: false });
+    vi.spyOn(endpoints.runtime, 'sectionState').mockResolvedValue({ section_cache: {} });
+    vi.spyOn(endpoints.core, 'telemetrySnapshot').mockResolvedValue({
+      proxies: {
+        rtest: { type: 'WireGuard', history: [{ delay: 54 }] },
+      },
+    });
+    const delaySpy = vi.spyOn(endpoints.core, 'nodeDelay').mockResolvedValue({ ok: true, delay_ms: 54 });
+
+    const root = mount(
+      <>
+        <HealthChecksPanel />
+        <ModalHost />
+      </>,
+    );
+    await flushPromises();
+    const runBtn = Array.from(root.querySelectorAll('button')).find((b) =>
+      /запустить|провер/i.test(b.textContent || ''),
+    ) as HTMLButtonElement;
+    act(() => runBtn.click());
+    await flushPromises();
+    await flushPromises();
+    expect(delaySpy).toHaveBeenCalledWith({ tag: 'rtest' });
+    expect(root.textContent).toContain('54ms');
+    expect(root.textContent).not.toContain('Нет ответа');
+  });
 });

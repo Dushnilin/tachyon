@@ -521,16 +521,32 @@ export function HealthChecksPanel({
               Object.keys(namesMap)[0] ||
               '',
           ).trim();
+          const storeSources = asArray(appStore.getState().store?.outbound_sources).map(asRecord);
+          let fallbackSrcTag = '';
+          if (!liveSelKey && !explicit) {
+            for (const rawRef of asArray(sec.outbound_source_refs)) {
+              const refId = asString(rawRef).trim();
+              if (!refId) continue;
+              const srcObj = storeSources.find((x) => asString(x.id ?? x['.name']).trim() === refId);
+              const srcName = asString(srcObj?.name).trim();
+              const cands = [srcName, refId, `awgconf-${refId}`, `awg-${refId}`, `iface-${refId}`, `warp-${refId}`].filter(Boolean);
+              const hit = cands.find((tag) => Boolean(liveProxies[tag]));
+              if (hit) {
+                fallbackSrcTag = hit;
+                break;
+              }
+            }
+          }
           const primary =
             chain.leaf && chain.leaf !== liveSelKey
               ? chain.leaf
-              : explicit || liveSelKey || `sel-${id}`;
+              : explicit || fallbackSrcTag || liveSelKey || `sel-${id}`;
           const fallback = liveSelKey || undefined;
           const cachedDelay = liveSelKey ? chain.cachedDelay : histDelay(primary);
           const dispTag =
             chain.selected && chain.selected !== liveSelKey
               ? chain.selected
-              : explicit || id;
+              : explicit || fallbackSrcTag || id;
           const pfx = `[${s(namesMap, dispTag, dispTag)}] `;
           const secErr = asString(errMap[id] ?? cacheRec.error).trim();
           if (secErr) return row(label, `${pfx}${tr('Ошибка', 'Error')}: ${secErr}`, 'error');

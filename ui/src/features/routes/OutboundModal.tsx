@@ -170,6 +170,73 @@ function LazyWarpAutoSlotsPanel(props: { sourceId: string }) {
 }
 /* @tachyon-full-only:end */
 
+interface AmneziaEntryMeta {
+  name: string;
+  endpoint: string;
+  protocol: string;
+}
+
+function parseAmneziaEntryMeta(raw: string, idx: number): AmneziaEntryMeta {
+  const trimmed = raw.trim();
+  let name = '';
+  let body = trimmed;
+  if (trimmed.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(trimmed) as { name?: unknown; config?: unknown };
+      if (parsed && typeof parsed === 'object') {
+        if (typeof parsed.name === 'string') name = parsed.name.trim();
+        if (typeof parsed.config === 'string') body = parsed.config.replace(/\\n/g, '\n').trim();
+      }
+    } catch {
+      body = trimmed;
+    }
+  }
+  const lower = body.toLowerCase();
+  let endpoint = '';
+  const epMatch = body.match(/^\s*Endpoint\s*=\s*([^\r\n#]+)/im);
+  if (epMatch?.[1]) {
+    endpoint = epMatch[1].trim();
+  } else {
+    const uriMatch = body.match(/^[a-z0-9+.-]+:\/\/(?:[^@/?#\s]+@)?(\[[^\]]+\]:\d+|[^/?#:\s]+:\d+)/i);
+    if (uriMatch?.[1]) endpoint = uriMatch[1].trim();
+  }
+  if (!name) {
+    const hashIdx = body.indexOf('#');
+    if (hashIdx >= 0 && body.includes('://')) {
+      try {
+        name = decodeURIComponent(body.slice(hashIdx + 1).trim());
+      } catch {
+        name = body.slice(hashIdx + 1).trim();
+      }
+    }
+  }
+  let protocol = 'AmneziaWG';
+  if (lower.startsWith('phobos://')) protocol = 'Phobos';
+  else if (lower.startsWith('vpn://')) protocol = 'Amnezia VPN';
+  else if (/\b(?:i1|s3|s4)\s*=/i.test(body) || /\bh[1-4]\s*=\s*\d+\s*-\s*\d+/i.test(body)) {
+    protocol = 'AmneziaWG 2.0';
+  } else if (/\b(?:jc|jmin|jmax|h1|s1)\s*=/i.test(body)) {
+    protocol = 'AmneziaWG';
+  } else if (lower.includes('[interface]') || lower.includes('[peer]')) {
+    protocol = 'WireGuard';
+  }
+  return {
+    name: name || `${tr('Конфиг', 'Config')} #${idx + 1}`,
+    endpoint,
+    protocol,
+  };
+}
+
+function normalizeAmneziaEntriesFromText(rawText: string, defaultName: string): string[] {
+  const text = rawText.replace(/\r\n?/g, '\n').trim();
+  if (!text) return [];
+  if (text.startsWith('{')) return [text];
+  const lines = text.split('\n').map((l) => l.trim()).filter(Boolean);
+  const allLinks = lines.length > 0 && lines.every((l) => /^(?:vpn|awg|wg|phobos):\/\//i.test(l));
+  if (allLinks) return lines;
+  return [JSON.stringify({ name: defaultName || 'AmneziaWG', config: text })];
+}
+
 export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps) {
   const isNew = !initial || !entityId(initial);
   const [modalTab, setModalTab] = useState<'general' | 'advanced'>('general');
@@ -181,6 +248,7 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
   const [benchBusy, setBenchBusy] = useState(false);
   const [benchRows, setBenchRows] = useState<Array<{ tag: string; protocol: string; latencyMs: number | null; ok: boolean; error: string }>>([]);
   const [benchError, setBenchError] = useState('');
+  const [amneziaAppendMode, setAmneziaAppendMode] = useState(false);
 
   const [draft, setDraft] = useState<JsonRecord>(() => {
     const base: JsonRecord = initial ? { ...initial } : {};
@@ -247,6 +315,12 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
       amnezia_configs: Array.isArray(base.amnezia_configs)
         ? base.amnezia_configs.map((v) => String(v ?? '').trim()).filter(Boolean)
         : parseLineList(asString(base.amnezia_configs, '')),
+      amnezia_conf_text:
+        (Array.isArray(base.amnezia_configs)
+          ? base.amnezia_configs.some((v) => String(v ?? '').trim())
+          : Boolean(asString(base.amnezia_configs, '').trim()))
+          ? ''
+          : asString(base.amnezia_conf_text, ''),
       masque_configs: Array.isArray(base.masque_configs)
         ? base.masque_configs.map((v) => String(v ?? '').trim()).filter(Boolean)
         : parseLineList(asString(base.masque_configs, '')),
@@ -566,6 +640,19 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
       for (const k of CLAMP_16_KEYS) payload[k] = clamp(draft[k], 65535);
       for (const k of ['desync_ttl', 'desync_repeats', 'desync_udp_repeats', 'desync_udp_fake_ttl', 'snell_version', 'shadowtls_version'] as const) {
         payload[k] = clamp(draft[k], 255);
+      }
+      if (sourceType === 'amnezia_config') {
+        const curConfigs = Array.isArray(draft.amnezia_configs)
+          ? (draft.amnezia_configs as string[]).map((v) => String(v ?? '').trim()).filter(Boolean)
+          : [];
+        const pendingText = asString(draft.amnezia_conf_text).trim();
+        if (pendingText) {
+          const added = normalizeAmneziaEntriesFromText(pendingText, name);
+          payload.amnezia_configs = amneziaAppendMode ? [...curConfigs, ...added] : added;
+          payload.amnezia_conf_text = '';
+        } else {
+          payload.amnezia_configs = curConfigs;
+        }
       }
       for (const dropped of DROPPED_KEYS) delete payload[dropped];
       if (payload.amnezia_premium_meta === null) delete payload.amnezia_premium_meta;
@@ -1056,39 +1143,144 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
             </div>
           )}
 
-          {sourceType === 'amnezia_config' && (
-            <>
-              <FormRow label={tr('Импорт файлов .conf', 'Import .conf files')}>
-                <label class="btn btn-sm" style={{ cursor: 'pointer' }}>
-                  {tr('Загрузить файлы .conf', 'Load .conf files')}
-                  <input
-                    type="file"
-                    multiple
-                    accept=".conf,.txt"
-                    hidden
-                    onChange={(e) => {
-                      const inp = e.currentTarget as HTMLInputElement;
-                      const files = Array.from(inp.files ?? []);
-                      if (!files.length) return;
-                      void Promise.all(files.map((f) => f.text())).then((texts) => {
-                        const prev = Array.isArray(draft.amnezia_configs) ? (draft.amnezia_configs as string[]) : [];
-                        patch({ amnezia_configs: [...prev, ...texts.filter((t) => t.trim())] });
-                      });
-                      inp.value = '';
-                    }}
-                  />
-                </label>
-              </FormRow>
-              {rowArea('amnezia_conf_text', tr('Конфигурация AmneziaWG / WireGuard (.conf или vpn://)', 'AmneziaWG / WireGuard config (.conf or vpn://)'), 6)}
-              <FormRow label={tr('Дополнительные конфиги AmneziaWG', 'Additional AmneziaWG configs')} desc={getFieldDesc('amnezia_configs')}>
-                <DynamicList
-                  values={Array.isArray(draft.amnezia_configs) ? (draft.amnezia_configs as string[]) : []}
-                  placeholder="vpn://... / .conf"
-                  onChange={(items) => patch({ amnezia_configs: items })}
-                />
-              </FormRow>
-            </>
-          )}
+          {sourceType === 'amnezia_config' && (() => {
+            const amnConfigs = Array.isArray(draft.amnezia_configs)
+              ? (draft.amnezia_configs as string[]).map((v) => String(v ?? '').trim()).filter(Boolean)
+              : [];
+            return (
+              <>
+                <FormRow label={tr('Импорт файлов .conf', 'Import .conf files')}>
+                  <label class="btn btn-sm" style={{ cursor: 'pointer' }}>
+                    {tr('Загрузить файлы .conf', 'Load .conf files')}
+                    <input
+                      type="file"
+                      multiple
+                      accept=".conf,.wg,.txt"
+                      hidden
+                      onChange={(e) => {
+                        const inp = e.currentTarget as HTMLInputElement;
+                        const files = Array.from(inp.files ?? []);
+                        if (!files.length) return;
+                        void Promise.all(
+                          files.map((f) =>
+                            f.text().then((txt) => {
+                              const cleaned = txt.replace(/\r\n?/g, '\n').trim();
+                              if (!cleaned) return '';
+                              return JSON.stringify({
+                                name: f.name.replace(/\.(conf|wg|txt)$/i, ''),
+                                config: cleaned,
+                              });
+                            }),
+                          ),
+                        ).then((entries) => {
+                          const valid = entries.filter(Boolean);
+                          if (!valid.length) return;
+                          const prev = Array.isArray(draft.amnezia_configs) ? (draft.amnezia_configs as string[]) : [];
+                          patch({
+                            amnezia_configs: amneziaAppendMode ? [...prev, ...valid] : valid,
+                            amnezia_conf_text: '',
+                          });
+                        });
+                        inp.value = '';
+                      }}
+                    />
+                  </label>
+                </FormRow>
+                <FormRow label={tr('Конфигурации Amnezia / AmneziaWG', 'Amnezia / AmneziaWG configurations')} desc={getFieldDesc('amnezia_configs')}>
+                  <div class="tachyon-awg-config-manager" style={{ display: 'flex', flexDirection: 'column', gap: '8px', width: '100%' }}>
+                    {amnConfigs.length === 0 ? (
+                      <div style={{ padding: '10px 12px', border: '1px dashed var(--border-strong)', borderRadius: '6px', fontSize: '12px', color: 'var(--text3)' }}>
+                        {tr('Нет сохранённых конфигов. Вставьте текст .conf или vpn:// в поле ниже.', 'No saved configurations yet. Paste a .conf or vpn:// link below.')}
+                      </div>
+                    ) : (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                        {amnConfigs.map((rawItem, idx) => {
+                          const meta = parseAmneziaEntryMeta(rawItem, idx);
+                          const isPrimary = idx === 0;
+                          return (
+                            <div
+                              key={`${idx}-${meta.name}-${meta.endpoint}`}
+                              data-amnezia-config-card={idx}
+                              style={{
+                                display: 'flex',
+                                flexWrap: 'wrap',
+                                alignItems: 'center',
+                                justifyContent: 'space-between',
+                                gap: '8px',
+                                padding: '8px 10px',
+                                borderRadius: '6px',
+                                background: 'var(--surface)',
+                                border: `1px solid ${isPrimary ? 'var(--accent)' : 'var(--border-strong)'}`,
+                              }}
+                            >
+                              <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '6px', minWidth: 0, flex: '1 1 220px' }}>
+                                <span
+                                  style={{
+                                    fontVariantNumeric: 'tabular-nums',
+                                    fontSize: '11px',
+                                    fontWeight: 600,
+                                    padding: '2px 6px',
+                                    borderRadius: '4px',
+                                    background: isPrimary ? 'var(--accent-soft)' : 'var(--hover)',
+                                    color: isPrimary ? 'var(--accent-text)' : 'var(--text3)',
+                                  }}
+                                >
+                                  {isPrimary ? `#1 · ${tr('Активный', 'Active')}` : `#${idx + 1}`}
+                                </span>
+                                <span style={{ fontSize: '12px', fontWeight: 600, color: 'var(--text)', wordBreak: 'break-word' }}>
+                                  {meta.name}
+                                </span>
+                                {meta.endpoint && (
+                                  <code style={{ fontSize: '11px', fontVariantNumeric: 'tabular-nums', padding: '1px 6px', borderRadius: '4px', background: 'var(--hover)', color: 'var(--text2)' }}>
+                                    {meta.endpoint}
+                                  </code>
+                                )}
+                                <span style={{ fontSize: '11px', padding: '1px 6px', borderRadius: '4px', border: '1px solid var(--border-strong)', color: 'var(--text3)' }}>
+                                  {meta.protocol}
+                                </span>
+                              </div>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
+                                {!isPrimary && (
+                                  <button
+                                    type="button"
+                                    class="btn btn-sm"
+                                    onClick={() => {
+                                      const next = [amnConfigs[idx], ...amnConfigs.filter((_, i) => i !== idx)];
+                                      patch({ amnezia_configs: next });
+                                    }}
+                                  >
+                                    {tr('Сделать основным', 'Set active')}
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  class="btn btn-sm"
+                                  onClick={() => {
+                                    patch({ amnezia_configs: amnConfigs.filter((_, i) => i !== idx) });
+                                  }}
+                                >
+                                  {tr('Удалить', 'Remove')}
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                    <label style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', fontSize: '12px', color: 'var(--text2)', cursor: 'pointer', userSelect: 'none' }}>
+                      <input
+                        type="checkbox"
+                        checked={amneziaAppendMode}
+                        onChange={(ev) => setAmneziaAppendMode((ev.currentTarget as HTMLInputElement).checked)}
+                      />
+                      <span>{tr('Добавлять новые конфиги в список (не заменять текущие)', 'Append new configs to list instead of replacing')}</span>
+                    </label>
+                  </div>
+                </FormRow>
+                {rowArea('amnezia_conf_text', tr('Новый конфиг WireGuard / AmneziaWG / Phobos (.conf или vpn:// / phobos://)', 'New WireGuard / AmneziaWG / Phobos .conf or vpn:// / phobos://'), 6)}
+              </>
+            );
+          })()}
 
           {(sourceType === 'awg' || sourceType === 'wireguard') && (
             <div data-outbound-awg-block>

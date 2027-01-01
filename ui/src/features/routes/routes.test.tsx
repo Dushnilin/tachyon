@@ -2669,4 +2669,110 @@ describe('Task 7: Маршруты (StudioDeck, SectionModal, AmneziaPremium, Ru
     );
     expect(values).toContain('MantaRay/1.0.0');
   });
+
+  it('renders amnezia_configs as structured cards without raw JSON inputs', async () => {
+    const saveSpy = vi.spyOn(endpoints.sources, 'save').mockResolvedValue({ ok: true });
+    const root = mount(
+      <OutboundModal
+        initial={{
+          id: 'src_awg_cards',
+          name: 'WARP Pool',
+          source_type: 'amnezia_config',
+          amnezia_configs: [
+            '{"name":"WARPv3_41","config":"[Interface]\\nPrivateKey = k\\nJc = 6\\n[Peer]\\nEndpoint = 162.159.192.1:2408"}',
+            '{"name":"WARPv2_16","config":"[Interface]\\nPrivateKey = k2\\n[Peer]\\nEndpoint = 162.159.192.2:2408"}',
+          ],
+        }}
+        allSources={[]}
+        sections={[]}
+        onClose={() => undefined}
+        onSaved={() => undefined}
+      />,
+    );
+    await flushPromises();
+    const cards = Array.from(root.querySelectorAll('[data-amnezia-config-card]')) as HTMLElement[];
+    expect(cards).toHaveLength(2);
+    expect(cards[0].textContent).toContain('WARPv3_41');
+    expect(cards[0].textContent).toContain('162.159.192.1:2408');
+    expect(cards[0].textContent).toContain('AmneziaWG');
+    expect(cards[1].textContent).toContain('WARPv2_16');
+    expect(cards[1].textContent).toContain('162.159.192.2:2408');
+    expect(cards[1].textContent).toContain('WireGuard');
+
+    const textInputs = Array.from(root.querySelectorAll('input[type="text"], textarea')) as Array<HTMLInputElement | HTMLTextAreaElement>;
+    for (const inp of textInputs) {
+      expect(inp.value).not.toContain('{"name":"WARPv3_41"');
+    }
+
+    // Promote second config to primary
+    const promoteBtn = Array.from(cards[1].querySelectorAll('button')).find((b) =>
+      /сделать основным|set active/i.test(b.textContent || ''),
+    ) as HTMLButtonElement;
+    act(() => promoteBtn.click());
+    await flushPromises();
+    expect(root.querySelector('[data-amnezia-config-card="0"]')?.textContent).toContain('WARPv2_16');
+
+    // Remove second card (now WARPv3_41)
+    const removeBtn = Array.from(
+      root.querySelector('[data-amnezia-config-card="1"]')?.querySelectorAll('button') ?? [],
+    ).find((b) => /удалить|remove/i.test(b.textContent || '')) as HTMLButtonElement;
+    act(() => removeBtn.click());
+    await flushPromises();
+    expect(root.querySelectorAll('[data-amnezia-config-card]')).toHaveLength(1);
+
+    const saveBtn = Array.from(root.querySelectorAll('button')).find((b) =>
+      /сохранить|save/i.test(b.textContent || ''),
+    ) as HTMLButtonElement;
+    act(() => saveBtn.click());
+    await flushPromises();
+    expect(saveSpy).toHaveBeenCalled();
+    const sent = saveSpy.mock.calls[0][0] as { amnezia_configs?: string[] };
+    expect(sent.amnezia_configs).toHaveLength(1);
+    expect(sent.amnezia_configs?.[0]).toContain('WARPv2_16');
+  });
+
+  it('shows UDP Desync order warning only for GT1-GT4 presets or UDP l4_proto below proxy', async () => {
+    appStore.setState({
+      store: {
+        sections: [
+          {
+            id: 'Main',
+            label: 'Main',
+            enabled: true,
+            action: 'connection',
+            connection_type: 'proxy',
+            outbound_source_refs: ['sub_main'],
+          },
+          {
+            id: 'DesyncPlain',
+            label: 'Zapret',
+            enabled: true,
+            action: 'desync',
+            connection_type: 'desync',
+            desync_udp_fake: true,
+            outbound_source_refs: ['desync_plain'],
+          },
+          {
+            id: 'DesyncUdp',
+            label: 'GameUDP',
+            enabled: true,
+            action: 'desync',
+            connection_type: 'desync',
+            outbound_source_refs: ['desync_gt1'],
+          },
+        ],
+        outbound_sources: [
+          { id: 'sub_main', name: 'Sub', enabled: true, source_type: 'subscription' },
+          { id: 'desync_plain', name: 'Zapret2', enabled: true, source_type: 'desync', desync_preset: 'adaptive' },
+          { id: 'desync_gt1', name: 'GT1', enabled: true, source_type: 'desync', desync_preset: 'gt1' },
+        ],
+        conditions: [],
+        balancers: [],
+      },
+    });
+    const root = mount(<SectionsView />);
+    await flushPromises();
+    expect(root.querySelector('[data-section-card="DesyncPlain"] .tachyon-studio-card__order-warn')).toBeNull();
+    expect(root.querySelector('[data-section-card="DesyncUdp"] .tachyon-studio-card__order-warn')).not.toBeNull();
+  });
 });

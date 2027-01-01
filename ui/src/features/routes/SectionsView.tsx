@@ -7,7 +7,7 @@ import { tr } from '../../i18n';
 import type { ScreenProps } from '../../shell/screenRegistry';
 import { appStore, useAppSelector } from '../../store/appStore';
 import { closeModal, openModal } from '../../store/modalStore';
-import { asBool, asNumber, asRecord, asString, prettyBytes } from '../dashboard/helpers';
+import { asNumber, asRecord, asString, prettyBytes } from '../dashboard/helpers';
 import '../../styles/routes.css';
 import { SectionModal } from './SectionModal';
 import {
@@ -129,11 +129,6 @@ export default function SectionsView(_props: ScreenProps) {
 
   const activeCount = useMemo(
     () => entities.sections.filter((s) => isEnabled(s)).length,
-    [entities.sections],
-  );
-
-  const firstProxyIdx = useMemo(
-    () => entities.sections.findIndex((s) => isEnabled(s) && !SIMPLE_ACTIONS.has(sectionActionValue(s))),
     [entities.sections],
   );
 
@@ -297,11 +292,32 @@ export default function SectionsView(_props: ScreenProps) {
     const protos = Array.from(protoSet).slice(0, 3);
     const transports = Array.from(transSet).slice(0, 3);
     const hasSourcePolicies = Array.isArray(sec.source_policies) && sec.source_policies.length > 0;
-    const isUdpDesyncBelowProxy =
-      action === 'desync' &&
-      firstProxyIdx >= 0 &&
-      globalIdx > firstProxyIdx &&
-      (asBool(sec.desync_udp_fake, false) || label.toLowerCase().includes('udp'));
+    const isUdpDesyncSection =
+      enabled &&
+      actDisp.tone !== 'block' &&
+      actDisp.tone !== 'bypass' &&
+      actDisp.tone !== 'dns' &&
+      action !== 'hosts' &&
+      (srcRefs.some((srcId) => /^gt[1-4]$/i.test(asString(srcMap.get(srcId)?.desync_preset))) ||
+        condRefs.some((cid) => asString(condMap.get(cid)?.l4_proto).toLowerCase() === 'udp') ||
+        asString(sec.l4_proto).toLowerCase() === 'udp');
+    const hasVpnSectionAbove =
+      isUdpDesyncSection &&
+      globalIdx > 0 &&
+      entities.sections.slice(0, globalIdx).some((aboveSec) => {
+        if (!isEnabled(aboveSec)) return false;
+        const aboveAct = sectionActionValue(aboveSec);
+        if (aboveAct !== 'connection' && aboveAct !== 'proxy' && aboveAct !== 'vpn') return false;
+        const aboveRefs = parseStringList(aboveSec.outbound_source_refs);
+        const aboveBalRefs = parseStringList(aboveSec.balancer_refs);
+        if (aboveRefs.length === 0 && aboveBalRefs.length === 0) return false;
+        const allDesync =
+          aboveBalRefs.length === 0 &&
+          aboveRefs.length > 0 &&
+          aboveRefs.every((srcId) => normalizeSourceType(srcMap.get(srcId)?.source_type) === 'desync');
+        return !allDesync;
+      });
+    const isUdpDesyncBelowProxy = isUdpDesyncSection && hasVpnSectionAbove;
 
     const explicitIcon = asString(sec.icon_domain).trim() || asString(sec.icon).trim();
     const sidLower = sid.toLowerCase();
