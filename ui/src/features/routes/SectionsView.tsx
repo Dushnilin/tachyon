@@ -8,6 +8,7 @@ import type { ScreenProps } from '../../shell/screenRegistry';
 import { appStore, useAppSelector } from '../../store/appStore';
 import { closeModal, openModal } from '../../store/modalStore';
 import { asNumber, asRecord, asString, prettyBytes } from '../dashboard/helpers';
+import { FaviconImg, buildFaviconUrls } from '../../helpers/brandGlyphs';
 import '../../styles/routes.css';
 import { SectionModal } from './SectionModal';
 import { SectionRebuildModal } from './SectionRebuildModal';
@@ -356,11 +357,13 @@ export default function SectionsView(_props: ScreenProps) {
       });
     const isUdpDesyncBelowProxy = isUdpDesyncSection && hasVpnSectionAbove;
 
-    const explicitIcon = asString(sec.icon_domain).trim() || asString(sec.icon).trim();
+    const iconDomain = asString(sec.icon_domain).trim();
+    const explicitIcon = iconDomain || asString(sec.icon).trim();
     const sidLower = sid.toLowerCase();
-    const resolveCardIcon = () => {
-      if (explicitIcon) {
-        const g = renderServiceGlyph(explicitIcon, 18);
+    const resolveFallbackIcon = () => {
+      const iconName = asString(sec.icon).trim();
+      if (iconName) {
+        const g = renderServiceGlyph(iconName, 18);
         if (g) return g;
       }
       if (actDisp.tone === 'block') return renderActionGlyph('block', '', 18);
@@ -374,6 +377,20 @@ export default function SectionsView(_props: ScreenProps) {
         if (byTag) return byTag;
       }
       return renderActionGlyph(action, '', 18);
+    };
+    const resolveCardIcon = () => {
+      if (iconDomain) {
+        const g = renderServiceGlyph(iconDomain, 18);
+        if (g) return g;
+        if (buildFaviconUrls(iconDomain).length > 0) {
+          return <FaviconImg domain={iconDomain} size={18} fallback={resolveFallbackIcon()} />;
+        }
+      }
+      if (explicitIcon && !iconDomain) {
+        const g = renderServiceGlyph(explicitIcon, 18);
+        if (g) return g;
+      }
+      return resolveFallbackIcon();
     };
 
     const visiblePeers = filtered.filter((s) => isEnabled(s) === enabled);

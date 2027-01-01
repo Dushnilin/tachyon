@@ -89,45 +89,29 @@ function renderSafeDescription(
   const nodes: ComponentChildren[] = [];
 
   if (description) {
-    const withoutDangerous = description
-      .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
-      .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '');
-
-    const anchorRe = /<a\s+[^>]*href=(?:"([^"]*)"|'([^']*)')[^>]*>([\s\S]*?)<\/a>/gi;
-    let cursor = 0;
-    let match: RegExpExecArray | null;
-    let keyIdx = 0;
-
-    while ((match = anchorRe.exec(withoutDangerous)) !== null) {
-      if (match.index > cursor) {
-        const plain = withoutDangerous
-          .slice(cursor, match.index)
-          .replace(/<[^>]+>/g, '');
-        if (plain) nodes.push(plain);
-      }
-      const href = (match[1] ?? match[2] ?? '').trim();
-      const text = match[3].replace(/<[^>]+>/g, '');
-      if (isSafeHref(href) && text) {
-        nodes.push(
-          <a
-            key={`desc-a-${keyIdx++}`}
-            href={href}
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            {text}
-          </a>,
-        );
-      } else if (text) {
-        nodes.push(text);
-      }
-      cursor = match.index + match[0].length;
-    }
-
-    if (cursor < withoutDangerous.length) {
-      const tail = withoutDangerous.slice(cursor).replace(/<[^>]+>/g, '');
-      if (tail) nodes.push(tail);
-    }
+    if (typeof DOMParser !== 'undefined') {
+      const doc = new DOMParser().parseFromString(description, 'text/html');
+      let keyIdx = 0;
+      const walk = (parent: Node) => {
+        for (let n = parent.firstChild; n; n = n.nextSibling) {
+          if (n.nodeType === 3) {
+            if (n.textContent) nodes.push(n.textContent);
+          } else if (n.nodeType === 1) {
+            const el = n as Element;
+            const tag = el.tagName.toUpperCase();
+            if (/^(SCRIPT|STYLE|NOSCRIPT|IFRAME|OBJECT|EMBED)$/.test(tag)) continue;
+            if (tag === 'A') {
+              const href = (el.getAttribute('href') ?? '').trim();
+              const text = el.textContent ?? '';
+              if (isSafeHref(href) && text) {
+                nodes.push(<a key={`desc-a-${keyIdx++}`} href={href} target="_blank" rel="noopener noreferrer">{text}</a>);
+              } else if (text) nodes.push(text);
+            } else walk(el);
+          }
+        }
+      };
+      walk(doc.body);
+    } else nodes.push(description);
   }
 
   if (links && links.length > 0) {

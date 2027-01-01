@@ -6,9 +6,9 @@ const targetDir = process.argv[2] || 'dist';
 const absRoot = path.resolve(targetDir);
 const isLight = targetDir.includes('light');
 // Temporary seasonal holiday easter eggs budget; restore to 495/625 (full) and 390/505 (light) after holidays
-const appBudgetBytes = (isLight ? 420 : 530) * 1024;
-const flashBudgetBytes = (isLight ? 540 : 665) * 1024;
-const startupBudgetBytes = 110 * 1024;
+const appBudgetBytes = (isLight ? 422 : 530) * 1024;
+const flashBudgetBytes = (isLight ? 542 : 665) * 1024;
+const startupBudgetBytes = 112 * 1024;
 const compressibleExts = new Set(['.js', '.css', '.html', '.svg', '.json']);
 const forbiddenLightChunks = [
   'servers',

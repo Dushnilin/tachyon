@@ -8,6 +8,7 @@ import { DashboardLayoutEditor } from '../../components/DashboardLayoutEditor';
 import { ModalHost } from '../../components/Modal';
 import { ToastHost } from '../../components/ToastHost';
 import { DASHBOARD_PRESETS } from '../../helpers/dashboardCatalog';
+import { buildFaviconUrls } from '../../helpers/brandGlyphs';
 import { initI18n } from '../../i18n';
 import { appStore } from '../../store/appStore';
 import { closeAllModals } from '../../store/modalStore';
@@ -3706,5 +3707,60 @@ describe('DashboardView (1-to-1 with v2.0.5-beta.8)', () => {
     expect(sec.members.map((n) => n.tag)).toContain('EnabledNode');
     expect(sec.members.map((n) => n.tag)).not.toContain('DisabledNode');
     expect(sec.protocolSummary.toLowerCase()).not.toContain('hysteria2');
+  });
+
+  it('#924 renders favicon.ico img for explicit icon_domain (even named Main) and falls back across providers and 1x1 stubs', async () => {
+    expect(buildFaviconUrls('www.debian.org')).toEqual([
+      'https://www.debian.org/favicon.ico',
+      'https://favicon.yandex.net/favicon/v2/https://www.debian.org/?size=32',
+      'https://www.google.com/s2/favicons?domain=www.debian.org&sz=64',
+      'https://icons.duckduckgo.com/ip3/www.debian.org.ico',
+    ]);
+    expect(buildFaviconUrls('госуслуги.рф')[0]).toBe('https://xn--c1aapkosapc.xn--p1ai/favicon.ico');
+    expect(buildFaviconUrls('192.168.1.10:8080')).toEqual([
+      'https://192.168.1.10:8080/favicon.ico',
+      'http://192.168.1.10:8080/favicon.ico',
+      'https://192.168.1.10:8080/favicon.png',
+      'http://192.168.1.10:8080/favicon.png',
+    ]);
+    expect(buildFaviconUrls('javascript:alert(1)')).toEqual([]);
+
+    setupRealBackendMocks();
+    setRealStoreState('full');
+    const curStore = appStore.getState().store!;
+    const baseSections = Array.isArray(curStore.sections) ? (curStore.sections as Record<string, unknown>[]) : [];
+    appStore.setState({
+      store: {
+        ...curStore,
+        sections: baseSections.map((s) =>
+          s.id === 'sec_media' ? { ...s, name: 'Main', label: 'Main', icon: '', icon_domain: 'www.debian.org' } : s,
+        ),
+      },
+    });
+    const root = mount(<DashboardView navKey="dashboard" />);
+    await flushPromises();
+
+    const getImg = () => root.querySelector('[data-section-id="sec_media"] img.tachyon-favicon') as HTMLImageElement | null;
+    expect(getImg()?.getAttribute('src')).toBe('https://www.debian.org/favicon.ico');
+
+    // Error moves to Yandex v2
+    act(() => { getImg()!.dispatchEvent(new Event('error')); });
+    expect(getImg()?.getAttribute('src')).toBe('https://favicon.yandex.net/favicon/v2/https://www.debian.org/?size=32');
+
+    // 1x1 stub on load moves to Google s2
+    act(() => {
+      const img = getImg()!;
+      Object.defineProperty(img, 'naturalWidth', { configurable: true, value: 1 });
+      Object.defineProperty(img, 'naturalHeight', { configurable: true, value: 1 });
+      img.dispatchEvent(new Event('load'));
+    });
+    expect(getImg()?.getAttribute('src')).toBe('https://www.google.com/s2/favicons?domain=www.debian.org&sz=64');
+
+    // Next two errors move to DuckDuckGo then built-in SVG fallback
+    act(() => { getImg()!.dispatchEvent(new Event('error')); });
+    expect(getImg()?.getAttribute('src')).toBe('https://icons.duckduckgo.com/ip3/www.debian.org.ico');
+    act(() => { getImg()!.dispatchEvent(new Event('error')); });
+    expect(getImg()).toBeNull();
+    expect(root.querySelector('[data-section-id="sec_media"] [data-section-icon-domain="www.debian.org"] svg')).not.toBeNull();
   });
 });

@@ -95,158 +95,139 @@ export function CommandPalette({
   const items = useMemo<CommandPaletteItem[]>(() => {
     const out: CommandPaletteItem[] = [];
     const quickGroup = tr('Быстрые действия', 'Quick Actions');
+    const addQ = (id: string, title: string, subtitle: string, badge: string, keywords: string, run: () => void) =>
+      out.push({ id, group: quickGroup, title, subtitle, badge, keywords, run });
 
     if (onOpenWizard) {
-      out.push({
-        id: 'act:wizard',
-        group: quickGroup,
-        title: tr('Мастер настройки подключения', 'Connection Setup Wizard'),
-        subtitle: tr(
+      addQ(
+        'act:wizard',
+        tr('Мастер настройки подключения', 'Connection Setup Wizard'),
+        tr(
           'Добавить подписку, прокси-ссылку, туннель или сервер по шагам',
           'Add subscription, proxy link, tunnel or server step by step',
         ),
-        badge: tr('Мастер', 'Wizard'),
-        keywords: 'wizard setup connection vless awg подключение',
-        run: onOpenWizard,
-      });
+        tr('Мастер', 'Wizard'),
+        'wizard setup connection vless awg подключение',
+        onOpenWizard,
+      );
     }
 
     if (onOpenHistory) {
-      out.push({
-        id: 'act:history',
-        group: quickGroup,
-        title: tr(
-          'История конфигураций и откат',
-          'Configuration History & Rollback',
-        ),
-        subtitle: tr(
+      addQ(
+        'act:history',
+        tr('История конфигураций и откат', 'Configuration History & Rollback'),
+        tr(
           'Просмотр несохранённых изменений и точек восстановления',
           'Review unsaved changes and restore points',
         ),
-        badge: tr('История', 'History'),
-        keywords: 'history rollback lkg snapshot история откат',
-        run: onOpenHistory,
-      });
+        tr('История', 'History'),
+        'history rollback lkg snapshot история откат',
+        onOpenHistory,
+      );
     }
 
     const nextMode: UiMode = uiMode === 'simple' ? 'advanced' : 'simple';
-    out.push({
-      id: 'act:ui-mode',
-      group: quickGroup,
-      title:
-        nextMode === 'advanced'
-          ? tr('Включить расширенный режим', 'Switch to Advanced Mode')
-          : tr('Включить обычный режим', 'Switch to Simple Mode'),
-      subtitle: tr(
+    addQ(
+      'act:ui-mode',
+      nextMode === 'advanced'
+        ? tr('Включить расширенный режим', 'Switch to Advanced Mode')
+        : tr('Включить обычный режим', 'Switch to Simple Mode'),
+      tr(
         'Переключение детализации параметров в формах и настройках',
         'Toggle detailed form parameters',
       ),
-      badge:
-        nextMode === 'advanced'
-          ? tr('Расшир.', 'Advanced')
-          : tr('Обычный', 'Simple'),
-      keywords: 'mode simple advanced режим',
-      run: () => onSetUiMode(nextMode),
-    });
+      nextMode === 'advanced'
+        ? tr('Расшир.', 'Advanced')
+        : tr('Обычный', 'Simple'),
+      'mode simple advanced режим',
+      () => onSetUiMode(nextMode),
+    );
 
     const nextWidth = layoutWidth === 'compact' ? 'full' : 'compact';
-    out.push({
-      id: 'act:layout-width',
-      group: quickGroup,
-      title:
-        nextWidth === 'compact'
-          ? tr(
-              'Включить компактную ширину (1360px)',
-              'Use Compact Layout (1360px)',
-            )
-          : tr('Растянуть интерфейс на всю ширину', 'Use Full Width Layout'),
-      subtitle: tr(
+    addQ(
+      'act:layout-width',
+      nextWidth === 'compact'
+        ? tr('Включить компактную ширину (1360px)', 'Use Compact Layout (1360px)')
+        : tr('Растянуть интерфейс на всю ширину', 'Use Full Width Layout'),
+      tr(
         'Центрированный компактный макет или полноэкранная ширина',
         'Centered compact container or full-bleed viewport width',
       ),
-      badge: nextWidth === 'compact' ? '1360px' : '100%',
-      keywords: 'width compact full layout ширина',
-      run: () => onSetLayoutWidth(nextWidth),
-    });
+      nextWidth === 'compact' ? '1360px' : '100%',
+      'width compact full layout ширина',
+      () => onSetLayoutWidth(nextWidth),
+    );
 
     if (onOpenThemes) {
-      out.push({
-        id: 'act:themes',
-        group: quickGroup,
-        title: tr('Оформление, шрифты и темы', 'Appearance, Fonts & Themes'),
-        subtitle: tr(
+      addQ(
+        'act:themes',
+        tr('Оформление, шрифты и темы', 'Appearance, Fonts & Themes'),
+        tr(
           'Выбор из 19 цветовых тем, шрифтов и размера интерфейса',
           'Choose among 19 color themes, fonts and interface scale',
         ),
-        badge: tr('Тема', 'Theme'),
-        keywords: 'theme palette color font тема цвет шрифт',
-        run: onOpenThemes,
-      });
+        tr('Тема', 'Theme'),
+        'theme palette color font тема цвет шрифт',
+        onOpenThemes,
+      );
     }
 
     if (onOpenThemeBuilder) {
-      out.push({
-        id: 'act:theme-builder',
-        group: quickGroup,
-        title: tr(
-          'Создать свою тему / Импорт JSON',
-          'Create Custom Theme / Import JSON',
-        ),
-        subtitle: tr(
+      addQ(
+        'act:theme-builder',
+        tr('Создать свою тему / Импорт JSON', 'Create Custom Theme / Import JSON'),
+        tr(
           '12 цветовых токенов, живой предпросмотр и импорт JSON/JSONC',
           '12 color tokens, live preview and JSON/JSONC import',
         ),
-        badge: tr('Палитра', 'Builder'),
-        keywords: 'custom theme builder json import конструктор тема палитра',
-        run: onOpenThemeBuilder,
-      });
+        tr('Палитра', 'Builder'),
+        'custom theme builder json import конструктор тема палитра',
+        onOpenThemeBuilder,
+      );
     }
 
     if (onToggleEco) {
-      out.push({
-        id: 'act:eco-mode',
-        group: quickGroup,
-        title: ecoActive
+      addQ(
+        'act:eco-mode',
+        ecoActive
           ? tr('Выключить эко-режим (Lite)', 'Disable Eco Mode (Lite)')
           : tr('Включить эко-режим (Lite)', 'Enable Eco Mode (Lite)'),
-        subtitle: tr(
+        tr(
           'Экономия RAM/CPU на роутере за счёт снижения фоновых проверок',
           'Reduce router RAM/CPU usage by lowering background checks',
         ),
-        badge: ecoActive ? tr('Вкл', 'On') : tr('Выкл', 'Off'),
-        keywords: 'eco lite mode эко экономия ram cpu',
-        run: onToggleEco,
-      });
+        ecoActive ? tr('Вкл', 'On') : tr('Выкл', 'Off'),
+        'eco lite mode эко экономия ram cpu',
+        onToggleEco,
+      );
     }
 
     if (navItems.some((n) => n.key === 'settings:navigation')) {
-      out.push({
-        id: 'act:panel-auth',
-        group: quickGroup,
-        title: tr('Авторизация и пароль панели', 'Panel Login & Password'),
-        subtitle: tr(
+      addQ(
+        'act:panel-auth',
+        tr('Авторизация и пароль панели', 'Panel Login & Password'),
+        tr(
           'Переключение режима входа (LuCI / свой пароль) и смена пароля',
           'Switch login mode (LuCI / custom password) and change credentials',
         ),
-        badge: tr('Вход', 'Auth'),
-        keywords: 'auth login password вход пароль авторизация',
-        run: () => onNavigate('settings:navigation'),
-      });
+        tr('Вход', 'Auth'),
+        'auth login password вход пароль авторизация',
+        () => onNavigate('settings:navigation'),
+      );
     }
 
     if (onRestartService) {
-      out.push({
-        id: 'act:restart',
-        group: quickGroup,
-        title: tr('Перезапустить службу Tachyon', 'Restart Tachyon Service'),
-        subtitle: tr(
+      addQ(
+        'act:restart',
+        tr('Перезапустить службу Tachyon', 'Restart Tachyon Service'),
+        tr(
           'Перезапуск основного сервиса маршрутизации',
           'Restart the core routing service',
         ),
-        badge: tr('Служба', 'Service'),
-        keywords: 'restart reload перезапуск',
-        run: onRestartService,
-      });
+        tr('Служба', 'Service'),
+        'restart reload перезапуск',
+        onRestartService,
+      );
     }
 
     const navGroup = tr('Разделы и настройки', 'Sections & Settings');
@@ -404,173 +385,50 @@ export function CommandPalette({
 
     if (q.length > 0) {
       const holidayGroup = tr('Праздничные эффекты', 'Holiday Effects');
-      if (/snow|снег|метель|blizzard/i.test(q)) {
+      const addH = (id: string, title: string, subtitle: string, badge: string, keywords: string, fn: () => void) =>
         filtered.push({
-          id: 'holiday:blizzard',
+          id: `holiday:${id}`,
           group: holidayGroup,
-          title: tr('Вызвать зимнюю метель (10 сек)', 'Trigger winter blizzard (10s)'),
-          subtitle: tr('Усиленный снегопад на 10 секунд', 'Boosted snowfall for 10 seconds'),
-          badge: tr('Эффект', 'Effect'),
-          keywords: 'snow снег метель blizzard',
-          run: () => {
-            if (!isHolidayActive()) setHolidayMode('on');
-            triggerHolidayBlizzard(10000);
-          },
+          title,
+          subtitle,
+          badge,
+          keywords,
+          run: () => { if (!isHolidayActive()) setHolidayMode('on'); fn(); },
         });
-      }
-      if (/fireworks|салют|фейерверк/i.test(q)) {
-        filtered.push({
-          id: 'holiday:fireworks',
-          group: holidayGroup,
-          title: tr('Запустить тахионный салют', 'Launch Tachyon fireworks'),
-          subtitle: tr('Праздничный залп на экране', 'Holiday burst on screen'),
-          badge: tr('Салют', 'Burst'),
-          keywords: 'fireworks салют фейерверк',
-          run: () => {
-            if (!isHolidayActive()) setHolidayMode('on');
-            triggerHolidayFireworks(3500);
-          },
-        });
-      }
       const matchEaster = /easter|пасхалк|секрет|secret/i.test(q);
+      const matchFw = /fireworks|салют|фейерверк/i.test(q);
+      if (/snow|снег|метель|blizzard/i.test(q)) {
+        addH('blizzard', tr('Вызвать зимнюю метель (10 сек)', 'Trigger winter blizzard (10s)'), tr('Усиленный снегопад на 10 секунд', 'Boosted snowfall for 10 seconds'), tr('Эффект', 'Effect'), 'snow снег метель blizzard', () => triggerHolidayBlizzard(10000));
+      }
+      if (matchFw) {
+        addH('fireworks', tr('Запустить тахионный салют', 'Launch Tachyon fireworks'), tr('Праздничный залп на экране', 'Holiday burst on screen'), tr('Салют', 'Burst'), 'fireworks салют фейерверк', () => triggerHolidayFireworks(3500));
+      }
       if (matchEaster) {
-        filtered.push({
-          id: 'holiday:launcher',
-          group: holidayGroup,
-          title: tr('Открыть панель секретных режимов', 'Open secret modes launcher'),
-          subtitle: tr(
-            'Быстрый запуск мини-игры, салюта, матрицы и курантов',
-            'Quick launch for arcade, fireworks, matrix, and chime',
-          ),
-          badge: tr('Лаунчер', 'Launcher'),
-          keywords: 'easter пасхалк секрет secret launcher',
-          run: () => {
-            if (!isHolidayActive()) setHolidayMode('on');
-            openHolidayLauncher(true);
-          },
-        });
+        addH('launcher', tr('Открыть панель секретных режимов', 'Open secret modes launcher'), tr('Быстрый запуск мини-игры, салюта, матрицы и курантов', 'Quick launch for arcade, fireworks, matrix, and chime'), tr('Лаунчер', 'Launcher'), 'easter пасхалк секрет secret launcher', () => openHolidayLauncher(true));
       }
       if (matchEaster || /arcade|game|игра|defender|аркада/i.test(q)) {
-        filtered.push({
-          id: 'holiday:arcade',
-          group: holidayGroup,
-          title: tr('Packet Defender (мини-игра)', 'Packet Defender (mini-game)'),
-          subtitle: tr(
-            'Лови полезные пакеты, уворачивайся от RST и DROP',
-            'Catch good packets, dodge RST and DROP',
-          ),
-          badge: tr('Аркада', 'Arcade'),
-          keywords: 'arcade game игра defender аркада easter пасхалк секрет',
-          run: () => {
-            if (!isHolidayActive()) setHolidayMode('on');
-            openHolidayFeature('arcade');
-          },
-        });
+        addH('arcade', tr('Packet Defender (мини-игра)', 'Packet Defender (mini-game)'), tr('Лови полезные пакеты, уворачивайся от RST и DROP', 'Catch good packets, dodge RST and DROP'), tr('Аркада', 'Arcade'), 'arcade game игра defender аркада easter пасхалк секрет', () => openHolidayFeature('arcade'));
       }
-      if (matchEaster || /fireworks|салют|фейерверк/i.test(q)) {
-        filtered.push({
-          id: 'holiday:fireworks-interactive',
-          group: holidayGroup,
-          title: tr('Интерактивный салют по клику', 'Interactive click fireworks'),
-          subtitle: tr(
-            'Каждый клик по экрану запускает ракету с разрывом',
-            'Every click launches a firework rocket',
-          ),
-          badge: tr('Салют', 'Fireworks'),
-          keywords: 'fireworks салют фейерверк easter пасхалк секрет',
-          run: () => {
-            if (!isHolidayActive()) setHolidayMode('on');
-            openHolidayFeature('fireworks_interactive');
-          },
-        });
+      if (matchEaster || matchFw) {
+        addH('fireworks-interactive', tr('Интерактивный салют по клику', 'Interactive click fireworks'), tr('Каждый клик по экрану запускает ракету с разрывом', 'Every click launches a firework rocket'), tr('Салют', 'Fireworks'), 'fireworks салют фейерверк easter пасхалк секрет', () => openHolidayFeature('fireworks_interactive'));
       }
       if (matchEaster || /matrix|матрица|поток|дождь/i.test(q)) {
-        filtered.push({
-          id: 'holiday:matrix',
-          group: holidayGroup,
-          title: tr('Matrix-поток соединений', 'Matrix connection stream'),
-          subtitle: tr(
-            'Живые домены, секции и задержки роутера в стиле терминала',
-            'Live router domains, sections, and latency rain',
-          ),
-          badge: tr('Терминал', 'Terminal'),
-          keywords: 'matrix матрица поток дождь easter пасхалк секрет',
-          run: () => {
-            if (!isHolidayActive()) setHolidayMode('on');
-            openHolidayFeature('matrix');
-          },
-        });
+        addH('matrix', tr('Matrix-поток соединений', 'Matrix connection stream'), tr('Живые домены, секции и задержки роутера в стиле терминала', 'Live router domains, sections, and latency rain'), tr('Терминал', 'Terminal'), 'matrix матрица поток дождь easter пасхалк секрет', () => openHolidayFeature('matrix'));
       }
       if (matchEaster || /поздравление|greeting|2027|новый год|newyear/i.test(q)) {
-        filtered.push({
-          id: 'holiday:greeting',
-          group: holidayGroup,
-          title: tr('Новогоднее поздравление 2027 и салют', 'New Year 2027 greeting & fireworks'),
-          subtitle: tr(
-            'Карточка с поздравлением и живым залпом салюта',
-            'Greeting card with continuous fireworks show',
-          ),
-          badge: '2027',
-          keywords: 'поздравление greeting 2027 новый год newyear easter пасхалк секрет',
-          run: () => {
-            if (!isHolidayActive()) setHolidayMode('on');
-            openHolidayFeature('greeting');
-          },
-        });
+        addH('greeting', tr('Новогоднее поздравление 2027 и салют', 'New Year 2027 greeting & fireworks'), tr('Карточка с поздравлением и живым залпом салюта', 'Greeting card with continuous fireworks show'), '2027', 'поздравление greeting 2027 новый год newyear easter пасхалк секрет', () => openHolidayFeature('greeting'));
       }
       if (matchEaster || /trace2027|2027|traceroute|трасс/i.test(q)) {
-        filtered.push({
-          id: 'holiday:trace2027',
-          group: holidayGroup,
-          title: tr('Трассировка traceroute 2027', 'Traceroute 2027'),
-          subtitle: tr(
-            'Пошаговая трассировка маршрута до 2027.01.01 00:00',
-            'Step-by-step route trace to 2027.01.01 00:00',
-          ),
-          badge: tr('Сеть', 'Trace'),
-          keywords: 'trace2027 2027 traceroute трасс easter пасхалк секрет',
-          run: () => {
-            if (!isHolidayActive()) setHolidayMode('on');
-            openHolidayFeature('trace2027');
-          },
-        });
+        addH('trace2027', tr('Трассировка traceroute 2027', 'Traceroute 2027'), tr('Пошаговая трассировка маршрута до 2027.01.01 00:00', 'Step-by-step route trace to 2027.01.01 00:00'), tr('Сеть', 'Trace'), 'trace2027 2027 traceroute трасс easter пасхалк секрет', () => openHolidayFeature('trace2027'));
       }
       if (matchEaster || /countdown|куранты|отсчет|отсчёт|полночь|chime/i.test(q)) {
-        filtered.push({
-          id: 'holiday:countdown',
-          group: holidayGroup,
-          title: tr('Обратный отсчёт и куранты (10 сек)', 'Countdown and chime (10s)'),
-          subtitle: tr(
-            '10-секундный таймер с перезвоном и залпом салюта',
-            '10-second timer with chimes and fireworks salvo',
-          ),
-          badge: tr('Таймер', 'Timer'),
-          keywords: 'countdown куранты отсчет отсчёт полночь chime easter пасхалк секрет',
-          run: () => {
-            if (!isHolidayActive()) setHolidayMode('on');
-            openHolidayFeature('countdown');
-          },
-        });
+        addH('countdown', tr('Обратный отсчёт и куранты (10 сек)', 'Countdown and chime (10s)'), tr('10-секундный таймер с перезвоном и залпом салюта', '10-second timer with chimes and fireworks salvo'), tr('Таймер', 'Timer'), 'countdown куранты отсчет отсчёт полночь chime easter пасхалк секрет', () => openHolidayFeature('countdown'));
       }
       if (/newyear|holiday|новый год|праздник|frost/i.test(q)) {
-        filtered.push({
-          id: 'holiday:winter-frost',
-          group: holidayGroup,
-          title: tr(
-            'Переключить праздничную атмосферу и тему Winter Frost',
-            'Toggle holiday atmosphere & Winter Frost theme',
-          ),
-          subtitle: tr(
-            'Активирует сезонную тему и праздничные эффекты',
-            'Activates the seasonal theme and holiday effects',
-          ),
-          badge: tr('Сезонная', 'Seasonal'),
-          keywords: 'newyear holiday новый год праздник frost',
-          run: () => {
-            void applyAndBroadcastTheme({ mode: 'manual', themeId: 'winter-frost' });
-            setHolidayMode('on');
-            triggerHolidayFireworks(3500);
-          },
+        addH('winter-frost', tr('Переключить праздничную атмосферу и тему Winter Frost', 'Toggle holiday atmosphere & Winter Frost theme'), tr('Активирует сезонную тему и праздничные эффекты', 'Activates the seasonal theme and holiday effects'), tr('Сезонная', 'Seasonal'), 'newyear holiday новый год праздник frost', () => {
+          void applyAndBroadcastTheme({ mode: 'manual', themeId: 'winter-frost' });
+          setHolidayMode('on');
+          triggerHolidayFireworks(3500);
         });
       }
     }

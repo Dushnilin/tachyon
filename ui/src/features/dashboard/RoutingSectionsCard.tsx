@@ -6,7 +6,7 @@ import {
   IconWarning,
   IconZap,
 } from '../../components/Icons';
-import { renderServiceGlyph } from '../../helpers/brandGlyphs';
+import { FaviconImg, buildFaviconUrls, renderServiceGlyph } from '../../helpers/brandGlyphs';
 import { tr } from '../../i18n';
 import {
   formatRemainingTtl,
@@ -109,9 +109,8 @@ function SvgBox({
   );
 }
 
-function SectionGlyph({ section }: { section: DashboardSectionItem }) {
-  const candidates = [section.iconDomain ?? '', section.icon ?? '', section.name, section.label];
-  for (const c of candidates) {
+function sectionFallbackGlyph(section: DashboardSectionItem) {
+  for (const c of [section.icon ?? '', section.name, section.label]) {
     const svg = renderServiceGlyph(c, 18);
     if (svg) return svg;
   }
@@ -138,22 +137,25 @@ function SectionGlyph({ section }: { section: DashboardSectionItem }) {
       </SvgBox>
     );
   }
-  if (section.category === 'dns') {
-    return (
-      <SvgBox color="var(--accent-text, #409cff)" size={16}>
-        <circle cx="12" cy="12" r="10" />
-        <line x1="2" y1="12" x2="22" y2="12" />
-        <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z" />
-      </SvgBox>
-    );
-  }
   return (
-    <SvgBox color="#0a84ff" size={16}>
+    <SvgBox color={section.category === 'dns' ? 'var(--accent-text, #409cff)' : '#0a84ff'} size={16}>
       <circle cx="12" cy="12" r="10" />
       <line x1="2" y1="12" x2="22" y2="12" />
       <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z" />
     </SvgBox>
   );
+}
+
+function SectionGlyph({ section }: { section: DashboardSectionItem }) {
+  const dom = section.iconDomain?.trim();
+  if (dom) {
+    const brand = renderServiceGlyph(dom, 18);
+    if (brand) return brand;
+    if (buildFaviconUrls(dom).length > 0) {
+      return <FaviconImg domain={dom} size={18} fallback={sectionFallbackGlyph(section)} />;
+    }
+  }
+  return sectionFallbackGlyph(section);
 }
 
 function InfoCircleSvg() {

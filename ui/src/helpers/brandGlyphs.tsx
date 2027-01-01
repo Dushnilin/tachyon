@@ -1,4 +1,64 @@
 import type { ComponentChildren } from 'preact';
+import { useEffect, useState } from 'preact/hooks';
+
+const DOMAIN_RE = /^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/;
+const IP_RE = /^(\d+\.){3}\d+$|^\[[0-9a-f:.]+\]$/;
+const PRIV_RE = /^(localhost$|\[::1?\]$|\[f[cde][0-9a-f]{2}:|(10|127|0)\.|169\.254\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)|\.(local|lan|home\.arpa|internal)$/;
+
+export function buildFaviconUrls(raw: string): string[] {
+  const t = String(raw || '').trim();
+  const tl = t.toLowerCase();
+  if (!t || tl === 'svg' || tl === 'none' || t.includes('@') || [...t].some((ch) => { const c = ch.charCodeAt(0); return c <= 32 || c === 127; })) return [];
+  const sm = /^(https?):\/\//i.exec(t);
+  const scheme = sm ? (sm[1].toLowerCase() as 'http' | 'https') : null;
+  if (!scheme && (/^[a-z][a-z0-9+.-]*:\/\//i.test(t) || (!t.startsWith('[') && t.includes(':') && !/:\d+(?:[/?#]|$)/.test(t)))) return [];
+  let u: URL;
+  try { u = new URL(scheme ? t : `https://${t.replace(/^\*\./, '')}`); } catch { return []; }
+  if (u.username || u.password) return [];
+  const host = u.hostname.replace(/\.+$/, '').toLowerCase();
+  const port = u.port;
+  const auth = (scheme ? t.slice(scheme.length + 3) : t.replace(/^\*\./, '')).split(/[/?#]/)[0];
+  if (!auth.includes('.') && !auth.includes(':') && host !== 'localhost') return [];
+  const ip = IP_RE.test(host);
+  if (!ip && host !== 'localhost' && !DOMAIN_RE.test(host)) return [];
+  const priv = PRIV_RE.test(host);
+  const hp = port ? `${host}:${port}` : host;
+  const enc = encodeURIComponent(host);
+  const ext = [`https://favicon.yandex.net/favicon/v2/https://${enc}/?size=32`, `https://www.google.com/s2/favicons?domain=${enc}&sz=64`];
+  if (priv || port || scheme === 'http') {
+    const direct = scheme === 'http'
+      ? [`http://${hp}/favicon.ico`, `http://${hp}/favicon.png`, `https://${hp}/favicon.ico`]
+      : [`https://${hp}/favicon.ico`, `http://${hp}/favicon.ico`, `https://${hp}/favicon.png`, `http://${hp}/favicon.png`];
+    return priv || port ? direct : [...direct, ...ext];
+  }
+  if (ip) return [`https://${host}/favicon.ico`, `http://${host}/favicon.ico`, ...ext];
+  return [`https://${enc}/favicon.ico`, ...ext, `https://icons.duckduckgo.com/ip3/${enc}.ico`];
+}
+
+export function FaviconImg({ domain, size = 18, fallback }: { domain?: string; size?: number; fallback: ComponentChildren }) {
+  const urls = domain ? buildFaviconUrls(domain) : [];
+  const [idx, setIdx] = useState(0);
+  useEffect(() => { setIdx(0); }, [domain]);
+  if (!urls[idx]) return <>{fallback}</>;
+  const bump = () => setIdx((i) => i + 1);
+  return (
+    <img
+      class="tachyon-favicon"
+      src={urls[idx]}
+      alt=""
+      width={size}
+      height={size}
+      loading="lazy"
+      referrerPolicy="no-referrer"
+      style={{ objectFit: 'contain', borderRadius: '4px', display: 'block', flexShrink: 0 }}
+      onError={bump}
+      onLoad={(e) => {
+        const img = e.currentTarget as HTMLImageElement;
+        if (img.naturalWidth <= 1 || img.naturalHeight <= 1) bump();
+      }}
+    />
+  );
+}
 
 function glyphBox(color: string, size: number, children: ComponentChildren): ComponentChildren {
   return (
@@ -43,7 +103,7 @@ export function renderServiceGlyph(hint: string, size = 16): ComponentChildren {
   if (k.includes('instagram') || k.includes('инста') || k.includes('meta') || k.includes('facebook')) {
     return glyphBox('#fb7185', size, <><rect x="3" y="3" width="18" height="18" rx="5" /><circle cx="12" cy="12" r="4" /><circle cx="17.5" cy="6.5" r="1" fill="#fb7185" /></>);
   }
-  if (k.includes('x.com') || k.includes('twitter') || k.includes('твиттер')) {
+  if (/(?:^|[\s./])x\.com(?:$|[\s/:?#])/.test(k) || k.includes('twitter') || k.includes('твиттер')) {
     return glyphBox('currentColor', size, <path d="M4 4l16 16M20 4 4 20" />);
   }
   if (k.includes('tiktok') || k.includes('тикток')) {

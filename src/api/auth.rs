@@ -549,7 +549,9 @@ pub(super) async fn handle_login(
         .and_then(Value::as_str)
         .unwrap_or("")
         .trim();
-    let pass = val.get("password").and_then(Value::as_str).unwrap_or("");
+    let Some(pass) = val.get("password").and_then(Value::as_str) else {
+        return send_json(stream, 401, &json!({"error": "invalid credentials"})).await;
+    };
 
     let session_ttl = {
         let d = state.data.read().await;

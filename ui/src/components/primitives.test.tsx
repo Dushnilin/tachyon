@@ -999,4 +999,33 @@ describe('native UI primitives', () => {
     });
     expect(root.querySelector('[data-modal-id="backdrop-guard-test"]')).toBeNull();
   });
+
+  it('SchemaForm renderSafeDescription strips script/style tags (incl. malformed closing tags) and blocks javascript: links', () => {
+    const root = mount(
+      <SchemaForm
+        fields={[
+          {
+            key: 'safe_desc',
+            label: 'Test',
+            type: 'text',
+            description:
+              'Intro <script>alert(1)</script ><style>body{display:none}</style><a href="https://example.com">Docs</a> <a href="javascript:alert(2)">Bad</a> tail',
+          },
+        ]}
+        values={{ safe_desc: '' }}
+        onChange={() => {}}
+      />,
+    );
+    expect(root.querySelector('script')).toBeNull();
+    expect(root.querySelector('style')).toBeNull();
+    expect(root.textContent).not.toContain('alert(1)');
+    expect(root.textContent).not.toContain('display:none');
+    expect(root.textContent).toContain('Intro');
+    expect(root.textContent).toContain('tail');
+    const links = Array.from(root.querySelectorAll('a'));
+    expect(links).toHaveLength(1);
+    expect(links[0].getAttribute('href')).toBe('https://example.com');
+    expect(links[0].textContent).toBe('Docs');
+    expect(root.textContent).toContain('Bad');
+  });
 });
