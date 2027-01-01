@@ -2508,6 +2508,27 @@ describe('Settings 9 tabs (100% parity + widgets + Updates + Telegram)', () => {
     expect(kpRoot.textContent).toContain('Предыдущий список доступен только для чтения');
     expect(kpRoot.textContent).toContain('Последнее применение завершилось ошибкой');
 
+    // KeeneticPolicySelectWidget renders description and tooltip for unmarked policy
+    draftStore.setField('settings', 'keenetic_policy_mode', 'selected');
+    vi.spyOn(endpoints.keenetic, 'policies').mockResolvedValue({
+      ok: true,
+      status: 'ok',
+      policies: [
+        { id: 'Policy0', description: 'Основная политика', mark: 0 },
+        { id: 'Policy1', description: 'VPN Профиль', mark: 0x0ffffaaa },
+      ],
+    });
+    const kpOkRoot = mount(<KeeneticPolicySelectWidget />);
+    await flushPromises();
+    const p0Btn = Array.from(kpOkRoot.querySelectorAll('button')).find((b) =>
+      (b.textContent ?? '').includes('Основная политика'),
+    );
+    expect(p0Btn).toBeTruthy();
+    expect(p0Btn?.getAttribute('title')).toContain('Policy0');
+    expect(p0Btn?.getAttribute('title')).toContain('Приоритеты подключений');
+    expect(kpOkRoot.textContent).toContain('VPN Профиль (0xffffaaa)');
+    draftStore.setField('settings', 'keenetic_policy_mode', 'all');
+
     // 5. StreamPanelWidget intro, player URL label, NAND hint, range validation
     vi.spyOn(endpoints.stream, 'status').mockResolvedValue({
       ok: true,
@@ -2765,22 +2786,17 @@ describe('Settings 9 tabs (100% parity + widgets + Updates + Telegram)', () => {
     const aiFcRoot = mount(<SettingsTabView navKey="settings:ai" />);
     await flushPromises(6);
 
-    const netBanner = netFcRoot.querySelector('[data-fail-closed-note]');
-    const advBanner = advFcRoot.querySelector('[data-fail-closed-note]');
-    expect(netBanner).not.toBeNull();
-    expect(advBanner).not.toBeNull();
-    expect(netBanner!.textContent).toContain('VPN-Main');
-    expect(netBanner!.textContent).not.toContain('Disabled-FC');
-    expect(netBanner!.textContent).not.toContain('BlockAction');
-    expect(advBanner!.textContent).toContain('VPN-Main');
+    expect(netFcRoot.querySelector('[data-fail-closed-note]')).toBeNull();
+    expect(advFcRoot.querySelector('[data-fail-closed-note]')).toBeNull();
 
     const bypassInput = aiFcRoot.querySelector('#ty-field-emergency_direct_bypass') as HTMLInputElement;
     expect(bypassInput).not.toBeNull();
     expect(bypassInput.checked).toBe(false);
     expect(bypassInput.disabled).toBe(true);
-    expect(aiFcRoot.querySelector('[data-field-key="emergency_direct_bypass"]')?.textContent).toContain(
-      'VPN-Main',
-    );
+    const bypassText = aiFcRoot.querySelector('[data-field-key="emergency_direct_bypass"]')?.textContent ?? '';
+    expect(bypassText).toContain('VPN-Main');
+    expect(bypassText).not.toContain('Disabled-FC');
+    expect(bypassText).not.toContain('BlockAction');
 
     // B. UiQuickControlsWidget always renders all 4 cards even when sidebar_pos === 'top'
     appStore.setState({

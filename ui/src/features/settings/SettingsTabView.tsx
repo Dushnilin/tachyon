@@ -678,13 +678,6 @@ export default function SettingsTabView({ navKey }: ScreenProps) {
     lang,
   ]);
 
-  const showFailClosedBanner =
-    failClosedSections.length > 0 &&
-    (subTab === 'dns' ||
-      subTab === 'network' ||
-      subTab === 'services' ||
-      subTab === 'advanced' ||
-      subTab === 'ai');
   const showSimpleModeBanner =
     uiMode === 'simple' &&
     (subTab === 'dns' ||
@@ -719,15 +712,6 @@ export default function SettingsTabView({ navKey }: ScreenProps) {
           {tr(meta.subtitleRu, meta.subtitleEn)}
         </p>
       </div>
-
-      {showFailClosedBanner && (
-        <div class="tachyon-ipv6-warning-banner" role="status" data-fail-closed-note>
-          {tr(
-            'Fail-Closed активен для секций: {sections}. Отключение защиты от утечек потребует подтверждения.',
-            'Fail-Closed is active on sections: {sections}. Disabling leak protection requires confirmation.',
-          ).replace('{sections}', failClosedSections.join(', '))}
-        </div>
-      )}
 
       {showSimpleModeBanner && (
         <div

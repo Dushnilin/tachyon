@@ -638,19 +638,28 @@ function RouteExplainModalContent({ modalId, options }: { modalId: string; optio
           )}
 
           {(asString(eng.outbound) || asString(eng.action)) && (() => {
-            const staticOut = asString(routeResult.selected_outbound ?? routeResult.outbound ?? asRecord(asRecord(routeResult.stages)['7_engine_outbound']).selected_node);
-            const engOut = asString(eng.effective_outbound || eng.outbound || eng.action);
-            const secId = asString(routeResult.matched_section_id ?? routeResult.matched_section).trim();
-            const expectedTag = asString(routeResult.runtime_outbound_tag).trim();
-            const engLower = engOut.toLowerCase();
-            const matchesExpected =
-              Boolean(engLower) &&
-              ((Boolean(staticOut) && staticOut.toLowerCase() === engLower) ||
-                (Boolean(expectedTag) && expectedTag.toLowerCase() === engLower) ||
+            const stage7 = asRecord(asRecord(routeResult.stages)['7_engine_outbound']);
+            const staticOut = asString(routeResult.selected_outbound ?? routeResult.outbound ?? stage7.selected_node);
+            const engRuleOut = asString(eng.outbound || eng.action);
+            const engOut = asString(eng.effective_outbound || engRuleOut);
+            const secId = asString(routeResult.matched_section_id ?? routeResult.matched_section).trim().toLowerCase();
+            const expectedTags = new Set(
+              [staticOut, asString(routeResult.resolved_outbound), asString(stage7.outbound_tag), asString(routeResult.runtime_outbound_tag)]
+                .map((s) => s.trim().toLowerCase())
+                .filter(Boolean),
+            );
+            const engCandidates = [engOut, engRuleOut, ...asArray(eng.outbound_chain).map((x) => asString(x))]
+              .map((s) => s.trim().toLowerCase())
+              .filter(Boolean);
+            const engLower = engOut.trim().toLowerCase();
+            const matchesExpected = engCandidates.some(
+              (cand) =>
+                expectedTags.has(cand) ||
                 (Boolean(secId) &&
-                  (engLower === `sel-${secId.toLowerCase()}` ||
-                    engLower === `desync-sec-${secId.toLowerCase()}` ||
-                    engLower.startsWith(`bal-${secId.toLowerCase()}-`))));
+                  (cand === `sel-${secId}` ||
+                    cand === `desync-sec-${secId}` ||
+                    cand.startsWith(`bal-${secId}-`))),
+            );
             const mismatch = Boolean(staticOut && engOut) && !matchesExpected && engLower !== 'direct';
             const probe = asRecord(eng.probe);
             const fmtProbe = (label: string, raw: unknown) => {

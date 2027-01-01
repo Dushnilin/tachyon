@@ -221,12 +221,12 @@ pub(super) fn resolve_service_probe_route(
         .sections
         .iter()
         .find(|s| s.enabled && s.id == explained.matched_section_id);
-    let route_type = if explicit_clean == Some("direct") {
-        "direct".to_string()
-    } else if let Some(sec) = matched_sec {
+    let route_type = if let Some(sec) = matched_sec {
         resolve_section_route_type(sec, &store.outbound_sources)
             .unwrap_or("direct")
             .to_string()
+    } else if explicit_clean == Some("direct") {
+        "direct".to_string()
     } else if explained.matched_section_id == "unknown" {
         explicit_clean.map(str::to_string).unwrap_or_else(|| {
             infer_domain_route_type(
@@ -414,7 +414,8 @@ pub(super) fn build_service_health_targets(
         let Some(rt) = resolve_section_route_type(sec, outbounds) else {
             continue;
         };
-        if sec.match_all || default_tunnel_rt == "connection" {
+        if !matches!(rt, "direct" | "hosts") && (sec.match_all || default_tunnel_rt == "connection")
+        {
             default_tunnel_rt = rt;
         }
         let sec_label = clean_section_label(sec);
@@ -485,11 +486,11 @@ pub(super) fn build_service_health_targets(
         ("Базовая связность", "direct", "cp.cloudflare.com"),
         ("Базовая связность", "direct", "ya.ru"),
     ];
-    for (svc, rt, dom) in baseline {
+    for (svc, _rt, dom) in baseline {
         let effective_rt = if svc == "Базовая связность" {
             "direct".to_string()
         } else {
-            resolve_service_probe_route(&probe_store, dom, Some(rt), false, false).route_type
+            resolve_service_probe_route(&probe_store, dom, None, false, false).route_type
         };
         push_target(svc, &effective_rt, dom);
     }
@@ -1268,6 +1269,61 @@ mod service_http_outcome_tests {
             "198.18.0.0/15",
             ""
         ));
+    }
+
+    #[test]
+    fn test_service_health_baseline_not_forced_direct_by_leading_bypass_section() {
+        let sections = vec![
+            crate::store::RoutingSection {
+                id: "sec_exclude".into(),
+                label: "Exclude".into(),
+                enabled: true,
+                action: "direct".into(),
+                connection_type: "direct".into(),
+                community_lists: vec!["ru_whitelist".into()],
+                ..Default::default()
+            },
+            crate::store::RoutingSection {
+                id: "sec_main".into(),
+                label: "Main Rule".into(),
+                enabled: true,
+                action: "connection".into(),
+                connection_type: "connection".into(),
+                match_all: false,
+                domains: vec!["api.openai.com".into()],
+                outbound_source_refs: vec!["src_proxy".into()],
+                ..Default::default()
+            },
+        ];
+        let outbounds = vec![crate::store::OutboundSource {
+            id: "src_proxy".into(),
+            enabled: true,
+            source_type: "proxy_links".into(),
+            ..Default::default()
+        }];
+        let targets = super::build_service_health_targets(&sections, &outbounds, &[], false);
+        let openai = targets
+            .iter()
+            .find(|t| t["domain"] == "api.openai.com")
+            .expect("api.openai.com target");
+        assert_eq!(openai["route_type"], "connection");
+        let cf = targets
+            .iter()
+            .find(|t| t["domain"] == "cp.cloudflare.com")
+            .expect("cp.cloudflare.com target");
+        assert_eq!(cf["route_type"], "direct");
+
+        let mut store = crate::store::RouterStoreData::empty_base();
+        store.sections = sections;
+        store.outbound_sources = outbounds;
+        let plan = super::resolve_service_probe_route(
+            &store,
+            "api.openai.com",
+            Some("direct"),
+            false,
+            false,
+        );
+        assert_eq!(plan.route_type, "connection");
     }
 }
 

@@ -4279,4 +4279,57 @@ describe('v2.0.5-beta.8 parity fixes for Diagnostic & Monitoring modals', () => 
     expect(host.textContent).toContain('lan-visible.test');
     expect(host.textContent).not.toContain('loopback-secret.test');
   });
+
+  it('RouteExplainModal matches live selector/outbound_chain against static balancer without false mismatch', async () => {
+    let engOutbound = {
+      outbound: 'sel-main_rule',
+      effective_outbound: 'FI TewfAI REALITY',
+    };
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.startsWith('/api/diagnostics/config-plan')) {
+          return jsonResponse({ warnings: [], errors: [] });
+        }
+        if (url.startsWith('/api/diagnostics/route-explain')) {
+          return jsonResponse({
+            ok: true,
+            matched_section_id: 'main_rule',
+            matched_section: 'main_rule',
+            selected_outbound: 'bal-main_rule-Priority',
+            connection_type: 'proxy',
+            engine_route_check: engOutbound,
+          });
+        }
+        return jsonResponse({ ok: true });
+      }),
+    );
+
+    const { openRouteExplainModal } = await import('./modals/RouteExplainModal');
+    const host = mount(
+      <div>
+        <ModalHost />
+        <ToastHost />
+      </div>,
+    );
+    act(() => openRouteExplainModal({ initialTarget: 'instagram.com' }));
+    let dlg = await waitForDialog(host);
+    await flushPromises(8);
+    expect(dlg.textContent).toContain('FI TewfAI REALITY');
+    expect(dlg.textContent).not.toContain('Статическая модель и выход ядра различаются');
+    act(() => closeAllModals());
+    await flushPromises(4);
+
+    engOutbound = {
+      outbound: 'sel-other_sec',
+      effective_outbound: 'DE Other Node',
+    };
+    act(() => openRouteExplainModal({ initialTarget: 'instagram.com' }));
+    dlg = await waitForDialog(host);
+    await flushPromises(8);
+    expect(dlg.textContent).toContain('DE Other Node');
+    expect(dlg.textContent).toContain('Статическая модель и выход ядра различаются');
+    act(() => closeAllModals());
+  });
 });

@@ -281,6 +281,10 @@ async fn test_chat_prompt_cap_and_expiry() {
 #[test]
 fn test_resolve_tg_proxy_url_modes() {
     let mut d = RouterStoreData::default();
+    d.settings.core_config_path = std::env::temp_dir()
+        .join("tachyon_nonexistent_tg_cfg.yaml")
+        .to_string_lossy()
+        .into_owned();
     let sec_main = RoutingSection {
         id: "main_id".to_string(),
         label: "Main".to_string(),
@@ -4246,4 +4250,90 @@ async fn test_wol_and_snapshots_pagination() {
         .await
         .expect("snap_list 1");
     assert!(s1.text.contains("[2/2]") || s1.text.contains("Configuration Snapshots"));
+}
+
+#[test]
+fn test_dns_leak_alert_grace_window_and_debounce() {
+    let mut obs = BotEventObserver {
+        last_dns_healthy: true,
+        last_core_running: true,
+        ..Default::default()
+    };
+
+    // Restart + transient failure inside 45s grace window -> suppressed
+    assert!(!evaluate_dns_leak_alert(&mut obs, true, true, false, 1000));
+    assert!(!evaluate_dns_leak_alert(&mut obs, true, false, false, 1010));
+    assert!(!evaluate_dns_leak_alert(&mut obs, true, false, false, 1044));
+
+    // Recovery resets streak and keeps healthy state
+    assert!(!evaluate_dns_leak_alert(&mut obs, true, false, true, 1050));
+
+    // Sustained failure outside grace window: 1st tick false, 2nd tick true, 3rd tick false
+    assert!(!evaluate_dns_leak_alert(&mut obs, true, false, false, 2000));
+    assert!(evaluate_dns_leak_alert(&mut obs, true, false, false, 2010));
+    assert!(!evaluate_dns_leak_alert(&mut obs, true, false, false, 2020));
+
+    // Restart followed by failure persisting past grace window still alerts after 2 post-grace ticks
+    assert!(!evaluate_dns_leak_alert(&mut obs, true, false, true, 2100));
+    assert!(!evaluate_dns_leak_alert(&mut obs, true, true, false, 2200));
+    assert!(!evaluate_dns_leak_alert(&mut obs, true, false, false, 2244));
+    assert!(!evaluate_dns_leak_alert(&mut obs, true, false, false, 2245));
+    assert!(evaluate_dns_leak_alert(&mut obs, true, false, false, 2255));
+}
+
+#[test]
+fn test_tg_bot_reads_yaml_listeners_and_falls_back_to_service_mixed_in() {
+    let seq = TEST_DIR_SEQ.fetch_add(1, Ordering::Relaxed);
+    let dir =
+        std::env::temp_dir().join(format!("tachyon_tg_yaml_port_{}_{seq}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let yaml_top = dir.join("top.yaml");
+    std::fs::write(
+        &yaml_top,
+        "listeners:\n  - id: service-mixed-in\n    port: 15534\n  - id: tg-bot-in\n    port: 15535\n",
+    )
+    .unwrap();
+    assert_eq!(
+        find_core_inbound_port_in_file(&yaml_top, "service-mixed-in"),
+        Some(15534)
+    );
+    assert_eq!(
+        find_core_inbound_port_in_file(&yaml_top, "tg-bot-in"),
+        Some(15535)
+    );
+
+    let yaml_dp = dir.join("dp.yaml");
+    std::fs::write(
+        &yaml_dp,
+        "data_plane:\n  listeners:\n    - id: service-mixed-in\n      port: 16534\n",
+    )
+    .unwrap();
+    assert_eq!(
+        find_core_inbound_port_in_file(&yaml_dp, "service-mixed-in"),
+        Some(16534)
+    );
+    assert_eq!(find_core_inbound_port_in_file(&yaml_dp, "tg-bot-in"), None);
+
+    let mut d = RouterStoreData::default();
+    d.settings.core_config_path = yaml_dp.to_string_lossy().into_owned();
+    d.sections.push(crate::store::RoutingSection {
+        id: "sec_vpn".into(),
+        label: "VPN".into(),
+        enabled: true,
+        action: "connection".into(),
+        ..Default::default()
+    });
+    d.telegram.bot_proxy_section = "sec_vpn".into();
+    // When tg-bot-in is missing in existing YAML, fall back to service-mixed-in instead of 4535
+    assert_eq!(
+        resolve_tg_proxy_url(&d, true).as_deref(),
+        Some("http://127.0.0.1:16534")
+    );
+    d.settings.core_config_path = yaml_top.to_string_lossy().into_owned();
+    assert_eq!(
+        resolve_tg_proxy_url(&d, true).as_deref(),
+        Some("http://127.0.0.1:15535")
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }

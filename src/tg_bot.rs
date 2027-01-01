@@ -427,31 +427,55 @@ pub(crate) fn mask_proxy_credentials(raw: &str) -> String {
     trimmed.to_string()
 }
 
-pub(crate) fn read_core_inbound_port_from(
-    cfg_path: &std::path::Path,
-    tag: &str,
-    default_port: u16,
-) -> u16 {
-    let Ok(raw) = std::fs::read_to_string(cfg_path) else {
-        return default_port;
-    };
-    let Some(val) = crate::yaml_codec::parse_json_or_yaml(&raw) else {
-        return default_port;
-    };
+pub(crate) fn find_core_inbound_port_in_file(cfg_path: &std::path::Path, tag: &str) -> Option<u16> {
+    let raw = std::fs::read_to_string(cfg_path).ok()?;
+    let val = crate::yaml_codec::parse_json_or_yaml(&raw)?;
     val.get("inbounds")
         .or_else(|| val.get("listeners"))
+        .or_else(|| {
+            val.get("data_plane")
+                .and_then(|dp| dp.get("inbounds").or_else(|| dp.get("listeners")))
+        })
         .and_then(Value::as_array)
         .and_then(|arr| {
             arr.iter().find_map(|ib| {
-                let matches_tag = crate::yaml_codec::extract_inbound_tag(ib) == tag;
-                if matches_tag {
+                if crate::yaml_codec::extract_inbound_tag(ib) == tag {
                     crate::yaml_codec::extract_inbound_port(ib)
                 } else {
                     None
                 }
             })
         })
-        .unwrap_or(default_port)
+}
+
+#[cfg(test)]
+pub(crate) fn read_core_inbound_port_from(
+    cfg_path: &std::path::Path,
+    tag: &str,
+    default_port: u16,
+) -> u16 {
+    find_core_inbound_port_in_file(cfg_path, tag).unwrap_or(default_port)
+}
+
+fn find_active_tg_core_config(d: &RouterStoreData) -> Option<std::path::PathBuf> {
+    let configured = d.settings.core_config_path.trim();
+    if !configured.is_empty() {
+        let cfg_path = std::path::Path::new(configured);
+        if crate::store::is_yaml_store_path(cfg_path) && cfg_path.is_file() {
+            return Some(cfg_path.to_path_buf());
+        }
+    }
+    let data_yaml = crate::platform::paths().data_dir.join("tachyon.yaml");
+    if data_yaml.is_file() {
+        return Some(data_yaml);
+    }
+    if !configured.is_empty() {
+        let cfg_path = std::path::Path::new(configured);
+        if cfg_path.is_file() {
+            return Some(cfg_path.to_path_buf());
+        }
+    }
+    None
 }
 
 pub(crate) fn resolve_tg_proxy_url(d: &RouterStoreData, core_running: bool) -> Option<String> {
@@ -463,7 +487,6 @@ pub(crate) fn resolve_tg_proxy_url(d: &RouterStoreData, core_running: bool) -> O
     if sec_id.eq_ignore_ascii_case("fallback_socks") {
         return fallback_socks;
     }
-    let cfg_path = std::path::Path::new(&d.settings.core_config_path);
     if !sec_id.is_empty()
         && let Some(sec) = d
             .sections
@@ -474,13 +497,20 @@ pub(crate) fn resolve_tg_proxy_url(d: &RouterStoreData, core_running: bool) -> O
             return Some(format!("http://127.0.0.1:{}", sec.mixed_proxy_port));
         }
         if core_running {
-            let port = read_core_inbound_port_from(cfg_path, "tg-bot-in", 4535);
+            let port = find_active_tg_core_config(d)
+                .and_then(|p| {
+                    find_core_inbound_port_in_file(&p, "tg-bot-in")
+                        .or_else(|| find_core_inbound_port_in_file(&p, "service-mixed-in"))
+                })
+                .unwrap_or(4535);
             return Some(format!("http://127.0.0.1:{port}"));
         }
         return fallback_socks;
     }
     if core_running {
-        let port = read_core_inbound_port_from(cfg_path, "service-mixed-in", 4534);
+        let port = find_active_tg_core_config(d)
+            .and_then(|p| find_core_inbound_port_in_file(&p, "service-mixed-in"))
+            .unwrap_or(4534);
         Some(format!("http://127.0.0.1:{port}"))
     } else {
         fallback_socks
@@ -2317,6 +2347,8 @@ pub(crate) struct BotEventObserver {
     last_core_running: bool,
     last_wan_healthy: bool,
     last_dns_healthy: bool,
+    dns_grace_until_unix: i64,
+    dns_unhealthy_streak: u8,
     section_active_nodes: HashMap<String, String>,
     clash_active_nodes: HashMap<String, String>,
     sub_state: HashMap<String, SubObservedState>,
@@ -3112,6 +3144,40 @@ pub(crate) fn finalize_smart_detect_tick(
     notice
 }
 
+const DNS_RESTART_GRACE_SECS: i64 = 45;
+
+pub(crate) fn evaluate_dns_leak_alert(
+    obs: &mut BotEventObserver,
+    core_running: bool,
+    core_restarted: bool,
+    dns_healthy: bool,
+    now: i64,
+) -> bool {
+    if core_restarted || !core_running {
+        obs.dns_grace_until_unix = obs.dns_grace_until_unix.max(now + DNS_RESTART_GRACE_SECS);
+        obs.dns_unhealthy_streak = 0;
+        if !core_running {
+            obs.last_dns_healthy = dns_healthy;
+        }
+        return false;
+    }
+    if dns_healthy {
+        obs.dns_unhealthy_streak = 0;
+        obs.last_dns_healthy = true;
+        return false;
+    }
+    if now < obs.dns_grace_until_unix {
+        obs.dns_unhealthy_streak = 0;
+        return false;
+    }
+    obs.dns_unhealthy_streak = obs.dns_unhealthy_streak.saturating_add(1);
+    if obs.last_dns_healthy && obs.dns_unhealthy_streak >= 2 {
+        obs.last_dns_healthy = false;
+        return true;
+    }
+    false
+}
+
 async fn observe_and_notify_events(
     obs: &mut BotEventObserver,
     state: &Arc<AppState>,
@@ -3213,12 +3279,12 @@ async fn observe_and_notify_events(
         emit_observed_notice(obs, &d, kind, &txt, now);
     }
 
-    if !emitted_restart
-        && core_running
-        && core_pid.is_some()
-        && obs.last_core_pid.is_some()
-        && core_pid != obs.last_core_pid
-    {
+    let core_pid_changed =
+        core_pid.is_some() && obs.last_core_pid.is_some() && core_pid != obs.last_core_pid;
+    let core_restarted =
+        emitted_restart || core_pid_changed || (!obs.last_core_running && core_running);
+
+    if !emitted_restart && core_running && core_pid_changed {
         let txt = if ru {
             format!(
                 "<b>Перезапуск ядра:</b> новый PID <code>{}</code>",
@@ -3285,7 +3351,7 @@ async fn observe_and_notify_events(
         obs.last_wan_healthy = wan_healthy;
     }
 
-    if obs.last_dns_healthy && !dns_healthy {
+    if evaluate_dns_leak_alert(obs, core_running, core_restarted, dns_healthy, now) {
         let txt = if ru {
             "<b>DNS:</b> локальный резолвер <code>127.0.0.42:53</code> недоступен — риск утечки DNS"
         } else {
@@ -3293,7 +3359,6 @@ async fn observe_and_notify_events(
         };
         emit_observed_notice(obs, &d, "dns_leak", txt, now);
     }
-    obs.last_dns_healthy = dns_healthy;
 
     let (store_switched_sections, store_notices) =
         collect_section_store_switch_notifications_at(obs, &d, ru, now);

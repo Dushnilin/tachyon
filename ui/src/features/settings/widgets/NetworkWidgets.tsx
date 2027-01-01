@@ -834,6 +834,7 @@ export function KeeneticRciWidget() {
 interface KeeneticPolicyItem {
   id: string;
   name?: string;
+  description?: string;
   mark?: number | string;
 }
 
@@ -1019,15 +1020,23 @@ export function KeeneticPolicySelectWidget() {
                 const markNum = typeof p.mark === 'number' ? p.mark : Number(p.mark ?? 0);
                 const hasMark = Number.isFinite(markNum) && markNum > 0;
                 const markLabel = hasMark ? `0x${markNum.toString(16)}` : tr('нет метки', 'no mark');
+                const label = p.description?.trim() || p.name?.trim() || p.id;
+                const tip = !hasMark
+                  ? tr(
+                      `${p.id}: нет активной метки NDM. Назначьте активное подключение в Keenetic (Приоритеты подключений).`,
+                      `${p.id}: no active NDM mark. Assign an active connection in Keenetic Connection Priorities.`,
+                    )
+                  : p.id;
                 return (
                   <button
                     key={p.id}
                     type="button"
+                    title={tip}
                     disabled={!ready || (!hasMark && !active)}
                     class={`btn btn-sm ${active ? 'btn-primary' : ''}`}
                     onClick={() => togglePolicy(p.id)}
                   >
-                    {p.name || p.id} ({markLabel})
+                    {label} ({markLabel})
                   </button>
                 );
               })}
