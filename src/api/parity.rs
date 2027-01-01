@@ -770,6 +770,31 @@ pub(super) async fn dispatch_parity_api(
             let res = Box::pin(crate::updater::list_releases(core, &comp, count, page)).await;
             send_json(stream, 200, &res).await?;
         }
+        ("GET", "/api/components/compare") => {
+            let comp = extract_single_query_param(query, "component")
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| "tachyon".to_string());
+            let base = extract_single_query_param(query, "base").unwrap_or_default();
+            let head = extract_single_query_param(query, "head").unwrap_or_default();
+            if base.trim().is_empty() || head.trim().is_empty() {
+                send_json(
+                    stream,
+                    400,
+                    &json!({
+                        "ok": false,
+                        "error": "base and head commit sha are required",
+                        "commits": [],
+                    }),
+                )
+                .await?;
+                return Ok(true);
+            }
+            let res = Box::pin(crate::updater::compare_component_commits(
+                core, &comp, &base, &head,
+            ))
+            .await;
+            send_json(stream, 200, &res).await?;
+        }
         ("POST", "/api/components/install-version") => {
             let Ok(val) = serde_json::from_slice::<Value>(body) else {
                 send_err(stream, 400, "invalid json").await?;

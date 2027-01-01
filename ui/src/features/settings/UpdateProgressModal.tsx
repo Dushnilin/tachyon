@@ -4,7 +4,7 @@ import { IconClock } from '../../components/Icons';
 import { ModalActions } from '../../components/Modal';
 import { tr } from '../../i18n';
 import { closeModal, openModal } from '../../store/modalStore';
-import { copyToClipboard } from './UpdatesModals';
+import { buildCompareUrl, copyToClipboard } from './UpdatesModals';
 
 interface JobRecordPayload {
   id?: string;
@@ -29,6 +29,8 @@ export interface UpdateProgressOptions {
   expectedVersion?: string;
   expectedSha?: string;
   expectedEdition?: 'full' | 'light';
+  repo?: string;
+  compareUrl?: string;
   releaseUrl?: string;
   reloadOnComplete?: boolean;
   autoCloseMs?: number;
@@ -143,6 +145,8 @@ function UpdateProgressBody({
   expectedVersion,
   expectedSha,
   expectedEdition,
+  repo,
+  compareUrl,
   releaseUrl,
   reloadOnComplete,
   autoCloseMs,
@@ -186,6 +190,7 @@ function UpdateProgressBody({
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [targetVersion, setTargetVersion] = useState(initialTargetVersion);
   const [targetSha, setTargetSha] = useState(initialTargetSha);
+  const [liveCompareUrl, setLiveCompareUrl] = useState(compareUrl ?? '');
   const [reloading, setReloading] = useState(false);
   const [reloadStatus, setReloadStatus] = useState('');
   const [checkUpdateFound, setCheckUpdateFound] = useState<{
@@ -363,6 +368,9 @@ function UpdateProgressBody({
       if (latestShaVal) {
         targetShaRef.current = latestShaVal;
         setTargetSha(latestShaVal);
+      }
+      if (typeof st.compare_url === 'string' && st.compare_url.trim()) {
+        setLiveCompareUrl(st.compare_url.trim());
       }
 
       const pct = Number(st.progress_pct ?? 0);
@@ -544,6 +552,11 @@ function UpdateProgressBody({
     if (typeof window !== 'undefined') window.location.reload();
   };
 
+  const effectiveCompareUrl =
+    currentVersion && targetVersion && currentVersion.trim() === targetVersion.trim()
+      ? buildCompareUrl(repo || releaseUrl || '', currentSha, targetSha, liveCompareUrl)
+      : '';
+
   return (
     <div class="tachyon-update-modal__body ty-stack" data-update-progress-modal>
       <div class="tachyon-update-modal__header">
@@ -551,9 +564,23 @@ function UpdateProgressBody({
           <strong class="tachyon-update-modal__component-name">
             {componentTitle || component}
           </strong>
-          <span class="tachyon-update-modal__version-badge ty-tabnum" data-update-version-badge>
-            {versionBadge}
-          </span>
+          {effectiveCompareUrl ? (
+            <a
+              href={effectiveCompareUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              class="tachyon-update-modal__version-badge tachyon-update-modal__version-badge--link ty-tabnum"
+              data-update-version-badge
+              data-update-compare-link
+              title={tr('Сравнить на GitHub', 'Compare on GitHub')}
+            >
+              {versionBadge}
+            </a>
+          ) : (
+            <span class="tachyon-update-modal__version-badge ty-tabnum" data-update-version-badge>
+              {versionBadge}
+            </span>
+          )}
         </div>
         {phaseLabel && (
           <span
@@ -627,6 +654,17 @@ function UpdateProgressBody({
             {tr('Перезагрузить страницу', 'Reload now')}
           </button>
         )}
+        {effectiveCompareUrl && done && !failed && (
+          <a
+            href={effectiveCompareUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            class="btn btn-sm"
+            data-update-modal-compare-btn
+          >
+            {tr('Сравнить на GitHub', 'Compare on GitHub')}
+          </a>
+        )}
         {releaseUrl && done && !failed && (
           <a
             href={releaseUrl}
@@ -671,6 +709,8 @@ export function openUpdateProgressModal(opts: UpdateProgressOptions): string {
         expectedVersion={opts.expectedVersion}
         expectedSha={opts.expectedSha}
         expectedEdition={opts.expectedEdition}
+        repo={opts.repo}
+        compareUrl={opts.compareUrl}
         releaseUrl={opts.releaseUrl}
         reloadOnComplete={opts.reloadOnComplete}
         autoCloseMs={opts.autoCloseMs}

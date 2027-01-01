@@ -11,10 +11,13 @@ import type { ScreenProps } from '../../shell/screenRegistry';
 import '../../styles/settings.css';
 import { openUpdateProgressModal } from './UpdateProgressModal';
 import {
+  buildCompareUrl,
   copyToClipboard,
+  normalizeCompareCommits,
   openEditionSwitchModal,
   openReleaseNotesModal,
   openVersionPickerModal,
+  type CompareCommit,
 } from './UpdatesModals';
 
 interface ComponentInfo {
@@ -31,6 +34,9 @@ interface ComponentInfo {
   canRollback: boolean;
   currentSha: string;
   latestSha: string;
+  compareUrl: string;
+  compareCommits: CompareCommit[];
+  compareTotalCommits: number;
   edition: string;
   prerelease: boolean;
   releaseNotes: string;
@@ -175,6 +181,9 @@ export default function UpdatesView(_props: ScreenProps) {
       canRollback: Boolean(sysInfo.tachyon_backup_version),
       currentSha: String(sysInfo.tachyon_commit_sha ?? ''),
       latestSha: '',
+      compareUrl: '',
+      compareCommits: [],
+      compareTotalCommits: 0,
       edition: edition === 'light' ? 'light' : 'full',
       prerelease: false,
       releaseNotes: '',
@@ -194,6 +203,9 @@ export default function UpdatesView(_props: ScreenProps) {
       canRollback: Boolean(sysInfo.tachyon_core_backup_version),
       currentSha: '',
       latestSha: '',
+      compareUrl: '',
+      compareCommits: [],
+      compareTotalCommits: 0,
       edition: String((statusInfo as Record<string, unknown>).core_edition ?? sysInfo.core_edition ?? ''),
       prerelease: false,
       releaseNotes: '',
@@ -264,6 +276,15 @@ export default function UpdatesView(_props: ScreenProps) {
               : (statusInfo as Record<string, unknown>).core_edition ?? sysInfo.core_edition ?? ''),
         ).trim();
 
+        const repo = String(entry?.repo ?? def.defaultRepo);
+        const compareCommits = normalizeCompareCommits(entry?.compare_commits);
+        const compareTotalCommits =
+          Number(entry?.compare_total_commits ?? compareCommits.length) || compareCommits.length;
+        const compareUrl =
+          status === 'outdated_same_release'
+            ? buildCompareUrl(repo, currentSha, latestSha, String(entry?.compare_url ?? ''))
+            : '';
+
         return {
           id: def.id,
           title: def.title,
@@ -273,11 +294,14 @@ export default function UpdatesView(_props: ScreenProps) {
           latestVersion,
           status,
           installed,
-          repo: String(entry?.repo ?? def.defaultRepo),
+          repo,
           backupVersion,
           canRollback,
           currentSha,
           latestSha,
+          compareUrl,
+          compareCommits,
+          compareTotalCommits,
           edition: compEdition,
           prerelease,
           releaseNotes: String(entry?.release_notes ?? entry?.body ?? ''),
@@ -553,6 +577,11 @@ export default function UpdatesView(_props: ScreenProps) {
         activeProgressModalIdRef.current = '';
       }
 
+      const sameReleaseBuild = comp.status === 'outdated_same_release';
+      const compareUrl = sameReleaseBuild
+        ? comp.compareUrl || buildCompareUrl(comp.repo, comp.currentSha, comp.latestSha)
+        : '';
+
       activeProgressModalIdRef.current = openUpdateProgressModal({
         component: comp.id,
         componentTitle: comp.title,
@@ -565,6 +594,8 @@ export default function UpdatesView(_props: ScreenProps) {
         targetSha: action === 'update' || action === 'install' ? comp.latestSha || undefined : undefined,
         expectedVersion: (action === 'update' || action === 'install') && comp.id === 'tachyon' ? comp.latestVersion || undefined : undefined,
         expectedSha: (action === 'update' || action === 'install') && comp.id === 'tachyon' ? comp.latestSha || undefined : undefined,
+        repo: comp.repo || undefined,
+        compareUrl: compareUrl || undefined,
         releaseUrl: comp.releaseUrl || undefined,
         reloadOnComplete: comp.id === 'tachyon' && action !== 'check_update',
         result: unwrappedResult,
@@ -701,6 +732,25 @@ export default function UpdatesView(_props: ScreenProps) {
       showToast(err instanceof Error ? err.message : tr('Ошибка подтверждения', 'Confirm failed'), 'error');
     }
   };
+
+  const openCompNotes = (comp: ComponentInfo, withCompare = false) =>
+    openReleaseNotesModal({
+      component: comp.id,
+      title: comp.title,
+      tag: comp.latestVersion || comp.currentVersion,
+      body: comp.releaseNotes,
+      releaseUrl: comp.releaseUrl,
+      ...(withCompare
+        ? {
+            repo: comp.repo,
+            currentSha: comp.currentSha,
+            latestSha: comp.latestSha,
+            compareUrl: comp.compareUrl || buildCompareUrl(comp.repo, comp.currentSha, comp.latestSha),
+            compareCommits: comp.compareCommits,
+            compareTotalCommits: comp.compareTotalCommits,
+          }
+        : {}),
+    });
 
   const handleSafeRollback = async () => {
     const ok = await confirmDialog({
@@ -884,6 +934,10 @@ export default function UpdatesView(_props: ScreenProps) {
           {components.map((comp) => {
             const outdated = isOutdatedStatus(comp.status);
             const sameRelease = comp.status === 'outdated_same_release';
+            const rowCompareUrl = sameRelease
+              ? comp.compareUrl || buildCompareUrl(comp.repo, comp.currentSha, comp.latestSha)
+              : '';
+            const changesCount = comp.compareTotalCommits || comp.compareCommits.length;
             const isDevNewer = comp.status === 'newer_than_release' || comp.status === 'dev';
             const edBadge = formatEditionBadge(comp.edition);
             const shortCurSha = formatShortSha(comp.currentSha);
@@ -931,24 +985,35 @@ export default function UpdatesView(_props: ScreenProps) {
                       {tr('Не установлен', 'Not installed')}
                     </span>
                   ) : sameRelease ? (
-                    <button
-                      type="button"
-                      class="tachyon_updates-row__status-link"
-                      style={{ background: 'transparent', border: 'none', padding: 0, cursor: 'pointer' }}
-                      onClick={() =>
-                        openReleaseNotesModal({
-                          title: comp.title,
-                          tag: comp.latestVersion || comp.currentVersion,
-                          body: comp.releaseNotes,
-                          releaseUrl: comp.releaseUrl,
-                        })
-                      }
-                    >
-                      {tr('Новая сборка', 'New build')}{' '}
-                      <span class="mono ty-tabnum">
-                        {shortCurSha || '—'} → {shortLatestSha || '—'}
+                    <>
+                      <span class="tachyon_updates-row__status-text">
+                        {tr('Новая сборка', 'New build')}{' '}
+                        {rowCompareUrl ? (
+                          <a
+                            href={rowCompareUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            class="tachyon_updates-row__status-link mono ty-tabnum"
+                            data-compare-link={comp.id}
+                            title={tr('Сравнить на GitHub', 'Compare on GitHub')}
+                          >
+                            {shortCurSha || '—'} → {shortLatestSha || '—'}
+                          </a>
+                        ) : (
+                          <span class="mono ty-tabnum">
+                            {shortCurSha || '—'} → {shortLatestSha || '—'}
+                          </span>
+                        )}
                       </span>
-                    </button>
+                      <button
+                        type="button"
+                        class="ty-cmp-btn"
+                        data-same-release-changes-btn={comp.id}
+                        onClick={() => openCompNotes(comp, true)}
+                      >
+                        {changesCount > 0 ? `${tr('Изменения', 'Changes')} (${changesCount})` : tr('Изменения', 'Changes')}
+                      </button>
+                    </>
                   ) : outdated && comp.latestVersion ? (
                     <>
                       <span class="tachyon_updates-row__status-text">
@@ -1054,14 +1119,7 @@ export default function UpdatesView(_props: ScreenProps) {
                         <button
                           type="button"
                           class="tachyon_updates-menu__item"
-                          onClick={() =>
-                            openReleaseNotesModal({
-                              title: comp.title,
-                              tag: comp.latestVersion || comp.currentVersion,
-                              body: comp.releaseNotes,
-                              releaseUrl: comp.releaseUrl,
-                            })
-                          }
+                          onClick={() => openCompNotes(comp, sameRelease)}
                         >
                           {tr('Что нового', "What's new")}
                         </button>

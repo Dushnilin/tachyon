@@ -754,6 +754,40 @@
   text-decoration: underline;
 }
 
+.ty-cmp-btn {
+  padding: 2px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: none;
+  color: var(--text2);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.ty-cmp-btn:hover { color: var(--text); background: var(--surface-hover); }
+.ty-cmp-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: var(--r-btn);
+  border: 1px solid var(--border);
+  background: var(--bg);
+}
+.ty-cmp-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 180px;
+  overflow: auto;
+}
+.ty-cmp-item { display: flex; align-items: baseline; gap: 8px; font-size: 12px; line-height: 1.35; }
+.ty-cmp-sha { flex-shrink: 0; font-size: 11.5px; color: var(--accent-text); }
+.tachyon-update-modal__version-badge--link { color: var(--accent-text); text-decoration: none; }
+.tachyon-update-modal__version-badge--link:hover { text-decoration: underline; }
+
 .tachyon_updates-row__actions {
   display: inline-flex;
   align-items: center;

@@ -42,6 +42,38 @@ fn test_fuzzer_response_best_success_preserves_order() {
     assert_eq!(data["strategies"], data["results"]);
 }
 
+#[test]
+fn test_build_component_entry_compare_fields() {
+    let cached_with_commits = json!({
+        "status": "outdated_same_release",
+        "latest_version": "2.0.5",
+        "current_sha": "2679d0c93",
+        "latest_sha": "9aa0d98b1",
+        "compare_commits": [
+            { "sha": "9aa0d98", "message": "fix: monitoring merge" }
+        ],
+        "compare_total_commits": 3
+    });
+    let entry = build_component_entry(ComponentEntrySpec {
+        id: "tachyon",
+        name: "Tachyon",
+        repo: "Dushnilin/tachyon".to_string(),
+        current_version: "2.0.5",
+        current_sha: "2679d0c93",
+        installed: true,
+        edition: "full",
+        update_channel: "auto",
+        backup_version: "",
+        cached: Some(&cached_with_commits),
+    });
+    assert_eq!(
+        entry["compare_url"],
+        "https://github.com/Dushnilin/tachyon/compare/2679d0c...9aa0d98"
+    );
+    assert_eq!(entry["compare_total_commits"], 3);
+    assert_eq!(entry["compare_commits"].as_array().unwrap().len(), 1);
+}
+
 #[cfg(feature = "monitoring-full")]
 #[test]
 fn test_config_plan_candidate_current_queries() {

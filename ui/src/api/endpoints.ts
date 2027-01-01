@@ -464,6 +464,8 @@ export const endpoints = {
       apiClient.post<JsonRecord>('/api/components/action', payload),
     releases: (params?: { component?: string; count?: number; page?: number }) =>
       apiClient.get<JsonRecord[]>(`/api/components/releases${qs(params)}`),
+    compare: (params: { component: string; base: string; head: string }) =>
+      apiClient.get<JsonRecord>(`/api/components/compare${qs(params)}`),
     installVersion: (payload: { component: string; tag: string }) =>
       apiClient.post<JsonRecord>('/api/components/install-version', payload),
     jobStatus: (jobId: string) =>

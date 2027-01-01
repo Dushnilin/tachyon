@@ -3053,4 +3053,124 @@ describe('Settings 9 tabs (100% parity + widgets + Updates + Telegram)', () => {
     expect(root.textContent).not.toContain('DirectSec');
     expect(root.textContent).not.toContain('BypassSec');
   });
+
+  it('renders clickable compare link and same-release changes in UpdatesView and UpdateProgressModal', async () => {
+    vi.spyOn(endpoints.updates, 'safeUpdateStatus').mockResolvedValue({
+      ok: true,
+      pending: false,
+      safe_update_enabled: false,
+      safe_update_confirm_mins: 10,
+      remaining_secs: 0,
+    });
+    vi.spyOn(endpoints.updates, 'check').mockResolvedValue({
+      ok: true,
+      components: [
+        {
+          id: 'tachyon',
+          name: 'Tachyon',
+          repo: 'Dushnilin/tachyon',
+          version: '2.0.5',
+          latest: '2.0.5',
+          current_sha: '2679d0c93',
+          latest_sha: '9aa0d98b1',
+          status: 'outdated_same_release',
+          compare_commits: [
+            {
+              sha: '9aa0d98',
+              message: 'fix: monitoring merge',
+              date: '2027-01-01T15:00:00Z',
+              url: 'https://github.com/Dushnilin/tachyon/commit/9aa0d98',
+            },
+          ],
+          compare_total_commits: 1,
+          release_notes: 'Base v2.0.5 notes',
+          release_url: 'https://github.com/Dushnilin/tachyon/releases/tag/v2.0.5',
+        },
+        {
+          id: 'tachyon-core',
+          name: 'Tachyon Core',
+          repo: 'Dushnilin/tachyon-core',
+          version: '0.7.8',
+          latest: '0.7.8',
+          current_sha: 'aaaaaaa',
+          latest_sha: 'bbbbbbb',
+          status: 'outdated_same_release',
+          compare_commits: [],
+          release_notes: 'Core notes',
+        },
+      ],
+    });
+    const compareSpy = vi.spyOn(endpoints.components, 'compare').mockResolvedValue({
+      ok: true,
+      compare_url: 'https://github.com/Dushnilin/tachyon-core/compare/aaaaaaa...bbbbbbb',
+      total_commits: 1,
+      commits: [
+        {
+          sha: 'bbbbbbb',
+          message: 'perf: tcp quickack',
+          date: '2027-01-01T12:00:00Z',
+          url: 'https://github.com/Dushnilin/tachyon-core/commit/bbbbbbb',
+        },
+      ],
+    });
+
+    const root = mount(
+      <>
+        <UpdatesView navKey="updates" />
+        <ModalHost />
+        <ToastHost />
+      </>,
+    );
+    await flushPromises(10);
+
+    const compareLink = root.querySelector('[data-compare-link="tachyon"]') as HTMLAnchorElement;
+    expect(compareLink).not.toBeNull();
+    expect(compareLink.getAttribute('href')).toBe(
+      'https://github.com/Dushnilin/tachyon/compare/2679d0c...9aa0d98',
+    );
+    expect(compareLink.getAttribute('target')).toBe('_blank');
+
+    const changesBtn = root.querySelector(
+      '[data-same-release-changes-btn="tachyon"]',
+    ) as HTMLButtonElement;
+    expect(changesBtn).not.toBeNull();
+    act(() => changesBtn.click());
+    await flushPromises(6);
+    expect(document.body.querySelector('[data-same-release-changes]')).not.toBeNull();
+    expect(document.body.textContent).toContain('fix: monitoring merge');
+
+    closeAllModals();
+    const coreChangesBtn = root.querySelector(
+      '[data-same-release-changes-btn="tachyon-core"]',
+    ) as HTMLButtonElement;
+    act(() => coreChangesBtn.click());
+    await flushPromises(6);
+    expect(compareSpy).toHaveBeenCalledWith({
+      component: 'tachyon-core',
+      base: 'aaaaaaa',
+      head: 'bbbbbbb',
+    });
+    expect(document.body.textContent).toContain('perf: tcp quickack');
+
+    closeAllModals();
+    openUpdateProgressModal({
+      component: 'tachyon',
+      componentTitle: 'Tachyon',
+      action: 'update',
+      repo: 'Dushnilin/tachyon',
+      currentVersion: '2.0.5',
+      targetVersion: '2.0.5',
+      currentSha: '2679d0c93',
+      targetSha: '9aa0d98b1',
+      result: { ok: true, message: 'done' },
+    });
+    await flushPromises(4);
+    const modalCompare = document.body.querySelector(
+      '[data-update-compare-link]',
+    ) as HTMLAnchorElement;
+    expect(modalCompare).not.toBeNull();
+    expect(modalCompare.getAttribute('href')).toBe(
+      'https://github.com/Dushnilin/tachyon/compare/2679d0c...9aa0d98',
+    );
+  });
 });

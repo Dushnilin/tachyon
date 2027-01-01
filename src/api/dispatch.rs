@@ -6324,20 +6324,20 @@ pub(crate) fn map_component_action_for_updater(action: &str) -> &str {
     }
 }
 
-struct ComponentEntrySpec<'a> {
-    id: &'a str,
-    name: &'a str,
-    repo: String,
-    current_version: &'a str,
-    current_sha: &'a str,
-    installed: bool,
-    edition: &'a str,
-    update_channel: &'a str,
-    backup_version: &'a str,
-    cached: Option<&'a Value>,
+pub(crate) struct ComponentEntrySpec<'a> {
+    pub(crate) id: &'a str,
+    pub(crate) name: &'a str,
+    pub(crate) repo: String,
+    pub(crate) current_version: &'a str,
+    pub(crate) current_sha: &'a str,
+    pub(crate) installed: bool,
+    pub(crate) edition: &'a str,
+    pub(crate) update_channel: &'a str,
+    pub(crate) backup_version: &'a str,
+    pub(crate) cached: Option<&'a Value>,
 }
 
-fn build_component_entry(spec: ComponentEntrySpec<'_>) -> Value {
+pub(crate) fn build_component_entry(spec: ComponentEntrySpec<'_>) -> Value {
     let ComponentEntrySpec {
         id,
         name,
@@ -6394,6 +6394,25 @@ fn build_component_entry(spec: ComponentEntrySpec<'_>) -> Value {
             current_sha.to_string()
         }
     };
+    let compare_url = {
+        let from_cache = cached_str("compare_url");
+        if !from_cache.is_empty() {
+            from_cache
+        } else if status == "outdated_same_release" {
+            crate::updater::build_github_compare_url(&repo, &resolved_cur_sha, &latest_sha)
+        } else {
+            String::new()
+        }
+    };
+    let compare_commits = cached
+        .and_then(|c| c.get("compare_commits"))
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let compare_total_commits = cached
+        .and_then(|c| c.get("compare_total_commits"))
+        .and_then(Value::as_u64)
+        .unwrap_or(compare_commits.len() as u64);
     let checked_at = cached
         .and_then(|c| c.get("checked_at").or_else(|| c.get("updated_at")))
         .cloned()
@@ -6415,6 +6434,9 @@ fn build_component_entry(spec: ComponentEntrySpec<'_>) -> Value {
         "release_url": release_url,
         "current_sha": resolved_cur_sha,
         "latest_sha": latest_sha,
+        "compare_url": compare_url,
+        "compare_commits": compare_commits,
+        "compare_total_commits": compare_total_commits,
         "backup_version": backup_version,
         "can_rollback": can_rollback,
         "edition": edition,

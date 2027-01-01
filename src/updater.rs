@@ -231,6 +231,182 @@ fn short_sha(sha: &str) -> &str {
         .map_or(trimmed, |(idx, _)| &trimmed[..idx])
 }
 
+fn short_sha_7(sha: &str) -> &str {
+    let trimmed = sha.trim();
+    trimmed
+        .char_indices()
+        .nth(7)
+        .map_or(trimmed, |(idx, _)| &trimmed[..idx])
+}
+
+fn clean_github_repo(repo: &str) -> &str {
+    repo.trim()
+        .trim_start_matches("https://github.com/")
+        .trim_start_matches("http://github.com/")
+        .trim_end_matches('/')
+}
+
+pub fn build_github_compare_url(repo: &str, base_sha: &str, head_sha: &str) -> String {
+    let clean_repo = clean_github_repo(repo);
+    if clean_repo.is_empty()
+        || !clean_repo.contains('/')
+        || clean_repo.contains("..")
+        || !is_valid_commit_sha(base_sha)
+        || !is_valid_commit_sha(head_sha)
+    {
+        return String::new();
+    }
+    let b = short_sha_7(base_sha).to_ascii_lowercase();
+    let h = short_sha_7(head_sha).to_ascii_lowercase();
+    if b.is_empty() || h.is_empty() || b == h {
+        return String::new();
+    }
+    format!("https://github.com/{clean_repo}/compare/{b}...{h}")
+}
+
+fn truncate_chars(raw: &str, max_chars: usize) -> String {
+    let mut chars = raw.chars();
+    let collected: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{}...", collected.trim_end())
+    } else {
+        collected
+    }
+}
+
+pub fn parse_github_compare_payload(
+    raw: &[u8],
+    repo: &str,
+    base_sha: &str,
+    head_sha: &str,
+) -> Option<Value> {
+    let val = serde_json::from_slice::<Value>(raw).ok()?;
+    let obj = val.as_object()?;
+    let clean_repo = clean_github_repo(repo);
+    let fallback_url = build_github_compare_url(repo, base_sha, head_sha);
+    let compare_url = obj
+        .get("html_url")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|u| u.starts_with("https://github.com/"))
+        .map(str::to_string)
+        .unwrap_or(fallback_url);
+    let status_str = obj
+        .get("status")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    let mut commits = Vec::new();
+    if let Some(arr) = obj.get("commits").and_then(Value::as_array) {
+        for c in arr.iter().rev().take(25) {
+            let full_sha = c.get("sha").and_then(Value::as_str).unwrap_or("").trim();
+            if full_sha.is_empty() {
+                continue;
+            }
+            let message = c
+                .pointer("/commit/message")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .lines()
+                .next()
+                .unwrap_or("")
+                .trim();
+            let message = truncate_chars(message, 180);
+            let date = c
+                .pointer("/commit/author/date")
+                .or_else(|| c.pointer("/commit/committer/date"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            let url = c
+                .get("html_url")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|u| u.starts_with("https://github.com/"))
+                .map(str::to_string)
+                .unwrap_or_else(|| {
+                    if clean_repo.is_empty() {
+                        String::new()
+                    } else {
+                        format!("https://github.com/{clean_repo}/commit/{full_sha}")
+                    }
+                });
+            commits.push(json!({
+                "sha": short_sha_7(full_sha),
+                "message": message,
+                "date": date,
+                "url": url,
+            }));
+        }
+    }
+    let total_commits = obj
+        .get("total_commits")
+        .or_else(|| obj.get("ahead_by"))
+        .and_then(Value::as_u64)
+        .unwrap_or(commits.len() as u64);
+    Some(json!({
+        "ok": true,
+        "compare_url": compare_url,
+        "status": status_str,
+        "total_commits": total_commits,
+        "commits": commits,
+    }))
+}
+
+pub async fn compare_component_commits(
+    core: &Arc<CoreManager>,
+    component: &str,
+    base_sha: &str,
+    head_sha: &str,
+) -> Value {
+    let canon = canonical_component(component);
+    let repo = component_repo(canon);
+    let base = base_sha.trim();
+    let head = head_sha.trim();
+    if !is_valid_commit_sha(base) || !is_valid_commit_sha(head) {
+        return json!({
+            "ok": false,
+            "error": "invalid commit sha",
+            "compare_url": "",
+            "total_commits": 0,
+            "commits": [],
+        });
+    }
+    let compare_url = build_github_compare_url(&repo, base, head);
+    if compare_url.is_empty() {
+        return json!({
+            "ok": true,
+            "compare_url": "",
+            "total_commits": 0,
+            "commits": [],
+        });
+    }
+    let proxy = resolve_component_proxy(core).await;
+    let url = format!("https://api.github.com/repos/{repo}/compare/{base}...{head}");
+    match fetch_github_no_cache(core, &url, 6, proxy.as_deref(), true).await {
+        Ok(bytes) => {
+            if let Some(parsed) = parse_github_compare_payload(&bytes, &repo, base, head) {
+                parsed
+            } else {
+                json!({
+                    "ok": false,
+                    "compare_url": compare_url,
+                    "total_commits": 0,
+                    "commits": [],
+                    "error": "invalid compare response",
+                })
+            }
+        }
+        Err(e) => json!({
+            "ok": false,
+            "compare_url": compare_url,
+            "total_commits": 0,
+            "commits": [],
+            "error": e.to_string(),
+        }),
+    }
+}
+
 #[cfg(test)]
 mod bug002_updater_tests {
     use super::short_sha;
@@ -1657,6 +1833,23 @@ fn reconcile_cached_check_entry(
             json!(is_update_available_status(status)),
         );
         obj.set_val("message", json!(msg));
+        if status == "outdated_same_release" {
+            let repo = component_repo(canonical_component(canon));
+            let compare_url = build_github_compare_url(&repo, &clean_sha, &latest_sha);
+            if !compare_url.is_empty() {
+                obj.set_val("compare_url", json!(compare_url));
+            } else {
+                obj.remove("compare_url");
+            }
+            if sha_differs {
+                obj.remove("compare_commits");
+                obj.remove("compare_total_commits");
+            }
+        } else {
+            obj.remove("compare_url");
+            obj.remove("compare_commits");
+            obj.remove("compare_total_commits");
+        }
     }
 
     (val, true)
@@ -3089,6 +3282,51 @@ async fn perform_check_update(core: &Arc<CoreManager>, canon: &str, job_id: Opti
                 "updated_at": now,
             });
             attach_build_metadata(&mut payload, &local_sha, &remote_sha, &local_fp, &remote_fp);
+            if status == "outdated_same_release" {
+                let compare_url = build_github_compare_url(&repo, &local_sha, &remote_sha);
+                if !compare_url.is_empty() {
+                    if let Some(map) = payload.as_object_mut() {
+                        map.set_val("compare_url", json!(compare_url));
+                    }
+                    let api_url = format!(
+                        "https://api.github.com/repos/{repo}/compare/{}...{}",
+                        local_sha.trim(),
+                        remote_sha.trim()
+                    );
+                    if let Ok(bytes) =
+                        fetch_github_no_cache(core, &api_url, 6, proxy.as_deref(), true).await
+                        && let Some(parsed) =
+                            parse_github_compare_payload(&bytes, &repo, &local_sha, &remote_sha)
+                    {
+                        if let Some(map) = payload.as_object_mut() {
+                            if let Some(u) = parsed
+                                .get("compare_url")
+                                .and_then(Value::as_str)
+                                .filter(|s| !s.is_empty())
+                            {
+                                map.set_val("compare_url", json!(u));
+                            }
+                            if let Some(commits) = parsed.get("commits").cloned() {
+                                map.set_val("compare_commits", commits);
+                            }
+                            if let Some(total) = parsed.get("total_commits").cloned() {
+                                map.set_val("compare_total_commits", total);
+                            }
+                        }
+                        if let Some(jid) = job_id
+                            && let Some(commits) = parsed.get("commits").and_then(Value::as_array)
+                        {
+                            for c in commits.iter().take(5) {
+                                let c_sha = c.get("sha").and_then(Value::as_str).unwrap_or("");
+                                let c_msg = c.get("message").and_then(Value::as_str).unwrap_or("");
+                                if !c_sha.is_empty() && !c_msg.is_empty() {
+                                    append_job_log(jid, None, &format!("[INFO] {c_sha} {c_msg}"));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             if has_ready_assets {
                 write_component_check_cache(canon, &payload);
             }
@@ -10643,8 +10881,99 @@ arch mipsel-3.4_kn 20
                 .unwrap()
                 .contains("5cca7960 -> b83ac7cc")
         );
+        assert_eq!(
+            entry_rev["compare_url"],
+            "https://github.com/Dushnilin/tachyon/compare/5cca796...b83ac7c"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_build_github_compare_url_and_payload_parser() {
+        assert_eq!(
+            build_github_compare_url(
+                "https://github.com/Dushnilin/tachyon/",
+                "2679d0c93abcdef1234567890",
+                "9aa0d98b1fedcba0987654321",
+            ),
+            "https://github.com/Dushnilin/tachyon/compare/2679d0c...9aa0d98"
+        );
+        assert_eq!(
+            build_github_compare_url("Dushnilin/tachyon", "aaaaaaa1", "aaaaaaa2"),
+            ""
+        );
+        assert_eq!(
+            build_github_compare_url("Dushnilin/tachyon", "not-a-sha", "9aa0d98"),
+            ""
+        );
+
+        let mut commits = Vec::new();
+        for i in 0..30 {
+            let sha = format!("{i:07x}1234567890abcdef");
+            commits.push(json!({
+                "sha": sha,
+                "commit": {
+                    "message": format!("fix: commit {i}\n\nLong body ignored"),
+                    "author": { "date": "2027-01-01T15:00:00Z" }
+                }
+            }));
+        }
+        let raw = serde_json::to_vec(&json!({
+            "status": "ahead",
+            "total_commits": 30,
+            "commits": commits,
+        }))
+        .unwrap();
+        let parsed =
+            parse_github_compare_payload(&raw, "Dushnilin/tachyon", "2679d0c", "9aa0d98").unwrap();
+        assert_eq!(parsed["ok"], true);
+        assert_eq!(parsed["total_commits"], 30);
+        assert_eq!(
+            parsed["compare_url"],
+            "https://github.com/Dushnilin/tachyon/compare/2679d0c...9aa0d98"
+        );
+        let list = parsed["commits"].as_array().unwrap();
+        assert_eq!(list.len(), 25);
+        assert_eq!(list[0]["message"], "fix: commit 29");
+        assert_eq!(list[0]["sha"], "000001d");
+        assert_eq!(
+            list[0]["url"],
+            "https://github.com/Dushnilin/tachyon/commit/000001d1234567890abcdef"
+        );
+    }
+
+    #[test]
+    fn test_reconcile_cached_check_entry_clears_stale_compare_fields() {
+        let cached = json!({
+            "component": "tachyon",
+            "status": "outdated_same_release",
+            "changed": true,
+            "current_version": "2.0.5",
+            "latest_version": "2.0.5",
+            "current_sha": "1111111abcdef",
+            "latest_sha": "9999999fedcba",
+            "compare_url": "https://github.com/Dushnilin/tachyon/compare/1111111...9999999",
+            "compare_commits": [{"sha": "2222222", "message": "old"}],
+            "compare_total_commits": 1
+        });
+        let (reconciled_diff, changed_diff) =
+            reconcile_cached_check_entry("tachyon", cached.clone(), "2.0.5", "3333333aaaaaa");
+        assert!(changed_diff);
+        assert_eq!(reconciled_diff["status"], "outdated_same_release");
+        assert_eq!(
+            reconciled_diff["compare_url"],
+            "https://github.com/Dushnilin/tachyon/compare/3333333...9999999"
+        );
+        assert!(reconciled_diff.get("compare_commits").is_none());
+        assert!(reconciled_diff.get("compare_total_commits").is_none());
+
+        let (reconciled_same, changed_same) =
+            reconcile_cached_check_entry("tachyon", cached, "2.0.5", "9999999fedcba");
+        assert!(changed_same);
+        assert_eq!(reconciled_same["status"], "latest");
+        assert!(reconciled_same.get("compare_url").is_none());
+        assert!(reconciled_same.get("compare_commits").is_none());
     }
 
     #[test]

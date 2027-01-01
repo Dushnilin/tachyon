@@ -155,6 +155,47 @@ function renderReleaseMarkdown(body: string): ComponentChildren {
   return <div class="ty-stack" style={{ gap: '6px' }}>{nodes}</div>;
 }
 
+export interface CompareCommit {
+  sha: string;
+  message: string;
+  date?: string;
+  url?: string;
+}
+
+function shortHexSha(raw?: string): string {
+  const c = (raw ?? '').trim();
+  return /^[0-9a-f]{7,40}$/i.test(c) ? c.slice(0, 7).toLowerCase() : '';
+}
+
+export function normalizeCompareCommits(raw: unknown): CompareCommit[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.flatMap((item) => {
+    if (!item || typeof item !== 'object') return [];
+    const o = item as Record<string, unknown>;
+    const sha = String(o.sha ?? '').trim().slice(0, 7);
+    const message = String(o.message ?? '').trim();
+    if (!sha && !message) return [];
+    const date = String(o.date ?? '').trim();
+    const url = String(o.url ?? '').trim();
+    return [{ sha, message, ...(date ? { date } : {}), ...(url && isSafeUrl(url) ? { url } : {}) }];
+  });
+}
+
+export function buildCompareUrl(
+  repoOrUrl: string,
+  currentSha?: string,
+  latestSha?: string,
+  explicitUrl?: string,
+): string {
+  const exp = (explicitUrl ?? '').trim();
+  if (exp && isSafeUrl(exp)) return exp;
+  const m = repoOrUrl.trim().match(/^(?:https?:\/\/github\.com\/)?([^/\s.]+\/[^/\s.]+)/i);
+  const cur = shortHexSha(currentSha);
+  const lat = shortHexSha(latestSha);
+  if (!m || !cur || !lat || cur === lat) return '';
+  return `https://github.com/${m[1].replace(/\.git$/i, '')}/compare/${cur}...${lat}`;
+}
+
 function normalizeReleaseTag(tag: string): string {
   return tag.trim().replace(/^v/i, '').toLowerCase();
 }
@@ -165,6 +206,12 @@ function ReleaseNotesBody({
   tag,
   initialBody,
   releaseUrl,
+  repo,
+  currentSha,
+  latestSha,
+  compareUrl,
+  compareCommits,
+  compareTotalCommits,
   onClose,
 }: {
   component?: string;
@@ -172,17 +219,38 @@ function ReleaseNotesBody({
   tag: string;
   initialBody: string;
   releaseUrl?: string;
+  repo?: string;
+  currentSha?: string;
+  latestSha?: string;
+  compareUrl?: string;
+  compareCommits?: CompareCommit[];
+  compareTotalCommits?: number;
   onClose: () => void;
 }) {
   const initialTrimmed = initialBody.trim();
   const needsFetch = !initialTrimmed || initialTrimmed.endsWith('\n...');
+  const comp = component || (title.toLowerCase().includes('core') ? 'tachyon-core' : 'tachyon');
+  const shortCur = shortHexSha(currentSha);
+  const shortLatest = shortHexSha(latestSha);
+  const hasSameReleaseDiff = Boolean(shortCur && shortLatest && shortCur !== shortLatest);
+  const initialCommits = normalizeCompareCommits(compareCommits);
+
   const [notes, setNotes] = useState(initialTrimmed);
   const [loading, setLoading] = useState(needsFetch);
+  const [commits, setCommits] = useState<CompareCommit[]>(initialCommits);
+  const [totalCommits, setTotalCommits] = useState<number>(
+    compareTotalCommits && compareTotalCommits > 0 ? compareTotalCommits : initialCommits.length,
+  );
+  const [activeCompareUrl, setActiveCompareUrl] = useState<string>(() =>
+    buildCompareUrl(repo || releaseUrl || '', currentSha, latestSha, compareUrl),
+  );
+  const [compareLoading, setCompareLoading] = useState<boolean>(
+    hasSameReleaseDiff && initialCommits.length === 0,
+  );
 
   useEffect(() => {
     if (!needsFetch) return;
     let active = true;
-    const comp = component || (title.toLowerCase().includes('core') ? 'tachyon-core' : 'tachyon');
     const reqNorm = normalizeReleaseTag(tag);
     const loadFullNotes = async () => {
       try {
@@ -213,10 +281,97 @@ function ReleaseNotesBody({
     return () => {
       active = false;
     };
-  }, [component, title, tag, needsFetch]);
+  }, [comp, tag, needsFetch]);
+
+  useEffect(() => {
+    if (!hasSameReleaseDiff || initialCommits.length > 0 || !currentSha || !latestSha) return;
+    let active = true;
+    const loadCompare = async () => {
+      try {
+        const resp = await endpoints.components.compare({
+          component: comp,
+          base: currentSha,
+          head: latestSha,
+        });
+        if (!active) return;
+        const nextCommits = normalizeCompareCommits(resp?.commits);
+        const nextTotal = Number(resp?.total_commits ?? nextCommits.length) || nextCommits.length;
+        const nextUrl = String(resp?.compare_url ?? '').trim();
+        if (nextCommits.length > 0) {
+          setCommits(nextCommits);
+          setTotalCommits(nextTotal);
+        }
+        if (nextUrl && isSafeUrl(nextUrl)) {
+          setActiveCompareUrl(nextUrl);
+        }
+      } catch {
+        // Keep fallback GitHub link if commit list fetch fails.
+      } finally {
+        if (active) setCompareLoading(false);
+      }
+    };
+    void loadCompare();
+    return () => {
+      active = false;
+    };
+  }, [comp, currentSha, latestSha, hasSameReleaseDiff, initialCommits.length]);
 
   return (
     <div class="ty-stack" data-release-notes-modal>
+      {hasSameReleaseDiff && (
+        <div class="ty-cmp-box" data-same-release-changes>
+          <div class="ty-row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
+            <strong style={{ fontSize: '12px' }}>{tr('Изменения в сборке', 'Build changes')}</strong>
+            {activeCompareUrl && isSafeUrl(activeCompareUrl) ? (
+              <a
+                href={activeCompareUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                class="tachyon_updates-row__status-link mono ty-tabnum"
+                data-release-notes-compare-link
+              >
+                {shortCur} → {shortLatest}
+              </a>
+            ) : (
+              <span class="mono ty-tabnum ty-muted" style={{ fontSize: '12px' }}>
+                {shortCur} → {shortLatest}
+              </span>
+            )}
+          </div>
+          {compareLoading ? (
+            <span class="ty-muted" style={{ fontSize: '12px' }}>…</span>
+          ) : commits.length > 0 ? (
+            <>
+              <ul class="ty-cmp-list">
+                {commits.map((c, idx) => (
+                  <li key={`${c.sha}-${idx}`} class="ty-cmp-item">
+                    {c.url && isSafeUrl(c.url) ? (
+                      <a href={c.url} target="_blank" rel="noopener noreferrer" class="ty-cmp-sha mono ty-tabnum">
+                        {c.sha}
+                      </a>
+                    ) : (
+                      <span class="ty-cmp-sha mono ty-tabnum">{c.sha}</span>
+                    )}
+                    <span style={{ flex: 1, minWidth: 0, wordBreak: 'break-word' }}>{c.message}</span>
+                    {c.date && c.date.length >= 10 && (
+                      <span class="ty-muted ty-tabnum" style={{ flexShrink: 0, fontSize: '11px' }}>
+                        {`${c.date.slice(8, 10)}.${c.date.slice(5, 7)}`}
+                      </span>
+                    )}
+                  </li>
+                ))}
+              </ul>
+              {totalCommits > commits.length && (
+                <div class="ty-muted" style={{ fontSize: '11.5px' }}>{`${commits.length} / ${totalCommits}`}</div>
+              )}
+            </>
+          ) : (
+            <span class="ty-muted" style={{ fontSize: '12px' }}>
+              {tr('Список коммитов недоступен.', 'Commit list unavailable.')}
+            </span>
+          )}
+        </div>
+      )}
       <div class="ty-row" style={{ justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
         <span class="ty-muted" style={{ fontSize: '12px' }}>
           {tr('Что нового', "What's new")}
@@ -254,6 +409,18 @@ function ReleaseNotesBody({
         )}
       </div>
       <ModalActions>
+        {activeCompareUrl && isSafeUrl(activeCompareUrl) && (
+          <a
+            href={activeCompareUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            class="btn"
+            data-release-notes-compare-btn
+            style={{ marginRight: releaseUrl && isSafeUrl(releaseUrl) ? undefined : 'auto' }}
+          >
+            {tr('Сравнить на GitHub', 'Compare on GitHub')}
+          </a>
+        )}
         {releaseUrl && isSafeUrl(releaseUrl) && (
           <a
             href={releaseUrl}
@@ -279,6 +446,12 @@ export function openReleaseNotesModal(opts: {
   tag: string;
   body: string;
   releaseUrl?: string;
+  repo?: string;
+  currentSha?: string;
+  latestSha?: string;
+  compareUrl?: string;
+  compareCommits?: CompareCommit[];
+  compareTotalCommits?: number;
 }): string {
   let modalId = '';
   modalId = openModal({
@@ -291,6 +464,12 @@ export function openReleaseNotesModal(opts: {
         tag={opts.tag}
         initialBody={opts.body}
         releaseUrl={opts.releaseUrl}
+        repo={opts.repo}
+        currentSha={opts.currentSha}
+        latestSha={opts.latestSha}
+        compareUrl={opts.compareUrl}
+        compareCommits={opts.compareCommits}
+        compareTotalCommits={opts.compareTotalCommits}
         onClose={() => closeModal(modalId)}
       />
     ),
