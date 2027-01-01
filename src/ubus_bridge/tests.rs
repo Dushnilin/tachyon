@@ -5168,3 +5168,84 @@ fn test_subscription_metadata_reports_hidden_and_total_counts_for_urltest_groups
     assert_eq!(arr_shown[0]["hiddenCount"], json!(0));
     assert_eq!(arr_shown[0]["totalCount"], json!(3));
 }
+
+#[test]
+fn test_build_compact_proxies_snapshot_keeps_type_now_and_last_positive_history() {
+    let raw = json!({
+        "proxies": {
+            "sel-Main": {
+                "type": "Selector",
+                "now": "DE-1",
+                "all": ["DE-1", "NL-1", "FI-1"],
+                "history": [
+                    { "delay": 0 },
+                    { "delay": 41 },
+                    { "delay": 52 },
+                    { "delay": 0 },
+                    { "delay": 63 },
+                    { "delay": 74 }
+                ]
+            },
+            "DE-1": {
+                "type": "Vless",
+                "history": [{ "delay": 0 }]
+            },
+            "ignore-me": "not-an-object"
+        }
+    });
+    let compact = build_compact_proxies_snapshot(Some(&raw));
+    assert_eq!(compact["sel-Main"]["type"], json!("Selector"));
+    assert_eq!(compact["sel-Main"]["now"], json!("DE-1"));
+    assert!(compact["sel-Main"].get("all").is_none());
+    let hist = compact["sel-Main"]["history"].as_array().expect("history");
+    assert_eq!(hist.len(), 3);
+    assert_eq!(hist[0]["delay"], json!(52));
+    assert_eq!(hist[1]["delay"], json!(63));
+    assert_eq!(hist[2]["delay"], json!(74));
+
+    assert_eq!(compact["DE-1"]["type"], json!("Vless"));
+    assert!(compact["DE-1"].get("history").is_none());
+    assert!(compact.get("ignore-me").is_none());
+    assert_eq!(build_compact_proxies_snapshot(None), json!({}));
+}
+
+#[test]
+fn test_resolve_section_outbound_tags_returns_real_tag_for_single_node_keep_policy() {
+    let store = crate::store::RouterStoreData {
+        outbound_sources: vec![crate::store::OutboundSource {
+            id: "src_yt".to_string(),
+            name: "YouTube".to_string(),
+            enabled: true,
+            source_type: "proxy_links".to_string(),
+            cached_nodes: vec![crate::store::ParsedProxyNode {
+                tag: "YT-Node-1".to_string(),
+                protocol: "vless".to_string(),
+                server: "yt.example.com".to_string(),
+                server_port: 443,
+                outbound_json: json!({
+                    "type": "vless",
+                    "tag": "YT-Node-1",
+                    "server": "yt.example.com",
+                    "server_port": 443,
+                    "uuid": "22222222-2222-4222-8222-222222222222"
+                }),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }],
+        sections: vec![crate::store::RoutingSection {
+            id: "YouTube".to_string(),
+            label: "YouTube".to_string(),
+            enabled: true,
+            action: "connection".to_string(),
+            connection_type: "proxy".to_string(),
+            fail_policy: "keep".to_string(),
+            outbound_source_refs: vec!["src_yt".to_string()],
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+
+    let tags = crate::config_gen::resolve_section_outbound_tags(&store);
+    assert_eq!(tags.get("YouTube").map(String::as_str), Some("YT-Node-1"));
+}

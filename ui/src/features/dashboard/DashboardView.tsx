@@ -610,7 +610,7 @@ export default function DashboardView(_props: ScreenProps) {
 
   const probeNodeDelay = useCallback(async (tag: string): Promise<number> => {
     try {
-      const res = await endpoints.core.nodeDelay({ tag });
+      const res = await endpoints.core.nodeDelay({ tag, timeout: 8000 });
       const delay = asNumber(res.delay_ms ?? res.delay ?? res.latency_ms, 0);
       if (mountedRef.current) {
         setLatencyOverrides((prev) => {

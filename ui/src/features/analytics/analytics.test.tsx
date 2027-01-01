@@ -1409,12 +1409,12 @@ describe('Analytics: DiagnosticView & MonitoringView', () => {
       );
       expect(fakeipCard).toBeDefined();
       expect(fakeipCard?.className).toContain('tachyon_diagnostic_alert--error');
-      // Inbounds check card uses real Rust fields (firewall_required=1, firewall_open=0 -> warning)
+      // Inbounds check card uses real Rust fields (firewall_required=1, firewall_open=0 -> error item => error card)
       const inboundsCard = Array.from(host.querySelectorAll('.tachyon_diagnostic_alert')).find((el) =>
         el.textContent?.includes('Inbounds проверки'),
       );
       expect(inboundsCard).toBeDefined();
-      expect(inboundsCard?.className).toContain('tachyon_diagnostic_alert--warning');
+      expect(inboundsCard?.className).toContain('tachyon_diagnostic_alert--error');
       expect(inboundsCard?.textContent).toContain('VLESS Home');
       expect(inboundsCard?.textContent).toContain('Порт в firewall для WAN');
       // Nftables checks must treat integer 1 from Rust as truthy (success)
@@ -3995,5 +3995,110 @@ describe('v2.0.5-beta.8 parity fixes for Diagnostic & Monitoring modals', () => 
     expect(delaySpy).toHaveBeenCalledWith({ tag: 'WARPv3_41' });
     expect(root.textContent).toContain('42ms');
     expect(root.textContent).not.toContain('Нет ответа');
+  });
+
+  it('uses section_outbound_tags from telemetrySnapshot for single-node keep sections and marks card error when items fail', async () => {
+    // 1. Single-node keep sections resolve via section_outbound_tags instead of nonexistent sel-<id>
+    appStore.setState({
+      store: {
+        sections: [
+          {
+            id: 'YouTube',
+            label: 'YouTube',
+            enabled: true,
+            action: 'connection',
+            connection_type: 'proxy',
+            fail_policy: 'keep',
+            outbound_source_refs: ['src_yt'],
+          },
+          {
+            id: 'sec_mycpo7en_aklzuv',
+            label: 'ru',
+            enabled: true,
+            action: 'connection',
+            connection_type: 'proxy',
+            fail_policy: 'keep',
+            outbound_source_refs: ['src_ru'],
+          },
+        ],
+        outbound_sources: [],
+      },
+      bootstrap: { system: { firewall_backend: 'nftables' } },
+    });
+    vi.spyOn(endpoints.diagnostics, 'dnsAvailable').mockResolvedValue({ ok: true, dns_status: true, bootstrap_dns_status: true, dns_on_router: true, dhcp_config_status: true });
+    vi.spyOn(endpoints.diagnostics, 'coreCheck').mockResolvedValue({ ok: true, tachyon_core_installed: true, tachyon_core_version_ok: true, tachyon_core_service_exist: true, tachyon_core_autostart_disabled: true, tachyon_core_process_running: true, tachyon_core_ports_listening: true });
+    vi.spyOn(endpoints.diagnostics, 'nftCheck').mockResolvedValue({ ok: true, not_applicable: 1 });
+    vi.spyOn(endpoints.diagnostics, 'inboundsCheck').mockResolvedValue({ ok: true, enabled_count: 0, items: [] });
+    vi.spyOn(endpoints.dns, 'fakeipCheck').mockResolvedValue({ ok: true, fakeip_enabled: false });
+    vi.spyOn(endpoints.runtime, 'sectionState').mockResolvedValue({ section_cache: {} });
+    vi.spyOn(endpoints.core, 'telemetrySnapshot').mockResolvedValue({
+      proxies: {
+        'YT-Relay': { type: 'Vless', history: [{ delay: 61 }] },
+        'RU-Relay': { type: 'Vless', history: [{ delay: 29 }] },
+      },
+      section_outbound_tags: {
+        YouTube: 'YT-Relay',
+        sec_mycpo7en_aklzuv: 'RU-Relay',
+      },
+    });
+    const delaySpy = vi.spyOn(endpoints.core, 'nodeDelay').mockImplementation(async (payload) => {
+      const tag = String(payload.tag);
+      if (tag === 'YT-Relay') return { ok: true, delay_ms: 61 };
+      if (tag === 'RU-Relay') return { ok: true, delay_ms: 29 };
+      return { ok: false, delay_ms: 0 };
+    });
+
+    const rootOk = mount(
+      <>
+        <HealthChecksPanel />
+        <ModalHost />
+      </>,
+    );
+    await flushPromises();
+    const runBtnOk = Array.from(rootOk.querySelectorAll('button')).find((b) =>
+      /запустить|провер/i.test(b.textContent || ''),
+    ) as HTMLButtonElement;
+    act(() => runBtnOk.click());
+    await flushPromises();
+    await flushPromises();
+    expect(delaySpy).toHaveBeenCalledWith({ tag: 'YT-Relay' });
+    expect(delaySpy).toHaveBeenCalledWith({ tag: 'RU-Relay' });
+    expect(rootOk.textContent).toContain('61ms');
+    expect(rootOk.textContent).toContain('29ms');
+    expect(rootOk.textContent).not.toContain('Нет ответа');
+    closeAllModals();
+
+    // 2. Mixed ok + error outbound items set card status to error so modal header shows FAIL: 1
+    vi.spyOn(endpoints.core, 'nodeDelay').mockImplementation(async (payload) => {
+      if (String(payload.tag) === 'YT-Relay') return { ok: true, delay_ms: 55 };
+      return { ok: false, delay_ms: 0 };
+    });
+    vi.spyOn(endpoints.core, 'telemetrySnapshot').mockResolvedValue({
+      proxies: {
+        'YT-Relay': { type: 'Vless', history: [{ delay: 55 }] },
+        'RU-Relay': { type: 'Vless' },
+      },
+      section_outbound_tags: {
+        YouTube: 'YT-Relay',
+        sec_mycpo7en_aklzuv: 'RU-Relay',
+      },
+    });
+    const rootErr = mount(
+      <>
+        <HealthChecksPanel />
+        <ModalHost />
+      </>,
+    );
+    await flushPromises();
+    const runBtnErr = Array.from(rootErr.querySelectorAll('button')).find((b) =>
+      /запустить|провер/i.test(b.textContent || ''),
+    ) as HTMLButtonElement;
+    act(() => runBtnErr.click());
+    await flushPromises(10);
+    const dlg = document.body.querySelector('[role="dialog"]') as HTMLElement;
+    expect(dlg).not.toBeNull();
+    expect(dlg.textContent).toContain('FAIL: 1');
+    expect(dlg.textContent).not.toContain('FAIL: 0');
+    closeAllModals();
   });
 });

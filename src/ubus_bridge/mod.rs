@@ -4925,6 +4925,55 @@ fn clean_balancer_display_id(section_id: &str, raw_bal_id: &str) -> String {
     raw.to_string()
 }
 
+fn build_compact_proxies_snapshot(proxies_res: Option<&Value>) -> Value {
+    let Some(map) = proxies_res
+        .and_then(|v| v.get("proxies").or(Some(v)))
+        .and_then(Value::as_object)
+    else {
+        return json!({});
+    };
+    let mut out = Map::with_capacity(map.len());
+    for (tag, val) in map {
+        let Some(obj) = val.as_object() else {
+            continue;
+        };
+        let mut entry = Map::new();
+        if let Some(ty) = obj
+            .get("type")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        {
+            entry.insert("type".to_string(), json!(ty));
+        }
+        if let Some(now) = obj
+            .get("now")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        {
+            entry.insert("now".to_string(), json!(now));
+        }
+        if let Some(hist) = obj.get("history").and_then(Value::as_array) {
+            let mut pos_hist: Vec<Value> = hist
+                .iter()
+                .rev()
+                .filter(|item| {
+                    item.get("delay")
+                        .and_then(Value::as_u64)
+                        .is_some_and(|d| d > 0)
+                })
+                .take(3)
+                .cloned()
+                .collect();
+            pos_hist.reverse();
+            if !pos_hist.is_empty() {
+                entry.insert("history".to_string(), Value::Array(pos_hist));
+            }
+        }
+        out.insert(tag.clone(), Value::Object(entry));
+    }
+    Value::Object(out)
+}
+
 async fn build_pure_rust_core_telemetry(state: &Arc<AppState>, core: &Arc<CoreManager>) -> Value {
     let store_snap = state.data.read().await.clone();
     let tag_display_map = build_telemetry_tag_display_map(&store_snap);
@@ -5004,6 +5053,29 @@ async fn build_pure_rust_core_telemetry(state: &Arc<AppState>, core: &Arc<CoreMa
         &tag_display_map,
         &mut tag_cache,
     );
+    let compact_proxies = build_compact_proxies_snapshot(proxies_res.as_ref().ok());
+    if let Some(proxy_map) = compact_proxies.as_object() {
+        let mut live = state.live.write().await;
+        for (tag, val) in proxy_map {
+            if live.node_latencies_ms.contains_key(tag) {
+                continue;
+            }
+            if live.node_latencies_ms.len() >= crate::store::MAX_NODE_LATENCIES {
+                break;
+            }
+            if let Some(ms) = val
+                .get("history")
+                .and_then(Value::as_array)
+                .and_then(|arr| arr.last())
+                .and_then(|item| item.get("delay"))
+                .and_then(Value::as_u64)
+                .filter(|&d| d > 0)
+            {
+                live.node_latencies_ms.insert(tag.clone(), ms as u32);
+            }
+        }
+    }
+    let section_outbound_tags = crate::config_gen::resolve_section_outbound_tags(&store_snap);
     let leak = enrich_leak_telemetry(leak_res.ok(), &tag_display_map, &store_snap, &mut tag_cache);
 
     json!({
@@ -5028,6 +5100,8 @@ async fn build_pure_rust_core_telemetry(state: &Arc<AppState>, core: &Arc<CoreMa
             "quic": cf_stats.quic_count,
         },
         "outbounds": cf_stats.outbounds_json,
+        "proxies": compact_proxies,
+        "section_outbound_tags": section_outbound_tags,
         "failover": {
             "any_on_backup": failover_any_backup,
             "groups": failover_groups,

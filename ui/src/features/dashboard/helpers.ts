@@ -1049,7 +1049,7 @@ export const COUNTRY_NAME_BY_CODE: Record<string, [string, string]> = Object.fro
 
 const FLAG_PAIR_EXTRACT_RE = /([\u{1F1E6}-\u{1F1FF}]{2})/u;
 const COUNTRY_CODE_EXTRACT_RE = new RegExp(
-  `(?:^|[\\s[\\]()\\-_])(${Object.keys(COUNTRY_NAME_BY_CODE).join('|')})(?:$|[\\s[\\]()\\-_])`,
+  `(?:^|[\\s[\\]()\\-_+,/|:.])(${Object.keys(COUNTRY_NAME_BY_CODE).join('|')})(?:$|[\\s[\\]()\\-_+,/|:.])`,
   'i',
 );
 

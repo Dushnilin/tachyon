@@ -176,8 +176,14 @@ export function HealthChecksPanel({
     const b = (o: Record<string, unknown>, k: string, d = false) => asBool(o[k], d);
     const n = (o: Record<string, unknown>, k: string, d = 0) => asNumber(o[k], d);
     const s = (o: Record<string, unknown>, k: string, d = '') => asString(o[k], d);
-    const meta = (allGood: boolean, anyGood: boolean): [DiagnosticCheckCardModel['status'], string] =>
-      allGood ? ['ok', tPass] : anyGood ? ['warn', tWarn] : ['error', tFail];
+    const statusFromItems = (
+      list: DiagnosticCheckCardModel['items'],
+    ): [DiagnosticCheckCardModel['status'], string] =>
+      list.some((i) => i.state === 'error')
+        ? ['error', tFail]
+        : list.some((i) => i.state === 'warn')
+          ? ['warn', tWarn]
+          : ['ok', tPass];
 
     const dnsP = endpoints.diagnostics.dnsAvailable().then(
       (val) => {
@@ -187,8 +193,6 @@ export function HealthChecksPanel({
         const dnsOnRouter = b(rec, 'dns_on_router');
         const bootOk = b(rec, 'bootstrap_dns_status');
         const dnsOk = b(rec, 'dns_status');
-        let [status, detail] = meta(dnsOnRouter && dhcpOk && bootOk && dnsOk, dnsOnRouter || dhcpOk || bootOk || dnsOk);
-        if (dhcpManual && status === 'ok') detail = tr('Проверки пройдены (ручной DHCP)', 'OK (manual DHCP)');
 
         const dnsType = s(rec, 'dns_type', 'udp');
         const bootSrv = s(rec, 'bootstrap_dns_server', '1.1.1.1');
@@ -224,6 +228,7 @@ export function HealthChecksPanel({
           ),
         );
 
+        let pathSuffix = '';
         /* @tachyon-full-only:start */
         const cls = s(rec, 'dns_path_classification');
         if (cls) {
@@ -231,12 +236,16 @@ export function HealthChecksPanel({
           const fakeipCol = b(rec, 'fakeip_collision');
           const truncBad = clsLow === 'truncated' && rec.dns_path_tcp_fallback_ok === false;
           const pathWarn = fakeipCol || !['ok', 'fakeip_mapped', 'unknown'].includes(clsLow) || truncBad;
-          if ((fakeipCol || ['servfail', 'refused', 'timeout'].includes(clsLow) || truncBad) && status === 'ok') status = 'warn';
-          if (pathWarn) detail = `${detail} (${cls || 'fakeip_collision'})`;
+          if (pathWarn) pathSuffix = ` (${cls || 'fakeip_collision'})`;
           const fb = rec.dns_path_tcp_fallback_ok;
           items.push(row('DNS Path Doctor', `${cls}${fb === true ? ' (TCP OK)' : fb === false ? ' (TCP fail)' : ''}${fakeipCol ? ' (FakeIP collision)' : ''}`, pathWarn ? 'warn' : 'ok'));
         }
         /* @tachyon-full-only:end */
+
+        const [status, initialDetail] = statusFromItems(items);
+        let detail = initialDetail;
+        if (dhcpManual && status === 'ok') detail = tr('Проверки пройдены (ручной DHCP)', 'OK (manual DHCP)');
+        if (pathSuffix) detail = `${detail}${pathSuffix}`;
 
         const quickFix = status === 'ok'
           ? undefined
@@ -263,7 +272,6 @@ export function HealthChecksPanel({
           b(rec, 'tachyon_core_ports_listening'),
         ] as const;
         const [installed, verOk, svcExist, autoDisabled, procRun, portsOk] = flags;
-        const [status, detail] = meta(flags.every(Boolean), flags.some(Boolean));
 
         const live = asRecord(appStore.getState().bootstrap?.live);
         const sys = asRecord(appStore.getState().bootstrap?.system);
@@ -275,6 +283,16 @@ export function HealthChecksPanel({
         const rawVer = s(rec, 'tachyon_core_version');
         const verVal = rawVer && rawVer !== 'unknown' ? rawVer : s(sys, 'tachyon_core_version') || (verOk ? 'OK' : tr('Несовместима', 'Incompatible'));
         const initCands = asArray(rec.tachyon_core_init_candidates).map((v) => asString(v)).filter(Boolean);
+
+        const coreItems: DiagnosticCheckCardModel['items'] = [
+          row(tr('Tachyon Core установлен', 'Core installed'), s(rec, 'tachyon_core_bin_path') || (installed ? '/usr/bin/tachyon-core' : tr('Не найден', 'Not found')), installed ? 'ok' : 'error'),
+          row(tr('Версия Tachyon Core совместима', 'Core version OK'), verVal, verOk ? 'ok' : 'error'),
+          row(tr('Сервис Tachyon Core существует', 'Core service'), s(rec, 'tachyon_core_init_path') || (svcExist ? '/etc/init.d/tachyon-core' : tMissing), svcExist ? 'ok' : 'error'),
+          row(tr('Управление запуском ядра', 'Core startup'), autoDisabled ? tr('Управляется Tachyon', 'Managed by Tachyon') : `${tr('Проверьте init.d', 'Check init.d')}${initCands.length ? `: ${initCands.join(', ')}` : ''}`, autoDisabled ? 'ok' : 'warn'),
+          row(tr('Процесс Tachyon Core запущен', 'Core running'), pidInfo, procRun ? 'ok' : 'error'),
+          row(tr('Порты Tachyon Core прослушиваются', 'Core ports'), s(rec, 'tachyon_core_listen_ports') || (portsOk ? '53, 1602, 9090' : tr('Не слушает', 'Not listening')), portsOk ? 'ok' : 'error'),
+        ];
+        const [status, detail] = statusFromItems(coreItems);
 
         const quickFix = status === 'ok'
           ? undefined
@@ -288,14 +306,7 @@ export function HealthChecksPanel({
                   ? qf('enable_autostart', tr('Настроить автозапуск', 'Configure autostart'))
                   : undefined;
 
-        push('core', status, detail, [
-          row(tr('Tachyon Core установлен', 'Core installed'), s(rec, 'tachyon_core_bin_path') || (installed ? '/usr/bin/tachyon-core' : tr('Не найден', 'Not found')), installed ? 'ok' : 'error'),
-          row(tr('Версия Tachyon Core совместима', 'Core version OK'), verVal, verOk ? 'ok' : 'error'),
-          row(tr('Сервис Tachyon Core существует', 'Core service'), s(rec, 'tachyon_core_init_path') || (svcExist ? '/etc/init.d/tachyon-core' : tMissing), svcExist ? 'ok' : 'error'),
-          row(tr('Управление запуском ядра', 'Core startup'), autoDisabled ? tr('Управляется Tachyon', 'Managed by Tachyon') : `${tr('Проверьте init.d', 'Check init.d')}${initCands.length ? `: ${initCands.join(', ')}` : ''}`, autoDisabled ? 'ok' : 'warn'),
-          row(tr('Процесс Tachyon Core запущен', 'Core running'), pidInfo, procRun ? 'ok' : 'error'),
-          row(tr('Порты Tachyon Core прослушиваются', 'Core ports'), s(rec, 'tachyon_core_listen_ports') || (portsOk ? '53, 1602, 9090' : tr('Не слушает', 'Not listening')), portsOk ? 'ok' : 'error'),
-        ], quickFix);
+        push('core', status, detail, coreItems, quickFix);
       },
       (err) => fail('core', err, qf('restart_core', tRestartCore, 'disruptive')),
     );
@@ -377,7 +388,7 @@ export function HealthChecksPanel({
             ),
           );
         }
-        const [status, detail] = meta(items.every((i) => i.state === 'ok' || i.state === 'info'), items.some((i) => i.state !== 'error'));
+        const [status, detail] = statusFromItems(items);
         push('inbounds', status, detail, items, status === 'ok' ? undefined : qf('restart_core', tRestartCore, 'disruptive'));
       },
       (err) => fail('inbounds', err),
@@ -402,10 +413,9 @@ export function HealthChecksPanel({
           b(rec, 'rules_proxy_counters'),
           !b(rec, 'rules_other_mark_exist'),
         ] as const;
-        const [status, detail] = meta(f.every(Boolean), f.some(Boolean));
         const rCnt = (v: unknown, ok: boolean, on = tActive) => (typeof v === 'number' ? `${v} ${tr('правил', 'rules')}` : ok ? on : tMissing);
         const pCnt = (v: unknown, ok: boolean) => (typeof v === 'number' ? `${v.toLocaleString()} pkts` : ok ? '> 0 pkts' : '0 pkts');
-        push('nft', status, detail, [
+        const nftItems: DiagnosticCheckCardModel['items'] = [
           row(isIpt ? 'iptables' : tr('Таблица существует', 'Table'), s(rec, 'table_name') || (f[0] ? 'inet TachyonTable' : tMissing), f[0] ? 'ok' : 'error'),
           row(tr('Правила mangle', 'Mangle rules'), rCnt(rec.mangle_rules_count, f[1]), f[1] ? 'ok' : 'error'),
           row(tr('Счётчики mangle', 'Mangle cnt'), pCnt(rec.mangle_packets, f[2]), f[2] ? 'ok' : 'warn'),
@@ -414,7 +424,9 @@ export function HealthChecksPanel({
           row(tr('Правила proxy', 'Proxy rules'), rCnt(rec.proxy_rules_count, f[5], 'TProxy :1602'), f[5] ? 'ok' : 'error'),
           row(tr('Счётчики proxy', 'Proxy cnt'), pCnt(rec.proxy_packets, f[6]), f[6] ? 'ok' : 'error'),
           row(tr('Сторонние правила маркировки', 'External fwmark'), f[7] ? tr('Чисто', 'Clean') : 'fwmark', f[7] ? 'ok' : 'warn'),
-        ], status === 'ok' ? undefined : qf(isIpt ? 'reconcile_firewall' : 'heal_network_stack', tr('Восстановить сетевой стек', 'Restore net'), 'disruptive'), label);
+        ];
+        const [status, detail] = statusFromItems(nftItems);
+        push('nft', status, detail, nftItems, status === 'ok' ? undefined : qf(isIpt ? 'reconcile_firewall' : 'heal_network_stack', tr('Восстановить сетевой стек', 'Restore net'), 'disruptive'), label);
       },
       (err) => fail('nft', err),
     );
@@ -432,6 +444,39 @@ export function HealthChecksPanel({
       const errMap = asRecord(rtState.errors);
       const rawProxies = asRecord(asRecord(snapRaw).proxies);
       const liveProxies = asRecord(rawProxies.proxies && typeof rawProxies.proxies === 'object' ? rawProxies.proxies : rawProxies);
+      const sectionOutboundTags = asRecord(asRecord(snapRaw).section_outbound_tags);
+      const storeSources = asArray(appStore.getState().store?.outbound_sources).map(asRecord);
+      const storeGroups = asArray(appStore.getState().store?.outbound_groups).map(asRecord);
+      const collectSectionSourceRefs = (sec: Record<string, unknown>, visited = new Set<string>()): string[] => {
+        const sid = asString(sec.id ?? sec['.name']).trim();
+        if (sid && visited.has(sid)) return [];
+        if (sid) visited.add(sid);
+        const refs: string[] = asArray(sec.outbound_source_refs).map((r) => asString(r).trim()).filter(Boolean);
+        const groupRefs = [
+          ...asArray(sec.outbound_group_ref),
+          ...asArray(sec.outbound_group_refs),
+        ].map((r) => asString(r).trim()).filter(Boolean);
+        for (const gid of groupRefs) {
+          const grp = storeGroups.find((g) => asString(g.id ?? g['.name']).trim() === gid);
+          if (!grp) continue;
+          for (const key of ['source_refs', 'primary_refs', 'backup_refs'] as const) {
+            for (const r of asArray(grp[key])) {
+              const id = asString(r).trim();
+              if (id && !refs.includes(id)) refs.push(id);
+            }
+          }
+        }
+        for (const childRef of asArray(sec.section_refs)) {
+          const cid = asString(childRef).trim();
+          const child = storeSections.find((cs) => asString(cs.id ?? cs['.name']).trim() === cid);
+          if (child) {
+            for (const r of collectSectionSourceRefs(child, visited)) {
+              if (!refs.includes(r)) refs.push(r);
+            }
+          }
+        }
+        return refs;
+      };
 
       const histDelay = (tag: string): number => {
         const hist = asArray(asRecord(liveProxies[tag]).history);
@@ -495,15 +540,20 @@ export function HealthChecksPanel({
           const ctype = s(sec, 'connection_type').trim().toLowerCase();
           const staticHit = staticKinds[action] || staticKinds[ctype];
           if (staticHit) return row(label, staticHit);
+          const compiledTag = s(sectionOutboundTags, id).trim();
+          const compiledStatic = staticKinds[compiledTag.toLowerCase()];
+          if (compiledStatic) return row(label, compiledStatic);
 
           const cacheRec = asRecord(secCache[id]);
           const prioRec = asRecord(prioMap[id]);
           const namesMap = asRecord(asRecord(cacheRec.outboundMetadata).names);
-          const liveSelKey = liveProxies[`sel-${id}`]
-            ? `sel-${id}`
-            : liveProxies[id]
-              ? id
-              : '';
+          const liveSelKey = compiledTag && liveProxies[compiledTag]
+            ? compiledTag
+            : liveProxies[`sel-${id}`]
+              ? `sel-${id}`
+              : liveProxies[id]
+                ? id
+                : '';
           const chain = liveSelKey
             ? resolveChain(liveSelKey)
             : { selected: '', leaf: '', cachedDelay: 0 };
@@ -523,12 +573,9 @@ export function HealthChecksPanel({
           ).trim();
           const hasLiveProxies = Object.keys(liveProxies).length > 0;
           const explicitLive = Boolean(explicit) && (!hasLiveProxies || Boolean(liveProxies[explicit]));
-          const storeSources = asArray(appStore.getState().store?.outbound_sources).map(asRecord);
           let fallbackSrcTag = '';
           if (!liveSelKey && !explicitLive) {
-            for (const rawRef of asArray(sec.outbound_source_refs)) {
-              const refId = asString(rawRef).trim();
-              if (!refId) continue;
+            for (const refId of collectSectionSourceRefs(sec)) {
               const srcObj = storeSources.find((x) => asString(x.id ?? x['.name']).trim() === refId);
               const srcName = asString(srcObj?.name).trim();
               const cachedTags = asArray(srcObj?.cached_nodes).map((n) => asString(asRecord(n).tag).trim());
@@ -540,17 +587,19 @@ export function HealthChecksPanel({
               }
             }
           }
-          const resolvedExplicit = explicitLive ? explicit : fallbackSrcTag || explicit;
+          const resolvedExplicit = explicitLive ? explicit : fallbackSrcTag || compiledTag || explicit;
           const primary =
             chain.leaf && chain.leaf !== liveSelKey
               ? chain.leaf
-              : resolvedExplicit || liveSelKey || `sel-${id}`;
+              : liveSelKey || resolvedExplicit || `sel-${id}`;
           const fallback = liveSelKey || undefined;
           const cachedDelay = liveSelKey ? chain.cachedDelay : histDelay(primary);
           const dispTag =
             chain.selected && chain.selected !== liveSelKey
               ? chain.selected
-              : resolvedExplicit || id;
+              : liveSelKey && !liveSelKey.startsWith('sel-')
+                ? liveSelKey
+                : resolvedExplicit || compiledTag || id;
           const pfx = `[${s(namesMap, dispTag, dispTag)}] `;
           const secErr = asString(errMap[id] ?? cacheRec.error).trim();
           if (secErr) return row(label, `${pfx}${tr('Ошибка', 'Error')}: ${secErr}`, 'error');
@@ -563,7 +612,7 @@ export function HealthChecksPanel({
 
       const resetFix = qf('reset_outbound_pool', tr('Сбросить пул узлов', 'Reset node pool'));
       if (outboundItems.length > 0) {
-        const [status, detail] = meta(outboundItems.every((i) => i.state === 'ok'), outboundItems.some((i) => i.state !== 'error'));
+        const [status, detail] = statusFromItems(outboundItems);
         push('outbounds', status, detail, outboundItems, status === 'ok' ? undefined : resetFix);
       } else {
         const proxyFallback = await endpoints.diagnostics.proxyCheck().catch(() => null);
@@ -598,13 +647,11 @@ export function HealthChecksPanel({
         const hasProxy = sections.length === 0 || sections.some((x) => (x.enabled !== false && x.enabled !== '0') && !['block', 'reject', 'bypass', 'direct', 'dns', 'hosts', 'desync'].includes(asString(x.connection_type || x.action).toLowerCase()));
         const directOnly = routerOk && !hasProxy && !diffIp;
         const selMatch = routerOk && sel && !diffIp;
-        const okAll = routerOk && (diffIp || directOnly || selMatch);
-        const [status, detail] = meta(okAll, routerOk);
         const v4 = s(rec, 'IPv4') || (fakeIp && !fakeIp.includes(':') ? fakeIp : '');
         const v6 = s(rec, 'IPv6') || (fakeIp && fakeIp.includes(':') ? fakeIp : '');
         const rVal = v4 && v6 ? `IPv4: ${v4} · IPv6: ${v6}` : v4 || v6 || fakeIp;
 
-        push('fakeip', status, detail, [
+        const fakeipItems: DiagnosticCheckCardModel['items'] = [
           row(routerOk ? tr('FakeIP DNS работает', 'FakeIP DNS works') : tr('FakeIP DNS не работает', 'FakeIP DNS failed'), rVal, routerOk ? 'ok' : 'error'),
           row(routerOk ? tr('Браузер корректно использует FakeIP', 'Browser uses FakeIP') : tr('Браузер не использует FakeIP', 'Browser ignores FakeIP'), '', routerOk ? 'ok' : 'error'),
           ...(routerOk
@@ -618,7 +665,9 @@ export function HealthChecksPanel({
                 diffIp || directOnly || selMatch ? 'ok' : 'warn',
               )]
             : []),
-        ], status === 'ok' ? undefined : !routerOk ? qf('flush_core_dns', tr('Сбросить кэш DNS', 'Flush DNS cache')) : qf('fix_fakeip_cidr', tr('Исправить подсеть FakeIP', 'Fix FakeIP CIDR'), 'config_change'));
+        ];
+        const [status, detail] = statusFromItems(fakeipItems);
+        push('fakeip', status, detail, fakeipItems, status === 'ok' ? undefined : !routerOk ? qf('flush_core_dns', tr('Сбросить кэш DNS', 'Flush DNS cache')) : qf('fix_fakeip_cidr', tr('Исправить подсеть FakeIP', 'Fix FakeIP CIDR'), 'config_change'));
       },
       (err) => fail('fakeip', err),
     );

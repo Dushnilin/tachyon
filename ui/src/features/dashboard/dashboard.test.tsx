@@ -23,6 +23,7 @@ import {
   type DashboardWidgetPlacement,
   decodeSubHeaderValue,
   DEFAULT_SECTION_TYPE_FILTER,
+  extractCountryFromLabel,
   formatIpv6Badge,
   normalizeAdblockStats,
   parseConnectionsSnapshot,
@@ -730,7 +731,7 @@ describe('DashboardView (1-to-1 with v2.0.5-beta.8)', () => {
       testAllBtn.click();
     });
     await flushPromises();
-    expect(delaySpy).toHaveBeenCalledWith({ tag: 'node-de-1' });
+    expect(delaySpy).toHaveBeenCalledWith({ tag: 'node-de-1', timeout: 8000 });
     expect(root.textContent).toContain('44 ms');
 
     // Refresh exit country
@@ -3520,6 +3521,86 @@ describe('DashboardView (1-to-1 with v2.0.5-beta.8)', () => {
         .querySelector('.tachyon_dashboard-page__subscription-meta--collapsible')
         ?.classList.contains('tachyon_dashboard-page__subscription-meta--collapsed'),
     ).toBe(true);
+    localStorage.removeItem(collapseKey);
+  });
+
+  it('issue #920: extracts ISO codes after +/comma and expands collapsed subscription on country filter', async () => {
+    expect(extractCountryFromLabel('kz_osnova (+KZ)')).toBe('KZ');
+    expect(extractCountryFromLabel('main_cascade (+NL, +DE, +PL)')).toBe('NL');
+
+    const collapseKey = 'tachyon_dash_sub_collapsed_Cascade';
+    localStorage.setItem(collapseKey, JSON.stringify(['sub:1']));
+    const section = buildDashboardSections(
+      {
+        sections: [
+          {
+            id: 'Cascade',
+            label: 'Cascade',
+            enabled: true,
+            action: 'connection',
+            connection_type: 'proxy',
+            outbound_source_refs: ['sub1'],
+          },
+        ],
+        outbound_sources: [
+          { id: 'sub1', name: 'MainSub', source_type: 'subscription', enabled: true },
+        ],
+      },
+      {
+        section_cache: {
+          Cascade: {
+            section: 'Cascade',
+            subscriptionMetadata: [{ sourceId: 'sub1', sourceIndex: 1, title: 'MainSub', nodeCount: 2 }],
+            outboundMetadata: {
+              names: { kz_node: 'kz_osnova (+KZ)', de_node: 'de_edge (+DE)' },
+              protocols: { kz_node: 'vless', de_node: 'vless' },
+              sources: { kz_node: 'sub:1', de_node: 'sub:1' },
+            },
+          },
+        },
+      },
+      parseConnectionsSnapshot([], null, {}),
+      new Map(),
+      new Map(),
+      {},
+      [],
+    )[0];
+
+    const root = mount(
+      <SectionAccordion
+        section={section}
+        onSelectNode={() => {}}
+        onTestSectionLatency={() => {}}
+        onTestNodeLatency={() => {}}
+        onRefreshSubs={() => {}}
+        onCopyNodeLink={() => {}}
+        onPinSites={() => {}}
+        onProbeExitCountry={() => {}}
+        onOpenAutoGroupDetails={() => {}}
+        onOpenRoutes={() => {}}
+      />,
+    );
+    expect(
+      root
+        .querySelector('.tachyon_dashboard-page__subscription-meta--collapsible')
+        ?.classList.contains('tachyon_dashboard-page__subscription-meta--collapsed'),
+    ).toBe(true);
+
+    act(() => {
+      (root.querySelector('.tachyon_dashboard-page__country-chips__header') as HTMLElement).click();
+    });
+    const kzChip = Array.from(root.querySelectorAll('.tachyon_dashboard-page__country-chip')).find((el) =>
+      (el.textContent || '').includes('Казахстан') || (el.textContent || '').includes('Kazakhstan'),
+    ) as HTMLButtonElement;
+    expect(kzChip).toBeTruthy();
+    act(() => kzChip.click());
+    expect(
+      root
+        .querySelector('.tachyon_dashboard-page__subscription-meta--collapsible')
+        ?.classList.contains('tachyon_dashboard-page__subscription-meta--collapsed'),
+    ).toBe(false);
+    expect(root.textContent).toContain('kz_osnova (+KZ)');
+    expect(root.textContent).not.toContain('de_edge (+DE)');
     localStorage.removeItem(collapseKey);
   });
 });

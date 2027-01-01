@@ -223,6 +223,11 @@ export function SectionAccordion({
     [section.members, showHidden],
   );
 
+  const memberCountryCode = (m: SectionMemberItem) =>
+    (exitProbes?.get(m.tag)?.country || m.exitCountry || extractCountryFromLabel(m.label) || '')
+      .trim()
+      .toUpperCase();
+
   const countryStats = useMemo(() => {
     const map = new Map<
       string,
@@ -230,7 +235,7 @@ export function SectionAccordion({
     >();
     const regionCounts = new Map<string, number>();
     for (const m of visibleMembers) {
-      const code = m.exitCountry || extractCountryFromLabel(m.label) || '';
+      const code = memberCountryCode(m);
       if (!code) continue;
       const region = regionFromCountryCode(code) || 'OTHER';
       regionCounts.set(region, (regionCounts.get(region) ?? 0) + 1);
@@ -256,16 +261,16 @@ export function SectionAccordion({
       .map(([id, count]) => ({ id, count }))
       .sort((a, b) => b.count - a.count);
     return { groups, regions };
-  }, [visibleMembers, chipsMode]);
+  }, [visibleMembers, chipsMode, exitProbes]);
 
   const filteredMembers = useMemo(() => {
     return visibleMembers.filter((m) => {
-      const cc = m.exitCountry || extractCountryFromLabel(m.label) || '';
+      const cc = memberCountryCode(m);
       if (activeRegion !== 'ALL' && regionFromCountryCode(cc) !== activeRegion) return false;
       if (activeCountry !== 'ALL' && cc !== activeCountry) return false;
       return true;
     });
-  }, [visibleMembers, activeRegion, activeCountry]);
+  }, [visibleMembers, activeRegion, activeCountry, exitProbes]);
 
   const groupedMembers = useMemo(() => {
     const groups = new Map<string, { key: string; meta?: SubscriptionMetaItem; items: SectionMemberItem[] }>();
@@ -504,7 +509,7 @@ export function SectionAccordion({
     items: SectionMemberItem[],
   ) => {
     const isManual = groupKey === 'manual';
-    const isCollapsed = collapsedGroups.has(groupKey);
+    const isCollapsed = !hasActiveCountryOrRegionFilter && collapsedGroups.has(groupKey);
     const activeInGroup = items.find(isMemberActive);
 
     if (isManual) {
@@ -1266,7 +1271,7 @@ export function SectionAccordion({
         ) : (
           <div class="ty-stack" style={{ gap: '8px' }}>
             {groupedMembers.map((grp) => {
-              const isCollapsed = collapsedGroups.has(grp.key);
+              const isCollapsed = !hasActiveCountryOrRegionFilter && collapsedGroups.has(grp.key);
               const showHeader = groupedMembers.length > 1 || Boolean(grp.meta);
               return (
                 <div key={grp.key} class="tachyon_dashboard-page__source-group">
