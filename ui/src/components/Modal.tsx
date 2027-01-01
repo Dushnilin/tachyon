@@ -27,6 +27,7 @@ function sizeClass(size?: ModalSpec['size']): string {
 export function ModalHost() {
   const modals = useModals();
   const prevOverflowRef = useRef<string | null>(null);
+  const overlayDownRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (typeof document === 'undefined') return;
@@ -78,8 +79,14 @@ export function ModalHost() {
             class="ty-modal-overlay"
             style={{ zIndex: 1200 + idx * 10 }}
             role="presentation"
+            onMouseDown={(event) => {
+              overlayDownRef.current =
+                closable && isTop && event.target === event.currentTarget ? modal.id : null;
+            }}
             onClick={(event) => {
-              if (closable && event.target === event.currentTarget && isTop) {
+              const startedOnOverlay = overlayDownRef.current === modal.id;
+              overlayDownRef.current = null;
+              if (startedOnOverlay && closable && event.target === event.currentTarget && isTop) {
                 closeModal(modal.id);
               }
             }}

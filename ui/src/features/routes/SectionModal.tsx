@@ -218,7 +218,8 @@ export function SectionModal({
     for (const k of 'mixed_proxy_port desync_fake_ttl desync_repeats desync_split_delay_ms desync_seqovl desync_wsize desync_udp_repeats desync_udp_fake_ttl desync_udplen fail_policy_timeout fail_policy_threshold fail_policy_recover_threshold fail_policy_cooldown fail_policy_check_interval fail_policy_recover_interval override_port'.split(' ')) out[k] = asNumber(base[k], 0);
     for (const k of 'hidden selector_auto_failover outbound_detour_enabled mixed_proxy_enabled routed_dns_enabled routed_dns_use_global dns_use_wan disable_fakeip desync_tlsrec_first desync_host_fake desync_syndata desync_ipfrag hosts_list_auto_update dns_detour_enabled sort_by_latency resolve_real_ip_for_routing match_all mixed_proxy_auth_enabled dashboard_hide_na_servers dashboard_include_proxy_parameters dashboard_exclude_proxy_parameters'.split(' ')) out[k] = asBool(base[k], false);
     for (const k of 'condition_refs outbound_source_refs balancer_refs outbound_group_refs outbound_group_levels routed_dns_servers dns_servers domains ports hosts_list_urls hosts_list_disabled fail_policy_urls community_lists domain_ip_lists global_rules user_domains source_ip_cidr excluded_ips exclude_subnets source_macs dscp default_interface_address interface_address protocol excluded_protocol source_inbounds server_domain_rules anycast_ip_overrides source_hostnames source_policies clash_modes section_include_prefixes section_exclude_prefixes section_include_countries section_exclude_countries section_include_regex section_exclude_regex interfaces desync_sni_pool dashboard_include_countries dashboard_exclude_countries dashboard_include_protocols dashboard_exclude_protocols dashboard_include_outbounds dashboard_exclude_outbounds dashboard_include_groups dashboard_exclude_groups dashboard_include_transports dashboard_exclude_transports dashboard_include_securities dashboard_exclude_securities dashboard_include_ports dashboard_exclude_ports dashboard_include_regex dashboard_exclude_regex'.split(' ')) out[k] = parseStringList(base[k]);
-    const defaultGeoipMode = action === 'bypass' || action === 'block' ? 'include' : 'exclude';
+    const defaultGeoipMode =
+      action === 'bypass' || action === 'direct' || action === 'block' ? 'include' : 'exclude';
     return {
       ...out,
       id: entityId(base) || makeId('sec'),
@@ -631,16 +632,16 @@ export function SectionModal({
     { value: 'proxy', label: tr('Прокси / Туннель', 'Proxy / Tunnel') },
     { value: 'group', label: tr('Группа секций', 'Section group') },
     { value: 'desync', label: tr('Desync (фрагментация пакетов)', 'Desync (packet fragmentation)') },
-    { value: 'bypass', label: tr('Напрямую (обмен без прокси)', 'Direct (no proxy)') },
-    { value: 'direct', label: tr('Напрямую', 'Direct') },
+    { value: 'bypass', label: tr('Напрямую (обход без прокси)', 'Direct (no proxy)') },
     { value: 'block', label: tr('Блокировать', 'Block') },
     { value: 'dns', label: tr('Только DNS', 'DNS only') },
     { value: 'hosts', label: 'Hosts' },
     { value: 'fptn', label: 'FPTN' },
   ];
-  const sectionActionOpts = baseActionOpts.some((o) => o.value === action)
+  const selectAction = action === 'direct' ? 'bypass' : action;
+  const sectionActionOpts = baseActionOpts.some((o) => o.value === selectAction)
     ? baseActionOpts
-    : [...baseActionOpts, { value: action, label: action.toUpperCase() }];
+    : [...baseActionOpts, { value: selectAction, label: selectAction.toUpperCase() }];
 
   const handleActionChange = (val: string) => {
     const desyncIds = new Set(desyncSources.map((s) => s.value));
@@ -781,7 +782,7 @@ export function SectionModal({
           {rowSw('hidden', tr('Скрыть на дашборде', 'Hide on dashboard'))}
           {rowTxt('label', tr('Имя секции', 'Section name'), tr('Например: Видео и стриминг', 'e.g. Streaming'), '', 'text', 'label')}
           <FormRow label={tr('Действие', 'Action')} desc={getFieldDesc('action')}>
-            <Select value={action} onChange={handleActionChange} options={sectionActionOpts} />
+            <Select value={selectAction} onChange={handleActionChange} options={sectionActionOpts} />
           </FormRow>
           {rowTxt('description', tr('Описание', 'Description'), undefined, '', 'text', 'description')}
           <FormRow label={tr('Домен иконки сайта (favicon.ico)', 'Site icon domain (favicon.ico)')} desc={getFieldDesc('icon_domain')}>
@@ -1329,7 +1330,7 @@ export function SectionModal({
             <>
               {action !== 'block' && action !== 'hosts' && (
                 <>
-                  {rowSel('geoip_mode', tr('Режим GeoIP', 'GeoIP mode'), getGeoipModeOptions(), action === 'bypass' ? 'include' : 'exclude')}
+                  {rowSel('geoip_mode', tr('Режим GeoIP', 'GeoIP mode'), getGeoipModeOptions(), action === 'bypass' || action === 'direct' ? 'include' : 'exclude')}
                   {rowMulti('geoip_codes', tr('Коды GeoIP', 'GeoIP codes'), GEOIP_COUNTRY_CHOICES, tr('Код страны (например: ru, us, de)', 'Country code (e.g. ru, us, de)'), true, 'geoip_codes')}
                 </>
               )}

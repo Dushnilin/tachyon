@@ -970,4 +970,33 @@ describe('native UI primitives', () => {
     expect(modal.scrollTop).toBe(0);
     expect(modal.scrollLeft).toBe(0);
   });
+
+  it('does not close modal on drag-select release outside dialog, closes on true backdrop click', () => {
+    const root = mount(<ModalHost />);
+    act(() => {
+      openModal({
+        id: 'backdrop-guard-test',
+        title: 'Анализатор',
+        content: <input data-testid="inside-input" value="example.com" />,
+      });
+    });
+    const overlay = root.querySelector('.ty-modal-overlay') as HTMLDivElement;
+    const input = root.querySelector('[data-testid="inside-input"]') as HTMLInputElement;
+    expect(overlay).not.toBeNull();
+    expect(input).not.toBeNull();
+
+    // Mouse down inside modal, release/click on overlay must keep modal open.
+    act(() => {
+      input.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+      overlay.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    expect(root.querySelector('[data-modal-id="backdrop-guard-test"]')).not.toBeNull();
+
+    // Mouse down and click directly on overlay must close modal.
+    act(() => {
+      overlay.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+      overlay.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    expect(root.querySelector('[data-modal-id="backdrop-guard-test"]')).toBeNull();
+  });
 });

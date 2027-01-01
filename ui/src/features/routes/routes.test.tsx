@@ -2986,4 +2986,71 @@ describe('Task 7: Маршруты (StudioDeck, SectionModal, AmneziaPremium, Ru
     expect(saveSpy).toHaveBeenCalled();
     expect((saveSpy.mock.calls[0][0] as { exclude_nested_balancers?: boolean }).exclude_nested_balancers).toBe(true);
   });
+
+  it('cloneRouteEntity avoids duplicate label/name keys and SectionModal unifies bypass/direct', async () => {
+    const { cloneRouteEntity } = await import('./studioHelpers');
+    const secSave = vi.fn().mockResolvedValue({ ok: true });
+    await cloneRouteEntity(
+      { id: 'sec_orig', label: 'Main', name: 'LegacyName', action: 'direct', connection_type: 'direct' },
+      'sec',
+      secSave,
+      'OK',
+    );
+    expect(secSave).toHaveBeenCalledTimes(1);
+    const secPayload = secSave.mock.calls[0][0] as Record<string, unknown>;
+    expect(String(secPayload.label)).toContain('Main');
+    expect('name' in secPayload).toBe(false);
+
+    const srcSave = vi.fn().mockResolvedValue({ ok: true });
+    await cloneRouteEntity(
+      { id: 'src_orig', name: 'SubA', source_type: 'subscription' },
+      'src',
+      srcSave,
+      'OK',
+    );
+    expect(srcSave).toHaveBeenCalledTimes(1);
+    const srcPayload = srcSave.mock.calls[0][0] as Record<string, unknown>;
+    expect(String(srcPayload.name)).toContain('SubA');
+    expect('label' in srcPayload).toBe(false);
+
+    const modalRoot = mount(
+      <SectionModal
+        initial={{ id: 'sec_dir', label: 'DirectRU', action: 'direct', connection_type: 'direct', geoip_mode: '' }}
+        allSections={[]}
+        conditions={[]}
+        sources={[]}
+        balancers={[]}
+        groups={[]}
+        onClose={() => undefined}
+        onSaved={() => undefined}
+      />,
+    );
+    await flushPromises();
+    expect(modalRoot.textContent).not.toContain('обмен без прокси');
+    expect(modalRoot.textContent).toContain('обход без прокси');
+    const actionSelect = Array.from(modalRoot.querySelectorAll('select')).find((sel) =>
+      Array.from(sel.options).some((opt) => opt.value === 'bypass'),
+    ) as HTMLSelectElement;
+    expect(actionSelect).toBeDefined();
+    expect(actionSelect.value).toBe('bypass');
+    expect(Array.from(actionSelect.options).some((opt) => opt.value === 'direct')).toBe(false);
+
+    const rulesModalRoot = mount(
+      <SectionModal
+        initial={{ id: 'sec_dir', label: 'DirectRU', action: 'direct', connection_type: 'direct', geoip_mode: '' }}
+        initialTab="conditions"
+        allSections={[]}
+        conditions={[]}
+        sources={[]}
+        balancers={[]}
+        groups={[]}
+        onClose={() => undefined}
+        onSaved={() => undefined}
+      />,
+    );
+    await flushPromises();
+    const geoipSelect = rulesModalRoot.querySelector('[data-field="geoip_mode"] select') as HTMLSelectElement;
+    expect(geoipSelect).not.toBeNull();
+    expect(geoipSelect.value).toBe('include');
+  });
 });

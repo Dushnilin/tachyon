@@ -64,9 +64,16 @@ export const cloneRouteEntity = (
   save: (p: JsonRecord) => Promise<JsonRecord>,
   okMsg: string,
 ) => {
-  const name = `${entityLabel(rec)} (${tr('копия', 'copy')})`;
-  const copy: JsonRecord = { ...rec, id: makeId(prefix), label: name, name };
+  const title = `${entityLabel(rec)} (${tr('копия', 'copy')})`;
+  const copy: JsonRecord = { ...rec, id: makeId(prefix) };
   delete copy['.name'];
+  if (prefix === 'sec') {
+    copy.label = title;
+    delete copy.name;
+  } else {
+    copy.name = title;
+    delete copy.label;
+  }
   return execRouteSave(save(copy), okMsg);
 };
 

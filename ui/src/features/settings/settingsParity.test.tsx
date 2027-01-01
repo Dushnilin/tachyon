@@ -3025,4 +3025,32 @@ describe('Settings 9 tabs (100% parity + widgets + Updates + Telegram)', () => {
     expect(timeSpec?.depends?.({ scheduled_core_restart_enabled: false })).toBe(false);
     expect(timeSpec?.depends?.({ scheduled_core_restart_enabled: true })).toBe(true);
   });
+
+  it('excludes both bypass and direct sections from failClosedSections warning', async () => {
+    appStore.setState({
+      storeSnapshot: {
+        ...appStore.getState().storeSnapshot,
+        sections: [
+          {
+            id: 'sec_dir',
+            label: 'DirectSec',
+            enabled: true,
+            action: 'direct',
+            fail_policy: 'block',
+          },
+          {
+            id: 'sec_byp',
+            label: 'BypassSec',
+            enabled: true,
+            action: 'bypass',
+            fail_policy: 'block',
+          },
+        ],
+      },
+    });
+    const root = mount(<SettingsTabView navKey="settings:dns" />);
+    await flushPromises();
+    expect(root.textContent).not.toContain('DirectSec');
+    expect(root.textContent).not.toContain('BypassSec');
+  });
 });

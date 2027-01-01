@@ -583,7 +583,28 @@ pub(super) fn apply_section_save_payload(
     existing: Option<&RoutingSection>,
     body: &[u8],
 ) -> Result<RoutingSection, String> {
-    let raw_val: Value = serde_json::from_slice(body).map_err(|_| "invalid section".to_string())?;
+    let mut raw_val: Value =
+        serde_json::from_slice(body).map_err(|_| "invalid section".to_string())?;
+    if let Some(obj) = raw_val.as_object_mut()
+        && obj.contains_key("label")
+        && obj.contains_key("name")
+    {
+        let label_empty = obj
+            .get("label")
+            .and_then(Value::as_str)
+            .is_none_or(|s| s.trim().is_empty());
+        if label_empty
+            && let Some(name_val) = obj
+                .get("name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        {
+            obj.insert("label".into(), Value::String(name_val));
+        }
+        obj.remove("name");
+    }
     let obj = raw_val.as_object();
     let has_ipv6_support_key = obj.is_some_and(|o| o.contains_key("ipv6_support"));
     let has_active_selected_tag_key = obj.is_some_and(|o| o.contains_key("active_selected_tag"));

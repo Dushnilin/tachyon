@@ -194,6 +194,8 @@ export default function MonitoringView(_props: ScreenProps) {
   const pausedRef = useRef(paused);
   pausedRef.current = paused;
   const prevConnsRef = useRef<NormalizedConnection[]>([]);
+  const coreConnsRef = useRef<NormalizedConnection[]>([]);
+  const conntrackConnsRef = useRef<NormalizedConnection[]>([]);
 
   const deviceNames = useMemo<Record<string, string>>(() => {
     const map: Record<string, string> = {};
@@ -272,17 +274,42 @@ export default function MonitoringView(_props: ScreenProps) {
     });
   };
 
+  const applyMergedConnections = () => {
+    const seen = new Set<string>();
+    const merged: NormalizedConnection[] = [];
+    for (const c of coreConnsRef.current) {
+      if (c.id && seen.has(c.id)) continue;
+      if (c.id) seen.add(c.id);
+      merged.push(c);
+    }
+    for (const c of conntrackConnsRef.current) {
+      if (c.id && seen.has(c.id)) continue;
+      if (c.id) seen.add(c.id);
+      merged.push(c);
+    }
+    const nextIds = new Set(merged.map((c) => c.id));
+    const disappeared = prevConnsRef.current.filter((c) => !nextIds.has(c.id));
+    if (disappeared.length > 0) recordClosed(disappeared);
+    prevConnsRef.current = merged;
+    setConnections(merged);
+  };
+
   useEffect(() => {
     const stream = createWsStream<unknown>('/api/core/ws/connections', {
       onStateChange: (next) => setConnStreamState(next),
       onMessage: (payload) => {
         if (pausedRef.current || hasActiveSelectionIn(tableHostRef.current)) return;
         const parsed = parseConnectionsPayload(payload);
-        const nextIds = new Set(parsed.items.map((c) => c.id));
-        const disappeared = prevConnsRef.current.filter((c) => !nextIds.has(c.id));
-        if (disappeared.length > 0) recordClosed(disappeared);
-        prevConnsRef.current = parsed.items;
-        setConnections(parsed.items);
+        const rec = asRecord(payload);
+        const isMergedRest =
+          rec.conntrack != null || parsed.items.some((c) => c.source === 'conntrack');
+        if (isMergedRest) {
+          coreConnsRef.current = parsed.items.filter((c) => c.source !== 'conntrack');
+          conntrackConnsRef.current = parsed.items.filter((c) => c.source === 'conntrack');
+        } else {
+          coreConnsRef.current = parsed.items;
+        }
+        applyMergedConnections();
       },
       fallbackPoll: async () => endpoints.core.connections(),
       pollIntervalMs: 2500,
@@ -290,6 +317,38 @@ export default function MonitoringView(_props: ScreenProps) {
     stream.start();
     return () => stream.stop();
   }, []);
+
+  useEffect(() => {
+    if (connStreamState !== 'open') return;
+    let active = true;
+    const pollConntrack = () => {
+      if (
+        !active ||
+        pausedRef.current ||
+        (typeof document !== 'undefined' && document.hidden)
+      ) {
+        return;
+      }
+      void endpoints.core
+        .connections()
+        .then((res) => {
+          if (!active || pausedRef.current || hasActiveSelectionIn(tableHostRef.current)) return;
+          conntrackConnsRef.current = parseConnectionsPayload(res).items.filter(
+            (c) => c.source === 'conntrack',
+          );
+          applyMergedConnections();
+        })
+        .catch(() => {
+          // Optional conntrack enrichment should not interrupt live WS stream.
+        });
+    };
+    pollConntrack();
+    const timer = setInterval(pollConntrack, 3000);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, [connStreamState]);
 
   const baseConnections = useMemo(() => {
     return connections.filter((c) => {

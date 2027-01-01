@@ -4101,4 +4101,84 @@ describe('v2.0.5-beta.8 parity fixes for Diagnostic & Monitoring modals', () => 
     expect(dlg.textContent).not.toContain('FAIL: 0');
     closeAllModals();
   });
+
+  it('MonitoringView preserves conntrack direct connections alongside live WS core frames', async () => {
+    FakeWebSocket.instances = [];
+    FakeWebSocket.shouldFail = false;
+    vi.stubGlobal('WebSocket', FakeWebSocket as unknown as typeof WebSocket);
+    vi.spyOn(endpoints.core, 'connections').mockResolvedValue({
+      connections: [],
+      conntrack: [
+        {
+          id: 'ct-direct-1',
+          metadata: {
+            network: 'tcp',
+            sourceIP: '192.168.1.50',
+            destinationIP: '77.88.8.8',
+            destinationPort: '443',
+            host: 'direct.yandex.ru',
+          },
+          chains: ['DIRECT'],
+          rule: 'nf_conntrack',
+          upload: 120,
+          download: 340,
+        },
+      ],
+    });
+    const host = mount(<MonitoringView navKey="monitoring" />);
+    await flushPromises(6);
+    const connWs = FakeWebSocket.instances.find((ws) =>
+      ws.url.includes('/api/core/ws/connections'),
+    );
+    expect(connWs).toBeDefined();
+    act(() => {
+      connWs!.emitOpen();
+      connWs!.emitJson({
+        connections: [
+          {
+            id: 'core-proxy-1',
+            metadata: {
+              network: 'tcp',
+              sourceIP: '192.168.1.50',
+              destinationIP: '1.1.1.1',
+              destinationPort: '443',
+              host: 'proxied.example.com',
+            },
+            chains: ['ProxyNode'],
+            rule: 'domain_suffix',
+            upload: 500,
+            download: 1000,
+          },
+        ],
+      });
+    });
+    await flushPromises(8);
+    expect(host.textContent).toContain('proxied.example.com');
+    expect(host.textContent).toContain('direct.yandex.ru');
+
+    // Subsequent WS frame without conntrack must not wipe out conntrack rows.
+    act(() => {
+      connWs!.emitJson({
+        connections: [
+          {
+            id: 'core-proxy-2',
+            metadata: {
+              network: 'tcp',
+              sourceIP: '192.168.1.50',
+              destinationIP: '8.8.8.8',
+              destinationPort: '443',
+              host: 'proxied2.example.com',
+            },
+            chains: ['ProxyNode'],
+            rule: 'domain_suffix',
+            upload: 600,
+            download: 1200,
+          },
+        ],
+      });
+    });
+    await flushPromises(6);
+    expect(host.textContent).toContain('proxied2.example.com');
+    expect(host.textContent).toContain('direct.yandex.ru');
+  });
 });

@@ -2601,6 +2601,24 @@ mod p5_api_contract_tests {
         assert_eq!(updated.active_selected_tag, "NL-Fast-01");
     }
 
+    #[test]
+    fn test_section_save_accepts_legacy_duplicate_label_and_name() {
+        let updated = apply_section_save_payload(
+            None,
+            br#"{"id":"sec_clone","label":"Main (copy)","name":"Main (copy)","action":"bypass"}"#,
+        )
+        .expect("duplicate label and name must be normalized");
+        assert_eq!(updated.id, "sec_clone");
+        assert_eq!(updated.label, "Main (copy)");
+
+        let fallback = apply_section_save_payload(
+            None,
+            br#"{"id":"sec_clone_2","label":"","name":"FromName","action":"direct"}"#,
+        )
+        .expect("empty label must fall back to name");
+        assert_eq!(fallback.label, "FromName");
+    }
+
     #[cfg(feature = "server-inbounds")]
     #[test]
     fn test_server_clients_batch_cas_dry_run_idempotency_and_atomicity() {

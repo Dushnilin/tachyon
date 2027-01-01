@@ -411,7 +411,13 @@ export default function SettingsTabView({ navKey }: ScreenProps) {
         .filter((s) => {
           if (!s.enabled) return false;
           const act = (s.action ?? '').trim().toLowerCase();
-          if (act === 'bypass' || act === 'block' || act === 'dns' || act === 'hosts') {
+          if (
+            act === 'bypass' ||
+            act === 'direct' ||
+            act === 'block' ||
+            act === 'dns' ||
+            act === 'hosts'
+          ) {
             return false;
           }
           return s.failPolicy === 'block' || s.failPolicy === 'fail_closed';
