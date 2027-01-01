@@ -1,4 +1,4 @@
-import type { ComponentChildren, ComponentType } from 'preact';
+import type { ComponentChildren, ComponentType, JSX } from 'preact';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { endpoints } from '../api/endpoints';
 import type { SidebarPos, UiMode } from '../api/types';
@@ -105,89 +105,62 @@ function writeStorage(key: string, value: string): void {
   }
 }
 
+const readBoolPref = (k: string, fb?: unknown): boolean => {
+  const s = readStorage(k);
+  return s === 'true' ? true : s === 'false' ? false : Boolean(fb);
+};
+
 function resolveSidebarPos(prefs?: { sidebar_pos?: unknown }): SidebarPos {
-  const saved = readStorage(SIDEBAR_POS_KEY);
-  if (saved === 'top') return 'top';
-  if (saved === 'left' || saved === 'right') return 'left';
-  const fromPrefs = String(prefs?.sidebar_pos ?? '');
-  if (fromPrefs === 'left' || fromPrefs === 'right') return 'left';
-  return 'top';
+  const s = readStorage(SIDEBAR_POS_KEY);
+  const f = s === 'top' || s === 'left' || s === 'right' ? s : String(prefs?.sidebar_pos ?? '');
+  return f === 'left' || f === 'right' ? 'left' : 'top';
 }
 
 function resolveLayoutWidth(prefs?: { layout_width?: unknown }): 'compact' | 'full' {
-  const saved = readStorage(LAYOUT_WIDTH_KEY);
-  if (saved === 'compact' || saved === 'full') return saved;
-  const fromPrefs = String(prefs?.layout_width ?? '');
-  if (fromPrefs === 'compact' || fromPrefs === 'full') return fromPrefs;
-  return 'compact';
+  const s = readStorage(LAYOUT_WIDTH_KEY);
+  const f = s === 'compact' || s === 'full' ? s : String(prefs?.layout_width ?? '');
+  return f === 'full' ? 'full' : 'compact';
 }
 
-function resolveSidebarCollapsed(prefs?: { sidebar_collapsed?: unknown }): boolean {
-  const saved = readStorage(SIDEBAR_COLLAPSED_KEY);
-  if (saved === 'true') return true;
-  if (saved === 'false') return false;
-  return Boolean(prefs?.sidebar_collapsed);
-}
-
-function resolveTopbarCollapsed(prefs?: { topbar_collapsed?: unknown }): boolean {
-  const saved = readStorage(TOPBAR_COLLAPSED_KEY);
-  if (saved === 'true') return true;
-  if (saved === 'false') return false;
-  return Boolean(prefs?.topbar_collapsed);
-}
+const resolveSidebarCollapsed = (prefs?: { sidebar_collapsed?: unknown }) =>
+  readBoolPref(SIDEBAR_COLLAPSED_KEY, prefs?.sidebar_collapsed);
+const resolveTopbarCollapsed = (prefs?: { topbar_collapsed?: unknown }) =>
+  readBoolPref(TOPBAR_COLLAPSED_KEY, prefs?.topbar_collapsed);
 
 function resolveUiMode(prefs?: { ui_mode?: unknown }): UiMode {
-  const saved = readStorage(UI_MODE_KEY);
-  if (saved === 'simple' || saved === 'advanced') return saved;
-  return prefs?.ui_mode === 'advanced' ? 'advanced' : 'simple';
+  const s = readStorage(UI_MODE_KEY);
+  return s === 'simple' || s === 'advanced' ? s : prefs?.ui_mode === 'advanced' ? 'advanced' : 'simple';
 }
+
+const NAV_ICONS: Record<NavIconName, ComponentType<{ size?: number }>> = {
+  dashboard: IconDashboard,
+  route: IconRoute,
+  server: IconServer,
+  filter: IconFilter,
+  shuffle: IconShuffle,
+  users: IconUsers,
+  clock: IconClock,
+  wifi: IconWifi,
+  shield: IconShield,
+  wrench: IconWrench,
+  activity: IconActivity,
+  layout: IconLayout,
+  globe: IconGlobe,
+  network: IconNetwork,
+  settings: IconSettings,
+  download: IconDownload,
+  refresh: IconRefresh,
+  sparkles: IconSparkles,
+  external: IconExternalLink,
+  sliders: IconSliders,
+};
 
 function NavIcon({ name, size = 15 }: { name: NavIconName; size?: number }) {
-  switch (name) {
-    case 'dashboard':
-      return <IconDashboard size={size} />;
-    case 'route':
-      return <IconRoute size={size} />;
-    case 'server':
-      return <IconServer size={size} />;
-    case 'filter':
-      return <IconFilter size={size} />;
-    case 'shuffle':
-      return <IconShuffle size={size} />;
-    case 'users':
-      return <IconUsers size={size} />;
-    case 'clock':
-      return <IconClock size={size} />;
-    case 'wifi':
-      return <IconWifi size={size} />;
-    case 'shield':
-      return <IconShield size={size} />;
-    case 'wrench':
-      return <IconWrench size={size} />;
-    case 'activity':
-      return <IconActivity size={size} />;
-    case 'layout':
-      return <IconLayout size={size} />;
-    case 'globe':
-      return <IconGlobe size={size} />;
-    case 'network':
-      return <IconNetwork size={size} />;
-    case 'settings':
-      return <IconSettings size={size} />;
-    case 'download':
-      return <IconDownload size={size} />;
-    case 'refresh':
-      return <IconRefresh size={size} />;
-    case 'sparkles':
-      return <IconSparkles size={size} />;
-    case 'external':
-      return <IconExternalLink size={size} />;
-    case 'sliders':
-      return <IconSliders size={size} />;
-  }
+  const Icon = NAV_ICONS[name];
+  return <Icon size={size} />;
 }
 
-function TachyonMark({
+export function TachyonMark({
   size = 20,
   holidayActive = false,
 }: {
@@ -310,34 +283,29 @@ function BackgroundLayer() {
   );
 }
 
-function HistoryClockIcon() {
-  return (
-    <svg viewBox="0 0 24 24" width={14} height={14} fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-      <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
-      <path d="M3 3v5h5M12 7v5l3 2" />
-    </svg>
-  );
-}
+const MiniSvg = ({ w = 14, sw = 1.8, st, children }: { w?: number; sw?: number; st?: JSX.CSSProperties; children: ComponentChildren }) => (
+  <svg viewBox="0 0 24 24" width={w} height={w} fill="none" stroke="currentColor" stroke-width={sw} stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style={st}>
+    {children}
+  </svg>
+);
 
-function SidebarPosIcon({ isTop, compact }: { isTop: boolean; compact: boolean }) {
-  return (
-    <svg viewBox="0 0 24 24" width={14} height={14} fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style={{ flexShrink: 0, marginRight: compact ? undefined : '2px' }}>
-      <rect x="3" y="3" width="18" height="18" rx="2" />
-      {isTop ? <line x1="9" y1="3" x2="9" y2="21" /> : <line x1="3" y1="9" x2="21" y2="9" />}
-    </svg>
-  );
-}
+const HistoryClockIcon = () => (
+  <MiniSvg sw={2}><path d="M3 12a9 9 0 1 0 3-6.7L3 8" /><path d="M3 3v5h5M12 7v5l3 2" /></MiniSvg>
+);
 
-function BgWavesIcon({ enabled, compact }: { enabled: boolean; compact: boolean }) {
-  return (
-    <svg viewBox="0 0 24 24" width={14} height={14} fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style={{ flexShrink: 0, marginRight: compact ? undefined : '2px' }}>
-      <path d="M2 6c3-2 6-2 9 0s6 2 9 0" opacity={enabled ? undefined : '0.35'} />
-      <path d="M2 12c3-2 6-2 9 0s6 2 9 0" opacity={enabled ? undefined : '0.35'} />
-      <path d="M2 18c3-2 6-2 9 0s6 2 9 0" opacity={enabled ? undefined : '0.35'} />
-      {!enabled && <line x1="3" y1="21" x2="21" y2="3" stroke="#ff453a" stroke-width="2.2" />}
-    </svg>
-  );
-}
+const SidebarPosIcon = ({ isTop, compact }: { isTop: boolean; compact: boolean }) => (
+  <MiniSvg sw={1.75} st={{ flexShrink: 0, marginRight: compact ? undefined : '2px' }}>
+    <rect x="3" y="3" width="18" height="18" rx="2" />
+    {isTop ? <line x1="9" y1="3" x2="9" y2="21" /> : <line x1="3" y1="9" x2="21" y2="9" />}
+  </MiniSvg>
+);
+
+const BgWavesIcon = ({ enabled, compact }: { enabled: boolean; compact: boolean }) => (
+  <MiniSvg st={{ flexShrink: 0, marginRight: compact ? undefined : '2px' }}>
+    {[6, 12, 18].map((y) => <path key={y} d={`M2 ${y}c3-2 6-2 9 0s6 2 9 0`} opacity={enabled ? undefined : '0.35'} />)}
+    {!enabled && <line x1="3" y1="21" x2="21" y2="3" stroke="#ff453a" stroke-width="2.2" />}
+  </MiniSvg>
+);
 
 function formatNavLabel(item: NavItemDef, uiMode: UiMode): string {
   if (item.key === 'settings:advanced' && uiMode === 'simple') {
@@ -456,7 +424,7 @@ export function AppShell({ onOpenWizard, children }: AppShellProps) {
   const statusClicksRef = useRef<number[]>([]);
   const holiday = useHolidayState();
   const [holidayWidgets, setHolidayWidgets] = useState<{
-    Canvas: ComponentType;
+    Canvas: ComponentType<{ snowOnly?: boolean }>;
     Tree: ComponentType;
     Snowman: ComponentType;
     GreetingBtn: ComponentType;
@@ -500,33 +468,20 @@ export function AppShell({ onOpenWizard, children }: AppShellProps) {
 
   useEffect(() => {
     const savedNav = readStorage(ACTIVE_NAV_KEY);
-    const defaultTabMap: Record<string, NavKey> = {
-      dashboard: 'dashboard',
+    const TAB_ALIASES: Record<string, NavKey> = {
       section: 'section:sections',
       sections: 'section:sections',
       outbounds: 'section:outbounds',
       conditions: 'section:conditions',
       balancers: 'section:balancers',
-      profile: 'profile',
-      schedule: 'schedule',
-      guest_mode: 'guest_mode',
-      server: 'server',
-      local_devices: 'local_devices',
-      diagnostic: 'diagnostic',
-      monitoring: 'monitoring',
-      updates: 'updates',
-      telegram: 'telegram',
       settings: 'settings:navigation',
-      settings_navigation: 'settings:navigation',
-      settings_dns: 'settings:dns',
-      settings_network: 'settings:network',
-      settings_services: 'settings:services',
-      settings_updates: 'settings:updates',
-      settings_ai: 'settings:ai',
-      settings_advanced: 'settings:advanced',
     };
     const rawDefaultTab = String(appStore.getState().store?.settings?.default_tab ?? '').trim();
-    const mappedDefault = defaultTabMap[rawDefaultTab];
+    const mappedDefault =
+      TAB_ALIASES[rawDefaultTab] ??
+      (rawDefaultTab.startsWith('settings_')
+        ? (`settings:${rawDefaultTab.slice(9)}` as NavKey)
+        : (rawDefaultTab as NavKey));
     const targetNav = savedNav && getNavItem(savedNav) ? savedNav : mappedDefault;
     if (targetNav && targetNav !== activeNav && getNavItem(targetNav)) {
       const allowed = visibleItems.find((i) => i.key === targetNav);
@@ -641,44 +596,44 @@ export function AppShell({ onOpenWizard, children }: AppShellProps) {
     setMobileMenuOpen(false);
   }, []);
 
+  const persistPref = useCallback((k: string, sVal: string, p: Record<string, unknown>) => {
+    writeStorage(k, sVal);
+    void endpoints.prefs.save(p).catch(() => {});
+  }, []);
+
   const handleSetUiMode = useCallback((mode: UiMode) => {
     appStore.setState({ uiMode: mode });
-    writeStorage(UI_MODE_KEY, mode);
-    void endpoints.prefs.save({ ui_mode: mode }).catch(() => {});
-  }, []);
+    persistPref(UI_MODE_KEY, mode, { ui_mode: mode });
+  }, [persistPref]);
 
   const handleToggleSidebarPos = useCallback(() => {
     setSidebarPos((prev) => {
       const next: SidebarPos = prev === 'top' ? 'left' : 'top';
-      writeStorage(SIDEBAR_POS_KEY, next);
-      void endpoints.prefs.save({ sidebar_pos: next }).catch(() => {});
+      persistPref(SIDEBAR_POS_KEY, next, { sidebar_pos: next });
       return next;
     });
-  }, []);
+  }, [persistPref]);
 
   const handleSetLayoutWidth = useCallback((width: 'compact' | 'full') => {
     setLayoutWidth(width);
-    writeStorage(LAYOUT_WIDTH_KEY, width);
-    void endpoints.prefs.save({ layout_width: width }).catch(() => {});
-  }, []);
+    persistPref(LAYOUT_WIDTH_KEY, width, { layout_width: width });
+  }, [persistPref]);
 
   const handleToggleSidebarCollapsed = useCallback(() => {
     setSidebarCollapsed((prev) => {
       const next = !prev;
-      writeStorage(SIDEBAR_COLLAPSED_KEY, String(next));
-      void endpoints.prefs.save({ sidebar_collapsed: next }).catch(() => {});
+      persistPref(SIDEBAR_COLLAPSED_KEY, String(next), { sidebar_collapsed: next });
       return next;
     });
-  }, []);
+  }, [persistPref]);
 
   const handleToggleTopbarCollapsed = useCallback(() => {
     setTopbarCollapsed((prev) => {
       const next = !prev;
-      writeStorage(TOPBAR_COLLAPSED_KEY, String(next));
-      void endpoints.prefs.save({ topbar_collapsed: next }).catch(() => {});
+      persistPref(TOPBAR_COLLAPSED_KEY, String(next), { topbar_collapsed: next });
       return next;
     });
-  }, []);
+  }, [persistPref]);
 
   const rawEco = status?.lite_mode ?? bootstrap?.system?.lite_mode ?? store?.settings?.lite_mode;
   const ecoActive =
@@ -743,19 +698,8 @@ export function AppShell({ onOpenWizard, children }: AppShellProps) {
   const handleOpenHistory = useCallback(() => {
     /* @tachyon-full-only:start */
     void import('../components/ConfigHistoryModal')
-      .then((mod) => {
-        mod.openConfigHistoryModal({
-          onApplied: () => {
-            void appStore.refreshStatus();
-          },
-        });
-      })
-      .catch(() => {
-        showToast(
-          tr('Не удалось открыть историю изменений', 'Failed to open change history'),
-          'error',
-        );
-      });
+      .then((mod) => mod.openConfigHistoryModal({ onApplied: () => void appStore.refreshStatus() }))
+      .catch(() => showToast(tr('Не удалось открыть историю изменений', 'Failed to open change history'), 'error'));
     /* @tachyon-full-only:end */
   }, []);
 

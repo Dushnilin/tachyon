@@ -26,12 +26,17 @@ function qs(params?: Record<string, string | number | boolean | undefined>): str
   return encoded ? `?${encoded}` : '';
 }
 
+const TO15 = { timeoutMs: 15_000 };
+
 export const endpoints = {
   auth: {
     status: () => apiClient.get<AuthStatus>('/api/auth/status'),
     login: (username: string, password: string) =>
-      apiClient.post<ApiOkResponse>('/api/login', { username, password }),
-    logout: () => apiClient.post<ApiOkResponse>('/api/logout'),
+      apiClient.post<ApiOkResponse & { token?: string }>('/api/login', { username, password }, TO15),
+    logout: () => {
+      apiClient.setSessionToken('');
+      return apiClient.post<ApiOkResponse>('/api/logout');
+    },
     updateCredentials: (payload: JsonRecord) =>
       apiClient.post<ApiOkResponse>('/api/auth/credentials', payload),
   },
@@ -42,7 +47,7 @@ export const endpoints = {
   },
 
   bootstrap: {
-    get: () => apiClient.get<BootstrapPayload>('/api/bootstrap'),
+    get: () => apiClient.get<BootstrapPayload>('/api/bootstrap', TO15),
   },
 
   store: {
@@ -51,7 +56,7 @@ export const endpoints = {
   },
 
   core: {
-    status: () => apiClient.get<StatusPayload>('/api/status'),
+    status: () => apiClient.get<StatusPayload>('/api/status', { timeoutMs: 10_000 }),
     start: () => apiClient.post<ApiOkResponse>('/api/core/start'),
     stop: () => apiClient.post<ApiOkResponse>('/api/core/stop'),
     reload: () => apiClient.post<ApiOkResponse>('/api/core/reload'),

@@ -6,6 +6,7 @@ import { tr } from '../i18n';
 import { appStore } from '../store/appStore';
 import { draftStore } from '../store/draftStore';
 import { useHolidayState } from '../theme/holiday';
+import { TachyonMark } from '../shell/AppShell';
 import { IconEye } from './Icons';
 
 function getLoginHolidayGreeting(): string {
@@ -38,9 +39,11 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
   const mountedRef = useRef(true);
   const holiday = useHolidayState();
   const [holidayWidgets, setHolidayWidgets] = useState<{
-    Canvas: ComponentType;
+    Canvas: ComponentType<{ snowOnly?: boolean }>;
     Extras: ComponentType;
   } | null>(null);
+  const errConn = tr('Ошибка подключения', 'Connection error');
+  const errAuth = tr('Неверный логин или пароль', 'Invalid username or password');
 
   useEffect(() => {
     mountedRef.current = true;
@@ -78,33 +81,31 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
     try {
       const res = await endpoints.auth.login(username.trim(), password);
       if (res && res.ok === false) {
-        if (mountedRef.current) {
-          setError(
-            res.error ||
-              tr('Неверный логин или пароль', 'Invalid username or password'),
-          );
-        }
+        if (mountedRef.current) setError(res.error || errAuth);
         return;
       }
+      if (typeof res?.token === 'string' && res.token) apiClient.setSessionToken(res.token);
       apiClient.resetUnauthorizedNotice();
       if (onSuccess) {
         await onSuccess();
       } else {
-        await appStore.refreshBootstrap();
-        draftStore.initBaseline(appStore.getState().store);
-        await appStore.refreshStatus();
+        const boot = await appStore.refreshBootstrap();
+        if (!boot) {
+          if (mountedRef.current) setError(appStore.getState().error || errConn);
+          return;
+        }
+        draftStore.initBaseline(boot.store ?? appStore.getState().store);
         appStore.setState({ authRequired: false });
+        void appStore.refreshStatus();
       }
     } catch (err) {
       if (!mountedRef.current) return;
       if (err instanceof AuthRequiredError) {
-        setError(
-          tr('Неверный логин или пароль', 'Invalid username or password'),
-        );
+        setError(errAuth);
       } else if (err instanceof ApiError) {
         setError(err.message || tr('Доступ запрещён', 'Access denied'));
       } else {
-        setError(tr('Ошибка подключения', 'Connection error'));
+        setError(errConn);
       }
     } finally {
       if (mountedRef.current) {
@@ -115,41 +116,10 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
 
   return (
     <div class="ty-login-screen">
-      {holiday.active && holidayWidgets && <holidayWidgets.Canvas />}
+      {holiday.active && holidayWidgets && <holidayWidgets.Canvas snowOnly />}
       <div class="ty-login-card">
         <div class="ty-row" style={{ gap: '10px' }}>
-          <svg
-            viewBox="0 0 24 24"
-            width="24"
-            height="24"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="1.6"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-            class="tachyon-ui-mark"
-            aria-label="Tachyon"
-            style={{ color: 'var(--accent)', flexShrink: 0, overflow: 'visible' }}
-          >
-            <circle cx="12" cy="12" r="10" />
-            <path d="m8 12 4-8 1 6h3l-4 8-1-6z" />
-            {holiday.active && (
-              <g data-holiday-cap="1" stroke-width="1.6">
-                <path
-                  d="M11.5 5.2 C13.5 1.2, 18.8 1.5, 20.8 5.6 L19.2 8.2 Z"
-                  fill="#dc2626"
-                  stroke="#dc2626"
-                  stroke-linejoin="round"
-                />
-                <path
-                  d="M10.8 5.4 L19.8 8.6"
-                  stroke="#f8fafc"
-                  stroke-linecap="round"
-                />
-                <circle cx="21.2" cy="6.2" r="1.5" fill="#f8fafc" stroke="none" />
-              </g>
-            )}
-          </svg>
+          <TachyonMark size={24} holidayActive={holiday.active} />
           <div>
             <h1
               style={{
@@ -181,23 +151,10 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
         </div>
 
         <form class="ty-stack" onSubmit={handleSubmit}>
-          <div class="tachyon-auth-field">
-            <label class="tachyon-auth-label" for="ty-login-user">
-              {tr('Логин', 'Username')}
-            </label>
-            <input
-              id="ty-login-user"
-              class="ty-input"
-              type="text"
-              autocomplete="username"
-              value={username}
-              placeholder={tr('Логин', 'Username')}
-              disabled={submitting}
-              onInput={(ev) =>
-                setUsername((ev.currentTarget as HTMLInputElement).value)
-              }
-            />
-          </div>
+        <div class="tachyon-auth-field">
+          <label class="tachyon-auth-label" for="ty-login-user">{tr('Логин', 'Username')}</label>
+          <input id="ty-login-user" class="ty-input" type="text" autocomplete="username" value={username} placeholder={tr('Логин', 'Username')} disabled={submitting} onInput={(ev) => setUsername((ev.currentTarget as HTMLInputElement).value)} />
+        </div>
 
           <div class="tachyon-auth-field">
             <label class="tachyon-auth-label" for="ty-login-pass">

@@ -34,7 +34,17 @@ pub(super) async fn dispatch_api(
             };
             let (sys_res, doctor, updates) = tokio::join!(
                 tokio::task::spawn_blocking(sys_info::collect_host_info),
-                Box::pin(diagnostics::run_local_doctor_with_core(state, core)),
+                async {
+                    match tokio::time::timeout(
+                        std::time::Duration::from_secs(4),
+                        Box::pin(diagnostics::run_local_doctor_with_core(state, core)),
+                    )
+                    .await
+                    {
+                        Ok(rep) => rep,
+                        Err(_) => Box::pin(diagnostics::run_local_doctor(state)).await,
+                    }
+                },
                 Box::pin(core.check_updates()),
             );
             let sys = sys_res.unwrap_or_else(|_| sys_info::collect_host_info());

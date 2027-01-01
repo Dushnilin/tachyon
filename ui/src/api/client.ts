@@ -28,6 +28,11 @@ const AUTH_EXEMPT_PATHS = ['/api/login', '/login', '/api/auth/status'];
 class ApiClient {
   private readonly unauthorizedListeners = new Set<UnauthorizedListener>();
   private unauthorizedNotified = false;
+  private sessionToken = '';
+
+  setSessionToken(tok?: string): void {
+    this.sessionToken = tok?.trim() || '';
+  }
 
   onUnauthorized(listener: UnauthorizedListener): () => void {
     this.unauthorizedListeners.add(listener);
@@ -64,6 +69,9 @@ class ApiClient {
     opts?: RequestOptions,
   ): Promise<Response> {
     const headers: Record<string, string> = { ...(opts?.headers ?? {}) };
+    if (this.sessionToken && !headers.Authorization) {
+      headers.Authorization = `Bearer ${this.sessionToken}`;
+    }
     const init: RequestInit = {
       method,
       credentials: 'same-origin',
@@ -72,9 +80,8 @@ class ApiClient {
     };
 
     if (body !== undefined) {
-      if (typeof body === 'string' || body instanceof FormData) {
-        init.body = body;
-      } else {
+      if (typeof body === 'string' || body instanceof FormData) init.body = body;
+      else {
         headers['Content-Type'] ??= 'application/json';
         init.body = JSON.stringify(body);
       }
@@ -106,6 +113,7 @@ class ApiClient {
         if (this.isAuthExempt(path)) {
           return response;
         }
+        this.sessionToken = '';
         if (!opts?.skipUnauthorizedNotify) {
           this.notifyUnauthorized();
         }
@@ -140,32 +148,24 @@ class ApiClient {
     return payload as T;
   }
 
-  async get<T>(path: string, opts?: RequestOptions): Promise<T> {
-    const res = await this.request('GET', path, undefined, opts);
-    return this.parseJsonOrThrow<T>(res);
+  private async jsonReq<T>(m: string, p: string, b?: unknown, o?: RequestOptions): Promise<T> {
+    return this.parseJsonOrThrow<T>(await this.request(m, p, b, o));
   }
 
-  async post<T>(
-    path: string,
-    body?: unknown,
-    opts?: RequestOptions,
-  ): Promise<T> {
-    const res = await this.request('POST', path, body, opts);
-    return this.parseJsonOrThrow<T>(res);
+  get<T>(p: string, o?: RequestOptions): Promise<T> {
+    return this.jsonReq<T>('GET', p, undefined, o);
   }
 
-  async put<T>(
-    path: string,
-    body?: unknown,
-    opts?: RequestOptions,
-  ): Promise<T> {
-    const res = await this.request('PUT', path, body, opts);
-    return this.parseJsonOrThrow<T>(res);
+  post<T>(p: string, b?: unknown, o?: RequestOptions): Promise<T> {
+    return this.jsonReq<T>('POST', p, b, o);
   }
 
-  async delete<T>(path: string, opts?: RequestOptions): Promise<T> {
-    const res = await this.request('DELETE', path, undefined, opts);
-    return this.parseJsonOrThrow<T>(res);
+  put<T>(p: string, b?: unknown, o?: RequestOptions): Promise<T> {
+    return this.jsonReq<T>('PUT', p, b, o);
+  }
+
+  delete<T>(p: string, o?: RequestOptions): Promise<T> {
+    return this.jsonReq<T>('DELETE', p, undefined, o);
   }
 
   async getText(path: string, opts?: RequestOptions): Promise<string> {
@@ -197,19 +197,16 @@ function sanitizeErrorText(raw: string, status?: number): string {
 }
 
 function extractErrorMessage(payload: unknown, status: number): string {
-  if (payload && typeof payload === 'object') {
-    const record = payload as Record<string, unknown>;
-    if (typeof record.error === 'string' && record.error.trim()) {
-      return sanitizeErrorText(record.error, status);
-    }
-    if (typeof record.message === 'string' && record.message.trim()) {
-      return sanitizeErrorText(record.message, status);
-    }
-  }
-  if (typeof payload === 'string' && payload.trim()) {
-    return sanitizeErrorText(payload, status);
-  }
-  return `HTTP ${status}`;
+  const rec = payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : null;
+  const raw =
+    typeof rec?.error === 'string' && rec.error.trim()
+      ? rec.error
+      : typeof rec?.message === 'string' && rec.message.trim()
+        ? rec.message
+        : typeof payload === 'string' && payload.trim()
+          ? payload
+          : '';
+  return raw ? sanitizeErrorText(raw, status) : `HTTP ${status}`;
 }
 
 export const apiClient = new ApiClient();

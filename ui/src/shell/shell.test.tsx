@@ -1285,4 +1285,67 @@ describe('native AppShell & chrome', () => {
     });
     expect(onClose).toHaveBeenCalledTimes(1);
   });
+
+  it('LoginScreen keeps authRequired when bootstrap fails, uses Bearer token, and does not await refreshStatus (#35720)', async () => {
+    const { apiClient } = await import('../api/client');
+    appStore.setState({ authRequired: true, error: null });
+    vi.spyOn(endpoints.auth, 'login').mockResolvedValue({ ok: true, token: 'tok-123' });
+    const bootSpy = vi.spyOn(appStore, 'refreshBootstrap').mockImplementation(async () => {
+      appStore.setState({ error: 'Bootstrap timeout' });
+      return null;
+    });
+    const setTokSpy = vi.spyOn(apiClient, 'setSessionToken');
+
+    const root = mount(<LoginScreen />);
+    const passInput = root.querySelector('input[type="password"]') as HTMLInputElement;
+    const form = root.querySelector('form') as HTMLFormElement;
+    act(() => {
+      passInput.value = 'secret';
+      passInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => {
+      form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    });
+    await flushPromises(4);
+
+    expect(setTokSpy).toHaveBeenCalledWith('tok-123');
+    expect(appStore.getState().authRequired).toBe(true);
+    expect(root.querySelector('[role="alert"]')?.textContent).toContain('Bootstrap timeout');
+    expect((root.querySelector('button[type="submit"]') as HTMLButtonElement).disabled).toBe(false);
+
+    // Now succeed bootstrap and keep refreshStatus pending forever -> login must still complete.
+    bootSpy.mockResolvedValue({
+      edition: 'full',
+      store: { settings: { router_name: 'R5S' } },
+    } as never);
+    vi.spyOn(appStore, 'refreshStatus').mockImplementation(() => new Promise(() => {}));
+    await act(async () => {
+      form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    });
+    await flushPromises(4);
+    expect(appStore.getState().authRequired).toBe(false);
+    expect(draftStore.getScopeValues('settings').router_name).toBe('R5S');
+  });
+
+  it('LoginScreen renders HolidayCanvas with snowOnly and does not open fullscreen overlay on Jan 1 (#35720)', async () => {
+    vi.useFakeTimers();
+    try {
+      setHolidayMode('auto');
+      vi.setSystemTime(new Date(2027, 0, 1, 12, 0, 0));
+      localStorage.removeItem('tachyon_ny_celebrated_2027');
+      const root = mount(<LoginScreen />);
+      for (let i = 0; i < 30 && !root.querySelector('.ty-holiday-canvas'); i++) {
+        await act(async () => {
+          vi.advanceTimersByTime(10);
+          await Promise.resolve();
+        });
+      }
+      expect(root.querySelector('.ty-holiday-canvas')).not.toBeNull();
+      expect(root.querySelector('[data-holiday-overlay]')).toBeNull();
+      expect(localStorage.getItem('tachyon_ny_celebrated_2027')).toBeNull();
+    } finally {
+      setHolidayMode('auto');
+      vi.useRealTimers();
+    }
+  });
 });

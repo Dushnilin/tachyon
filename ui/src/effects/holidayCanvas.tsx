@@ -446,7 +446,9 @@ function GreetingOverlay({
   );
 }
 
-export function HolidayCanvas() {
+export function HolidayCanvas({ snowOnly = false }: { snowOnly?: boolean } = {}) {
+  const snowOnlyRef = useRef(snowOnly);
+  snowOnlyRef.current = snowOnly;
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const launchRocketRef = useRef<(tx?: number, ty?: number) => void>(() => {});
   const launchSalvoRef = useRef<(count?: number) => void>(() => {});
@@ -1263,6 +1265,7 @@ export function HolidayCanvas() {
     };
 
     const checkMidnight = () => {
+      if (snowOnlyRef.current) return;
       const now = new Date();
       // Auto full show at Dec 31 23:59:45..49 -> traceroute -> synced countdown -> greeting
       if (
@@ -1339,8 +1342,7 @@ export function HolidayCanvas() {
 
     scanShelves();
     const shelfTimer = setInterval(scanShelves, 800);
-    checkMidnight();
-    const midnightTimer = setInterval(checkMidnight, 1000);
+    const midnightTimer = snowOnlyRef.current ? null : (checkMidnight(), setInterval(checkMidnight, 1000));
 
     let konamiIdx = 0;
     const onKeyDown = (ev: KeyboardEvent) => {
@@ -1411,7 +1413,7 @@ export function HolidayCanvas() {
     return () => {
       if (rafId !== 0) cancelAnimationFrame(rafId);
       for (const timer of burstTimers) clearTimeout(timer);
-      clearInterval(midnightTimer);
+      if (midnightTimer !== null) clearInterval(midnightTimer);
       clearInterval(shelfTimer);
       unsubTheme();
       unsubEffects();
@@ -1432,7 +1434,7 @@ export function HolidayCanvas() {
         aria-hidden="true"
       />
 
-      {featureMode === 'arcade' && (
+      {!snowOnly && featureMode === 'arcade' && (
         <PacketDefenderGame
           muted={muted}
           onToggleMute={handleToggleMute}
@@ -1440,7 +1442,7 @@ export function HolidayCanvas() {
         />
       )}
 
-      {featureMode === 'matrix' && (
+      {!snowOnly && featureMode === 'matrix' && (
         <TachyonMatrixOverlay
           muted={muted}
           onToggleMute={handleToggleMute}
@@ -1448,7 +1450,7 @@ export function HolidayCanvas() {
         />
       )}
 
-      {featureMode === 'trace2027' && (
+      {!snowOnly && featureMode === 'trace2027' && (
         <Traceroute2027Overlay
           muted={muted}
           onToggleMute={handleToggleMute}
@@ -1478,7 +1480,7 @@ export function HolidayCanvas() {
         />
       )}
 
-      {featureMode === 'countdown' && (
+      {!snowOnly && featureMode === 'countdown' && (
         <CountdownOverlay
           muted={muted}
           syncToMidnight={countdownSyncMidnight}
@@ -1488,7 +1490,7 @@ export function HolidayCanvas() {
         />
       )}
 
-      {featureMode === 'greeting' && (
+      {!snowOnly && featureMode === 'greeting' && (
         <GreetingOverlay
           muted={muted}
           onToggleMute={handleToggleMute}
@@ -1528,7 +1530,7 @@ export function HolidayCanvas() {
         </div>
       )}
 
-      {launcherOpen && featureMode === 'none' && (
+      {!snowOnly && launcherOpen && featureMode === 'none' && (
         <div
           class="ty-holiday-launcher"
           data-holiday-launcher="1"
