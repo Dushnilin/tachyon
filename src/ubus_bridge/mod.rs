@@ -5064,6 +5064,39 @@ fn build_compact_proxies_snapshot(proxies_res: Option<&Value>) -> Value {
     Value::Object(out)
 }
 
+pub(super) fn resolve_selective_tproxy_direct_accounting(
+    selective_active: bool,
+    core_direct_up: u64,
+    core_direct_down: u64,
+    conntrack_entries: &[Value],
+) -> (u64, u64, bool) {
+    if !selective_active || core_direct_up > 0 || core_direct_down > 0 {
+        return (core_direct_up, core_direct_down, false);
+    }
+    let mut ct_up = 0u64;
+    let mut ct_down = 0u64;
+    for entry in conntrack_entries {
+        let is_direct = entry.get("dataSource").and_then(Value::as_str) == Some("conntrack")
+            || entry
+                .get("chains")
+                .and_then(Value::as_array)
+                .is_some_and(|arr| {
+                    arr.iter()
+                        .any(|c| c.as_str().is_some_and(|s| s.eq_ignore_ascii_case("direct")))
+                });
+        if is_direct {
+            ct_up = ct_up.saturating_add(entry.get("upload").and_then(Value::as_u64).unwrap_or(0));
+            ct_down =
+                ct_down.saturating_add(entry.get("download").and_then(Value::as_u64).unwrap_or(0));
+        }
+    }
+    if ct_up > 0 || ct_down > 0 {
+        (ct_up, ct_down, false)
+    } else {
+        (0, 0, true)
+    }
+}
+
 async fn build_pure_rust_core_telemetry(state: &Arc<AppState>, core: &Arc<CoreManager>) -> Value {
     let store_snap = state.data.read().await.clone();
     let tag_display_map = build_telemetry_tag_display_map(&store_snap);
@@ -5167,6 +5200,20 @@ async fn build_pure_rust_core_telemetry(state: &Arc<AppState>, core: &Arc<CoreMa
     }
     let section_outbound_tags = crate::config_gen::resolve_section_outbound_tags(&store_snap);
     let leak = enrich_leak_telemetry(leak_res.ok(), &tag_display_map, &store_snap, &mut tag_cache);
+    let selective_active = crate::net_stack::selective_tproxy_active(&store_snap);
+    let ct_entries =
+        if selective_active && dev_stats.direct_upload == 0 && dev_stats.direct_download == 0 {
+            read_filtered_conntrack_for_state(state, 512).await
+        } else {
+            Vec::new()
+        };
+    let (eff_direct_up, eff_direct_down, direct_bypassed) =
+        resolve_selective_tproxy_direct_accounting(
+            selective_active,
+            dev_stats.direct_upload,
+            dev_stats.direct_download,
+            &ct_entries,
+        );
 
     json!({
         "success": true,
@@ -5178,8 +5225,9 @@ async fn build_pure_rust_core_telemetry(state: &Arc<AppState>, core: &Arc<CoreMa
             "download_total": dev_stats.download_total,
             "proxied_upload": dev_stats.proxied_upload,
             "proxied_download": dev_stats.proxied_download,
-            "direct_upload": dev_stats.direct_upload,
-            "direct_download": dev_stats.direct_download,
+            "direct_upload": eff_direct_up,
+            "direct_download": eff_direct_down,
+            "selective_tproxy_direct_bypass": direct_bypassed,
             "total_devices": dev_stats.total_devices,
             "active_connections": cf_stats.active_connections,
             "history": dev_stats.history_points,

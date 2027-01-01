@@ -105,6 +105,15 @@ export const endpoints = {
       apiClient.post<ApiOkResponse>('/api/sections/select-node', payload),
     reorder: (payload: { id: string; dir?: number; to_index?: number }) =>
       apiClient.post<ApiOkResponse>('/api/sections/reorder', payload),
+    rebuildPreview: (payload: { id: string; apply_auto_migrations?: boolean; strip_broken_refs?: boolean }) =>
+      apiClient.post<JsonRecord>('/api/sections/rebuild-preview', payload),
+    rebuildApply: (payload: {
+      id: string;
+      disable_old?: boolean;
+      rewire_refs?: boolean;
+      apply_auto_migrations?: boolean;
+      strip_broken_refs?: boolean;
+    }) => apiClient.post<JsonRecord>('/api/sections/rebuild-apply', payload),
     tempOverrides: () => apiClient.get<JsonRecord>('/api/routing/temp-overrides'),
     setTempOverride: (payload: JsonRecord) =>
       apiClient.post<ApiOkResponse>('/api/routing/temp-overrides', payload),

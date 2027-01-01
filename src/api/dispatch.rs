@@ -1975,6 +1975,56 @@ pub(super) async fn dispatch_api(
                 }
             }
         }
+        ("POST", "/api/sections/rebuild-preview") => {
+            let Ok(val) = serde_json::from_slice::<Value>(body) else {
+                return send_only_err(stream, 400, "invalid json").await;
+            };
+            let id = val.get("id").and_then(Value::as_str).unwrap_or("").trim();
+            let opts = super::section_rebuild::SectionRebuildOptions::from_json(&val);
+            let snap = state.data.read().await.clone();
+            match super::section_rebuild::build_section_rebuild_preview(&snap, id, &opts) {
+                Ok(preview) => send_json(stream, 200, &preview).await,
+                Err(e) => {
+                    let code = if e == "section not found" { 404 } else { 400 };
+                    send_err(stream, code, &e).await
+                }
+            }
+        }
+        ("POST", "/api/sections/rebuild-apply") => {
+            let Ok(val) = serde_json::from_slice::<Value>(body) else {
+                return send_only_err(stream, 400, "invalid json").await;
+            };
+            let id = val.get("id").and_then(Value::as_str).unwrap_or("").trim().to_string();
+            let opts = super::section_rebuild::SectionRebuildOptions::from_json(&val);
+            let mut candidate = state.data.read().await.clone();
+            let (new_id, rewired_count) =
+                match super::section_rebuild::apply_section_rebuild_to_store(&mut candidate, &id, &opts) {
+                    Ok(res) => res,
+                    Err(e) => {
+                        let code = if e == "section not found" { 404 } else { 400 };
+                        return send_err(stream, code, &e).await;
+                    }
+                };
+            core.resolve_uncached_sources_via_core(&mut candidate).await;
+            match commit_and_sync(state, candidate).await {
+                Ok(plan) => {
+                    let _ = core.apply_or_reload().await;
+                    send_json(
+                        stream,
+                        200,
+                        &json!({
+                            "ok": true,
+                            "old_id": id,
+                            "new_id": new_id,
+                            "rewired_count": rewired_count,
+                            "plan": plan,
+                        }),
+                    )
+                    .await
+                }
+                Err(e) => send_err(stream, 400, &e.to_string()).await,
+            }
+        }
         ("POST", "/api/agent/v1/section/toggle") => {
             let Ok(val) = serde_json::from_slice::<Value>(body) else {
                 return send_only_err(stream, 400, "invalid json").await;

@@ -4332,4 +4332,28 @@ describe('v2.0.5-beta.8 parity fixes for Diagnostic & Monitoring modals', () => 
     expect(dlg.textContent).toContain('Статическая модель и выход ядра различаются');
     act(() => closeAllModals());
   });
+
+  it('CoreTelemetryWorkbench shows selective_tproxy direct bypass note instead of 100% / 0 B (0%)', async () => {
+    const { CoreTelemetryWorkbench } = await import('./diagnostic/CoreTelemetryWorkbench');
+    vi.spyOn(endpoints.core, 'telemetrySnapshot').mockResolvedValue({
+      success: true,
+      traffic: {
+        proxied_download: 2048,
+        proxied_upload: 1024,
+        direct_download: 0,
+        direct_upload: 0,
+        selective_tproxy_direct_bypass: true,
+      },
+      protocols: { tcp: 1, udp: 0, quic: 0 },
+      outbounds: [],
+      failover: { groups: [] },
+      leak: {},
+      flight: { count: 0, entries: [] },
+    });
+    const host = mount(<CoreTelemetryWorkbench />);
+    await flushPromises(6);
+    expect(host.textContent).toContain('мимо ядра (Selective TProxy)');
+    expect(host.textContent).not.toContain('(100%)');
+    expect(host.textContent).not.toContain('0 B (0%)');
+  });
 });

@@ -3174,4 +3174,71 @@ describe('Task 7: Маршруты (StudioDeck, SectionModal, AmneziaPremium, Ru
     expect(card.classList.contains('ty-card-busy')).toBe(false);
     expect(document.body.textContent).toMatch(/Клонировано|Cloned/);
   });
+
+  it('opens SectionRebuildModal, displays 4 blocks and YAML diff, and applies rebuild (#35667)', async () => {
+    appStore.setState({
+      store: {
+        ...(appStore.getState().store ?? {}),
+        sections: [{ id: 'sec_main', label: 'Main Legacy', enabled: true, action: 'proxy' }],
+      },
+    });
+    const previewSpy = vi.spyOn(endpoints.sections, 'rebuildPreview').mockResolvedValue({
+      ok: true,
+      old_id: 'sec_main',
+      new_id: 'sec_main_new',
+      preserved: [{ field: 'domains', count: 2 }],
+      new_defaults: [{ field: 'condition_operator', value: 'or' }],
+      auto_migrated: [{ field: 'action', from: 'proxy', to: 'connection' }],
+      conflicts: [{ field: 'outbound_source_refs', value: 'src_gone', action: 'stripped' }],
+      references: [{ kind: 'settings', id: 'settings', label: 'default_tunnel_section', field: 'default_tunnel_section' }],
+      old_yaml: 'id: sec_main\naction: proxy',
+      new_yaml: 'id: sec_main_new\naction: connection',
+      validation: { ok: true, errors: [] },
+    });
+    const applySpy = vi.spyOn(endpoints.sections, 'rebuildApply').mockResolvedValue({
+      ok: true,
+      old_id: 'sec_main',
+      new_id: 'sec_main_new',
+      rewired_count: 1,
+    });
+    const root = mount(
+      <div>
+        <SectionsView navKey="section:sections" />
+        <ModalHost />
+        <ToastHost />
+      </div>,
+    );
+    await flushPromises(4);
+    const rebuildBtn = root.querySelector('[data-rebuild-section="sec_main"]') as HTMLButtonElement;
+    expect(rebuildBtn).not.toBeNull();
+    act(() => rebuildBtn.click());
+    await flushPromises(6);
+
+    expect(previewSpy).toHaveBeenCalledWith({
+      id: 'sec_main',
+      apply_auto_migrations: true,
+      strip_broken_refs: true,
+    });
+    const text = document.body.textContent ?? '';
+    expect(text).toContain('Переносится без изменений');
+    expect(text).toContain('Новые настройки версии');
+    expect(text).toContain('Автоматические переносы');
+    expect(text).toContain('Конфликты и устаревшие поля');
+    expect(text).toContain('id: sec_main_new');
+
+    const applyBtn = Array.from(document.querySelectorAll('button')).find((b) =>
+      (b.textContent ?? '').includes('Создать новую секцию'),
+    ) as HTMLButtonElement;
+    expect(applyBtn).toBeTruthy();
+    await act(async () => applyBtn.click());
+    await flushPromises(6);
+
+    expect(applySpy).toHaveBeenCalledWith({
+      id: 'sec_main',
+      disable_old: true,
+      rewire_refs: true,
+      apply_auto_migrations: true,
+      strip_broken_refs: true,
+    });
+  });
 });

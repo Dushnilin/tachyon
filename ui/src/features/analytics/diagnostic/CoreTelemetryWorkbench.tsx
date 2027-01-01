@@ -317,6 +317,7 @@ export function CoreTelemetryWorkbench({
   };
 
   const live = fallbackLive ? { ...asRecord(bootstrapLive), ...fallbackLive } : asRecord(bootstrapLive);
+  const storeSelective = useAppSelector((s) => Boolean(asRecord(s.store?.settings).selective_tproxy));
   const system = fallbackSystem ? { ...asRecord(bootstrapSystem), ...fallbackSystem } : asRecord(bootstrapSystem);
   const traffic = asRecord(snap?.traffic);
   const rawMemory = asRecord(snap?.memory);
@@ -363,6 +364,9 @@ export function CoreTelemetryWorkbench({
     : useFallbackConns
       ? fallbackAgg.directDownload + fallbackAgg.directUpload
       : 0;
+  const directBypassed =
+    directBytes === 0 &&
+    (asBool(traffic.selective_tproxy_direct_bypass, false) || storeSelective);
   const splitSum = proxiedBytes + directBytes;
   const proxiedPct = splitSum > 0 ? Math.round((proxiedBytes / splitSum) * 100) : 50;
   const directPct = splitSum > 0 ? Math.max(0, 100 - proxiedPct) : 50;
@@ -472,10 +476,23 @@ export function CoreTelemetryWorkbench({
         <div class="tachyon_diag-telemetry__split-box">
           <div class="tachyon_diag-telemetry__split-head">
             <span class="tachyon_diag-telemetry__split-tag is-proxied">
-              {tr('Через туннели', 'Via Tunnels')}: {prettyBytes(proxiedBytes)} ({splitSum > 0 ? proxiedPct : 0}%)
+              {tr('Через туннели', 'Via Tunnels')}: {prettyBytes(proxiedBytes)}
+              {!directBypassed && ` (${splitSum > 0 ? proxiedPct : 0}%)`}
             </span>
-            <span class="tachyon_diag-telemetry__split-tag is-direct">
-              {tr('Напрямую', 'Direct')}: {prettyBytes(directBytes)} ({splitSum > 0 ? directPct : 0}%)
+            <span
+              class="tachyon_diag-telemetry__split-tag is-direct"
+              title={
+                directBypassed
+                  ? tr(
+                      'Selective TProxy: прямой WAN идёт мимо ядра и не попадает в счётчики',
+                      'Selective TProxy: direct WAN bypasses core and is not counted here',
+                    )
+                  : undefined
+              }
+            >
+              {directBypassed
+                ? tr('Напрямую: мимо ядра (Selective TProxy)', 'Direct: bypassed (Selective TProxy)')
+                : `${tr('Напрямую', 'Direct')}: ${prettyBytes(directBytes)} (${splitSum > 0 ? directPct : 0}%)`}
             </span>
           </div>
           <div class="tachyon_diag-telemetry__split-bar">

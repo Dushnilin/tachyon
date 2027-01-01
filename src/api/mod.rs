@@ -1163,6 +1163,7 @@ mod helpers;
 mod http;
 mod parity;
 mod payloads;
+mod section_rebuild;
 #[cfg(feature = "server-inbounds")]
 mod server_batch;
 

@@ -5384,3 +5384,31 @@ fn test_resolve_section_outbound_tags_returns_real_tag_for_single_node_keep_poli
     let tags = crate::config_gen::resolve_section_outbound_tags(&store);
     assert_eq!(tags.get("YouTube").map(String::as_str), Some("YT-Node-1"));
 }
+
+#[test]
+fn test_selective_tproxy_direct_accounting_conntrack_and_bypass_flag() {
+    let ct = vec![
+        json!({"dataSource": "conntrack", "upload": 120, "download": 340, "chains": ["DIRECT"]}),
+        json!({"dataSource": "core", "upload": 999, "download": 999, "chains": ["Proxy"]}),
+    ];
+    // Normal mode keeps core counters untouched
+    assert_eq!(
+        resolve_selective_tproxy_direct_accounting(false, 0, 0, &ct),
+        (0, 0, false)
+    );
+    // Selective TProxy with non-zero core direct counters keeps them
+    assert_eq!(
+        resolve_selective_tproxy_direct_accounting(true, 10, 20, &ct),
+        (10, 20, false)
+    );
+    // Selective TProxy with zero core direct counters falls back to conntrack direct bytes
+    assert_eq!(
+        resolve_selective_tproxy_direct_accounting(true, 0, 0, &ct),
+        (120, 340, false)
+    );
+    // Selective TProxy with zero bytes in both core and conntrack sets bypass flag
+    assert_eq!(
+        resolve_selective_tproxy_direct_accounting(true, 0, 0, &[]),
+        (0, 0, true)
+    );
+}

@@ -111,6 +111,94 @@ fn test_audit_35694_alias_dedup_and_core_config_path_whitelist() {
     assert_eq!(ram_ok.snapshot_max_count, 5);
 }
 
+#[test]
+fn test_section_rebuild_preview_and_apply_migrates_and_rewires_refs() {
+    let mut store = RouterStoreData::default();
+    store.outbound_sources.push(OutboundSource {
+        id: "src_ok".into(),
+        name: "OK Source".into(),
+        source_type: "proxy_links".into(),
+        enabled: true,
+        ..Default::default()
+    });
+    store.sections.push(RoutingSection {
+        id: "sec_old".into(),
+        label: "Legacy Proxy".into(),
+        enabled: true,
+        action: "proxy".into(),
+        connection_type: "proxy".into(),
+        domains: vec![" example.com ".into(), "example.com".into()],
+        rule_set_urls: vec![
+            "https://raw.githubusercontent.com/Dushnilin/tachyon-lists/main/release/sing-box/youtube.srs".into(),
+            "https://example.org/thirdparty.srs".into(),
+        ],
+        outbound_source_refs: vec!["src_ok".into(), "src_missing".into()],
+        condition_operator: String::new(),
+        fail_policy: String::new(),
+        ..Default::default()
+    });
+    store.settings.default_tunnel_section = "sec_old".into();
+    store.balancers.push(BalancerConfig {
+        id: "bal_1".into(),
+        name: "Bal 1".into(),
+        fallback_section: "sec_old".into(),
+        ..Default::default()
+    });
+
+    let opts = super::section_rebuild::SectionRebuildOptions::default();
+    let prev = super::section_rebuild::build_section_rebuild_preview(&store, "sec_old", &opts)
+        .expect("preview succeeds");
+    assert_eq!(prev["new_id"], "sec_old_new");
+    assert_eq!(prev["validation"]["ok"], true);
+    assert!(prev["auto_migrated"].as_array().unwrap().len() >= 3);
+    assert!(prev["new_defaults"].as_array().unwrap().len() >= 2);
+    assert!(
+        prev["conflicts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["value"] == "src_missing" && c["action"] == "stripped")
+    );
+    assert!(
+        prev["conflicts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["value"] == "https://example.org/thirdparty.srs")
+    );
+    assert!(prev["references"].as_array().unwrap().len() >= 2);
+    assert!(prev["new_yaml"].as_str().unwrap().contains("youtube.trs"));
+
+    let (new_id, rewired) =
+        super::section_rebuild::apply_section_rebuild_to_store(&mut store, "sec_old", &opts)
+            .expect("apply succeeds");
+    assert_eq!(new_id, "sec_old_new");
+    assert_eq!(rewired, 2);
+    let new_idx = store
+        .sections
+        .iter()
+        .position(|s| s.id == "sec_old_new")
+        .expect("rebuilt section inserted");
+    assert_eq!(store.sections[new_idx].id, "sec_old_new");
+    assert!(store.sections[new_idx].enabled);
+    assert_eq!(store.sections[new_idx].action, "connection");
+    assert_eq!(store.sections[new_idx].domains, vec!["example.com"]);
+    assert_eq!(store.sections[new_idx].outbound_source_refs, vec!["src_ok"]);
+    assert_eq!(store.sections[new_idx + 1].id, "sec_old");
+    assert!(!store.sections[new_idx + 1].enabled);
+    assert!(store.sections[new_idx + 1].label.ends_with("[old]"));
+    assert_eq!(store.settings.default_tunnel_section, "sec_old_new");
+    assert_eq!(
+        store
+            .balancers
+            .iter()
+            .find(|b| b.id == "bal_1")
+            .unwrap()
+            .fallback_section,
+        "sec_old_new"
+    );
+}
+
 #[cfg(feature = "monitoring-full")]
 #[test]
 fn test_config_plan_candidate_current_queries() {

@@ -10,6 +10,7 @@ import { closeModal, openModal } from '../../store/modalStore';
 import { asNumber, asRecord, asString, prettyBytes } from '../dashboard/helpers';
 import '../../styles/routes.css';
 import { SectionModal } from './SectionModal';
+import { SectionRebuildModal } from './SectionRebuildModal';
 import {
   RouteBusyBar,
   StudioCardActions,
@@ -155,6 +156,23 @@ export default function SectionsView(_props: ScreenProps) {
           groups={entities.groups}
           onClose={() => closeModal(modalId)}
           onSaved={() => void refreshStoreSnapshot()}
+        />
+      ),
+    });
+  };
+
+  const openRebuild = (sec: JsonRecord) => {
+    const sid = entityId(sec);
+    const label = entityLabel(sec);
+    const modalId = openModal({
+      title: `${tr('Пересоздать секцию', 'Rebuild section')}: ${label}`,
+      size: 'xl',
+      content: (
+        <SectionRebuildModal
+          sectionId={sid}
+          sectionLabel={label}
+          onClose={() => closeModal(modalId)}
+          onApplied={() => void refreshStoreSnapshot()}
         />
       ),
     });
@@ -590,6 +608,14 @@ export default function SectionsView(_props: ScreenProps) {
           >
             <IconFileText size={13} />
             <span>{tr('Правила', 'Rules')}</span>
+          </button>
+          <button
+            type="button"
+            class="tachyon-studio-action-btn"
+            data-rebuild-section={sid}
+            onClick={() => openRebuild(sec)}
+          >
+            <span>{tr('Пересоздать', 'Rebuild')}</span>
           </button>
           <button
             type="button"
