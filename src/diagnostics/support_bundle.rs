@@ -302,6 +302,7 @@ pub async fn build_bugreport_yaml(state: &Arc<AppState>, core: &Arc<CoreManager>
         obj.insert("warp_auto".to_string(), warp_auto_status);
     }
 
+    scrub_bugreport_private_fields(&mut report);
     let masked = crypto_gen::redact_json_value_stars(&report);
     drop(report);
     let yaml_body = crate::yaml_codec::to_yaml_string(&masked);
@@ -311,6 +312,117 @@ pub async fn build_bugreport_yaml(state: &Arc<AppState>, core: &Arc<CoreManager>
     out.push_str(HEADER);
     out.push_str(&yaml_body);
     out
+}
+
+fn is_sensitive_source_id(raw: &str) -> bool {
+    let t = raw.trim().to_ascii_lowercase();
+    t.starts_with("http") || (t.len() >= 24 && t.contains('_'))
+}
+
+fn scrub_bootstrap_dsl_rule(raw: &str) -> String {
+    if !raw.contains("dns-bootstrap") {
+        return raw.to_string();
+    }
+    let Some((lhs, rhs)) = raw.split_once("->") else {
+        return raw.to_string();
+    };
+    let mut parts = Vec::new();
+    for seg in lhs.split_whitespace() {
+        if let Some((k, vals)) = seg.split_once(':')
+            && matches!(k, "domain" | "domain_suffix" | "domain_keyword")
+        {
+            let masked_vals: Vec<&str> = vals
+                .split(',')
+                .map(|v| {
+                    let vt = v.trim();
+                    if vt.is_empty() || vt == "***" {
+                        vt
+                    } else {
+                        "***"
+                    }
+                })
+                .collect();
+            parts.push(format!("{k}:{}", masked_vals.join(",")));
+        } else {
+            parts.push(seg.to_string());
+        }
+    }
+    format!("{} -> {}", parts.join(" "), rhs.trim())
+}
+
+pub(crate) fn scrub_bugreport_private_fields(report: &mut Value) {
+    if let Some(rules) = report
+        .pointer_mut("/config/data_plane/dns/rules")
+        .and_then(Value::as_array_mut)
+    {
+        for rule in rules.iter_mut() {
+            match rule {
+                Value::String(s) if s.contains("dns-bootstrap") => {
+                    *s = scrub_bootstrap_dsl_rule(s);
+                }
+                Value::Object(obj) => {
+                    let targets_bootstrap = obj
+                        .get("server")
+                        .or_else(|| obj.get("outbound"))
+                        .and_then(Value::as_str)
+                        == Some("dns-bootstrap");
+                    if !targets_bootstrap {
+                        continue;
+                    }
+                    for key in ["domain", "domain_suffix", "domain_keyword"] {
+                        if let Some(val) = obj.get_mut(key) {
+                            match val {
+                                Value::Array(arr) => {
+                                    for item in arr.iter_mut() {
+                                        if item.as_str().is_some_and(|s| !s.is_empty()) {
+                                            *item = json!("***");
+                                        }
+                                    }
+                                }
+                                Value::String(s) if !s.is_empty() => *s = "***".to_string(),
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    if let Some(sources) = report
+        .pointer_mut("/config/control_plane/outbound_sources")
+        .and_then(Value::as_array_mut)
+    {
+        let mut sensitive_ids = std::collections::HashSet::new();
+        for src in sources.iter() {
+            if let Some(id) = src.get("id").and_then(Value::as_str)
+                && is_sensitive_source_id(id)
+            {
+                sensitive_ids.insert(id.to_string());
+            }
+        }
+        for src in sources.iter_mut() {
+            if let Some(obj) = src.as_object_mut() {
+                if let Some(id) = obj.get("id").and_then(Value::as_str)
+                    && sensitive_ids.contains(id)
+                {
+                    obj.insert("id".to_string(), json!("***"));
+                }
+                if let Some(arr) = obj
+                    .get_mut("merged_subscription_ids")
+                    .and_then(Value::as_array_mut)
+                {
+                    for item in arr.iter_mut() {
+                        if let Some(s) = item.as_str()
+                            && sensitive_ids.contains(s)
+                        {
+                            *item = json!("***");
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 pub async fn build_nodes_status_report(state: &Arc<AppState>, core: &Arc<CoreManager>) -> Value {

@@ -271,15 +271,18 @@ export function parseConnectionsPayload(raw: unknown): ParsedConnectionsPayload 
     if (id && seen.has(id)) continue;
     if (id) seen.add(id);
     const dstIp = asString(rec.dst_ip);
-    const host = asString(rec.host) || dstIp;
+    const dstPort = asNumber(rec.dst_port, 0);
+    const rawHost = asString(rec.host).trim();
+    const host = rawHost || dstIp;
+    const rawNet = asString(rec.network, 'tcp').toLowerCase();
     const outbound = asString(rec.outbound, 'direct');
     items.push({
       id: id || `${asString(rec.src_ip)}-${host}-${items.length}`,
       source: asString(rec.source) === 'conntrack' ? 'conntrack' : 'core',
-      network: asString(rec.network, 'tcp').toLowerCase(),
+      network: rawNet === 'udp' && dstPort === 443 && Boolean(rawHost) ? 'quic' : rawNet,
       srcIp: asString(rec.src_ip),
       dstIp,
-      dstPort: asNumber(rec.dst_port, 0),
+      dstPort,
       host,
       outbound,
       chains: outbound ? [outbound] : [],

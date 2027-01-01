@@ -344,6 +344,17 @@ pub(super) fn apply_settings_save_payload(
     let sent_webrtc_flag = src.contains_key("webrtc_leak_protect");
     let sent_webrtc_mode = src.contains_key("webrtc_leak_protect_mode");
     if let Some(dst) = cur_json.as_object_mut() {
+        const ALLOWED_CORE_CONFIG_PATHS: &[&str] = &[
+            "/etc/tachyon/tachyon.yaml",
+            "/tmp/tachyon-core/tachyon.yaml",
+            "/opt/etc/tachyon/tachyon.yaml",
+        ];
+        let core_cfg_path_override = src
+            .get("core_config_path")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| ALLOWED_CORE_CONFIG_PATHS.contains(s))
+            .map(String::from);
         const BLOCKED_SETTINGS_KEYS: &[&str] = &[
             "admin_pass_hash",
             "admin_pass_salt",
@@ -444,6 +455,11 @@ pub(super) fn apply_settings_save_payload(
                     }
                 }
             } else {
+                for &(canon, aliases) in crate::store::SETTINGS_ALIAS_PAIRS {
+                    if aliases.contains(&k.as_str()) {
+                        dst.remove(canon);
+                    }
+                }
                 dst.insert(k.clone(), v.clone());
             }
         }
@@ -461,6 +477,10 @@ pub(super) fn apply_settings_save_payload(
             };
             dst.set_val("disable_quic_mode", json!(eff_mode));
         }
+        if let Some(p) = core_cfg_path_override {
+            dst.set_val("core_config_path", json!(p));
+        }
+        crate::store::dedup_object_alias_keys(dst, crate::store::SETTINGS_ALIAS_PAIRS);
     }
     let mut updated: crate::store::GlobalSettings =
         serde_json::from_value(cur_json).map_err(|_| "invalid settings schema".to_string())?;
@@ -649,8 +669,11 @@ pub(super) fn prepare_telegram_save_config(
     prev: &TgBotConfig,
     body: &[u8],
 ) -> Result<TgBotConfig, String> {
-    let mut tg = crate::store::from_json_slice_via_value::<TgBotConfig>(body)
-        .map_err(|_| "invalid telegram config".to_string())?;
+    let mut tg = crate::store::from_json_slice_deduped::<TgBotConfig>(
+        body,
+        crate::store::TELEGRAM_ALIAS_PAIRS,
+    )
+    .map_err(|_| "invalid telegram config".to_string())?;
     if (!tg.quiet_hours_start.trim().is_empty() || tg.quiet_hours_enabled)
         && tg_bot::parse_hhmm(&tg.quiet_hours_start).is_none()
     {
@@ -1948,8 +1971,14 @@ pub(super) fn apply_config_batch_mutations(
                 .map_err(|e| (400, json!({"ok": false, "error": e.to_string()})))?;
             if let Some(dst) = merged_tg.as_object_mut() {
                 for (k, v) in tg_patch {
+                    for &(canon, aliases) in crate::store::TELEGRAM_ALIAS_PAIRS {
+                        if aliases.contains(&k.as_str()) {
+                            dst.remove(canon);
+                        }
+                    }
                     dst.insert(k.clone(), v.clone());
                 }
+                crate::store::dedup_object_alias_keys(dst, crate::store::TELEGRAM_ALIAS_PAIRS);
             }
             let tg_bytes = serde_json::to_vec(&merged_tg)
                 .map_err(|e| (400, json!({"ok": false, "error": e.to_string()})))?;

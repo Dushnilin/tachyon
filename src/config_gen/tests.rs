@@ -17817,6 +17817,117 @@ mod reserved_outbound_tag_tests {
     }
 
     #[test]
+    fn test_audit_35694_group_prefix_balancer_pool_and_wildcard_group() {
+        use crate::store::{BalancerConfig, OutboundGroup, PriorityLevelConfig};
+        let mut store = RouterStoreData::factory_defaults();
+        store.outbound_sources = vec![
+            OutboundSource {
+                id: "src_a".into(),
+                enabled: true,
+                name: "A".into(),
+                source_type: "vless".into(),
+                server: "198.51.100.1".into(),
+                server_port: 443,
+                uuid: "11111111-1111-1111-1111-111111111111".into(),
+                ..Default::default()
+            },
+            OutboundSource {
+                id: "src_b".into(),
+                enabled: true,
+                name: "B".into(),
+                source_type: "vless".into(),
+                server: "198.51.100.2".into(),
+                server_port: 443,
+                uuid: "22222222-2222-2222-2222-222222222222".into(),
+                ..Default::default()
+            },
+        ];
+        store.outbound_groups = vec![
+            OutboundGroup {
+                id: "grp_a".into(),
+                enabled: true,
+                name: "GrpA".into(),
+                source_refs: vec!["src_a".into()],
+                ..Default::default()
+            },
+            OutboundGroup {
+                id: "grp_wild".into(),
+                enabled: true,
+                name: "Wild".into(),
+                source_refs: vec!["*".into()],
+                ..Default::default()
+            },
+        ];
+        store.balancers = vec![BalancerConfig {
+            id: "bal_prio".into(),
+            enabled: true,
+            name: "Prio".into(),
+            balancer_type: "priority".into(),
+            balancer_pool: vec!["group:grp_a".into()],
+            outbound_group_levels: vec!["group:grp_a".into()],
+            priority_levels: vec![PriorityLevelConfig {
+                name: "group:grp_a".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }];
+        store.sections = vec![
+            RoutingSection {
+                id: "sec_wild".into(),
+                enabled: true,
+                label: "Wild".into(),
+                connection_type: "proxy".into(),
+                action: "connection".into(),
+                outbound_group_refs: vec!["grp_wild".into()],
+                user_domains: vec!["wild.example".into()],
+                ..Default::default()
+            },
+            RoutingSection {
+                id: "sec_prio".into(),
+                enabled: true,
+                label: "Prio".into(),
+                connection_type: "proxy".into(),
+                action: "connection".into(),
+                outbound_source_refs: vec!["src_a".into(), "src_b".into()],
+                balancer_refs: vec!["bal_prio".into()],
+                user_domains: vec!["prio.example".into()],
+                ..Default::default()
+            },
+        ];
+
+        let cfg = compile_core_config(&store).expect("compile audit 35694");
+        let obs = cfg["outbounds"].as_array().expect("outbounds");
+        let wild_sel = obs
+            .iter()
+            .find(|o| o["tag"] == "sel-sec_wild")
+            .expect("sel-sec_wild");
+        let wild_members = wild_sel["outbounds"].as_array().expect("wild members");
+        assert_eq!(
+            wild_members.len(),
+            2,
+            "wildcard group must expand to both sources: {wild_sel}"
+        );
+
+        let prio_bal = obs
+            .iter()
+            .find(|o| {
+                o["tag"]
+                    .as_str()
+                    .is_some_and(|t| t.starts_with("bal-sec_prio-bal_prio"))
+            })
+            .expect("bal-sec_prio-bal_prio");
+        let prio_str = serde_json::to_string(prio_bal).unwrap();
+        assert!(
+            prio_str.contains("vless-src_a"),
+            "must contain src_a: {prio_str}"
+        );
+        assert!(
+            !prio_str.contains("vless-src_b"),
+            "pool group:grp_a must exclude src_b: {prio_str}"
+        );
+    }
+
+    #[test]
     fn break_outbound_detour_cycles_strips_self_loop_and_group_cycle_and_keeps_acyclic_chain() {
         // 1. Direct OpenVPN self-detour via section ID (#832) + OpenVPN .ovpn profile with
         //    udp:4545, auth SHA512, tls-crypt, no explicit cipher.

@@ -106,6 +106,57 @@ fn test_disabled_source_excluded_from_active_section_metadata_kept_in_sources() 
 }
 
 #[test]
+fn test_audit_35694_disabled_balancer_and_child_section_excluded() {
+    use crate::store::{BalancerConfig, RouterStoreData};
+    let mut store = RouterStoreData::default();
+    store.sections.clear();
+    store.outbound_sources.clear();
+    store.balancers.clear();
+    store.outbound_sources.push(OutboundSource {
+        id: "src_enabled".into(),
+        source_type: "subscription".into(),
+        enabled: true,
+        ..Default::default()
+    });
+    store.outbound_sources.push(OutboundSource {
+        id: "src_child_off".into(),
+        source_type: "subscription".into(),
+        enabled: true,
+        ..Default::default()
+    });
+    store.balancers.push(BalancerConfig {
+        id: "bal_off".into(),
+        enabled: false,
+        balancer_pool: vec!["src_child_off".into()],
+        ..Default::default()
+    });
+    store.sections.push(RoutingSection {
+        id: "sec_child_off".into(),
+        enabled: false,
+        outbound_source_refs: vec!["src_child_off".into()],
+        ..Default::default()
+    });
+    store.sections.push(RoutingSection {
+        id: "sec_parent".into(),
+        enabled: true,
+        action: "connection".into(),
+        connection_type: "proxy".into(),
+        outbound_source_refs: vec!["src_enabled".into()],
+        balancer_refs: vec!["bal_off".into()],
+        section_refs: vec!["sec_child_off".into()],
+        ..Default::default()
+    });
+
+    let collected = collect_section_sources_with_owner(&store, "sec_parent");
+    assert_eq!(collected.len(), 1);
+    assert_eq!(collected[0].1.id, "src_enabled");
+    assert_eq!(
+        resolve_clash_group_for_target(&store, None, "sec_parent"),
+        "sel-sec_parent"
+    );
+}
+
+#[test]
 fn read_log_tail_returns_last_lines_even_when_file_is_large() {
     let path = std::env::temp_dir().join(format!(
         "tachyon-log-tail-{}-{}.log",

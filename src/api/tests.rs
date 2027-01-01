@@ -74,6 +74,43 @@ fn test_build_component_entry_compare_fields() {
     assert_eq!(entry["compare_commits"].as_array().unwrap().len(), 1);
 }
 
+#[test]
+fn test_audit_35694_alias_dedup_and_core_config_path_whitelist() {
+    #[cfg(feature = "server-inbounds")]
+    for proto in ["shadowsocks", "hysteria2", "mieru", "trojan", "vmess"] {
+        let mut auto = crate::crypto_gen::auto_configure_server(proto);
+        if let Some(obj) = auto.as_object_mut() {
+            obj.insert("id".into(), json!(format!("srv_{proto}")));
+            obj.insert("protocol".into(), json!(proto));
+            obj.insert("listen_port".into(), json!(8443));
+            if proto == "mieru" {
+                obj.insert("port_range".into(), json!("8443-8450"));
+            }
+        }
+        let bytes = serde_json::to_vec(&auto).unwrap();
+        let srv: crate::store::InboundServer =
+            crate::store::from_json_slice_deduped(&bytes, crate::store::SERVER_ALIAS_PAIRS)
+                .expect("auto_configure_server payload must deserialize");
+        if proto == "mieru" {
+            assert_eq!(srv.listen_port_range, "8443-8450");
+        }
+    }
+
+    let base = crate::store::GlobalSettings::default();
+    let ram_ok = apply_settings_save_payload(
+        &base,
+        &json!({
+            "core_config_path": "/tmp/tachyon-core/tachyon.yaml",
+            "theme_accent": "ocean",
+            "snapshot_max": 5
+        }),
+    )
+    .expect("RAM path + aliases succeed");
+    assert_eq!(ram_ok.core_config_path, "/tmp/tachyon-core/tachyon.yaml");
+    assert_eq!(ram_ok.accent_theme, "ocean");
+    assert_eq!(ram_ok.snapshot_max_count, 5);
+}
+
 #[cfg(feature = "monitoring-full")]
 #[test]
 fn test_config_plan_candidate_current_queries() {

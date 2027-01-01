@@ -37,6 +37,7 @@ import {
   renderActionGlyph,
   shortenUrl,
   useRouteActionBusy,
+  useSavedOrder,
 } from './studioHelpers';
 import { StudioDeckHeader } from './StudioDeckHeader';
 import {
@@ -104,9 +105,14 @@ export default function OutboundsView(_props: ScreenProps) {
     [entities.groups],
   );
 
+  const { ordered: orderedSources, moveBy: saveMoveBy, moveTo: saveMoveTo } = useSavedOrder(
+    'tachyon_outbounds_order_v1',
+    entities.sources,
+    entityId,
+  );
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return entities.sources.filter((src) => {
+    return orderedSources.filter((src) => {
       const st = normalizeSourceType(src.source_type);
       if (selectedFilters.length > 0) {
         const match = selectedFilters.some((f) => {
@@ -217,6 +223,9 @@ export default function OutboundsView(_props: ScreenProps) {
     const nextList = [...prevList];
     nextList.splice(finalIdx, 0, nextList.splice(fromIdx, 1)[0]);
     if (prevStore) appStore.setState({ store: { ...prevStore, [storeKey]: nextList } });
+    const targetId = prevList[finalIdx] ? entityId(prevList[finalIdx]) : '';
+    if (toIndex !== undefined && targetId) saveMoveTo(id, targetId);
+    else if (dir) saveMoveBy(id, dir);
   };
 
   const pickRows = (resp: JsonRecord): JsonRecord[] =>

@@ -1931,9 +1931,9 @@ describe('Analytics: DiagnosticView & MonitoringView', () => {
     );
     await flushPromises(6);
 
-    const connWs = FakeWebSocket.instances.find((ws) =>
-      ws.url.includes('/api/core/ws/connections'),
-    );
+    const connWs = FakeWebSocket.instances
+      .filter((ws) => ws.url.includes('/api/core/ws/connections'))
+      .pop();
     expect(connWs).toBeDefined();
 
     act(() => {
@@ -4127,9 +4127,9 @@ describe('v2.0.5-beta.8 parity fixes for Diagnostic & Monitoring modals', () => 
     });
     const host = mount(<MonitoringView navKey="monitoring" />);
     await flushPromises(6);
-    const connWs = FakeWebSocket.instances.find((ws) =>
-      ws.url.includes('/api/core/ws/connections'),
-    );
+    const connWs = FakeWebSocket.instances
+      .filter((ws) => ws.url.includes('/api/core/ws/connections'))
+      .pop();
     expect(connWs).toBeDefined();
     act(() => {
       connWs!.emitOpen();
@@ -4180,5 +4180,103 @@ describe('v2.0.5-beta.8 parity fixes for Diagnostic & Monitoring modals', () => 
     await flushPromises(6);
     expect(host.textContent).toContain('proxied2.example.com');
     expect(host.textContent).toContain('direct.yandex.ru');
+  });
+
+  it('detects QUIC in root.connections and filters router loopback by default (#35694)', async () => {
+    const { parseConnectionsPayload } = await import('./helpers');
+    const parsed = parseConnectionsPayload({
+      connections: [
+        {
+          id: 'ct-quic-1',
+          source: 'conntrack',
+          network: 'udp',
+          src_ip: '192.168.1.50',
+          dst_ip: '142.250.74.14',
+          dst_port: 443,
+          host: 'rr1.googlevideo.com',
+          outbound: 'direct',
+        },
+        {
+          id: 'lo-1',
+          source: 'core',
+          network: 'tcp',
+          src_ip: '127.0.0.1',
+          dst_ip: '1.1.1.1',
+          dst_port: 443,
+          host: 'internal.check',
+          outbound: 'direct',
+        },
+      ],
+    });
+    expect(parsed.items.find((c) => c.id === 'ct-quic-1')?.network).toBe('quic');
+
+    appStore.setState({
+      status: { running: true, core_running: true },
+      store: { ...(appStore.getState().store ?? {}), settings: { show_router_connections: false } },
+    });
+    vi.spyOn(endpoints.core, 'connections').mockResolvedValue({
+      connections: [
+        {
+          id: 'lo-1',
+          source: 'core',
+          network: 'tcp',
+          src_ip: '127.0.0.1',
+          dst_ip: '1.1.1.1',
+          dst_port: 443,
+          host: 'loopback-secret.test',
+          outbound: 'direct',
+        },
+        {
+          id: 'lan-1',
+          source: 'core',
+          network: 'tcp',
+          src_ip: '192.168.1.50',
+          dst_ip: '8.8.8.8',
+          dst_port: 443,
+          host: 'lan-visible.test',
+          outbound: 'Proxy',
+        },
+      ],
+    });
+    const host = mount(<MonitoringView navKey="monitoring" />);
+    await flushPromises(6);
+    const connWs = FakeWebSocket.instances
+      .filter((ws) => ws.url.includes('/api/core/ws/connections'))
+      .pop();
+    expect(connWs).toBeDefined();
+    act(() => {
+      connWs!.emitOpen();
+      connWs!.emitJson({
+        connections: [
+          {
+            id: 'lo-1',
+            metadata: {
+              network: 'tcp',
+              sourceIP: '127.0.0.1',
+              destinationIP: '1.1.1.1',
+              destinationPort: '443',
+              host: 'loopback-secret.test',
+            },
+            chains: ['DIRECT'],
+            rule: 'domain_suffix',
+          },
+          {
+            id: 'lan-1',
+            metadata: {
+              network: 'tcp',
+              sourceIP: '192.168.1.50',
+              destinationIP: '8.8.8.8',
+              destinationPort: '443',
+              host: 'lan-visible.test',
+            },
+            chains: ['Proxy'],
+            rule: 'domain_suffix',
+          },
+        ],
+      });
+    });
+    await flushPromises(6);
+    expect(host.textContent).toContain('lan-visible.test');
+    expect(host.textContent).not.toContain('loopback-secret.test');
   });
 });

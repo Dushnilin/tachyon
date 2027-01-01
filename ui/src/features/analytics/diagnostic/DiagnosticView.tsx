@@ -220,13 +220,20 @@ export default function DiagnosticView(_props: ScreenProps) {
   const ipv6Mode = rawIpv6Mode === 'off' || rawIpv6Mode === 'dual_stack' || rawIpv6Mode === 'tunnel_over_v4' ? rawIpv6Mode : 'auto';
   const leakGuardActive = asSettingFlag(settings.ipv6_leak_guard ?? system.ipv6_leak_guard, true);
   const hasFailClosedSection = storeSections.some(
-    (s) => asBool(s.enabled, true) && asString(s.fail_mode).trim().toLowerCase() === 'fail_closed',
+    (s) => asBool(s.enabled, true) && asString(s.fail_policy).trim().toLowerCase() === 'block',
   );
-  const webrtcRaw = asString(settings.webrtc_leak_protect, '').trim().toLowerCase();
+  const webrtcMode = asString(settings.webrtc_leak_protect_mode || system.webrtc_leak_protect_mode, '')
+    .trim()
+    .toLowerCase();
+  const webrtcFlag = settings.webrtc_leak_protect ?? system.webrtc_leak_protect;
   const webrtcGuardActive =
-    webrtcRaw === '' || webrtcRaw === 'auto'
-      ? hasFailClosedSection
-      : asSettingFlag(settings.webrtc_leak_protect ?? system.webrtc_leak_protect, true);
+    webrtcMode === 'on' || webrtcMode === 'always' || webrtcMode === 'enabled'
+      ? true
+      : webrtcMode === 'off' || webrtcMode === 'disabled'
+        ? false
+        : webrtcFlag !== undefined
+          ? asSettingFlag(webrtcFlag, hasFailClosedSection) || hasFailClosedSection
+          : hasFailClosedSection;
   const pdFirst = asArray(system.wan6_pd).length > 0 ? asString(asArray(system.wan6_pd)[0]) : '';
   const wan6Label = asString(system.wan6_prefix || pdFirst || system.wan_ipv6, '').trim();
   const lanIpv6 = asString(system.lan_ipv6, '').trim();

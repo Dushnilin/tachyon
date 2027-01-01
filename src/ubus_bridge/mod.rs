@@ -1328,13 +1328,20 @@ async fn try_fast_core_and_crypto(
         "lan_clients" => {
             state.touch_telemetry_access();
             let d = state.data.read().await;
+            let active_cond_ids: std::collections::HashSet<&str> = d
+                .sections
+                .iter()
+                .filter(|s| s.enabled)
+                .flat_map(|s| s.condition_refs.iter().map(String::as_str))
+                .collect();
             let clients: Vec<Value> = sys_info::discover_lan_devices()
                 .into_iter()
                 .map(|c| {
-                    let bypassed = d
-                        .conditions
-                        .iter()
-                        .any(|cond| cond.exclude_client_ips.iter().any(|ip| ip == &c.ip));
+                    let bypassed = d.conditions.iter().any(|cond| {
+                        cond.enabled
+                            && active_cond_ids.contains(cond.id.as_str())
+                            && cond.exclude_client_ips.iter().any(|ip| ip == &c.ip)
+                    });
                     json!({
                         "ip": c.ip,
                         "mac": c.mac,
@@ -2665,12 +2672,16 @@ fn collect_section_sources_with_owner<'a>(
         }
         for bref in &sec.balancer_refs {
             if let Some(bal) = bal_by_id.get(bref.as_str()).copied() {
+                if !bal.enabled {
+                    continue;
+                }
                 for tok in bal
                     .outbound_group_levels
                     .iter()
                     .chain(bal.balancer_pool.iter())
                 {
-                    let t = tok.trim();
+                    let raw = tok.trim();
+                    let t = raw.strip_prefix("group:").map(str::trim).unwrap_or(raw);
                     if t.is_empty() {
                         continue;
                     }
@@ -2703,6 +2714,9 @@ fn collect_section_sources_with_owner<'a>(
         for sub_ref in &sec.section_refs {
             let trimmed = sub_ref.trim();
             if let Some(child_sec) = sec_by_id.get(trimmed).copied() {
+                if !child_sec.enabled {
+                    continue;
+                }
                 collect_sec(
                     owner_sec,
                     child_sec,
@@ -4683,9 +4697,12 @@ fn resolve_clash_group_for_target(
         .find(|s| s.id == sec_base || s.id == req)
     {
         let mut candidates = Vec::new();
+        let mut has_enabled_sec_bal = false;
         for bref in &sec.balancer_refs {
-            if !bref.trim().is_empty() {
+            if !bref.trim().is_empty() && store.balancers.iter().any(|b| b.id == *bref && b.enabled)
+            {
                 candidates.push(format!("bal-{}-{bref}", sec.id));
+                has_enabled_sec_bal = true;
             }
         }
         for bal in &store.balancers {
@@ -4711,9 +4728,7 @@ fn resolve_clash_group_for_target(
                 return single_tag;
             }
         }
-        if !sec.balancer_refs.is_empty()
-            && let Some(first) = candidates.into_iter().next()
-        {
+        if has_enabled_sec_bal && let Some(first) = candidates.into_iter().next() {
             return first;
         }
         return format!("sel-{}", sec.id);

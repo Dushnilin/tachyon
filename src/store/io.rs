@@ -59,7 +59,86 @@ pub(super) fn is_json_value_empty(v: &Value) -> bool {
     }
 }
 
-pub(super) fn dedup_object_alias_keys(
+pub(crate) const SETTINGS_ALIAS_PAIRS: &[(&str, &[&str])] = &[
+    ("accent_theme", &["theme_accent"]),
+    ("smart_queue", &["sqm_enabled"]),
+    ("isolate_p2p", &["torrent_isolation"]),
+    ("game_console_optimizer", &["console_gaming_mode"]),
+    ("torrserver_direct_enabled", &["torrserver_direct"]),
+    ("snapshot_enabled", &["snapshot_enable"]),
+    ("snapshot_max_count", &["snapshot_max"]),
+];
+pub(crate) const SECTION_ALIAS_PAIRS: &[(&str, &[&str])] = &[
+    ("label", &["name"]),
+    ("connection_type", &["action_mode"]),
+    ("outbound_source_refs", &["source_refs"]),
+    ("exclude_domains", &["excluded_domains"]),
+    ("fully_routed_ips", &["client_ips"]),
+    ("routed_dns_servers", &["routed_dns_server"]),
+    ("dns_upstream_mode", &["dns_query_mode"]),
+    ("active_selected_tag", &["selected_node_tag"]),
+    ("tailscale_use_exit_node", &["tailscale_exit_node"]),
+];
+pub(crate) const CONDITION_ALIAS_PAIRS: &[(&str, &[&str])] = &[
+    ("name", &["label"]),
+    ("condition_type", &["operator"]),
+    ("children", &["members", "condition_refs"]),
+    ("exclude_domains", &["excluded_domains"]),
+    ("user_subnets", &["ip_cidrs"]),
+];
+pub(crate) const SOURCE_ALIAS_PAIRS: &[(&str, &[&str])] = &[
+    ("name", &["display_name", "label"]),
+    ("tailscale_use_exit_node", &["tailscale_exit_node"]),
+    ("wg_reserved", &["awg_reserved"]),
+];
+pub(crate) const BALANCER_ALIAS_PAIRS: &[(&str, &[&str])] = &[
+    ("name", &["label"]),
+    ("testing_url", &["probe_url"]),
+    ("check_interval", &["interval_secs"]),
+    ("tolerance", &["tolerance_ms"]),
+    ("sticky_hash", &["sticky_hash_field"]),
+];
+pub(crate) const GROUP_ALIAS_PAIRS: &[(&str, &[&str])] = &[("name", &["display_name", "label"])];
+pub(crate) const SERVER_ALIAS_PAIRS: &[(&str, &[&str])] = &[
+    ("label", &["name"]),
+    ("country", &["server_country"]),
+    ("listen_port_range", &["port_range"]),
+    ("public_port", &["external_port"]),
+    ("behind_reverse_proxy", &["reverse_proxy"]),
+    ("server_uuid", &["client_uuid"]),
+    ("password", &["server_password"]),
+    ("method", &["ss_method", "shadowsocks_method"]),
+    ("tls_server_name", &["tls_domain"]),
+    ("reality_handshake_server", &["reality_sni"]),
+    ("mtproto_adtag", &["adtag"]),
+    ("tailscale_use_exit_node", &["tailscale_exit_node"]),
+];
+pub(crate) const PROFILE_ALIAS_PAIRS: &[(&str, &[&str])] = &[
+    ("label", &["name"]),
+    ("device_ips", &["device_macs", "device_ip"]),
+    ("blocked_domains", &["custom_blocked_domains"]),
+    ("schedule_ref", &["schedule_window"]),
+];
+pub(crate) const SCHEDULE_ALIAS_PAIRS: &[(&str, &[&str])] = &[
+    ("label", &["name"]),
+    ("profile_refs", &["profile"]),
+    ("device_ips", &["device_ip"]),
+    ("target", &["target_id"]),
+];
+pub(crate) const TELEGRAM_ALIAS_PAIRS: &[(&str, &[&str])] = &[
+    ("admin_ids", &["allowed_chat_ids", "admin_id"]),
+    ("poll_interval", &["polling_interval"]),
+    (
+        "notify_crash",
+        &["notify_on_core_restart", "notify_core_crash"],
+    ),
+    (
+        "notify_server_switch",
+        &["notify_on_wan_drop", "notify_wan_failover"],
+    ),
+];
+
+pub(crate) fn dedup_object_alias_keys(
     obj: &mut serde_json::Map<String, Value>,
     pairs: &[(&str, &[&str])],
 ) -> usize {
@@ -98,109 +177,42 @@ pub(super) fn dedup_object_alias_keys(
     fixed
 }
 
+pub(crate) fn from_json_slice_deduped<T: serde::de::DeserializeOwned>(
+    bytes: &[u8],
+    pairs: &[(&str, &[&str])],
+) -> Result<T, serde_json::Error> {
+    let mut val: Value = serde_json::from_slice(bytes)?;
+    if let Some(obj) = val.as_object_mut() {
+        dedup_object_alias_keys(obj, pairs);
+    }
+    serde_json::from_value(val)
+}
+
 /// Remove conflicting alias keys when both canonical and aliased field names are present
 /// in the same JSON object (e.g. `label` + `name`), preventing strict `serde` duplicate-field failures.
 pub fn sanitize_duplicate_alias_keys(val: &mut Value) -> usize {
-    const SETTINGS_ALIASES: &[(&str, &[&str])] = &[
-        ("accent_theme", &["theme_accent"]),
-        ("smart_queue", &["sqm_enabled"]),
-        ("isolate_p2p", &["torrent_isolation"]),
-        ("game_console_optimizer", &["console_gaming_mode"]),
-        ("torrserver_direct_enabled", &["torrserver_direct"]),
-        ("snapshot_enabled", &["snapshot_enable"]),
-        ("snapshot_max_count", &["snapshot_max"]),
-    ];
-    const SECTION_ALIASES: &[(&str, &[&str])] = &[
-        ("label", &["name"]),
-        ("connection_type", &["action_mode"]),
-        ("outbound_source_refs", &["source_refs"]),
-        ("exclude_domains", &["excluded_domains"]),
-        ("fully_routed_ips", &["client_ips"]),
-        ("routed_dns_servers", &["routed_dns_server"]),
-        ("dns_upstream_mode", &["dns_query_mode"]),
-        ("active_selected_tag", &["selected_node_tag"]),
-        ("tailscale_use_exit_node", &["tailscale_exit_node"]),
-    ];
-    const CONDITION_ALIASES: &[(&str, &[&str])] = &[
-        ("name", &["label"]),
-        ("condition_type", &["operator"]),
-        ("children", &["members", "condition_refs"]),
-        ("exclude_domains", &["excluded_domains"]),
-        ("user_subnets", &["ip_cidrs"]),
-    ];
-    const SOURCE_ALIASES: &[(&str, &[&str])] = &[
-        ("name", &["display_name", "label"]),
-        ("tailscale_use_exit_node", &["tailscale_exit_node"]),
-        ("wg_reserved", &["awg_reserved"]),
-    ];
-    const BALANCER_ALIASES: &[(&str, &[&str])] = &[
-        ("name", &["label"]),
-        ("testing_url", &["probe_url"]),
-        ("check_interval", &["interval_secs"]),
-        ("tolerance", &["tolerance_ms"]),
-        ("sticky_hash", &["sticky_hash_field"]),
-    ];
-    const GROUP_ALIASES: &[(&str, &[&str])] = &[("name", &["display_name", "label"])];
-    const SERVER_ALIASES: &[(&str, &[&str])] = &[
-        ("label", &["name"]),
-        ("country", &["server_country"]),
-        ("public_port", &["external_port"]),
-        ("behind_reverse_proxy", &["reverse_proxy"]),
-        ("server_uuid", &["client_uuid"]),
-        ("password", &["server_password"]),
-        ("method", &["ss_method", "shadowsocks_method"]),
-        ("tls_server_name", &["tls_domain"]),
-        ("reality_handshake_server", &["reality_sni"]),
-        ("mtproto_adtag", &["adtag"]),
-        ("tailscale_use_exit_node", &["tailscale_exit_node"]),
-    ];
-    const PROFILE_ALIASES: &[(&str, &[&str])] = &[
-        ("label", &["name"]),
-        ("device_ips", &["device_macs", "device_ip"]),
-        ("blocked_domains", &["custom_blocked_domains"]),
-        ("schedule_ref", &["schedule_window"]),
-    ];
-    const SCHEDULE_ALIASES: &[(&str, &[&str])] = &[
-        ("label", &["name"]),
-        ("profile_refs", &["profile"]),
-        ("device_ips", &["device_ip"]),
-        ("target", &["target_id"]),
-    ];
-    const TELEGRAM_ALIASES: &[(&str, &[&str])] = &[
-        ("admin_ids", &["allowed_chat_ids", "admin_id"]),
-        ("poll_interval", &["polling_interval"]),
-        (
-            "notify_crash",
-            &["notify_on_core_restart", "notify_core_crash"],
-        ),
-        (
-            "notify_server_switch",
-            &["notify_on_wan_drop", "notify_wan_failover"],
-        ),
-    ];
-
     let Some(root) = val.as_object_mut() else {
         return 0;
     };
     let mut fixed = 0usize;
 
     if let Some(obj) = root.get_mut("settings").and_then(Value::as_object_mut) {
-        fixed += dedup_object_alias_keys(obj, SETTINGS_ALIASES);
+        fixed += dedup_object_alias_keys(obj, SETTINGS_ALIAS_PAIRS);
     }
     if let Some(obj) = root.get_mut("telegram").and_then(Value::as_object_mut) {
-        fixed += dedup_object_alias_keys(obj, TELEGRAM_ALIASES);
+        fixed += dedup_object_alias_keys(obj, TELEGRAM_ALIAS_PAIRS);
     }
 
     type ArrayAliasSpec<'a> = (&'a str, &'a [(&'a str, &'a [&'a str])]);
     let array_specs: &[ArrayAliasSpec<'_>] = &[
-        ("sections", SECTION_ALIASES),
-        ("conditions", CONDITION_ALIASES),
-        ("outbound_sources", SOURCE_ALIASES),
-        ("balancers", BALANCER_ALIASES),
-        ("outbound_groups", GROUP_ALIASES),
-        ("servers", SERVER_ALIASES),
-        ("profiles", PROFILE_ALIASES),
-        ("schedules", SCHEDULE_ALIASES),
+        ("sections", SECTION_ALIAS_PAIRS),
+        ("conditions", CONDITION_ALIAS_PAIRS),
+        ("outbound_sources", SOURCE_ALIAS_PAIRS),
+        ("balancers", BALANCER_ALIAS_PAIRS),
+        ("outbound_groups", GROUP_ALIAS_PAIRS),
+        ("servers", SERVER_ALIAS_PAIRS),
+        ("profiles", PROFILE_ALIAS_PAIRS),
+        ("schedules", SCHEDULE_ALIAS_PAIRS),
     ];
     for &(arr_key, pairs) in array_specs {
         if let Some(arr) = root.get_mut(arr_key).and_then(Value::as_array_mut) {

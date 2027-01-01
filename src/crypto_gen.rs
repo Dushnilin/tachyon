@@ -240,6 +240,8 @@ pub fn is_sensitive_key(key: &str) -> bool {
                 | "sub_id"
                 | "auth_str"
                 | "sub_support_url"
+                | "sub_title"
+                | "sub_announce"
                 | "masque_configs"
         )
 }
@@ -824,12 +826,12 @@ fn redact_string_with_mask(
 
 /// Deep-clone and scrub a JSON value so LLMs, support bundles, and public logs never see secrets.
 pub fn redact_json_value(val: &Value) -> Value {
-    redact_json_value_with_mask(val, "[REDACTED]", "[REDACTED PRIVATE KEY]", false)
+    redact_json_value_with_mask(val, "[REDACTED]", "[REDACTED PRIVATE KEY]", false, None)
 }
 
 /// Deep-clone and scrub all private credentials, subscriptions, keys, and hosts using `***` stars.
 pub fn redact_json_value_stars(val: &Value) -> Value {
-    redact_json_value_with_mask(val, "***", "***", true)
+    redact_json_value_with_mask(val, "***", "***", true, None)
 }
 
 fn redact_json_value_with_mask(
@@ -837,6 +839,7 @@ fn redact_json_value_with_mask(
     mask: &str,
     pem_mask: &str,
     mask_extra_private: bool,
+    parent_key: Option<&str>,
 ) -> Value {
     let redact_elem = |item: &Value| match item {
         Value::Null => Value::Null,
@@ -844,13 +847,19 @@ fn redact_json_value_with_mask(
         Value::String(s) if s == mask || s.contains("[REDACTED]") => Value::String(s.clone()),
         _ => Value::String(mask.to_string()),
     };
+    let in_transport =
+        mask_extra_private && parent_key.is_some_and(|p| p.eq_ignore_ascii_case("transport"));
+    let in_peers =
+        mask_extra_private && parent_key.is_some_and(|p| p.eq_ignore_ascii_case("peers"));
 
     match val {
         Value::Object(map) => {
             let mut out = serde_json::Map::with_capacity(map.len());
             for (k, v) in map {
+                let kl = k.to_ascii_lowercase();
                 let sensitive = if mask_extra_private {
                     is_extra_star_sensitive_key(k)
+                        || (in_transport && matches!(kl.as_str(), "host" | "path" | "service_name"))
                 } else {
                     is_sensitive_key(k)
                 };
@@ -860,7 +869,19 @@ fn redact_json_value_with_mask(
                         other => redact_elem(other),
                     };
                     out.insert(k.clone(), redacted_val);
-                } else if mask_extra_private && is_private_host_or_identity_key(k) {
+                } else if in_transport && kl == "headers" {
+                    let redacted_val = match v {
+                        Value::Object(hdrs) => Value::Object(
+                            hdrs.iter()
+                                .map(|(hk, hv)| (hk.clone(), redact_elem(hv)))
+                                .collect(),
+                        ),
+                        other => redact_elem(other),
+                    };
+                    out.insert(k.clone(), redacted_val);
+                } else if mask_extra_private
+                    && (is_private_host_or_identity_key(k) || (in_peers && kl == "address"))
+                {
                     let mask_host_elem = |item: &Value| match item {
                         Value::Null => Value::Null,
                         Value::String(s) if s.is_empty() || is_safe_diagnostic_host(s) => {
@@ -873,9 +894,7 @@ fn redact_json_value_with_mask(
                         other => mask_host_elem(other),
                     };
                     out.insert(k.clone(), redacted_val);
-                } else if mask_extra_private
-                    && matches!(k.to_ascii_lowercase().as_str(), "url" | "urls")
-                {
+                } else if mask_extra_private && matches!(kl.as_str(), "url" | "urls") {
                     let mask_url_elem = |item: &Value| match item {
                         Value::Null => Value::Null,
                         Value::String(s) if s.is_empty() || is_safe_diagnostic_http_url(s) => {
@@ -891,7 +910,13 @@ fn redact_json_value_with_mask(
                 } else {
                     out.insert(
                         k.clone(),
-                        redact_json_value_with_mask(v, mask, pem_mask, mask_extra_private),
+                        redact_json_value_with_mask(
+                            v,
+                            mask,
+                            pem_mask,
+                            mask_extra_private,
+                            Some(k.as_str()),
+                        ),
                     );
                 }
             }
@@ -899,7 +924,15 @@ fn redact_json_value_with_mask(
         }
         Value::Array(arr) => Value::Array(
             arr.iter()
-                .map(|item| redact_json_value_with_mask(item, mask, pem_mask, mask_extra_private))
+                .map(|item| {
+                    redact_json_value_with_mask(
+                        item,
+                        mask,
+                        pem_mask,
+                        mask_extra_private,
+                        parent_key,
+                    )
+                })
                 .collect(),
         ),
         Value::String(s) => Value::String(redact_string_with_mask(

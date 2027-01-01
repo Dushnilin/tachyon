@@ -2006,7 +2006,10 @@ pub(super) async fn dispatch_api(
             }
         }
         ("POST", "/api/conditions/save") => {
-            let Ok(cond) = crate::store::from_json_slice_via_value::<TrafficCondition>(body) else {
+            let Ok(cond) = crate::store::from_json_slice_deduped::<TrafficCondition>(
+                body,
+                crate::store::CONDITION_ALIAS_PAIRS,
+            ) else {
                 return send_only_err(stream, 400, "invalid condition").await;
             };
             let mut candidate = state.data.read().await.clone();
@@ -2046,7 +2049,10 @@ pub(super) async fn dispatch_api(
             }
         }
         ("POST", "/api/sources/save") => {
-            let Ok(mut src) = crate::store::from_json_slice_via_value::<OutboundSource>(body) else {
+            let Ok(mut src) = crate::store::from_json_slice_deduped::<OutboundSource>(
+                body,
+                crate::store::SOURCE_ALIAS_PAIRS,
+            ) else {
                 return send_only_err(stream, 400, "invalid source").await;
             };
             let prev_source_opt = {
@@ -2066,25 +2072,35 @@ pub(super) async fn dispatch_api(
                     return send_err(stream, 400, &err.to_string()).await;
                 }
             }
-            if !src.proxy_links.is_empty() && src.source_type != "fptn" {
-                if let Err(err) = validate_source_proxy_links(&src.proxy_links) {
-                    return send_err(stream, 400, &err.to_string()).await;
-                }
-                src.cached_nodes.clear();
-                let mut taken_tags = std::collections::HashSet::new();
-                for link_or_b64 in &src.proxy_links {
-                    if let Ok(nodes) = core.parse_subscription_payload_via_core(link_or_b64).await {
-                        let trimmed_link = link_or_b64.trim();
-                        for mut node in nodes {
-                            if !trimmed_link.is_empty()
-                                && CoreManager::should_overwrite_proxy_link_raw_uri(&node.raw_uri)
-                            {
-                                node.raw_uri = trimmed_link.to_string();
+            let mut cleared_inline_nodes = false;
+            if src.source_type != "fptn" {
+                if !src.proxy_links.is_empty() {
+                    if let Err(err) = validate_source_proxy_links(&src.proxy_links) {
+                        return send_err(stream, 400, &err.to_string()).await;
+                    }
+                    src.cached_nodes.clear();
+                    cleared_inline_nodes = true;
+                    let mut taken_tags = std::collections::HashSet::new();
+                    for link_or_b64 in &src.proxy_links {
+                        if let Ok(nodes) = core.parse_subscription_payload_via_core(link_or_b64).await {
+                            let trimmed_link = link_or_b64.trim();
+                            for mut node in nodes {
+                                if !trimmed_link.is_empty()
+                                    && CoreManager::should_overwrite_proxy_link_raw_uri(&node.raw_uri)
+                                {
+                                    node.raw_uri = trimmed_link.to_string();
+                                }
+                                crate::config_gen::assign_unique_node_tag(&mut node, &mut taken_tags);
+                                src.cached_nodes.push(node);
                             }
-                            crate::config_gen::assign_unique_node_tag(&mut node, &mut taken_tags);
-                            src.cached_nodes.push(node);
                         }
                     }
+                } else if prev_source_opt
+                    .as_ref()
+                    .is_some_and(|p| !p.proxy_links.is_empty())
+                {
+                    src.cached_nodes.clear();
+                    cleared_inline_nodes = true;
                 }
             }
             if matches!(
@@ -2103,6 +2119,7 @@ pub(super) async fn dispatch_api(
                 });
                 if raw_changed {
                     src.cached_nodes.clear();
+                    cleared_inline_nodes = true;
                 }
                 core.resolve_source_via_core(&mut src).await;
             }
@@ -2155,7 +2172,10 @@ pub(super) async fn dispatch_api(
                         sub_needs_refresh = true;
                     }
                 }
-                if src.cached_nodes.is_empty() && !existing.cached_nodes.is_empty() {
+                if !cleared_inline_nodes
+                    && src.cached_nodes.is_empty()
+                    && !existing.cached_nodes.is_empty()
+                {
                     src.cached_nodes = existing.cached_nodes.clone();
                 }
                 if !sub_needs_refresh && !amnezia_needs_sync {
@@ -2957,7 +2977,10 @@ pub(super) async fn dispatch_api(
             }
         }
         ("POST", "/api/balancers/save") => {
-            let Ok(bal) = crate::store::from_json_slice_via_value::<BalancerConfig>(body) else {
+            let Ok(bal) = crate::store::from_json_slice_deduped::<BalancerConfig>(
+                body,
+                crate::store::BALANCER_ALIAS_PAIRS,
+            ) else {
                 return send_only_err(stream, 400, "invalid balancer").await;
             };
             let mut candidate = state.data.read().await.clone();
@@ -3008,7 +3031,10 @@ pub(super) async fn dispatch_api(
             }
         }
         ("POST", "/api/groups/save") => {
-            let Ok(grp) = crate::store::from_json_slice_via_value::<OutboundGroup>(body) else {
+            let Ok(grp) = crate::store::from_json_slice_deduped::<OutboundGroup>(
+                body,
+                crate::store::GROUP_ALIAS_PAIRS,
+            ) else {
                 return send_only_err(stream, 400, "invalid outbound group").await;
             };
             let mut candidate = state.data.read().await.clone();
@@ -3062,7 +3088,10 @@ pub(super) async fn dispatch_api(
             }
             #[cfg(feature = "server-inbounds")]
             {
-                let Ok(mut srv) = crate::store::from_json_slice_via_value::<InboundServer>(body) else {
+                let Ok(mut srv) = crate::store::from_json_slice_deduped::<InboundServer>(
+                    body,
+                    crate::store::SERVER_ALIAS_PAIRS,
+                ) else {
                     return send_only_err(stream, 400, "invalid inbound server").await;
                 };
                 let mut candidate = state.data.read().await.clone();
@@ -3786,7 +3815,10 @@ pub(super) async fn dispatch_api(
             }
             #[cfg(feature = "parental")]
             {
-                let Ok(prof) = crate::store::from_json_slice_via_value::<ParentalProfile>(body) else {
+                let Ok(prof) = crate::store::from_json_slice_deduped::<ParentalProfile>(
+                    body,
+                    crate::store::PROFILE_ALIAS_PAIRS,
+                ) else {
                     return send_only_err(stream, 400, "invalid profile").await;
                 };
                 let mut candidate = state.data.read().await.clone();
@@ -3839,7 +3871,10 @@ pub(super) async fn dispatch_api(
             }
             #[cfg(feature = "parental")]
             {
-                let Ok(sched) = crate::store::from_json_slice_via_value::<ScheduleRule>(body) else {
+                let Ok(sched) = crate::store::from_json_slice_deduped::<ScheduleRule>(
+                    body,
+                    crate::store::SCHEDULE_ALIAS_PAIRS,
+                ) else {
                     return send_only_err(stream, 400, "invalid schedule").await;
                 };
                 let mut candidate = state.data.read().await.clone();

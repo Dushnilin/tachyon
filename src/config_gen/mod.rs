@@ -14059,7 +14059,20 @@ fn parse_priority_levels_json(val: &Value) -> Vec<String> {
     }
 }
 
+fn strip_group_prefix(raw: &str) -> &str {
+    let t = raw.trim();
+    t.strip_prefix("group:").map(str::trim).unwrap_or(t)
+}
+
 fn resolve_priority_tier_levels(sec: &RoutingSection, bal: &BalancerConfig) -> Vec<String> {
+    let norm_vec = |items: &[String]| -> Vec<String> {
+        items
+            .iter()
+            .map(|s| strip_group_prefix(s))
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .collect()
+    };
     let raw_bs = sec.balancer_settings.trim();
     if !raw_bs.is_empty()
         && let Ok(Value::Object(bs_map)) = serde_json::from_str::<Value>(raw_bs)
@@ -14067,43 +14080,49 @@ fn resolve_priority_tier_levels(sec: &RoutingSection, bal: &BalancerConfig) -> V
         && let Some(lvls_val) = st.get("outbound_group_levels")
     {
         let lvls = parse_priority_levels_json(lvls_val);
-        if !lvls.is_empty() {
-            return lvls;
+        let norm = norm_vec(&lvls);
+        if !norm.is_empty() {
+            return norm;
         }
     }
     if !sec.outbound_group_levels.is_empty() {
-        let lvls: Vec<String> = sec
-            .outbound_group_levels
-            .iter()
-            .map(|s| s.trim())
-            .filter(|s| !s.is_empty())
-            .map(String::from)
-            .collect();
+        let lvls = norm_vec(&sec.outbound_group_levels);
         if !lvls.is_empty() {
             return lvls;
         }
     }
-    let bal_lvls: Vec<String> = bal
-        .outbound_group_levels
-        .iter()
-        .map(|s| s.trim())
-        .filter(|s| !s.is_empty())
-        .map(String::from)
-        .collect();
+    let bal_lvls = norm_vec(&bal.outbound_group_levels);
     if !bal_lvls.is_empty() {
         return bal_lvls;
     }
-    if !sec.outbound_group_refs.is_empty() {
-        return sec
-            .outbound_group_refs
+    if !bal.priority_levels.is_empty() {
+        let pl_lvls: Vec<String> = bal
+            .priority_levels
             .iter()
-            .map(|s| s.trim())
-            .filter(|s| !s.is_empty())
-            .map(String::from)
+            .filter_map(|p| {
+                if p.direct {
+                    return Some("direct".to_string());
+                }
+                let nm = strip_group_prefix(&p.name);
+                if !nm.is_empty() {
+                    Some(nm.to_string())
+                } else {
+                    None
+                }
+            })
             .collect();
+        if !pl_lvls.is_empty() {
+            return pl_lvls;
+        }
+    }
+    if !sec.outbound_group_refs.is_empty() {
+        return norm_vec(&sec.outbound_group_refs);
     }
     if !sec.outbound_group_ref.trim().is_empty() {
-        return vec![sec.outbound_group_ref.trim().to_string()];
+        let norm = strip_group_prefix(&sec.outbound_group_ref);
+        if !norm.is_empty() {
+            return vec![norm.to_string()];
+        }
     }
     Vec::new()
 }
@@ -14157,7 +14176,7 @@ fn resolve_priority_balancer_named_tiers<O: std::borrow::Borrow<Value>>(
     };
 
     for raw_lvl in levels {
-        let lvl = raw_lvl.trim();
+        let lvl = strip_group_prefix(raw_lvl);
         if lvl.is_empty() {
             continue;
         }
@@ -14593,12 +14612,18 @@ fn build_outbound_group_map_with_outbounds<O: std::borrow::Borrow<Value>>(
                 refs.push(r.clone());
             }
         }
-        if refs.is_empty() {
-            refs = sources
+        if refs.is_empty() || refs.iter().any(|r| r.trim() == "*") {
+            let expanded: Vec<String> = sources
                 .iter()
                 .filter(|s| s.enabled)
                 .map(|s| s.id.clone())
                 .collect();
+            for sid in expanded {
+                if !refs.contains(&sid) {
+                    refs.push(sid);
+                }
+            }
+            refs.retain(|r| r.trim() != "*");
         }
         let mut tags = Vec::new();
         for sref in &refs {
@@ -15031,12 +15056,26 @@ fn resolve_section_outbound(
                     candidate_tags.clone()
                 };
                 if !bal.balancer_pool.is_empty() {
+                    let mut allowed_pool_tags = HashSet::new();
+                    for p in &bal.balancer_pool {
+                        let pt = strip_group_prefix(p);
+                        if let Some(gt) = group_tag_map.get(pt) {
+                            for tag in gt {
+                                allowed_pool_tags.insert(tag.as_str());
+                            }
+                        } else if let Some(st) = source_tag_map.get(p.trim()) {
+                            for tag in st {
+                                allowed_pool_tags.insert(tag.as_str());
+                            }
+                        }
+                    }
                     let pool_filtered: Vec<String> = bal_candidates
                         .iter()
                         .filter(|t| {
-                            bal.balancer_pool.iter().any(|p| {
-                                t.as_str() == p.trim() || server_filter_name_matches(t, p, &[])
-                            })
+                            allowed_pool_tags.contains(t.as_str())
+                                || bal.balancer_pool.iter().any(|p| {
+                                    t.as_str() == p.trim() || server_filter_name_matches(t, p, &[])
+                                })
                         })
                         .cloned()
                         .collect();
@@ -15984,12 +16023,26 @@ pub(crate) fn build_all_section_balancer_caches_with_prepared(
                     candidate_tags.clone()
                 };
                 if !bal.balancer_pool.is_empty() {
+                    let mut allowed_pool_tags = HashSet::new();
+                    for p in &bal.balancer_pool {
+                        let pt = strip_group_prefix(p);
+                        if let Some(gt) = group_tag_map.get(pt) {
+                            for tag in gt {
+                                allowed_pool_tags.insert(tag.as_str());
+                            }
+                        } else if let Some(st) = source_tag_map.get(p.trim()) {
+                            for tag in st {
+                                allowed_pool_tags.insert(tag.as_str());
+                            }
+                        }
+                    }
                     let pool_filtered: Vec<String> = bal_candidates
                         .iter()
                         .filter(|t| {
-                            bal.balancer_pool.iter().any(|p| {
-                                t.as_str() == p.trim() || server_filter_name_matches(t, p, &[])
-                            })
+                            allowed_pool_tags.contains(t.as_str())
+                                || bal.balancer_pool.iter().any(|p| {
+                                    t.as_str() == p.trim() || server_filter_name_matches(t, p, &[])
+                                })
                         })
                         .cloned()
                         .collect();

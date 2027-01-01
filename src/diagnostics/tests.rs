@@ -6058,3 +6058,64 @@ fn test_issue_921_explain_route_respects_block_before_dns_section() {
     assert_eq!(allowed.resolved_outbound, "direct");
     assert_eq!(allowed.matched_condition_id, "dns_section_domain");
 }
+
+#[test]
+fn test_bugreport_scrubs_bootstrap_domains_transport_peers_and_source_identity() {
+    let mut report = json!({
+        "config": {
+            "control_plane": {
+                "outbound_sources": [
+                    {
+                        "id": "https_secret_provider_1234567890",
+                        "sub_title": "PrivateSubTitle",
+                        "sub_announce": "PrivateAnnounce",
+                        "merged_subscription_ids": ["https_secret_provider_1234567890"]
+                    }
+                ]
+            },
+            "data_plane": {
+                "dns": {
+                    "rules": [
+                        { "domain": ["secret-node.example.net"], "server": "dns-bootstrap" },
+                        "domain:secret-dsl.example.org -> dns-bootstrap",
+                        { "domain": ["youtube.com"], "server": "dns-remote" }
+                    ]
+                },
+                "upstreams": [
+                    {
+                        "type": "vless",
+                        "transport": {
+                            "type": "xhttp",
+                            "host": "cdn.secret-host.example",
+                            "path": "/secret-ws-path",
+                            "service_name": "secret-grpc",
+                            "headers": { "X-Secret": "hdr-val" }
+                        }
+                    },
+                    {
+                        "type": "wireguard",
+                        "peers": [{ "address": "198.51.100.77" }]
+                    }
+                ]
+            }
+        }
+    });
+    support_bundle::scrub_bugreport_private_fields(&mut report);
+    let masked = crate::crypto_gen::redact_json_value_stars(&report);
+    let text = serde_json::to_string(&masked).unwrap();
+    for leak in [
+        "secret-node.example.net",
+        "secret-dsl.example.org",
+        "cdn.secret-host.example",
+        "/secret-ws-path",
+        "secret-grpc",
+        "hdr-val",
+        "198.51.100.77",
+        "PrivateSubTitle",
+        "PrivateAnnounce",
+        "https_secret_provider_1234567890",
+    ] {
+        assert!(!text.contains(leak), "leaked {leak} in {text}");
+    }
+    assert!(text.contains("youtube.com"));
+}

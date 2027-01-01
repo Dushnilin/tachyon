@@ -677,7 +677,6 @@ export function useSavedOrder<T>(storageKey: string, items: T[], getId: (item: T
     [ids[from], ids[to]] = [ids[to], ids[from]];
     persist(ids);
   };
-  /* @tachyon-full-only:start */
   const moveTo = (fromId: string, targetId: string) => {
     const ids = ordered.map(getId);
     const from = ids.indexOf(fromId);
@@ -686,8 +685,7 @@ export function useSavedOrder<T>(storageKey: string, items: T[], getId: (item: T
     ids.splice(to, 0, ids.splice(from, 1)[0]);
     persist(ids);
   };
-  /* @tachyon-full-only:end */
-  return { ordered, moveBy /* @tachyon-full-only:start */, moveTo /* @tachyon-full-only:end */ };
+  return { ordered, moveBy, moveTo };
 }
 
 export function openSetupWizard(initialDirection: 'inbound' | 'outbound', onApplied?: () => void): void {

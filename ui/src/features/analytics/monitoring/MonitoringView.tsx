@@ -152,7 +152,7 @@ export default function MonitoringView(_props: ScreenProps) {
   const storeDevices = useAppSelector((s) => s.store?.devices);
   const storeSections = useAppSelector((s) => s.store?.sections);
   const storeSettings = useAppSelector((s) => s.store?.settings);
-  const showRouterConns = asBool(storeSettings?.monitoring_show_router_connections, true);
+  const showRouterConns = asBool(storeSettings?.show_router_connections, false);
   const sectionLabelMap = useMemo(() => {
     const map = new Map<string, string>();
     for (const s of asArray(storeSections)) {
@@ -354,7 +354,7 @@ export default function MonitoringView(_props: ScreenProps) {
     return connections.filter((c) => {
       if (!showRouterConns) {
         const ip = (c.srcIp || '').trim().toLowerCase();
-        if (!ip || ip === '127.0.0.1' || ip === '::1' || ip === 'localhost' || ip === '0.0.0.0') {
+        if (!ip || ip === '127.0.0.1' || ip === '::1' || ip === '::' || ip === 'localhost' || ip === '0.0.0.0') {
           return false;
         }
       }
@@ -485,6 +485,7 @@ export default function MonitoringView(_props: ScreenProps) {
     try {
       await endpoints.core.closeConnection(id);
       recordClosed(connections.filter((c) => c.id === id));
+      coreConnsRef.current = coreConnsRef.current.filter((c) => c.id !== id);
       const remaining = connections.filter((c) => c.id !== id);
       prevConnsRef.current = remaining;
       setConnections(remaining);
@@ -501,6 +502,7 @@ export default function MonitoringView(_props: ScreenProps) {
     try {
       await endpoints.core.closeConnection('');
       recordClosed(connections.filter((c) => c.source === 'core'));
+      coreConnsRef.current = [];
       const remaining = connections.filter((c) => c.source !== 'core');
       prevConnsRef.current = remaining;
       setConnections(remaining);
@@ -675,6 +677,7 @@ export default function MonitoringView(_props: ScreenProps) {
                       const res = asRecord(await endpoints.core.closeFilteredConnections({ ...basePayload, dry_run: false }));
                       const matchedIds = new Set(filteredConnections.filter((c) => c.source === 'core').map((c) => c.id));
                       recordClosed(connections.filter((c) => matchedIds.has(c.id)));
+                      coreConnsRef.current = coreConnsRef.current.filter((c) => !matchedIds.has(c.id));
                       const remaining = connections.filter((c) => !matchedIds.has(c.id));
                       prevConnsRef.current = remaining;
                       setConnections(remaining);
@@ -692,6 +695,7 @@ export default function MonitoringView(_props: ScreenProps) {
                         }
                       }
                       recordClosed(connections.filter((c) => closedIds.has(c.id)));
+                      coreConnsRef.current = coreConnsRef.current.filter((c) => !closedIds.has(c.id));
                       const remaining = connections.filter((c) => !closedIds.has(c.id));
                       prevConnsRef.current = remaining;
                       setConnections(remaining);

@@ -72,6 +72,7 @@ export function CommandPalette({
   const inputRef = useRef<HTMLInputElement>(null);
   const prevFocusRef = useRef<HTMLElement | null>(null);
   const executedActionRef = useRef(false);
+  const overlayDownRef = useRef(false);
 
   useEffect(() => {
     if (!open || runtimeState) return;
@@ -661,8 +662,13 @@ export function CommandPalette({
     <div
       class="tachyon-cmdk-overlay"
       role="presentation"
+      onMouseDown={(ev) => {
+        overlayDownRef.current = ev.target === ev.currentTarget;
+      }}
       onClick={(ev) => {
-        if (ev.target === ev.currentTarget) onClose();
+        const fromOverlay = overlayDownRef.current;
+        overlayDownRef.current = false;
+        if (fromOverlay && ev.target === ev.currentTarget) onClose();
       }}
     >
       <div

@@ -359,7 +359,7 @@ export function InboundWizardSteps({
         listen_port: effectivePort,
         public_host: publicHost.trim() || asString(autoDefaults.public_host),
         public_port: effectivePort,
-        ...(effectivePort > 0 && trimmedPort.includes('-') ? { port_range: trimmedPort } : {}),
+        ...(effectivePort > 0 && trimmedPort.includes('-') ? { listen_port_range: trimmedPort } : {}),
         security: selectedProto.security || asString(autoDefaults.security, 'none'),
         country: country.trim().toUpperCase(),
         open_firewall_port: openFirewall,

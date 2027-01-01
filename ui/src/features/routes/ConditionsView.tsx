@@ -22,6 +22,7 @@ import {
   renderActionGlyph,
   renderServiceGlyph,
   useRouteActionBusy,
+  useSavedOrder,
 } from './studioHelpers';
 import { StudioDeckHeader } from './StudioDeckHeader';
 import {
@@ -68,9 +69,14 @@ export default function ConditionsView(_props: ScreenProps) {
     [entities.sections],
   );
 
+  const { ordered: orderedConditions, moveBy: saveMoveBy, moveTo: saveMoveTo } = useSavedOrder(
+    'tachyon_conditions_order_v1',
+    entities.conditions,
+    entityId,
+  );
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return entities.conditions.filter((c) => {
+    return orderedConditions.filter((c) => {
       const cid = entityId(c);
       if (selectedFilters.length > 0) {
         const match = selectedFilters.some((f) => {
@@ -159,6 +165,9 @@ export default function ConditionsView(_props: ScreenProps) {
     const nextList = [...prevList];
     nextList.splice(finalIdx, 0, nextList.splice(fromIdx, 1)[0]);
     if (prevStore) appStore.setState({ store: { ...prevStore, conditions: nextList } });
+    const targetId = prevList[finalIdx] ? entityId(prevList[finalIdx]) : '';
+    if (toIndex !== undefined && targetId) saveMoveTo(id, targetId);
+    else if (dir) saveMoveBy(id, dir);
   };
 
   const renderConditionCard = (cond: JsonRecord, idx: number, listLen: number) => {

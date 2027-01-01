@@ -1249,4 +1249,40 @@ describe('native AppShell & chrome', () => {
     expect(settingsBtn2.getAttribute('aria-expanded')).toBe('true');
     localStorage.removeItem(key);
   });
+
+  it('CommandPalette does not close when drag-select starts inside and releases on overlay (#35694)', async () => {
+    const { CommandPalette } = await import('../components/CommandPalette');
+    const onClose = vi.fn();
+    const root = mount(
+      <CommandPalette
+        open={true}
+        onClose={onClose}
+        navItems={[]}
+        onNavigate={() => {}}
+        onOpenThemes={() => {}}
+        onToggleEco={() => {}}
+        ecoActive={false}
+        uiMode="advanced"
+        onSetUiMode={() => {}}
+        layoutWidth="wide"
+        onSetLayoutWidth={() => {}}
+        onRestartService={() => {}}
+      />,
+    );
+    const overlay = root.querySelector('.tachyon-cmdk-overlay') as HTMLElement;
+    const box = root.querySelector('.tachyon-cmdk-box') as HTMLElement;
+    expect(overlay).not.toBeNull();
+    expect(box).not.toBeNull();
+    act(() => {
+      box.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+      overlay.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    expect(onClose).not.toHaveBeenCalled();
+
+    act(() => {
+      overlay.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+      overlay.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
 });

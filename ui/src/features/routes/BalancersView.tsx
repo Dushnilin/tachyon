@@ -24,6 +24,7 @@ import {
   indexRefsByEntity,
   renderActionGlyph,
   useRouteActionBusy,
+  useSavedOrder,
 } from './studioHelpers';
 import { StudioDeckHeader } from './StudioDeckHeader';
 /* @tachyon-full-only:start */
@@ -61,12 +62,17 @@ export default function BalancersView(_props: ScreenProps) {
     [entities.sections],
   );
 
+  const { ordered: orderedBalancers, moveBy: saveMoveBy, moveTo: saveMoveTo } = useSavedOrder(
+    'tachyon_balancers_order_v1',
+    entities.balancers,
+    entityId,
+  );
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     const poolModes = new Set([
       'sticky', 'least_load', 'weighted', 'hedged', 'throughput', 'quota', 'round_robin', 'random',
     ]);
-    return entities.balancers.filter((bal) => {
+    return orderedBalancers.filter((bal) => {
       const bt = asString(bal.balancer_type, 'urltest').toLowerCase();
       const mode = asString(bal.mode).toLowerCase();
       const isPool = bt === 'pool' || (bt === 'urltest' && poolModes.has(mode)) || parseStringList(bal.balancer_pool).length > 0;
@@ -155,6 +161,9 @@ export default function BalancersView(_props: ScreenProps) {
     const nextList = [...prevList];
     nextList.splice(finalIdx, 0, nextList.splice(fromIdx, 1)[0]);
     if (prevStore) appStore.setState({ store: { ...prevStore, balancers: nextList } });
+    const targetId = prevList[finalIdx] ? entityId(prevList[finalIdx]) : '';
+    if (toIndex !== undefined && targetId) saveMoveTo(id, targetId);
+    else if (dir) saveMoveBy(id, dir);
   };
 
   const renderBalancerCard = (bal: JsonRecord, idx: number, listLen: number) => {

@@ -2991,7 +2991,7 @@ pub struct InboundServer {
     pub listen: String,
     #[serde(default)]
     pub listen_port: u16,
-    #[serde(default)]
+    #[serde(default, alias = "port_range")]
     pub listen_port_range: String,
     #[serde(default)]
     pub public_host: String,
