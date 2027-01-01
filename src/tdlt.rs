@@ -1204,6 +1204,49 @@ impl RuleSetCompiler {
     }
 }
 
+pub fn inspect_trs_bytes(bytes: &[u8], limit: usize) -> Result<Value, String> {
+    let header = Header::parse(bytes)
+        .ok_or_else(|| "invalid TRS file: expected TSRS v2 header".to_string())?;
+    let img = TsrsView::parse(bytes)
+        .ok_or_else(|| "invalid TRS file: truncated or malformed payload".to_string())?;
+
+    let mut domains_exact = 0usize;
+    let mut domains_suffix = 0usize;
+    img.for_each_domain_entry(|_, flags| {
+        if (flags & DOM_FLAG_EXACT) != 0 {
+            domains_exact = domains_exact.saturating_add(1);
+        }
+        if (flags & DOM_FLAG_SUFFIX) != 0 {
+            domains_suffix = domains_suffix.saturating_add(1);
+        }
+    });
+
+    let (preview_items, preview_total) = img.preview_items(limit);
+    Ok(serde_json::json!({
+        "format": "TSRS v2",
+        "size_bytes": bytes.len(),
+        "sha256": sha256_hex(bytes),
+        "total_rules": header.total_rules,
+        "flags": {
+            "raw": header.flags,
+            "has_extra": (header.flags & HEADER_FLAG_HAS_EXTRA) != 0,
+            "dom_dict": (header.flags & HEADER_FLAG_DOM_DICT) != 0,
+            "v6_64bit": (header.flags & HEADER_FLAG_V6_64BIT) != 0,
+        },
+        "counts": {
+            "domains_exact": domains_exact,
+            "domains_suffix": domains_suffix,
+            "keywords": header.keywords_count,
+            "ipv4_intervals": header.v4_count,
+            "ipv6_intervals": header.v6_count,
+            "dest_ports": header.dest_ports_count,
+            "extra_bytes": header.extra_len,
+        },
+        "preview_total": preview_total,
+        "preview": preview_items,
+    }))
+}
+
 pub fn apply_delta(base_bytes: &[u8], patch_bytes: &[u8]) -> Result<Vec<u8>, DeltaError> {
     if patch_bytes.len() < 72 {
         return Err(DeltaError::PayloadTooShort);
@@ -1707,5 +1750,30 @@ mod tests {
             Some("release/tachyon/ai_all.trs.delta")
         );
         assert!(idx.lists[0].base_sha256_trs_delta.is_some());
+    }
+
+    #[test]
+    fn test_inspect_trs_bytes_reports_counts_and_preview() {
+        let mut b = RuleSetCompiler::new();
+        b.add_domain("exact.example");
+        b.add_suffix("suffix.example");
+        b.add_keyword("video");
+        b.add_cidr("198.51.100.0/24");
+        b.add_port_range(8080, 8081);
+        b.set_total_rules(5);
+        let built = b.finish();
+
+        let report = inspect_trs_bytes(&built, 10).expect("inspect valid TSRS v2");
+        assert_eq!(report["format"], "TSRS v2");
+        assert_eq!(report["total_rules"], 5);
+        assert_eq!(report["counts"]["domains_exact"], 1);
+        assert_eq!(report["counts"]["domains_suffix"], 1);
+        assert_eq!(report["counts"]["keywords"], 1);
+        assert_eq!(report["counts"]["ipv4_intervals"], 1);
+        assert_eq!(report["counts"]["dest_ports"], 1);
+        let preview = report["preview"].as_array().expect("preview array");
+        assert!(!preview.is_empty());
+
+        assert!(inspect_trs_bytes(b"NOT_A_TRS", 10).is_err());
     }
 }

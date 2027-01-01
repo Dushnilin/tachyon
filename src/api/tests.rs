@@ -4723,3 +4723,36 @@ fn test_extensions_userscript_ticket_and_bearer_cors() {
         .join()
         .unwrap();
 }
+
+#[test]
+fn test_apply_settings_save_payload_validates_scheduled_core_restart() {
+    let base = crate::store::GlobalSettings::default();
+    let ok_bool = apply_settings_save_payload(
+        &base,
+        &serde_json::json!({
+            "scheduled_core_restart_enabled": true,
+            "scheduled_core_restart_time": "03:45"
+        }),
+    )
+    .expect("valid bool payload should succeed");
+    assert!(ok_bool.scheduled_core_restart_enabled);
+    assert_eq!(ok_bool.scheduled_core_restart_time, "03:45");
+
+    let ok_str = apply_settings_save_payload(
+        &base,
+        &serde_json::json!({
+            "scheduled_core_restart_enabled": "1",
+            "scheduled_core_restart_time": "00:00"
+        }),
+    )
+    .expect("valid string bool payload should succeed");
+    assert!(ok_str.scheduled_core_restart_enabled);
+    assert_eq!(ok_str.scheduled_core_restart_time, "00:00");
+
+    let err = apply_settings_save_payload(
+        &base,
+        &serde_json::json!({ "scheduled_core_restart_time": "25:99" }),
+    )
+    .expect_err("invalid HH:MM must be rejected");
+    assert!(err.contains("scheduled_core_restart_time"), "{err}");
+}

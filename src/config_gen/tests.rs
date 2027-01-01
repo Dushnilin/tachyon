@@ -195,7 +195,7 @@ mod core_tests {
         store.sections[0].exclude_domains = vec!["sberbank.ru".to_string()];
         store.sections[0].excluded_ips = vec!["192.168.1.250".to_string()];
         store.sections[0].server_domain_rules =
-            vec!["src-src_native_desync=netflix.com, fast.com".to_string()];
+            vec!["desync-src_adaptive_desync=netflix.com, fast.com".to_string()];
         let cfg = compile_core_config(&store).expect("compile core config");
         assert_eq!(cfg["route"]["default_domain_resolver"], "dns-remote");
         let inbounds = cfg["inbounds"].as_array().unwrap();
@@ -218,7 +218,7 @@ mod core_tests {
             "section-level excluded_ips must not emit global outbound=direct shortcut"
         );
         assert!(rules.iter().any(|r| {
-            r["outbound"] == "src-src_native_desync"
+            r["outbound"] == "desync-src_adaptive_desync"
                 && r["type"] == "logical"
                 && r["mode"] == "and"
                 && r["rules"].as_array().is_some_and(|subs| {

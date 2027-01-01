@@ -951,6 +951,12 @@ impl RouterStoreData {
                     if let Some(v) = b.opt("component_auto_update_time") {
                         self.settings.component_auto_update_time = v.trim().to_string();
                     }
+                    if let Some(v) = b.opt("scheduled_core_restart_enabled") {
+                        self.settings.scheduled_core_restart_enabled = parse_bool(v);
+                    }
+                    if let Some(v) = b.opt("scheduled_core_restart_time") {
+                        self.settings.scheduled_core_restart_time = v.trim().to_string();
+                    }
                     if let Some(v) = b.opt("component_auto_update_window_start") {
                         self.settings.component_auto_update_window_start = v.trim().to_string();
                     } else if reset_omitted_fields {

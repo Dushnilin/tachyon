@@ -232,6 +232,32 @@ pub(super) fn apply_settings_save_payload(
             ));
         }
     }
+    if let Some(raw_time) = src
+        .get("scheduled_core_restart_time")
+        .and_then(Value::as_str)
+    {
+        let trimmed = raw_time.trim();
+        if !trimmed.is_empty() {
+            let valid = trimmed
+                .split_once(':')
+                .and_then(|(h, m)| {
+                    if m.contains(':') {
+                        return None;
+                    }
+                    let hh = h.trim().parse::<u8>().ok()?;
+                    let mm = m.trim().parse::<u8>().ok()?;
+                    Some(hh <= 23 && mm <= 59)
+                })
+                .unwrap_or(false);
+            if !valid {
+                return Err(
+                    "Invalid scheduled_core_restart_time: expected HH:MM (00:00-23:59)."
+                        .to_string(),
+                );
+            }
+        }
+    }
+
     let parsed_entware_dns_port = if let Some(port_val) = src.get("entware_dns_port") {
         let parsed = match port_val {
             Value::Number(n) => n.as_u64().and_then(|v| u16::try_from(v).ok()),
@@ -381,6 +407,7 @@ pub(super) fn apply_settings_save_payload(
                     | "stream_enabled"
                     | "torrserver_direct_enabled"
                     | "dns_reverse_mapping"
+                    | "scheduled_core_restart_enabled"
             ) && v.is_string()
             {
                 let parsed = matches!(

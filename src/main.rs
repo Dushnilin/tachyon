@@ -618,6 +618,8 @@ fn is_local_cli_subcommand(subcommand: &str) -> bool {
             | "rollback"
             | "update-lists"
             | "update_lists"
+            | "lists"
+            | "trs"
             | "import-legacy"
             | "import_legacy"
             | "explain"
@@ -1502,6 +1504,73 @@ fn main() -> anyhow::Result<()> {
                     Err(anyhow::anyhow!("{msg}"))
                 }
             }
+            "lists" => {
+                if args.get(1).map(String::as_str) != Some("update") {
+                    return Err(anyhow::anyhow!("usage: tachyon lists update [--json]"));
+                }
+                let res = updater::run_list_update_now(&core).await;
+                let ok = res
+                    .get("ok")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false);
+                if args.iter().any(|a| a == "--json") {
+                    println!("{}", crate::store::to_json_string_pretty_via_compact(&res)?);
+                } else {
+                    print!("{}", yaml_codec::to_yaml_string(&res));
+                }
+                if ok {
+                    Ok(())
+                } else {
+                    let msg = res
+                        .pointer("/result/message")
+                        .or_else(|| res.get("error"))
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("List update failed");
+                    Err(anyhow::anyhow!("{msg}"))
+                }
+            }
+            "trs" => {
+                if args.get(1).map(String::as_str) != Some("inspect") {
+                    return Err(anyhow::anyhow!(
+                        "usage: tachyon trs inspect <path> [--limit N] [--json]"
+                    ));
+                }
+                let mut target_path: Option<String> = None;
+                let mut limit: usize = 20;
+                let mut as_json = false;
+                let mut i = 2usize;
+                while i < args.len() {
+                    match args[i].as_str() {
+                        "--json" => {
+                            as_json = true;
+                            i += 1;
+                        }
+                        "--limit" if i + 1 < args.len() => {
+                            limit = args[i + 1].parse::<usize>().unwrap_or(20).min(500);
+                            i += 2;
+                        }
+                        a if !a.starts_with('-') && target_path.is_none() => {
+                            target_path = Some(a.to_string());
+                            i += 1;
+                        }
+                        _ => i += 1,
+                    }
+                }
+                let Some(path) = target_path else {
+                    return Err(anyhow::anyhow!(
+                        "usage: tachyon trs inspect <path> [--limit N] [--json]"
+                    ));
+                };
+                let bytes = std::fs::read(&path)?;
+                let rep =
+                    tdlt::inspect_trs_bytes(&bytes, limit).map_err(|e| anyhow::anyhow!("{e}"))?;
+                if as_json {
+                    println!("{}", crate::store::to_json_string_pretty_via_compact(&rep)?);
+                } else {
+                    print!("{}", yaml_codec::to_yaml_string(&rep));
+                }
+                Ok(())
+            }
             "import-legacy" | "import_legacy" => {
                 let mut candidate = state.data.read().await.clone();
                 let count = match (args.get(1), args.get(2)) {
@@ -2258,6 +2327,8 @@ mod tests {
         assert!(is_local_cli_subcommand("status"));
         assert!(is_local_cli_subcommand("update-lists"));
         assert!(is_local_cli_subcommand("update_lists"));
+        assert!(is_local_cli_subcommand("lists"));
+        assert!(is_local_cli_subcommand("trs"));
         assert!(!is_local_cli_subcommand("reload"));
         assert!(!is_local_cli_subcommand("start"));
         assert!(!is_local_cli_subcommand("stop"));

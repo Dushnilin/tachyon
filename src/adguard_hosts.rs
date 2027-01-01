@@ -3601,11 +3601,24 @@ fn has_active_adguard_or_hosts_config(
 
 /// Spawn background periodic updater for configured hosts/AdGuard lists and continuous
 /// DNS block telemetry sync from `tachyon-core`.
+pub(crate) fn adguard_hosts_retry_delay_secs(consecutive_failures: u32) -> i64 {
+    match consecutive_failures {
+        0 => 0,
+        1 => 60,
+        2 => 180,
+        3 => 600,
+        4 => 1800,
+        _ => 3600,
+    }
+}
+
 pub fn spawn_adguard_hosts_loop(state: Arc<AppState>, core: Arc<CoreManager>) {
     tokio::spawn(async move {
         // Short initial grace delay so core startup and interface bring-up finish first.
         tokio::time::sleep(std::time::Duration::from_secs(10)).await;
         let mut next_retry_at: i64 = 0;
+        let mut consecutive_failures: u32 = 0;
+        let mut prev_urls: Vec<String> = Vec::new();
         loop {
             let rt_dir = runtime_state_dir();
             let (urls, schedule, hosts_or_adguard_active, should_cleanup_orphans) = {
@@ -3616,6 +3629,11 @@ pub fn spawn_adguard_hosts_loop(state: Arc<AppState>, core: Arc<CoreManager>) {
                 let cleanup = active_urls.is_empty() && !has_hosts_secs;
                 (active_urls, auto_update_schedule(&store), active, cleanup)
             };
+            if urls != prev_urls {
+                consecutive_failures = 0;
+                next_retry_at = 0;
+                prev_urls = urls.clone();
+            }
             if should_cleanup_orphans && cleanup_orphan_adguard_files_in(&rt_dir) {
                 let running = { state.live.read().await.core_running };
                 if running {
@@ -3628,8 +3646,15 @@ pub fn spawn_adguard_hosts_loop(state: Arc<AppState>, core: Arc<CoreManager>) {
             if should_trigger_hosts_update(!urls.is_empty(), schedule, last_ts, now, next_retry_at)
             {
                 match Box::pin(update_hosts_lists_in(&rt_dir, &state, &core, true)).await {
-                    Ok(_) => next_retry_at = 0,
-                    Err(_) => next_retry_at = now.saturating_add(60),
+                    Ok(_) => {
+                        consecutive_failures = 0;
+                        next_retry_at = 0;
+                    }
+                    Err(_) => {
+                        consecutive_failures = consecutive_failures.saturating_add(1);
+                        next_retry_at = now
+                            .saturating_add(adguard_hosts_retry_delay_secs(consecutive_failures));
+                    }
                 }
             }
 
@@ -4991,5 +5016,16 @@ example.com#%#//scriptlet('noop')
         assert!(!orphan_trs.exists());
         assert!(!orphan_json.exists());
         let _ = std::fs::remove_dir_all(&rt_dir);
+    }
+
+    #[test]
+    fn test_adguard_hosts_retry_delay_backoff_and_cap() {
+        assert_eq!(adguard_hosts_retry_delay_secs(0), 0);
+        assert_eq!(adguard_hosts_retry_delay_secs(1), 60);
+        assert_eq!(adguard_hosts_retry_delay_secs(2), 180);
+        assert_eq!(adguard_hosts_retry_delay_secs(3), 600);
+        assert_eq!(adguard_hosts_retry_delay_secs(4), 1800);
+        assert_eq!(adguard_hosts_retry_delay_secs(5), 3600);
+        assert_eq!(adguard_hosts_retry_delay_secs(100), 3600);
     }
 }
