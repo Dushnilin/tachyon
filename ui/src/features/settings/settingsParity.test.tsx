@@ -3189,4 +3189,141 @@ describe('Settings 9 tabs (100% parity + widgets + Updates + Telegram)', () => {
       'https://github.com/Dushnilin/tachyon/compare/2679d0c...9aa0d98',
     );
   });
+
+  it('ImportProfileModalContent surfaces success=false error and keeps modal open', async () => {
+    const modalStore = await import('../../store/modalStore');
+    vi.spyOn(endpoints.snapshots, 'list').mockResolvedValue({ success: true, snapshots: [] });
+    vi.spyOn(endpoints.snapshots, 'importSnapshot').mockResolvedValue({
+      success: false,
+      message: 'Некорректный JSON',
+    });
+    const root = mount(<SnapshotsWidget />);
+    await flushPromises();
+    const importBtn = Array.from(root.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Импорт профиля'),
+    ) as HTMLButtonElement;
+    expect(importBtn).not.toBeNull();
+    act(() => importBtn.click());
+    await flushPromises();
+
+    const activeModal = modalStore.getModals().at(-1);
+    expect(activeModal).toBeDefined();
+    const modalRoot = mount(<>{activeModal?.content}</>);
+    const modal = modalRoot.querySelector('[data-snapshot-import-modal]')!;
+    expect(modal).not.toBeNull();
+    const textarea = modal.querySelector('textarea') as HTMLTextAreaElement;
+    act(() => {
+      textarea.value = '{"broken": true}';
+      textarea.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await flushPromises();
+    const submitBtn = Array.from(modal.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === 'Импорт',
+    ) as HTMLButtonElement;
+    await act(async () => {
+      submitBtn.click();
+    });
+    await flushPromises(4);
+
+    const alert = modalRoot.querySelector('[role="alert"]');
+    expect(alert?.textContent).toContain('Некорректный JSON');
+    expect(modalStore.getModals().length).toBeGreaterThan(0);
+    closeAllModals();
+  });
+
+  it('RecoveryBundleWidget re-syncs draftStore DNS settings on restore and uses custom filename', async () => {
+    const modalStore = await import('../../store/modalStore');
+    vi.spyOn(endpoints.diagnostics, 'recoveryBundle').mockResolvedValue({
+      ok: true,
+      yaml: 'schema_version: 1\nformat: yaml\n',
+      bundle: { files: [], manifest_sha256: 'abc123def456' },
+    });
+    const dlAnchorClick = vi
+      .spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementation(() => {});
+    const capturedDownloads: string[] = [];
+    const origCreate = document.createElement.bind(document);
+    vi.spyOn(document, 'createElement').mockImplementation((tag: string) => {
+      const el = origCreate(tag);
+      if (tag.toLowerCase() === 'a') {
+        const origSetAttr = el.setAttribute.bind(el);
+        el.setAttribute = (k: string, v: string) => {
+          if (k === 'download') capturedDownloads.push(v);
+          return origSetAttr(k, v);
+        };
+        Object.defineProperty(el, 'download', {
+          configurable: true,
+          get: () => capturedDownloads[capturedDownloads.length - 1] ?? '',
+          set: (v: string) => {
+            capturedDownloads.push(v);
+          },
+        });
+      }
+      return el;
+    });
+    vi.spyOn(endpoints.diagnostics, 'verifyRecovery').mockResolvedValue({
+      ok: true,
+      valid: true,
+      checked_files: 1,
+      format: 'yaml',
+      include_secrets: true,
+      categories: ['settings'],
+      counts: { settings: 1 },
+    });
+    vi.spyOn(endpoints.diagnostics, 'restoreRecovery').mockResolvedValue({
+      ok: true,
+      restored_categories: ['settings'],
+    });
+    vi.spyOn(endpoints.bootstrap, 'get').mockResolvedValue({
+      edition: 'full',
+      store: {
+        settings: {
+          dns_type: 'doh',
+          dns_servers: ['https://dns.google/dns-query'],
+        },
+      },
+    } as never);
+
+    const root = mount(<RecoveryBundleWidget />);
+    const pathInput = root.querySelector('input[type="text"]') as HTMLInputElement;
+    act(() => {
+      pathInput.value = 'my-router';
+      pathInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await flushPromises();
+    const dlBtn = Array.from(root.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Скачать YAML'),
+    ) as HTMLButtonElement;
+    act(() => dlBtn.click());
+    await flushPromises(4);
+    expect(capturedDownloads).toContain('my-router.yaml');
+    dlAnchorClick.mockRestore();
+
+    const fileInput = root.querySelector('input[type="file"]') as HTMLInputElement;
+    Object.defineProperty(fileInput, 'files', {
+      configurable: true,
+      value: [{ text: () => Promise.resolve('schema_version: 1\n') }],
+    });
+    act(() => fileInput.dispatchEvent(new Event('change', { bubbles: true })));
+    await flushPromises(4);
+
+    const restoreBtn = root.querySelector('[data-recovery-restore-btn]') as HTMLButtonElement;
+    await act(async () => {
+      restoreBtn.click();
+    });
+    await flushPromises(2);
+    const activeModal = modalStore.getModals().at(-1);
+    expect(activeModal).toBeDefined();
+    const confirmRoot = mount(<>{activeModal?.content}</>);
+    const confirmBtn = confirmRoot.querySelector('.btn-primary') as HTMLButtonElement;
+    await act(async () => {
+      confirmBtn.click();
+    });
+    await flushPromises(6);
+
+    expect(draftStore.getScopeValues('settings').dns_type).toBe('doh');
+    expect(draftStore.getScopeValues('settings').dns_servers).toEqual([
+      'https://dns.google/dns-query',
+    ]);
+  });
 });

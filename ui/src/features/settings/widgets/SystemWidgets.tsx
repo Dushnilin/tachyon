@@ -25,28 +25,13 @@ export function WatchdogWidget() {
     }
   }, []);
 
-  useEffect(() => {
-    void load();
-    const timer = window.setInterval(() => {
-      if (typeof document === 'undefined' || !document.hidden) {
-        void load();
-      }
-    }, 10_000);
-    return () => window.clearInterval(timer);
-  }, [load]);
+  usePoll(load);
 
-  const act = async (action: 'start' | 'stop' | 'reset_backoff') => {
-    setBusy(true);
-    try {
-      await endpoints.diagnostics.watchdogAction(action);
-      await load();
-      showToast(tr(`Команда Watchdog выполнена: ${action}`, `Watchdog action done: ${action}`), 'success');
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : tr('Ошибка Watchdog', 'Watchdog error'), 'error');
-    } finally {
-      setBusy(false);
-    }
-  };
+  const act = (action: 'start' | 'stop' | 'reset_backoff') => runTask(setBusy, async () => {
+    await endpoints.diagnostics.watchdogAction(action);
+    await load();
+    showToast(tr(`Команда Watchdog выполнена: ${action}`, `Watchdog action done: ${action}`), 'success');
+  }, tr('Ошибка Watchdog', 'Watchdog error'));
 
   const WATCHDOG_MODE_LABELS: Record<string, { ru: string; en: string }> = {
     observe: { ru: 'Только наблюдение', en: 'Observe only' },
@@ -137,6 +122,58 @@ function formatByteSize(bytes?: number): string {
   return bytes < 1024 ? `${bytes} B` : bytes < 1048576 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / 1048576).toFixed(2)} MB`;
 }
 
+const objOf = (v: unknown) => (v && typeof v === 'object' ? (v as Record<string, unknown>) : null);
+const asErr = (e: unknown, fb: string) => (e instanceof Error ? e.message : fb);
+const ensureOk = (r: Record<string, unknown>, fb: string) => {
+  if (r.success === false) throw new Error(String(r.message ?? r.error ?? fb));
+};
+
+const runTask = async (setBusy: (b: boolean) => void, fn: () => Promise<void>, fb: string) => {
+  setBusy(true);
+  try {
+    await fn();
+  } catch (err) {
+    showToast(asErr(err, fb), 'error');
+  } finally {
+    setBusy(false);
+  }
+};
+
+const usePoll = (load: () => Promise<void>) => {
+  useEffect(() => {
+    void load();
+    const t = window.setInterval(() => {
+      if (typeof document === 'undefined' || !document.hidden) void load();
+    }, 10_000);
+    return () => window.clearInterval(t);
+  }, [load]);
+};
+
+async function syncAfterRestore() {
+  const next = await refreshBootstrap();
+  if (next?.store) draftStore.initBaseline(next.store);
+}
+
+async function readExportChunks(): Promise<Record<string, unknown>> {
+  let acc = '';
+  for (let offset = 0; ; ) {
+    const chunkResp = await endpoints.snapshots.exportSnapshot({
+      target: `read-chunk:${offset}:32768`,
+    });
+    const piece = typeof chunkResp.chunk === 'string' ? chunkResp.chunk : '';
+    acc += piece;
+    if (chunkResp.eof || !piece) break;
+    offset += piece.length;
+  }
+  return JSON.parse(acc.trim()) as Record<string, unknown>;
+}
+
+function resolveRecoveryDownloadName(rawInput: string): string {
+  const base = rawInput.trim().split(/[/\\]/).pop()?.replace(/[^\w.-]+/g, '_') ?? '';
+  if (!base) return `tachyon-recovery-${Date.now()}.yaml`;
+  return /\.(ya?ml|json)$/i.test(base) ? base : `${base}.yaml`;
+}
+
 function ImportProfileModalContent({ onImported }: { onImported: () => Promise<void> }) {
   const [spec, setSpec] = useState('');
   const [preserveCurrent, setPreserveCurrent] = useState(true);
@@ -153,12 +190,16 @@ function ImportProfileModalContent({ onImported }: { onImported: () => Promise<v
     setBusy(true);
     setError('');
     try {
-      await endpoints.snapshots.importSnapshot({ spec: trimmed, preserve_subscriptions: preserveCurrent });
+      const target = await uploadTransferCodeIfNeeded(trimmed);
+      ensureOk(
+        await endpoints.snapshots.importSnapshot({ spec: target, preserve_subscriptions: preserveCurrent }),
+        tr('Ошибка импорта профиля', 'Profile import failed'),
+      );
       await onImported();
       showToast(tr('Профиль импортирован', 'Profile imported'), 'success');
       closeModal();
     } catch (err) {
-      setError(err instanceof Error ? err.message : tr('Ошибка импорта профиля', 'Profile import failed'));
+      setError(asErr(err, tr('Ошибка импорта профиля', 'Profile import failed')));
     } finally {
       setBusy(false);
     }
@@ -196,17 +237,10 @@ function ImportProfileModalContent({ onImported }: { onImported: () => Promise<v
 }
 
 function formatSnapshotTime(raw?: number | string): string {
-  if (raw === undefined || raw === null || raw === '') return '';
-  if (typeof raw === 'number' && Number.isFinite(raw)) {
-    const ms = raw > 1e12 ? raw : raw * 1000;
-    return new Date(ms).toLocaleString();
-  }
-  const num = Number(raw);
-  if (Number.isFinite(num) && /^\d+$/.test(String(raw).trim())) {
-    const ms = num > 1e12 ? num : num * 1000;
-    return new Date(ms).toLocaleString();
-  }
-  return String(raw);
+  if (raw == null || raw === '') return '';
+  const s = String(raw).trim();
+  const n = typeof raw === 'number' ? raw : /^\d+$/.test(s) ? Number(s) : NaN;
+  return Number.isFinite(n) ? new Date(n > 1e12 ? n : n * 1000).toLocaleString() : s;
 }
 
 function formatTransferCountsSummary(
@@ -214,24 +248,21 @@ function formatTransferCountsSummary(
   sectionNames?: unknown,
 ): string {
   if (!counts || typeof counts !== 'object') return '';
-  const parts: string[] = [];
-  parts.push(`${tr('Секции', 'Sections')}: ${Number(counts.sections ?? 0)}`);
-  parts.push(`${tr('Узлы', 'Nodes')}: ${Number(counts.servers ?? counts.nodes ?? 0)}`);
-  if (Number(counts.sources ?? counts.subscriptions ?? 0) > 0) {
-    parts.push(`${tr('Подписки', 'Subscriptions')}: ${Number(counts.sources ?? counts.subscriptions)}`);
-  }
-  if (Number(counts.balancers ?? 0) > 0) {
-    parts.push(`${tr('Балансировщики', 'Balancers')}: ${Number(counts.balancers)}`);
-  }
-  if (Number(counts.conditions ?? 0) > 0) {
-    parts.push(`${tr('Условия', 'Conditions')}: ${Number(counts.conditions)}`);
-  }
-  if (Number(counts.files ?? 0) > 0) {
-    parts.push(`${tr('Файлы', 'Files')}: ${Number(counts.files)}`);
-  }
+  const n = (v: unknown) => Number(v ?? 0);
+  const parts = [
+    `${tr('Секции', 'Sections')}: ${n(counts.sections)}`,
+    `${tr('Узлы', 'Nodes')}: ${n(counts.servers ?? counts.nodes)}`,
+  ];
+  const opt: Array<[number, string]> = [
+    [n(counts.sources ?? counts.subscriptions), tr('Подписки', 'Subscriptions')],
+    [n(counts.balancers), tr('Балансировщики', 'Balancers')],
+    [n(counts.conditions), tr('Условия', 'Conditions')],
+    [n(counts.files), tr('Файлы', 'Files')],
+  ];
+  for (const [val, lbl] of opt) if (val > 0) parts.push(`${lbl}: ${val}`);
   let text = parts.join(' · ');
   if (Array.isArray(sectionNames) && sectionNames.length > 0) {
-    const names = sectionNames.map((n) => String(n)).filter(Boolean);
+    const names = sectionNames.map(String).filter(Boolean);
     if (names.length > 0) {
       text += ` (${names.slice(0, 6).join(', ')}${names.length > 6 ? '…' : ''})`;
     }
@@ -242,37 +273,28 @@ function formatTransferCountsSummary(
 function normalizeTransferInput(rawText: string): string {
   const trimmed = rawText.trim();
   const parsed = parseYamlOrJsonObject(trimmed);
-  if (parsed && typeof parsed === 'object') {
-    if (typeof parsed.code === 'string' && parsed.code.trim()) {
-      return parsed.code.trim();
-    }
-    if (typeof parsed.transfer_code === 'string' && parsed.transfer_code.trim()) {
-      return parsed.transfer_code.trim();
-    }
-    if (typeof parsed.ticket === 'string' && parsed.ticket.trim()) {
-      return parsed.ticket.trim();
-    }
-  }
-  return trimmed;
+  const v = parsed?.code ?? parsed?.transfer_code ?? parsed?.ticket;
+  return typeof v === 'string' && v.trim() ? v.trim() : trimmed;
 }
 
 function bytesToBase64(bytes: Uint8Array): string {
-  let binary = '';
-  for (let i = 0; i < bytes.length; i += 1) {
-    binary += String.fromCharCode(bytes[i]);
-  }
-  return btoa(binary);
+  let b = '';
+  for (let i = 0; i < bytes.length; i++) b += String.fromCharCode(bytes[i]);
+  return btoa(b);
 }
 
 async function uploadTransferCodeIfNeeded(rawCode: string): Promise<string> {
   const clean = rawCode.trim();
   if (clean.length <= 8192) return clean;
-  await endpoints.snapshots.importSnapshot({ spec: 'chunk-init' });
+  ensureOk(await endpoints.snapshots.importSnapshot({ spec: 'chunk-init' }), 'Upload failed');
   const bytes = new TextEncoder().encode(clean);
-  const chunkByteSize = 24576;
-  for (let offset = 0; offset < bytes.length; offset += chunkByteSize) {
-    const slice = bytes.subarray(offset, Math.min(bytes.length, offset + chunkByteSize));
-    await endpoints.snapshots.importSnapshot({ spec: `chunk-append:${bytesToBase64(slice)}` });
+  for (let offset = 0; offset < bytes.length; offset += 24576) {
+    ensureOk(
+      await endpoints.snapshots.importSnapshot({
+        spec: `chunk-append:${bytesToBase64(bytes.subarray(offset, offset + 24576))}`,
+      }),
+      'Upload failed',
+    );
   }
   return '/tmp/tachyon-snapshot-import.yaml';
 }
@@ -281,36 +303,17 @@ async function fetchScopedTransferCode(
   scope: 'routes' | 'full' | 'template',
 ): Promise<{ code: string; counts?: Record<string, unknown>; sectionNames?: unknown }> {
   const resp = await endpoints.snapshots.exportSnapshot({ target: `code:${scope}` });
-  if (resp.success === false) {
-    throw new Error(String(resp.message ?? resp.error ?? tr('Ошибка экспорта кода', 'Failed to export code')));
-  }
+  ensureOk(resp, tr('Ошибка экспорта кода', 'Failed to export code'));
   if (resp.chunked_export) {
-    let acc = '';
-    const step = 32768;
-    for (let offset = 0; ; ) {
-      const chunkResp = await endpoints.snapshots.exportSnapshot({
-        target: `read-chunk:${offset}:${step}`,
-      });
-      const piece = typeof chunkResp.chunk === 'string' ? chunkResp.chunk : '';
-      acc += piece;
-      if (chunkResp.eof || !piece) break;
-      offset += piece.length;
-    }
-    const parsed = JSON.parse(acc.trim()) as Record<string, unknown>;
-    const prof =
-      parsed.profile && typeof parsed.profile === 'object'
-        ? (parsed.profile as Record<string, unknown>)
-        : parsed;
+    const parsed = await readExportChunks();
+    const prof = objOf(parsed.profile) ?? parsed;
     return {
       code: String(prof.transfer_code ?? prof.code ?? '').trim(),
       counts: (prof.counts ?? resp.counts) as Record<string, unknown> | undefined,
       sectionNames: prof.section_names ?? resp.section_names,
     };
   }
-  const profile =
-    resp.profile && typeof resp.profile === 'object'
-      ? (resp.profile as Record<string, unknown>)
-      : undefined;
+  const profile = objOf(resp.profile);
   return {
     code: String(resp.code ?? resp.ticket ?? profile?.transfer_code ?? profile?.code ?? '').trim(),
     counts: (resp.counts ?? profile?.counts) as Record<string, unknown> | undefined,
@@ -341,7 +344,7 @@ function CopyTransferCodeModalContent() {
       })
       .catch((err) => {
         if (!active) return;
-        const msg = err instanceof Error ? err.message : tr('Ошибка экспорта кода', 'Failed to generate transfer code');
+        const msg = asErr(err, tr('Ошибка экспорта кода', 'Failed to generate transfer code'));
         setError(msg);
         setSummary('');
       })
@@ -503,7 +506,7 @@ function PasteTransferCodeModalContent({ onApplied }: { onApplied: () => Promise
         `${tr('Тип кода', 'Code type')}: ${scopeLabel}${summary ? ` · ${summary}` : ''}`,
       );
     } catch (err) {
-      const msg = err instanceof Error ? err.message : tr('Некорректный код переноса', 'Invalid transfer code');
+      const msg = asErr(err, tr('Некорректный код переноса', 'Invalid transfer code'));
       setPreviewError(msg);
       setPreviewText('');
     } finally {
@@ -537,7 +540,7 @@ function PasteTransferCodeModalContent({ onApplied }: { onApplied: () => Promise
       showToast(tr('Код переноса импортирован', 'Transfer code imported'), 'success');
       closeModal();
     } catch (err) {
-      const msg = err instanceof Error ? err.message : tr('Ошибка импорта кода', 'Import code failed');
+      const msg = asErr(err, tr('Ошибка импорта кода', 'Import code failed'));
       setPreviewError(msg);
       showToast(msg, 'error');
     } finally {
@@ -657,82 +660,59 @@ export function SnapshotsWidget() {
     }
   }, []);
 
-  useEffect(() => {
-    void load();
-    const timer = window.setInterval(() => {
-      if (typeof document === 'undefined' || !document.hidden) {
-        void load();
-      }
-    }, 10_000);
-    return () => window.clearInterval(timer);
-  }, [load]);
+  usePoll(load);
 
-  const save = async () => {
-    setBusy(true);
-    try {
-      await endpoints.snapshots.save({ name: label.trim() || `manual-${Date.now()}` });
-      setLabel('');
-      await load();
-      showToast(tr('Снимок сохранён', 'Snapshot saved'), 'success');
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : tr('Ошибка снимка', 'Snapshot error'), 'error');
-    } finally {
-      setBusy(false);
-    }
-  };
+  const save = () => runTask(setBusy, async () => {
+    ensureOk(
+      await endpoints.snapshots.save({ name: label.trim() || `manual-${Date.now()}` }),
+      tr('Ошибка снимка', 'Snapshot error'),
+    );
+    setLabel('');
+    await load();
+    showToast(tr('Снимок сохранён', 'Snapshot saved'), 'success');
+  }, tr('Ошибка снимка', 'Snapshot error'));
 
   const restore = async (fileKey: string) => {
-    const ok = await confirmDialog({
+    if (!await confirmDialog({
       title: tr('Восстановить снимок?', 'Restore snapshot?'),
       message: tr(
         'Текущая конфигурация будет заменена выбранным снимком.',
         'Current configuration will be replaced by the selected snapshot.',
       ),
       confirmLabel: tr('Восстановить', 'Restore'),
-    });
-    if (!ok) return;
-    setBusy(true);
-    try {
-      await endpoints.snapshots.restore({ file: fileKey });
-      await refreshBootstrap();
-      draftStore.initBaseline(undefined);
-      showToast(tr('Снимок восстановлен', 'Snapshot restored'), 'success');
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : tr('Ошибка восстановления', 'Restore failed'), 'error');
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const remove = async (fileKey: string) => {
-    setBusy(true);
-    try {
-      await endpoints.snapshots.delete({ file: fileKey });
-      await load();
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : tr('Ошибка удаления', 'Delete failed'), 'error');
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const downloadSnapshot = async (fileKey: string) => {
-    setBusy(true);
-    try {
-      const resp = await endpoints.snapshots.exportSnapshot({ file: fileKey });
-      const yaml = typeof resp.yaml === 'string' && resp.yaml.trim() ? resp.yaml : '';
-      const base = `tachyon-snapshot-${fileKey.replace(/[^a-z0-9._-]+/gi, '_')}`;
-      downloadBlobFile(
-        yaml || JSON.stringify(resp, null, 2),
-        `${base}.${yaml ? 'yaml' : 'json'}`,
-        yaml ? 'application/x-yaml' : 'application/json',
+    })) return;
+    await runTask(setBusy, async () => {
+      ensureOk(
+        await endpoints.snapshots.restore({ file: fileKey }) as Record<string, unknown>,
+        tr('Ошибка восстановления', 'Restore failed'),
       );
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : tr('Ошибка выгрузки снимка', 'Export failed'), 'error');
-    } finally {
-      setBusy(false);
-    }
+      await syncAfterRestore();
+      showToast(tr('Снимок восстановлен', 'Snapshot restored'), 'success');
+    }, tr('Ошибка восстановления', 'Restore failed'));
   };
+
+  const remove = (fileKey: string) => runTask(setBusy, async () => {
+    ensureOk(
+      await endpoints.snapshots.delete({ file: fileKey }) as Record<string, unknown>,
+      tr('Ошибка удаления', 'Delete failed'),
+    );
+    await load();
+  }, tr('Ошибка удаления', 'Delete failed'));
+
+  const downloadSnapshot = (fileKey: string) => runTask(setBusy, async () => {
+    const resp = await endpoints.snapshots.exportSnapshot({ file: fileKey });
+    ensureOk(resp, tr('Ошибка выгрузки снимка', 'Export failed'));
+    const yaml = typeof resp.yaml === 'string' && resp.yaml.trim() ? resp.yaml : '';
+    const base = `tachyon-snapshot-${fileKey.replace(/[^a-z0-9._-]+/gi, '_')}`;
+    const body = yaml
+      ? yaml
+      : JSON.stringify(resp.chunked_export ? await readExportChunks() : (resp.profile ?? resp), null, 2);
+    downloadBlobFile(
+      body,
+      `${base}.${yaml ? 'yaml' : 'json'}`,
+      yaml ? 'application/x-yaml' : 'application/json',
+    );
+  }, tr('Ошибка выгрузки снимка', 'Export failed'));
 
   const openCopyTransferCodeModal = () => {
     openModal({
@@ -750,7 +730,7 @@ export function SnapshotsWidget() {
         <PasteTransferCodeModalContent
           onApplied={async () => {
             await load();
-            await refreshBootstrap();
+            await syncAfterRestore();
           }}
         />
       ),
@@ -808,7 +788,7 @@ export function SnapshotsWidget() {
         ),
       });
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Diff', 'error');
+      showToast(asErr(err, 'Diff'), 'error');
     } finally {
       setBusy(false);
     }
@@ -822,7 +802,7 @@ export function SnapshotsWidget() {
         <ImportProfileModalContent
           onImported={async () => {
             await load();
-            await refreshBootstrap();
+            await syncAfterRestore();
           }}
         />
       ),
@@ -985,47 +965,49 @@ export function RecoveryBundleWidget() {
   const [busy, setBusy] = useState(false);
   const verifyFileRef = useRef<HTMLInputElement>(null);
 
-  const exportBundle = async () => {
+  const exportBundle = () => {
     if (!exportCats.length) return;
-    setBusy(true);
-    try {
+    void runTask(setBusy, async () => {
       const resp = await endpoints.diagnostics.recoveryBundle(includeSecrets, exportCats);
       const bundle = (resp.bundle ?? resp) as Record<string, unknown>;
       const yaml = typeof resp.yaml === 'string' && resp.yaml.trim() ? resp.yaml : toYaml(bundle);
-      downloadBlobFile(yaml, `tachyon-recovery-${Date.now()}.yaml`, 'application/x-yaml');
+      downloadBlobFile(yaml, resolveRecoveryDownloadName(savePath), 'application/x-yaml');
       const filesCount = Array.isArray(bundle.files) ? bundle.files.length : 0;
       const sha = String(bundle.manifest_sha256 ?? '').slice(0, 12);
       setVerifyOk(true);
       setVerifyStatus(`${tr('Выгружено файлов', 'Exported files')}: ${filesCount}${sha ? ` · SHA: ${sha}` : ''}`);
       showToast(tr('Пакет восстановления выгружен', 'Recovery bundle exported'), 'success');
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : tr('Ошибка экспорта', 'Export failed'), 'error');
-    } finally {
-      setBusy(false);
-    }
+    }, tr('Ошибка экспорта', 'Export failed'));
   };
 
-  const saveToDisk = async () => {
+  const saveToDisk = () => {
     const p = savePath.trim();
     if (!p || !exportCats.length) return;
-    setBusy(true);
-    try {
-      const resp = await endpoints.diagnostics.saveRecoveryBundle({
-        include_secrets: includeSecrets,
-        save_path: p,
-        categories: exportCats,
-      });
-      setVerifyOk(true);
-      setVerifyStatus(`${tr('Сохранено в', 'Saved to')}: ${String(resp.saved_path ?? p)}`);
-      showToast(tr('Пакет сохранён на диск', 'Saved to disk'), 'success');
-    } catch (err) {
-      setVerifyOk(false);
-      const msg = err instanceof Error ? err.message : tr('Ошибка сохранения', 'Save failed');
-      setVerifyStatus(msg);
-      showToast(msg, 'error');
-    } finally {
-      setBusy(false);
-    }
+    void runTask(setBusy, async () => {
+      try {
+        const resp = await endpoints.diagnostics.saveRecoveryBundle({
+          include_secrets: includeSecrets,
+          save_path: p,
+          categories: exportCats,
+        });
+        setVerifyOk(true);
+        setVerifyStatus(`${tr('Сохранено в', 'Saved to')}: ${String(resp.saved_path ?? p)}`);
+        showToast(tr('Пакет сохранён на диск', 'Saved to disk'), 'success');
+      } catch (err) {
+        const msg = asErr(err, tr('Ошибка сохранения', 'Save failed'));
+        setVerifyOk(false);
+        setVerifyStatus(msg);
+        throw new Error(msg);
+      }
+    }, tr('Ошибка сохранения', 'Save failed'));
+  };
+
+  const failVerify = (msg: string) => {
+    setVerifyOk(false);
+    setLoadedSrc(null);
+    setBundleCats([]);
+    setRestoreCats([]);
+    setVerifyStatus(msg);
   };
 
   const runVerify = async (src: { raw?: string; path?: string }) => {
@@ -1033,16 +1015,17 @@ export function RecoveryBundleWidget() {
     try {
       const resp = await endpoints.diagnostics.verifyRecovery(src);
       const ok = resp.ok !== false && resp.valid !== false && (!Array.isArray(resp.errors) || !resp.errors.length);
-      setVerifyOk(ok);
       if (ok) {
         const filesCount = Number(resp.checked_files ?? resp.file_count ?? resp.files_checked ?? 0);
         const fmt = String(resp.format ?? 'yaml').toUpperCase();
         const cats = Array.isArray(resp.categories)
           ? resp.categories.map(String).filter((c) => ALL_RECOVERY_IDS.includes(c))
           : [];
-        const rawCounts = (resp.counts && typeof resp.counts === 'object' ? resp.counts : {}) as Record<string, unknown>;
         const counts: Record<string, number> = {};
-        for (const [k, v] of Object.entries(rawCounts)) counts[k] = Number(v ?? 0);
+        if (resp.counts && typeof resp.counts === 'object') {
+          for (const [k, v] of Object.entries(resp.counts)) counts[k] = Number(v ?? 0);
+        }
+        setVerifyOk(true);
         setLoadedSrc(src);
         setBundleCats(cats);
         setBundleCounts(counts);
@@ -1050,18 +1033,11 @@ export function RecoveryBundleWidget() {
         setRestoreCats(cats);
         setVerifyStatus(`${tr('Пакет корректен', 'Bundle valid')} · ${fmt}${filesCount ? ` (${filesCount})` : ''}`);
       } else {
-        setLoadedSrc(null);
-        setBundleCats([]);
-        setRestoreCats([]);
         const errs = Array.isArray(resp.errors) ? resp.errors.join('; ') : String(resp.error ?? 'Invalid');
-        setVerifyStatus(`${tr('Ошибка проверки', 'Verification failed')}: ${errs}`);
+        failVerify(`${tr('Ошибка проверки', 'Verification failed')}: ${errs}`);
       }
     } catch (err) {
-      setVerifyOk(false);
-      setLoadedSrc(null);
-      setBundleCats([]);
-      setRestoreCats([]);
-      setVerifyStatus(err instanceof Error ? err.message : 'YAML / JSON');
+      failVerify(asErr(err, 'YAML / JSON'));
     } finally {
       setBusy(false);
     }
@@ -1085,15 +1061,14 @@ export function RecoveryBundleWidget() {
         categories: restoreCats,
         mode: restoreMode,
       });
-      await refreshBootstrap();
-      draftStore.initBaseline(undefined);
+      await syncAfterRestore();
       const done = Array.isArray(resp.restored_categories) ? resp.restored_categories.length : restoreCats.length;
       setVerifyOk(true);
       setVerifyStatus(`${tr('Восстановлено', 'Restored')}: ${done}`);
       showToast(tr('Восстановлено', 'Restored'), 'success');
     } catch (err) {
+      const msg = asErr(err, tr('Ошибка восстановления', 'Restore failed'));
       setVerifyOk(false);
-      const msg = err instanceof Error ? err.message : tr('Ошибка восстановления', 'Restore failed');
       setVerifyStatus(msg);
       showToast(msg, 'error');
     } finally {
@@ -1135,7 +1110,7 @@ export function RecoveryBundleWidget() {
           class="ty-input mono"
           style={{ flex: '1 1 220px' }}
           value={savePath}
-          placeholder="/mnt/usb/tachyon-recovery.yaml"
+          placeholder="my-router.yaml / /mnt/usb/backup.yaml"
           onInput={(e) => setSavePath((e.currentTarget as HTMLInputElement).value)}
         />
         <button type="button" class="btn btn-sm" disabled={busy || !savePath.trim() || !exportCats.length} onClick={() => void saveToDisk()}>
@@ -1229,28 +1204,13 @@ export function AdaptiveCheckpointWidget() {
     }
   }, []);
 
-  useEffect(() => {
-    void load();
-    const timer = window.setInterval(() => {
-      if (typeof document === 'undefined' || !document.hidden) {
-        void load();
-      }
-    }, 10_000);
-    return () => window.clearInterval(timer);
-  }, [load]);
+  usePoll(load);
 
-  const save = async () => {
-    setBusy(true);
-    try {
-      await endpoints.diagnostics.desyncCheckpointSave({});
-      await load();
-      showToast(tr('Контрольная точка сохранена', 'Checkpoint saved'), 'success');
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : tr('Ошибка сохранения', 'Save failed'), 'error');
-    } finally {
-      setBusy(false);
-    }
-  };
+  const save = () => runTask(setBusy, async () => {
+    await endpoints.diagnostics.desyncCheckpointSave({});
+    await load();
+    showToast(tr('Контрольная точка сохранена', 'Checkpoint saved'), 'success');
+  }, tr('Ошибка сохранения', 'Save failed'));
 
   const generations = Array.isArray(status?.generations) ? status.generations : [];
   const count = Number(status?.count ?? status?.snapshots_count ?? generations.length);
@@ -1264,13 +1224,8 @@ export function AdaptiveCheckpointWidget() {
       ),
   );
   const mountValid = status?.mount_valid !== false;
-  const coreObj = status?.core && typeof status.core === 'object' ? (status.core as Record<string, unknown>) : null;
-  const runtimeObj = status?.runtime && typeof status.runtime === 'object' ? (status.runtime as Record<string, unknown>) : null;
-  const schemaVersion = coreObj?.schema_version ?? status?.schema_version;
-  const lastRestore =
-    runtimeObj?.last_restore && typeof runtimeObj.last_restore === 'object'
-      ? (runtimeObj.last_restore as Record<string, unknown>)
-      : null;
+  const schemaVersion = objOf(status?.core)?.schema_version ?? status?.schema_version;
+  const lastRestore = objOf(objOf(status?.runtime)?.last_restore);
   const shaOk = status?.sha_valid ?? status?.verified;
 
   return (
@@ -1364,28 +1319,14 @@ export function WebRtcStunWidget() {
     }
   }, []);
 
-  useEffect(() => {
-    void load();
-    const timer = window.setInterval(() => {
-      if (typeof document === 'undefined' || !document.hidden) {
-        void load();
-      }
-    }, 10_000);
-    return () => window.clearInterval(timer);
-  }, [load]);
+  usePoll(load);
 
-  const persistList = async (next: WebrtcStunEntry[], okMsgRu: string, okMsgEn: string) => {
-    setBusy(true);
-    try {
+  const persistList = (next: WebrtcStunEntry[], okMsgRu: string, okMsgEn: string) =>
+    runTask(setBusy, async () => {
       await endpoints.webrtc.save({ exceptions: next });
       await load();
       showToast(tr(okMsgRu, okMsgEn), 'success');
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : tr('Ошибка STUN', 'STUN error'), 'error');
-    } finally {
-      setBusy(false);
-    }
-  };
+    }, tr('Ошибка STUN', 'STUN error'));
 
   const parseStunDraft = (d: { label: string; source: string; target_mode: 'cidr' | 'tailscale_derp'; target_cidrs: string; udp_ports: string }) => {
     const src = d.source.trim();
@@ -1503,18 +1444,11 @@ export function WebRtcStunWidget() {
     await persistList(next, 'Правило STUN обновлено', 'STUN rule updated');
   };
 
-  const refreshDerp = async () => {
-    setBusy(true);
-    try {
-      await endpoints.webrtc.refreshDerp();
-      await load();
-      showToast(tr('Список DERP обновлён', 'DERP list refreshed'), 'success');
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : tr('Ошибка DERP', 'DERP error'), 'error');
-    } finally {
-      setBusy(false);
-    }
-  };
+  const refreshDerp = () => runTask(setBusy, async () => {
+    await endpoints.webrtc.refreshDerp();
+    await load();
+    showToast(tr('Список DERP обновлён', 'DERP list refreshed'), 'success');
+  }, tr('Ошибка DERP', 'DERP error'));
 
   const derpCount =
     derpInfo &&
@@ -1634,16 +1568,11 @@ export function ResetSettingsWidget() {
       danger: true,
     });
     if (!ok) return;
-    setBusy(true);
-    try {
+    await runTask(setBusy, async () => {
       await endpoints.history.resetSettings();
-      await refreshBootstrap();
+      await syncAfterRestore();
       showToast(tr('Настройки сброшены', 'Settings reset to defaults'), 'success');
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : tr('Ошибка сброса', 'Reset failed'), 'error');
-    } finally {
-      setBusy(false);
-    }
+    }, tr('Ошибка сброса', 'Reset failed'));
   };
 
   return (
@@ -1745,7 +1674,7 @@ function ListUpdateProgressBody({
         }
       } catch (err) {
         if (!active) return;
-        const msg = err instanceof Error ? err.message : tr('Ошибка обновления списков', 'List update failed');
+        const msg = asErr(err, tr('Ошибка обновления списков', 'List update failed'));
         markFinished(msg, false, true);
       }
     };

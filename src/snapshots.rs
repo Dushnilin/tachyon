@@ -1918,13 +1918,23 @@ fn is_allowed_snapshot_import_path(path: &Path) -> bool {
 }
 
 fn looks_like_import_file_path(trimmed: &str) -> bool {
+    if trimmed.is_empty()
+        || trimmed.len() > 512
+        || trimmed.starts_with('{')
+        || trimmed.starts_with('[')
+        || trimmed.contains('\n')
+        || trimmed.contains('\r')
+    {
+        return false;
+    }
     trimmed.starts_with('/')
         || trimmed.starts_with("./")
         || trimmed.starts_with("../")
         || trimmed.contains('\\')
-        || (!trimmed.starts_with('{')
-            && !trimmed.contains("://")
+        || (!trimmed.contains("://")
             && (trimmed.ends_with(".json")
+                || trimmed.ends_with(".yaml")
+                || trimmed.ends_with(".yml")
                 || trimmed.ends_with(".tar.gz")
                 || trimmed.ends_with(".tgz")))
 }
@@ -2656,12 +2666,12 @@ async fn snapshot_import_with_options_inner(
         guard.shrink_to(0);
     }
 
-    let parsed_val: Value = match serde_json::from_str(&raw_text) {
-        Ok(v) => v,
-        Err(e) => {
+    let parsed_val: Value = match crate::yaml_codec::parse_json_or_yaml(&raw_text) {
+        Some(v) => v,
+        None => {
             return ImportOutcome::ResponseOnly(json!({
                 "success": false,
-                "message": format!("Некорректный JSON профиля: {e}")
+                "message": "Некорректный JSON/YAML профиля".to_string()
             }));
         }
     };
@@ -4459,6 +4469,110 @@ mod tests {
         assert!(comp_dir.join("meta.json").is_file());
         assert!(!comp_dir.join("binary.tmp.1234").exists());
         assert!(!comp_dir.join("binary.tmp.9999").exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn test_snapshot_import_raw_v204_json_with_backslashes_and_unicode_escapes() {
+        let dir = std::env::temp_dir().join(format!(
+            "tachyon_snap_v204_json_{}_{}",
+            std::process::id(),
+            unix_now_secs()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let state = std::sync::Arc::new(
+            AppState::load_or_create(dir.join("tachyon.yaml")).expect("load test state"),
+        );
+        let cur_secs = Map::new();
+
+        let mut src = RouterStoreData::default();
+        src.settings.dns_type = "doh".to_string();
+        src.settings.dns_servers = vec!["https://dns.google/dns-query".to_string()];
+        let raw_v204 = format!(
+            r#"{{"format":"tachyon-profile-v1","engine":"tachyon-rs","version":"2.0.4","scope":"full","name":"\u041f\u0440\u0438\u0432\u0435\u0442 \"v2.0.4\"\nbackup","legacy_field":"ignored","store_data":{}}}"#,
+            serde_json::to_string(&src).expect("serialize store")
+        );
+        assert!(raw_v204.contains('\\'));
+        assert!(!looks_like_import_file_path(&raw_v204));
+
+        let outcome =
+            snapshot_import_with_options(&state, &cur_secs, Some(&raw_v204), Some(false)).await;
+        let ImportOutcome::ResponseOnly(resp) = outcome else {
+            panic!("expected ResponseOnly outcome");
+        };
+        assert_eq!(resp["success"], Value::Bool(true), "resp={resp}");
+        let file = resp["file"].as_str().expect("file field").to_string();
+
+        let listed = snapshot_list(&state);
+        assert!(
+            listed["snapshots"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|s| s["file"].as_str() == Some(file.as_str())),
+            "imported v2.0.4 snapshot must appear in snapshot_list: {listed}"
+        );
+
+        let (restored_prof, _) = snapshot_restore(&state, &file)
+            .await
+            .expect("restore imported v2.0.4 snapshot");
+        assert!(restored_prof.name.contains("Привет"));
+        assert_eq!(state.data.read().await.settings.dns_type, "doh");
+        assert_eq!(
+            state.data.read().await.settings.dns_servers,
+            vec!["https://dns.google/dns-query".to_string()]
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn test_snapshot_import_raw_yaml_profile() {
+        let dir = std::env::temp_dir().join(format!(
+            "tachyon_snap_yaml_{}_{}",
+            std::process::id(),
+            unix_now_secs()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let state = std::sync::Arc::new(
+            AppState::load_or_create(dir.join("tachyon.yaml")).expect("load test state"),
+        );
+        let cur_secs = Map::new();
+
+        let mut src = RouterStoreData::default();
+        src.settings.dns_type = "dot".to_string();
+        src.settings.dns_servers = vec!["tls://dns.quad9.net".to_string()];
+        let prof_val = json!({
+            "format": "tachyon-profile-v1",
+            "engine": "tachyon-rs",
+            "version": "2.0.5",
+            "scope": "full",
+            "name": "yaml-profile",
+            "store_data": src,
+        });
+        let raw_yaml = crate::yaml_codec::to_yaml_string(&prof_val);
+        assert!(!looks_like_import_file_path(&raw_yaml));
+
+        let outcome =
+            snapshot_import_with_options(&state, &cur_secs, Some(&raw_yaml), Some(false)).await;
+        let ImportOutcome::ResponseOnly(resp) = outcome else {
+            panic!("expected ResponseOnly outcome");
+        };
+        assert_eq!(resp["success"], Value::Bool(true), "resp={resp}");
+        let file = resp["file"].as_str().expect("file field").to_string();
+
+        let listed = snapshot_list(&state);
+        assert!(
+            listed["snapshots"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|s| s["file"].as_str() == Some(file.as_str())),
+            "imported YAML snapshot must appear in snapshot_list: {listed}"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

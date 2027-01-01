@@ -1939,6 +1939,76 @@ fn test_recovery_bundle_yaml_selective_export_verify_and_restore() {
 }
 
 #[test]
+fn test_recovery_bundle_full_with_secrets_restores_dns_settings() {
+    let mut source = RouterStoreData::default();
+    source.settings.dns_type = "doh".to_string();
+    source.settings.dns_servers = vec![
+        "https://dns.google/dns-query".to_string(),
+        "https://1.1.1.1/dns-query".to_string(),
+    ];
+    source.settings.bootstrap_dns_servers = vec!["77.88.8.8".to_string(), "9.9.9.9".to_string()];
+    source.settings.dns_fallback_servers = vec!["8.8.4.4".to_string()];
+    source.settings.fallback_wan_main = true;
+    source.settings.dns_upstream_mode = "sequential".to_string();
+    source.settings.fakeip_enabled = false;
+    source.settings.dns_intercept_all = true;
+    source.settings.static_hosts = vec![
+        "10.0.0.5 myhost.lan".to_string(),
+        "10.0.0.6 nas.lan".to_string(),
+    ];
+
+    let bundle = build_recovery_bundle_payload(
+        &source,
+        std::path::Path::new("/nonexistent/tachyon.yaml"),
+        true,
+    );
+    let yaml_str = crate::yaml_codec::to_yaml_string(&bundle);
+    let req_body = serde_json::to_vec(&json!({ "raw": yaml_str })).unwrap();
+    let (parsed_bundle, _, _) =
+        parse_recovery_bundle_request(&req_body).expect("parse full yaml recovery bundle");
+    let verified = verify_recovery_bundle_payload(&parsed_bundle);
+    assert_eq!(verified["valid"], Value::Bool(true), "verified={verified}");
+    assert_eq!(
+        verified["manifest_valid"],
+        Value::Bool(true),
+        "verified={verified}"
+    );
+
+    let target = RouterStoreData::default();
+    let (restored, restored_cats, _) =
+        apply_recovery_bundle_restore(&target, &parsed_bundle, None, false)
+            .expect("restore full recovery bundle");
+    assert!(restored_cats.iter().any(|c| c == "settings"));
+    assert_eq!(restored.settings.dns_type, "doh");
+    assert_eq!(
+        restored.settings.dns_servers,
+        vec![
+            "https://dns.google/dns-query".to_string(),
+            "https://1.1.1.1/dns-query".to_string(),
+        ]
+    );
+    assert_eq!(
+        restored.settings.bootstrap_dns_servers,
+        vec!["77.88.8.8".to_string(), "9.9.9.9".to_string()]
+    );
+    assert_eq!(
+        restored.settings.dns_fallback_servers,
+        vec!["8.8.4.4".to_string()]
+    );
+    assert!(restored.settings.fallback_wan_main);
+    assert_eq!(restored.settings.dns_upstream_mode, "sequential");
+    assert!(!restored.settings.fakeip_enabled);
+    assert!(restored.settings.dns_intercept_all);
+    assert_eq!(
+        restored.settings.static_hosts,
+        vec![
+            "10.0.0.5 myhost.lan".to_string(),
+            "10.0.0.6 nas.lan".to_string(),
+        ]
+    );
+}
+
+#[test]
 fn test_connection_filter_matches_and_requires_criteria() {
     let conn = json!({
         "id": "c-1",
