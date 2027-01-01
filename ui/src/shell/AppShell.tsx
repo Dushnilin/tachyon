@@ -81,6 +81,7 @@ const UI_MODE_KEY = 'tachyon_ui_mode_v1';
 const SIDEBAR_POS_KEY = 'tachyon_sidebar_pos_v1';
 const LAYOUT_WIDTH_KEY = 'tachyon_layout_width_v1';
 const SIDEBAR_COLLAPSED_KEY = 'tachyon_sidebar_collapsed_v1';
+const SIDEBAR_EXPANDED_KEY = 'tachyon_sidebar_expanded_v1';
 const TOPBAR_COLLAPSED_KEY = 'tachyon_topbar_collapsed_v1';
 const DISMISSED_UPDATE_SIG_KEY = 'tachyon_dismissed_update_sig_v1';
 
@@ -422,7 +423,20 @@ export function AppShell({ onOpenWizard, children }: AppShellProps) {
   const [ecoBusy, setEcoBusy] = useState(false);
   const [ecoOverride, setEcoOverride] = useState<boolean | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const [expandedMenus, setExpandedMenus] = useState<Record<string, boolean>>({});
+  const [expandedMenus, setExpandedMenus] = useState<Record<string, boolean>>(() => {
+    try {
+      const saved = readStorage(SIDEBAR_EXPANDED_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          return parsed as Record<string, boolean>;
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return {};
+  });
   const [cmdkOpen, setCmdkOpen] = useState(false);
   const [langMenuOpen, setLangMenuOpen] = useState(false);
   const [themeMenuOpen, setThemeMenuOpen] = useState(false);
@@ -1484,7 +1498,7 @@ export function AppShell({ onOpenWizard, children }: AppShellProps) {
 
         const hasActiveChild = groupItems.some((i) => i.key === resolvedNavKey);
         const isOpen =
-          showNestedMenu && (Boolean(expandedMenus[parentId]) || hasActiveChild);
+          showNestedMenu && (expandedMenus[parentId] ?? hasActiveChild);
         const showParentUpdateBadge =
           parentId === 'system' && updates.length > 0;
 
@@ -1511,16 +1525,24 @@ export function AppShell({ onOpenWizard, children }: AppShellProps) {
                   setSidebarCollapsed(false);
                   writeStorage(SIDEBAR_COLLAPSED_KEY, 'false');
                   void endpoints.prefs.save({ sidebar_collapsed: false }).catch(() => {});
-                  setExpandedMenus((prev) => ({ ...prev, [parentId]: true }));
+                  setExpandedMenus((prev) => {
+                    const next = { ...prev, [parentId]: true };
+                    writeStorage(SIDEBAR_EXPANDED_KEY, JSON.stringify(next));
+                    return next;
+                  });
                   if (!hasActiveChild && groupItems[0]) {
                     navigateTo(groupItems[0].key);
                   }
                   return;
                 }
-                setExpandedMenus((prev) => ({
-                  ...prev,
-                  [parentId]: !(prev[parentId] ?? hasActiveChild),
-                }));
+                setExpandedMenus((prev) => {
+                  const next = {
+                    ...prev,
+                    [parentId]: !(prev[parentId] ?? hasActiveChild),
+                  };
+                  writeStorage(SIDEBAR_EXPANDED_KEY, JSON.stringify(next));
+                  return next;
+                });
               }}
             >
               <NavIcon name={group.icon} />

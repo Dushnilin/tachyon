@@ -194,7 +194,15 @@ export function SectionAccordion({
   );
   const [activeRegion, setActiveRegion] = useState('ALL');
   const [activeCountry, setActiveCountry] = useState('ALL');
-  const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(() => new Set());
+  const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(() => {
+    try {
+      const raw = localStorage.getItem(`tachyon_dash_sub_collapsed_${section.id}`);
+      if (raw) return new Set(JSON.parse(raw) as string[]);
+    } catch {
+      // ignore storage errors
+    }
+    return new Set();
+  });
   const [sortCol, setSortCol] = useState<TableSortCol | null>(null);
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
   const [hoverFrozen, setHoverFrozen] = useState(false);
@@ -321,6 +329,13 @@ export function SectionAccordion({
       const next = new Set(prev);
       if (next.has(key)) next.delete(key);
       else next.add(key);
+      try {
+        const sk = `tachyon_dash_sub_collapsed_${section.id}`;
+        if (next.size > 0) localStorage.setItem(sk, JSON.stringify(Array.from(next)));
+        else localStorage.removeItem(sk);
+      } catch {
+        // ignore storage errors
+      }
       return next;
     });
   };

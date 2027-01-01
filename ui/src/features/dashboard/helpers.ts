@@ -2005,6 +2005,12 @@ export function buildDashboardSections(
         );
       };
 
+      const cacheIsAuthoritative =
+        metaNamesKeys.length > 0 &&
+        (Boolean(cache.section) ||
+          Object.keys(priorityGroups).length > 0 ||
+          Object.keys(urltestGroups).length > 0);
+
       const isCollisionRenamedInMeta = (baseTag: string): boolean => {
         if (metaNamesKeys.length === 0) return false;
         const suffixRe = /^(?:-\d+)+$/;
@@ -2032,6 +2038,7 @@ export function buildDashboardSections(
         for (const mergedSid of toStringList(src.merged_subscription_ids)) {
           addSourceNodes(mergedSid);
         }
+        if (cacheIsAuthoritative) return;
         const nodePrefix = asString(src.node_prefix).trim();
         const cachedNodes = Array.isArray(src.cached_nodes) ? src.cached_nodes : [];
         for (const cn of cachedNodes) {

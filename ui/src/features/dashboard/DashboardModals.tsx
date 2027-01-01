@@ -388,7 +388,15 @@ function NodeDetailsModal({
   onReturnToInspector?: () => void;
 }) {
   const group = autoGroup ?? section.autoGroups.find((g) => g.kind === (isPriority ? 'priority' : 'urltest')) ?? section.autoGroups[0];
-  const [members, setMembers] = useState(section.members);
+  const scopeMembers = (list: DashboardSectionItem['members'], g?: AutoGroupInfo) => {
+    if (g && g.outbounds.length > 0) {
+      const allow = new Set(g.outbounds);
+      const scoped = list.filter((m) => allow.has(m.tag));
+      if (scoped.length > 0) return scoped;
+    }
+    return list;
+  };
+  const [members, setMembers] = useState(() => scopeMembers(section.members, group));
   const [selectedTag, setSelectedTag] = useState(group?.activeTag || section.activeTag);
   const [selectionMode, setSelectionMode] = useState<'auto' | 'manual'>(group?.selectionMode ?? 'auto');
   const [busyTag, setBusyTag] = useState<string | null>(null);
@@ -457,7 +465,12 @@ function NodeDetailsModal({
       const freshStore = await endpoints.store.get();
       appStore.setState({ store: freshStore });
       const rebuilt = buildDashboardSections(freshStore, null, parseConnectionsSnapshot(null, freshStore, {}), new Map(), new Map(), {}).find((s) => s.id === section.id);
-      if (rebuilt) setMembers(rebuilt.members);
+      if (rebuilt) {
+        const rebuiltGroup = group
+          ? rebuilt.autoGroups.find((g) => g.groupTag === group.groupTag)
+          : undefined;
+        setMembers(rebuiltGroup ? scopeMembers(rebuilt.members, rebuiltGroup) : rebuilt.members);
+      }
     }, tr('Подписки обновлены', 'Subscriptions refreshed'));
     setRefreshingSubs(false);
   };

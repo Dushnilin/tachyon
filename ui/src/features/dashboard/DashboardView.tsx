@@ -500,6 +500,11 @@ export default function DashboardView(_props: ScreenProps) {
     ],
   );
 
+  const primaryProxySection = useMemo(
+    () => sections.find((s) => s.category === 'proxy' && s.activeTag) ?? sections[0],
+    [sections],
+  );
+
   const policyWarning = useMemo(() => computePolicySectionOrderWarning(store), [store]);
 
   /* @tachyon-full-only:start */
@@ -780,12 +785,15 @@ export default function DashboardView(_props: ScreenProps) {
         });
       }
       showToast(tr('Активный узел обновлён', 'Active node updated'), 'success');
+      if (primaryProxySection?.id === sectionId) {
+        void refreshExitCountry(true, tag);
+      }
     } catch (err) {
       showToast(err instanceof Error ? err.message : tr('Ошибка переключения', 'Switch failed'), 'error');
     } finally {
       if (mountedRef.current) setSelectorSwitchingTag((cur) => (cur === tag ? null : cur));
     }
-  }, [sections]);
+  }, [sections, primaryProxySection?.id, refreshExitCountry]);
 
   const handleRefreshSubs = useCallback(async (sectionId: string, sourceId?: string) => {
     setSubRefreshingId(sourceId ?? sectionId);
@@ -1036,9 +1044,21 @@ export default function DashboardView(_props: ScreenProps) {
               initial={initial}
               allSections={rawSections}
               conditions={Array.isArray(curStore?.conditions) ? (curStore.conditions as JsonRecord[]) : []}
-              sources={Array.isArray(curStore?.sources) ? (curStore.sources as JsonRecord[]) : []}
+              sources={
+                Array.isArray(curStore?.outbound_sources)
+                  ? (curStore.outbound_sources as JsonRecord[])
+                  : Array.isArray(curStore?.sources)
+                    ? (curStore.sources as JsonRecord[])
+                    : []
+              }
               balancers={Array.isArray(curStore?.balancers) ? (curStore.balancers as JsonRecord[]) : []}
-              groups={Array.isArray(curStore?.groups) ? (curStore.groups as JsonRecord[]) : []}
+              groups={
+                Array.isArray(curStore?.outbound_groups)
+                  ? (curStore.outbound_groups as JsonRecord[])
+                  : Array.isArray(curStore?.groups)
+                    ? (curStore.groups as JsonRecord[])
+                    : []
+              }
               onClose={() => closeModal('dashboard-section-edit')}
               onSaved={() => {
                 void endpoints.store.get().then((fresh) => {
@@ -1258,7 +1278,7 @@ export default function DashboardView(_props: ScreenProps) {
             privacyMode={privacyMode}
             viewMode={view}
             onRefreshExitCountry={() =>
-              void refreshExitCountry(true, sections[0]?.activeTag || undefined)
+              void refreshExitCountry(true, primaryProxySection?.activeTag || undefined)
             }
             onChangeMode={(m) => void handleChangeMode(m)}
             onActivateProfile={(p) => void handleActivateProfile(p)}

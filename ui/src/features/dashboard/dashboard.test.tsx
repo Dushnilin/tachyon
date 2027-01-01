@@ -3387,4 +3387,139 @@ describe('DashboardView (1-to-1 with v2.0.5-beta.8)', () => {
     ]);
     localStorage.removeItem(NODES_VIEW_STORAGE_KEY);
   });
+
+  it('respects authoritative filtered section_cache, scopes URLTest modal to group.outbounds, persists collapsed subscriptions, and probes primary proxy exit country', async () => {
+    // 1. Authoritative section_cache (with `section` key) must NOT mix back filtered-out cached_nodes
+    const filteredStore = {
+      sections: [
+        {
+          id: 'Filtered',
+          label: 'Filtered',
+          enabled: true,
+          action: 'connection',
+          connection_type: 'proxy',
+          outbound_source_refs: ['sub_big'],
+        },
+      ],
+      outbound_sources: [
+        {
+          id: 'sub_big',
+          name: 'Big Sub',
+          enabled: true,
+          source_type: 'subscription',
+          cached_nodes: [
+            { tag: 'n1', protocol: 'vless', name: 'N1' },
+            { tag: 'n2', protocol: 'vless', name: 'N2' },
+            { tag: 'n3', protocol: 'vless', name: 'N3' },
+            { tag: 'n4', protocol: 'vless', name: 'N4' },
+            { tag: 'n5', protocol: 'vless', name: 'N5' },
+          ],
+        },
+      ],
+    };
+    const filteredRuntime = {
+      section_cache: {
+        Filtered: {
+          section: 'Filtered',
+          outboundMetadata: {
+            names: { n1: 'N1', n2: 'N2' },
+            protocols: { n1: 'vless', n2: 'vless' },
+            sources: { n1: 'sub:1', n2: 'sub:1' },
+          },
+          urltestGroups: {
+            'bal-Filtered-grp': {
+              displayName: 'Filtered Auto',
+              outbounds: ['n1', 'n2'],
+            },
+          },
+          subscriptionMetadata: [
+            { sourceId: 'sub_big', sourceIndex: 1, title: 'Big Sub', nodeCount: 2, totalCount: 5 },
+          ],
+        },
+      },
+    };
+    const built = buildDashboardSections(
+      filteredStore,
+      filteredRuntime,
+      parseConnectionsSnapshot(null, filteredStore, {}),
+      new Map(),
+      new Map(),
+    );
+    expect(built[0].members.map((m) => m.tag)).toEqual(['n1', 'n2']);
+
+    // 2. NodeDetailsModal must scope rows to group.outbounds even if section.members is larger
+    const { openUrlTestDetailsModal } = await import('./DashboardModals');
+    const wideSection = {
+      ...built[0],
+      members: ['n1', 'n2', 'n3', 'n4'].map((t, i) => ({
+        tag: t,
+        label: t.toUpperCase(),
+        protocol: 'VLESS',
+        latencyMs: 30 + i * 10,
+        level: i + 1,
+        levelIndex: i,
+        active: i === 0,
+        sourceKey: 'sub:1',
+      })),
+    };
+    const modalRoot = mount(<ModalHost />);
+    act(() => {
+      openUrlTestDetailsModal(
+        wideSection,
+        async () => {},
+        async () => 40,
+        wideSection.autoGroups[0],
+      );
+    });
+    const modalRows = Array.from(modalRoot.querySelectorAll('tbody tr'));
+    expect(modalRows.length).toBe(2);
+    expect(modalRoot.textContent).toContain('N1');
+    expect(modalRoot.textContent).toContain('N2');
+    expect(modalRoot.textContent).not.toContain('N3');
+    expect(modalRoot.textContent).not.toContain('N4');
+    const { closeModal } = await import('../../store/modalStore');
+    closeModal('urltest-details');
+
+    // 3. Collapsed subscription persists in localStorage across remounts
+    const collapseKey = 'tachyon_dash_sub_collapsed_Filtered';
+    localStorage.removeItem(collapseKey);
+    const acc1 = mount(
+      <SectionAccordion
+        section={built[0]}
+        onSelectNode={() => {}}
+        onTestSectionLatency={() => {}}
+        onTestNodeLatency={() => {}}
+        onRefreshSubs={() => {}}
+        onCopyNodeLink={() => {}}
+        onPinSites={() => {}}
+        onProbeExitCountry={() => {}}
+        onOpenAutoGroupDetails={() => {}}
+        onOpenRoutes={() => {}}
+      />,
+    );
+    const subHeader = acc1.querySelector('.tachyon_dashboard-page__subscription-meta--collapsible') as HTMLElement;
+    expect(subHeader).not.toBeNull();
+    act(() => subHeader.click());
+    expect(JSON.parse(localStorage.getItem(collapseKey) || '[]')).toEqual(['sub:1']);
+    const acc2 = mount(
+      <SectionAccordion
+        section={built[0]}
+        onSelectNode={() => {}}
+        onTestSectionLatency={() => {}}
+        onTestNodeLatency={() => {}}
+        onRefreshSubs={() => {}}
+        onCopyNodeLink={() => {}}
+        onPinSites={() => {}}
+        onProbeExitCountry={() => {}}
+        onOpenAutoGroupDetails={() => {}}
+        onOpenRoutes={() => {}}
+      />,
+    );
+    expect(
+      acc2
+        .querySelector('.tachyon_dashboard-page__subscription-meta--collapsible')
+        ?.classList.contains('tachyon_dashboard-page__subscription-meta--collapsed'),
+    ).toBe(true);
+    localStorage.removeItem(collapseKey);
+  });
 });

@@ -1228,4 +1228,25 @@ describe('native AppShell & chrome', () => {
       vi.useRealTimers();
     }
   });
+
+  it('persists expanded left sidebar menu groups in localStorage across remounts', async () => {
+    const key = 'tachyon_sidebar_expanded_v1';
+    localStorage.removeItem(key);
+    appStore.setState({
+      activeNav: 'dashboard',
+      uiPrefs: { sidebar_pos: 'left', sidebar_collapsed: false, ui_mode: 'advanced' },
+    });
+    const r1 = mount(<AppShell><div>body</div></AppShell>);
+    const settingsBtn = r1.querySelector('[data-nav-parent="system"]') as HTMLButtonElement;
+    expect(settingsBtn).not.toBeNull();
+    expect(settingsBtn.getAttribute('aria-expanded')).toBe('false');
+    act(() => settingsBtn.click());
+    expect(settingsBtn.getAttribute('aria-expanded')).toBe('true');
+    expect(JSON.parse(localStorage.getItem(key) || '{}').system).toBe(true);
+
+    const r2 = mount(<AppShell><div>body</div></AppShell>);
+    const settingsBtn2 = r2.querySelector('[data-nav-parent="system"]') as HTMLButtonElement;
+    expect(settingsBtn2.getAttribute('aria-expanded')).toBe('true');
+    localStorage.removeItem(key);
+  });
 });
