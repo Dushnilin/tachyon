@@ -1221,6 +1221,7 @@ fn main() -> anyhow::Result<()> {
                 serde_json::json!({
                     "version": crate::store::TACHYON_VERSION,
                     "edition": crate::store::TACHYON_EDITION,
+                    "commit": crate::store::TACHYON_COMMIT_SHA,
                     "capabilities": crate::store::edition_capabilities_json(),
                 })
             );
@@ -1304,6 +1305,7 @@ fn main() -> anyhow::Result<()> {
                         serde_json::json!({
                             "version": crate::store::TACHYON_VERSION,
                             "edition": crate::store::TACHYON_EDITION,
+                            "commit": crate::store::TACHYON_COMMIT_SHA,
                             "capabilities": crate::store::edition_capabilities_json(),
                         })
                     );

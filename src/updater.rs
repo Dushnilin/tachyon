@@ -652,32 +652,50 @@ pub fn same_release_build_differs(
     }
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct InstalledBuildEntry {
+    version: String,
+    sha: String,
+    fingerprint: String,
+    asset_sha256: String,
+    bin_sha256: String,
+}
+
+fn normalize_sha256_hex(raw: &str) -> Option<String> {
+    let s = raw.trim().to_ascii_lowercase();
+    if s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Some(s)
+    } else {
+        None
+    }
+}
+
 fn build_state_path(data_dir: &Path) -> PathBuf {
     data_dir.join("build-state.json")
 }
 
-fn read_installed_build_entry(
+fn read_installed_build_entry_full(
     data_dir: &Path,
     canon: &str,
     current_version: &str,
-) -> (String, String) {
+) -> InstalledBuildEntry {
     let cur = current_version.trim();
     if cur.is_empty() {
-        return (String::new(), String::new());
+        return InstalledBuildEntry::default();
     }
     let path = build_state_path(data_dir);
     let Ok(raw) = std::fs::read_to_string(&path) else {
-        return (String::new(), String::new());
+        return InstalledBuildEntry::default();
     };
     let Ok(val) = serde_json::from_str::<Value>(&raw) else {
-        return (String::new(), String::new());
+        return InstalledBuildEntry::default();
     };
     let Some(entry) = val.get(canon).and_then(Value::as_object) else {
-        return (String::new(), String::new());
+        return InstalledBuildEntry::default();
     };
     let rec_ver = entry.get("version").and_then(Value::as_str).unwrap_or("");
     if rec_ver.trim().is_empty() || compare_versions(rec_ver, cur) != std::cmp::Ordering::Equal {
-        return (String::new(), String::new());
+        return InstalledBuildEntry::default();
     }
     let sha = entry
         .get("sha")
@@ -686,26 +704,61 @@ fn read_installed_build_entry(
         .filter(|s| is_valid_commit_sha(s))
         .map(str::to_ascii_lowercase)
         .unwrap_or_default();
-    let fp = entry
+    let fingerprint = entry
         .get("fingerprint")
         .and_then(Value::as_str)
         .unwrap_or("")
         .trim()
         .to_string();
-    (sha, fp)
+    let asset_sha256 = entry
+        .get("asset_sha256")
+        .and_then(Value::as_str)
+        .and_then(normalize_sha256_hex)
+        .unwrap_or_default();
+    let bin_sha256 = entry
+        .get("bin_sha256")
+        .and_then(Value::as_str)
+        .and_then(normalize_sha256_hex)
+        .unwrap_or_default();
+    InstalledBuildEntry {
+        version: rec_ver.trim().to_string(),
+        sha,
+        fingerprint,
+        asset_sha256,
+        bin_sha256,
+    }
 }
 
-fn write_installed_build_entry(
+#[cfg(test)]
+fn read_installed_build_entry(
+    data_dir: &Path,
+    canon: &str,
+    current_version: &str,
+) -> (String, String) {
+    let e = read_installed_build_entry_full(data_dir, canon, current_version);
+    (e.sha, e.fingerprint)
+}
+
+fn write_installed_build_entry_with_hashes(
     data_dir: &Path,
     canon: &str,
     version: &str,
     sha: &str,
     fingerprint: &str,
+    asset_sha256: &str,
+    bin_sha256: &str,
 ) {
     let ver = version.trim();
     let clean_sha = sha.trim().to_ascii_lowercase();
     let clean_fp = fingerprint.trim();
-    if ver.is_empty() || (clean_sha.is_empty() && clean_fp.is_empty()) {
+    let clean_asset_sha = normalize_sha256_hex(asset_sha256).unwrap_or_default();
+    let clean_bin_sha = normalize_sha256_hex(bin_sha256).unwrap_or_default();
+    if ver.is_empty()
+        || (clean_sha.is_empty()
+            && clean_fp.is_empty()
+            && clean_asset_sha.is_empty()
+            && clean_bin_sha.is_empty())
+    {
         return;
     }
     let path = build_state_path(data_dir);
@@ -721,10 +774,27 @@ fn write_installed_build_entry(
     if !clean_fp.is_empty() {
         entry.set_val("fingerprint", json!(clean_fp));
     }
+    if !clean_asset_sha.is_empty() {
+        entry.set_val("asset_sha256", json!(clean_asset_sha));
+    }
+    if !clean_bin_sha.is_empty() {
+        entry.set_val("bin_sha256", json!(clean_bin_sha));
+    }
     root_map.insert(canon.to_string(), Value::Object(entry));
     if let Ok(serialized) = serde_json::to_string_pretty(&Value::Object(root_map)) {
         let _ = crypto_gen::write_file_if_changed(&path, serialized.as_bytes());
     }
+}
+
+#[cfg(test)]
+fn write_installed_build_entry(
+    data_dir: &Path,
+    canon: &str,
+    version: &str,
+    sha: &str,
+    fingerprint: &str,
+) {
+    write_installed_build_entry_with_hashes(data_dir, canon, version, sha, fingerprint, "", "");
 }
 
 fn resolve_local_build_identity(
@@ -738,7 +808,8 @@ fn resolve_local_build_identity(
         return (compiled_sha, compiled_fp);
     }
     let data_dir = snapshots::data_dir_for_state(&core.state);
-    read_installed_build_entry(&data_dir, canon, current_version)
+    let e = read_installed_build_entry_full(&data_dir, canon, current_version);
+    (e.sha, e.fingerprint)
 }
 
 async fn fetch_github_tag_commit_sha(
@@ -1235,6 +1306,86 @@ pub fn verify_sha256_against_manifest(
         }
     }
     Err(format!("В SHA256SUMS не найдена запись для {target}"))
+}
+
+fn extract_manifest_sha256(manifest: &str, asset_name: &str) -> Option<String> {
+    let target = asset_name.trim().trim_start_matches("./");
+    if target.is_empty() {
+        return None;
+    }
+    for line in manifest.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let mut parts = trimmed.split_whitespace();
+        let hash = parts.next().unwrap_or("");
+        let file_part = parts
+            .next()
+            .unwrap_or("")
+            .trim()
+            .trim_start_matches('*')
+            .trim_start_matches("./");
+        if (file_part == target || file_part.rsplit('/').next() == Some(target))
+            && let Some(norm) = normalize_sha256_hex(hash)
+        {
+            return Some(norm);
+        }
+    }
+    let mut toks = manifest.split_whitespace();
+    if let (Some(first_token), None) = (toks.next(), toks.next()) {
+        return normalize_sha256_hex(first_token);
+    }
+    None
+}
+
+fn extract_release_asset_digest(assets: &[Value], asset_name: &str) -> Option<String> {
+    assets.iter().find_map(|a| {
+        if a.get("name").and_then(Value::as_str) == Some(asset_name) {
+            a.get("digest")
+                .and_then(Value::as_str)
+                .and_then(|d| d.trim().strip_prefix("sha256:"))
+                .and_then(normalize_sha256_hex)
+        } else {
+            None
+        }
+    })
+}
+
+fn is_same_artifact_already_installed(
+    entry: &InstalledBuildEntry,
+    expected_asset_sha: Option<&str>,
+    installed_bin_path: Option<&Path>,
+) -> bool {
+    let Some(expected_norm) = expected_asset_sha.and_then(normalize_sha256_hex) else {
+        return false;
+    };
+    let Some(recorded_asset) = normalize_sha256_hex(&entry.asset_sha256) else {
+        return false;
+    };
+    if recorded_asset != expected_norm {
+        return false;
+    }
+    if let Some(recorded_bin) = normalize_sha256_hex(&entry.bin_sha256) {
+        let Some(path) = installed_bin_path else {
+            return false;
+        };
+        let Ok(disk_bin) = sha256_hex_file(path) else {
+            return false;
+        };
+        return disk_bin.eq_ignore_ascii_case(&recorded_bin);
+    }
+    true
+}
+
+fn extract_tachyon_commit_from_version_json(raw: &str) -> Option<String> {
+    let val = serde_json::from_str::<Value>(raw.trim()).ok()?;
+    let commit = val.get("commit").and_then(Value::as_str)?.trim();
+    if is_valid_commit_sha(commit) {
+        Some(commit.to_ascii_lowercase())
+    } else {
+        None
+    }
 }
 
 fn sha256_hex_bytes(bytes: &[u8]) -> String {
@@ -3252,6 +3403,46 @@ async fn perform_check_update(core: &Arc<CoreManager>, canon: &str, job_id: Opti
             if !has_ready_assets {
                 status = "latest";
             }
+            if status == "outdated_same_release" && target_edition == installed_edition {
+                let assets = rel
+                    .get("assets")
+                    .and_then(Value::as_array)
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[]);
+                if let Some((asset_name, _)) =
+                    select_target_asset_for_component(assets, canon, &arch_kws, &target_edition)
+                {
+                    let remote_asset_digest = extract_release_asset_digest(assets, &asset_name);
+                    let data_dir = snapshots::data_dir_for_state(&core.state);
+                    let installed_entry =
+                        read_installed_build_entry_full(&data_dir, canon, &current);
+                    let installed_bin_path = if canon == "tachyon" {
+                        resolve_tachyon_self_bin_path()
+                    } else {
+                        let core_bin_cfg =
+                            core.state.data.read().await.settings.core_bin_path.clone();
+                        if !core_bin_cfg.trim().is_empty() {
+                            PathBuf::from(core_bin_cfg.trim())
+                        } else {
+                            crate::platform::paths().bin_dir.join("tachyon-core")
+                        }
+                    };
+                    if is_same_artifact_already_installed(
+                        &installed_entry,
+                        remote_asset_digest.as_deref(),
+                        Some(&installed_bin_path),
+                    ) {
+                        status = "latest";
+                        if let Some(jid) = job_id {
+                            append_job_log(
+                                jid,
+                                Some("checking"),
+                                "[INFO] Метаданные релиза указывают на новую сборку, но пакет для этой архитектуры ещё не обновлён (SHA-256 совпадает с установленным)",
+                            );
+                        }
+                    }
+                }
+            }
             let msg =
                 format_check_update_msg(disp, status, &current, &latest, &local_sha, &remote_sha);
             if let Some(jid) = job_id {
@@ -4000,6 +4191,9 @@ struct StagedRelease {
     local_sha: String,
     remote_sha: String,
     remote_fingerprint: String,
+    archive_sha256: String,
+    bin_sha256: String,
+    installed_commit_sha: String,
 }
 
 fn component_error_payload(
@@ -4107,6 +4301,7 @@ struct StageReleaseSpec<'a> {
     version_check_args: &'a [&'a str],
     action: &'a str,
     tag_opt: Option<&'a str>,
+    installed_bin_path: Option<&'a Path>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -4169,6 +4364,61 @@ pub(crate) fn resolve_effective_release_tag(
     Some(format!("v{clean}"))
 }
 
+#[allow(clippy::too_many_arguments)]
+fn build_already_installed_skip_payload(
+    canon: &str,
+    action: &str,
+    job_id: &str,
+    installed_edition: &str,
+    target_edition: &str,
+    update_channel: &str,
+    include_prerelease: bool,
+    current: &str,
+    target_ver: &str,
+    tag: &str,
+    release_url: &str,
+    release_notes: &str,
+    local_sha: &str,
+    remote_sha: &str,
+    local_fp: &str,
+    remote_fp: &str,
+    msg: String,
+    now: i64,
+) -> Value {
+    append_job_log(job_id, Some("completed"), &format!("[OK] {msg}"));
+    let mut ok = json!({
+        "success": true,
+        "running": false,
+        "completed": true,
+        "kind": "component",
+        "job_id": job_id,
+        "component": public_component_name(canon),
+        "action": action,
+        "edition": installed_edition,
+        "target_edition": target_edition,
+        "update_channel": update_channel,
+        "include_prerelease": include_prerelease,
+        "message": msg,
+        "current_version": current,
+        "latest_version": target_ver,
+        "latest_tag": tag,
+        "release_url": release_url,
+        "release_notes": release_notes,
+        "changed": false,
+        "restart_scheduled": false,
+        "status": "latest",
+        "exit_code": 0,
+        "updated_at": now,
+    });
+    attach_build_metadata(&mut ok, local_sha, remote_sha, local_fp, remote_fp);
+    let mut cache_ok = ok.clone();
+    cache_ok.set_bool("changed", false);
+    cache_ok.set_bool("update_available", false);
+    write_component_check_cache(canon, &cache_ok);
+    invalidate_releases_cache_for_component(canon);
+    ok
+}
+
 async fn stage_release_binary(
     core: &Arc<CoreManager>,
     job_id: &str,
@@ -4182,6 +4432,7 @@ async fn stage_release_binary(
         version_check_args,
         action,
         tag_opt,
+        installed_bin_path,
     } = *spec;
     let now = store::unix_now_secs();
     let current = current_component_version(core, canon).await;
@@ -4189,13 +4440,17 @@ async fn stage_release_binary(
     let target_edition = resolve_target_edition_for_component(core, canon).await;
     let installed_edition = resolve_installed_edition_for_component(core, canon).await;
     let proxy = resolve_component_proxy(core).await;
-    let (backup_enabled, mirror) = {
+    let (backup_enabled, mirror, update_channel) = {
         let d = core.state.data.read().await;
         (
             d.settings.component_backup_enabled || d.settings.safe_update_enabled,
             d.settings.github_mirror.clone(),
+            d.settings.component_update_channel.clone(),
         )
     };
+    let channel_norm = normalize_update_channel(&update_channel);
+    let include_prerelease =
+        resolve_component_include_prerelease(channel_norm, &current, store::TACHYON_VERSION);
 
     append_job_log(
         job_id,
@@ -4383,10 +4638,57 @@ async fn stage_release_binary(
         std::env::temp_dir().join(format!("tachyon-update-{job_id}"))
     };
 
+    let data_dir = snapshots::data_dir_for_state(&core.state);
+    let installed_entry = read_installed_build_entry_full(&data_dir, canon, &current);
+    let is_same_ver_install = action == "install"
+        && !edition_differs
+        && compare_versions(&current, &target_ver) == std::cmp::Ordering::Equal;
+
     let mut candidate_asset = (asset_name, asset_url);
     let mut allow_armv6_fallback = is_armv7_asset_name(&candidate_asset.0);
 
-    let (archive_path, extracted_bin, ver_output) = loop {
+    if is_same_ver_install {
+        let expected_asset_sha = sums_manifest
+            .as_deref()
+            .and_then(|m| extract_manifest_sha256(m, &candidate_asset.0))
+            .or_else(|| extract_release_asset_digest(assets, &candidate_asset.0));
+        if is_same_artifact_already_installed(
+            &installed_entry,
+            expected_asset_sha.as_deref(),
+            installed_bin_path,
+        ) {
+            let short_hex = expected_asset_sha
+                .as_deref()
+                .map(|s| &s[..s.len().min(12)])
+                .unwrap_or("");
+            let msg = format!(
+                "Архив {} (SHA-256 {short_hex}) уже установлен; обновление отложено до публикации новой сборки",
+                candidate_asset.0
+            );
+            return Err(build_already_installed_skip_payload(
+                canon,
+                action,
+                job_id,
+                &installed_edition,
+                &target_edition,
+                channel_norm,
+                include_prerelease,
+                &current,
+                &target_ver,
+                &tag,
+                &release_url,
+                &release_notes,
+                &local_sha,
+                &remote_sha,
+                &local_fp,
+                &remote_fp,
+                msg,
+                now,
+            ));
+        }
+    }
+
+    let (archive_path, extracted_bin, ver_output, archive_sha) = loop {
         let (cur_asset_name, cur_asset_url) = candidate_asset.clone();
         append_job_log(
             job_id,
@@ -4504,7 +4806,7 @@ async fn stage_release_binary(
                 .file_name()
                 .and_then(|s| s.to_str())
                 .unwrap_or(&cur_asset_name);
-            let mut candidates = vec![(cur_asset_name.as_str(), archive_sha)];
+            let mut candidates = vec![(cur_asset_name.as_str(), archive_sha.clone())];
             if bin_name != cur_asset_name {
                 let Ok(bin_sha) = sha256_hex_file(&cur_extracted_bin) else {
                     let _ = std::fs::remove_dir_all(&stage_dir);
@@ -4540,7 +4842,7 @@ async fn stage_release_binary(
             .output()
             .await;
         match run_command_checked(&cur_extracted_bin, version_check_args).await {
-            Ok(s) => break (cur_archive_path, cur_extracted_bin, s),
+            Ok(s) => break (cur_archive_path, cur_extracted_bin, s, archive_sha),
             Err(e) => {
                 let _ = std::fs::remove_dir_all(&stage_dir);
                 if allow_armv6_fallback && is_sigill_error_msg(&e) {
@@ -4582,6 +4884,74 @@ async fn stage_release_binary(
         ),
     );
 
+    let extracted_bin_sha = sha256_hex_file(&extracted_bin).unwrap_or_default();
+    let extracted_commit_sha = if canon == "tachyon" {
+        run_command_checked(&extracted_bin, &["--version", "--json"])
+            .await
+            .ok()
+            .and_then(|s| extract_tachyon_commit_from_version_json(&s))
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+
+    if is_same_ver_install {
+        let installed_bin_sha = installed_bin_path.and_then(|p| sha256_hex_file(p).ok());
+        let bin_matches = !extracted_bin_sha.is_empty()
+            && installed_bin_sha
+                .as_deref()
+                .is_some_and(|h| h.eq_ignore_ascii_case(&extracted_bin_sha));
+        let commit_matches = !extracted_commit_sha.is_empty()
+            && is_valid_commit_sha(&local_sha)
+            && short_sha(&extracted_commit_sha).eq_ignore_ascii_case(short_sha(&local_sha));
+        if bin_matches || commit_matches {
+            write_installed_build_entry_with_hashes(
+                &data_dir,
+                canon,
+                &target_ver,
+                &local_sha,
+                &local_fp,
+                &archive_sha,
+                &extracted_bin_sha,
+            );
+            let _ = std::fs::remove_dir_all(&stage_dir);
+            let short_hex = if !extracted_bin_sha.is_empty() {
+                &extracted_bin_sha[..extracted_bin_sha.len().min(12)]
+            } else {
+                &archive_sha[..archive_sha.len().min(12)]
+            };
+            let msg = format!(
+                "Скачанная сборка идентична уже установленной (SHA-256 {short_hex}); повторная установка и перезапуск пропущены"
+            );
+            return Err(build_already_installed_skip_payload(
+                canon,
+                action,
+                job_id,
+                &installed_edition,
+                &target_edition,
+                channel_norm,
+                include_prerelease,
+                &current,
+                &target_ver,
+                &tag,
+                &release_url,
+                &release_notes,
+                &local_sha,
+                &remote_sha,
+                &local_fp,
+                &remote_fp,
+                msg,
+                now,
+            ));
+        }
+    }
+
+    let installed_commit_sha = if is_valid_commit_sha(&extracted_commit_sha) {
+        extracted_commit_sha
+    } else {
+        remote_sha.clone()
+    };
+
     Ok(StagedRelease {
         stage_dir,
         archive_path,
@@ -4595,6 +4965,9 @@ async fn stage_release_binary(
         local_sha,
         remote_sha,
         remote_fingerprint: remote_fp,
+        archive_sha256: archive_sha,
+        bin_sha256: extracted_bin_sha,
+        installed_commit_sha,
     })
 }
 
@@ -4648,6 +5021,7 @@ async fn install_core_binary_release(
             version_check_args: &["version"],
             action,
             tag_opt,
+            installed_bin_path: Some(&core_bin_path),
         },
     )
     .await
@@ -4973,12 +5347,14 @@ async fn install_core_binary_release(
     let _ = std::fs::remove_dir_all(&stage_dir);
 
     *CORE_SPACE_FAILURE.lock().unwrap_or_else(|e| e.into_inner()) = None;
-    write_installed_build_entry(
+    write_installed_build_entry_with_hashes(
         &data_dir,
         canon,
         &target_ver,
-        &staged.remote_sha,
+        &staged.installed_commit_sha,
         &staged.remote_fingerprint,
+        &staged.archive_sha256,
+        &staged.bin_sha256,
     );
     if core_config_path.is_file() {
         let wg_tags = std::fs::read_to_string(&core_config_path)
@@ -5407,6 +5783,7 @@ async fn install_tachyon_release(
             version_check_args: &["--version"],
             action,
             tag_opt,
+            installed_bin_path: Some(&self_bin_path),
         },
     )
     .await
@@ -5581,12 +5958,24 @@ async fn install_tachyon_release(
         );
     }
 
-    write_installed_build_entry(
+    let effective_sha = if is_valid_commit_sha(&staged.installed_commit_sha) {
+        staged.installed_commit_sha.clone()
+    } else {
+        staged.remote_sha.clone()
+    };
+    let effective_fp = if !effective_sha.is_empty() && effective_sha != staged.remote_sha {
+        format!("sha:{effective_sha}")
+    } else {
+        staged.remote_fingerprint.clone()
+    };
+    write_installed_build_entry_with_hashes(
         &data_dir,
         canon,
         &target_ver,
-        &staged.remote_sha,
-        &staged.remote_fingerprint,
+        &effective_sha,
+        &effective_fp,
+        &staged.archive_sha256,
+        &staged.bin_sha256,
     );
 
     let msg = format_installed_release_msg(
@@ -5594,7 +5983,7 @@ async fn install_tachyon_release(
         &current,
         &target_ver,
         &staged.local_sha,
-        &staged.remote_sha,
+        &effective_sha,
     );
     append_job_log(job_id, Some("completed"), &format!("[OK] {msg}"));
     #[cfg(feature = "tg-bot")]
@@ -5639,9 +6028,9 @@ async fn install_tachyon_release(
     });
     attach_build_metadata(
         &mut ok,
+        &effective_sha,
         &staged.remote_sha,
-        &staged.remote_sha,
-        &staged.remote_fingerprint,
+        &effective_fp,
         &staged.remote_fingerprint,
     );
     let mut cache_ok = ok.clone();
@@ -10121,6 +10510,182 @@ CPU implementer\t: 0x41
         assert!(!is_update_available_status(""));
 
         let _ = std::fs::remove_dir_all(&data_dir);
+    }
+
+    #[test]
+    fn test_build_state_persists_asset_and_bin_sha256_with_legacy_compat() {
+        let uniq = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let data_dir = std::env::temp_dir().join(format!("tachyon_build_state_sha_{uniq}"));
+        std::fs::create_dir_all(&data_dir).unwrap();
+
+        let asset_sha = "1c23da5205f2c3e207cba4f13a67d3758ebf4c57ed7561f31c72912ef29e3e74";
+        let bin_sha = "a1b2c3d4e5f60718293a4b5c6d7e8f90123456789abcdef0123456789abcdef0";
+        write_installed_build_entry_with_hashes(
+            &data_dir,
+            "tachyon",
+            "2.0.5",
+            "19bcf9319d5608ba5c4c47434d31807cc3ac0087",
+            "sha:19bcf9319d5608ba5c4c47434d31807cc3ac0087",
+            &asset_sha.to_ascii_uppercase(),
+            &bin_sha.to_ascii_uppercase(),
+        );
+        let entry = read_installed_build_entry_full(&data_dir, "tachyon", "2.0.5");
+        assert_eq!(entry.version, "2.0.5");
+        assert_eq!(entry.sha, "19bcf9319d5608ba5c4c47434d31807cc3ac0087");
+        assert_eq!(entry.asset_sha256, asset_sha);
+        assert_eq!(entry.bin_sha256, bin_sha);
+
+        // Legacy build-state.json without asset_sha256 / bin_sha256 still loads cleanly.
+        let legacy_path = build_state_path(&data_dir);
+        std::fs::write(
+            &legacy_path,
+            r#"{"tachyon":{"version":"2.0.5","sha":"19bcf9319","fingerprint":"sha:19bcf9319"}}"#,
+        )
+        .unwrap();
+        let legacy = read_installed_build_entry_full(&data_dir, "tachyon", "2.0.5");
+        assert_eq!(legacy.sha, "19bcf9319");
+        assert!(legacy.asset_sha256.is_empty());
+        assert!(legacy.bin_sha256.is_empty());
+
+        let _ = std::fs::remove_dir_all(&data_dir);
+    }
+
+    #[test]
+    fn test_same_artifact_already_installed_guard_and_manual_change_invalidation() {
+        let uniq = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base = std::env::temp_dir().join(format!("tachyon_same_artifact_{uniq}"));
+        std::fs::create_dir_all(&base).unwrap();
+        let bin_path = base.join("tachyon");
+        std::fs::write(&bin_path, b"tachyon-binary-v1").unwrap();
+        let bin_sha = sha256_hex_file(&bin_path).unwrap();
+        let asset_sha = "1c23da5205f2c3e207cba4f13a67d3758ebf4c57ed7561f31c72912ef29e3e74";
+        let other_asset_sha = "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff";
+
+        let entry = InstalledBuildEntry {
+            version: "2.0.5".to_string(),
+            sha: "19bcf9319".to_string(),
+            fingerprint: "sha:19bcf9319".to_string(),
+            asset_sha256: asset_sha.to_string(),
+            bin_sha256: bin_sha.clone(),
+        };
+
+        // Matching archive and on-disk binary skips re-install.
+        assert!(is_same_artifact_already_installed(
+            &entry,
+            Some(&asset_sha.to_ascii_uppercase()),
+            Some(&bin_path),
+        ));
+        // Updated archive digest proceeds with update.
+        assert!(!is_same_artifact_already_installed(
+            &entry,
+            Some(other_asset_sha),
+            Some(&bin_path),
+        ));
+        // Manual downgrade / replacement on disk invalidates the skip guard.
+        std::fs::write(&bin_path, b"tachyon-binary-manual").unwrap();
+        assert!(!is_same_artifact_already_installed(
+            &entry,
+            Some(asset_sha),
+            Some(&bin_path),
+        ));
+        // Legacy entry without bin_sha256 falls back to matching archive digest.
+        let legacy_entry = InstalledBuildEntry {
+            bin_sha256: String::new(),
+            ..entry
+        };
+        assert!(is_same_artifact_already_installed(
+            &legacy_entry,
+            Some(asset_sha),
+            Some(&bin_path),
+        ));
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn test_extract_manifest_sha256_and_release_asset_digest() {
+        let sha_apk = "1c23da5205f2c3e207cba4f13a67d3758ebf4c57ed7561f31c72912ef29e3e74";
+        let sha_ipk = "2222222222222222222222222222222222222222222222222222222222222222";
+        let manifest = format!(
+            "# comment\n{}  *./tachyon-aarch64-v2.0.5.apk\n{}  dist/tachyon-mipsel-v2.0.5.ipk\n",
+            sha_apk.to_ascii_uppercase(),
+            sha_ipk
+        );
+        assert_eq!(
+            extract_manifest_sha256(&manifest, "tachyon-aarch64-v2.0.5.apk").as_deref(),
+            Some(sha_apk)
+        );
+        assert_eq!(
+            extract_manifest_sha256(&manifest, "tachyon-mipsel-v2.0.5.ipk").as_deref(),
+            Some(sha_ipk)
+        );
+        assert_eq!(
+            extract_manifest_sha256(sha_apk, "tachyon-aarch64-v2.0.5.apk").as_deref(),
+            Some(sha_apk)
+        );
+        assert!(extract_manifest_sha256(&manifest, "missing.apk").is_none());
+
+        let assets = vec![json!({
+            "name": "tachyon-aarch64-v2.0.5.apk",
+            "digest": format!("sha256:{}", sha_apk.to_ascii_uppercase())
+        })];
+        assert_eq!(
+            extract_release_asset_digest(&assets, "tachyon-aarch64-v2.0.5.apk").as_deref(),
+            Some(sha_apk)
+        );
+        assert!(extract_release_asset_digest(&assets, "missing.apk").is_none());
+    }
+
+    #[test]
+    fn test_extract_tachyon_commit_from_version_json_and_cache_reconcile_stability() {
+        let raw = r#"{"version":"2.0.5","edition":"full","commit":"19BCF9319D5608BA5C4C47434D31807CC3AC0087"}"#;
+        assert_eq!(
+            extract_tachyon_commit_from_version_json(raw).as_deref(),
+            Some("19bcf9319d5608ba5c4c47434d31807cc3ac0087")
+        );
+        assert!(extract_tachyon_commit_from_version_json(r#"{"version":"2.0.5"}"#).is_none());
+        assert!(extract_tachyon_commit_from_version_json(r#"{"commit":"not-a-sha"}"#).is_none());
+
+        let uniq = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base = std::env::temp_dir().join(format!("tachyon_cache_skip_stable_{uniq}"));
+        std::fs::create_dir_all(&base).unwrap();
+        let cache_path = base.join("tachyon.json");
+        let now = store::unix_now_secs();
+        let entry = json!({
+            "status": "latest",
+            "changed": false,
+            "update_available": false,
+            "update_channel": "stable",
+            "include_prerelease": false,
+            "current_version": "2.0.5",
+            "latest_version": "2.0.5",
+            "current_sha": "19bcf9319d5608ba5c4c47434d31807cc3ac0087",
+            "latest_sha": "7b5c864f8df5468cbb4f3cf59c87be34e24a0235",
+            "updated_at": now,
+        });
+        std::fs::write(&cache_path, serde_json::to_string(&entry).unwrap()).unwrap();
+        assert!(!is_check_cache_stale_for(
+            &cache_path,
+            now + 120,
+            3600,
+            "tachyon",
+            "2.0.5",
+            "19bcf9319d5608ba5c4c47434d31807cc3ac0087",
+            "stable",
+            "2.0.5",
+        ));
+        assert!(!is_cache_outdated(&cache_path));
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
