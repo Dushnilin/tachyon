@@ -13831,6 +13831,71 @@ fn resolve_priority_balancer_outbounds(
     (ordered, tiers)
 }
 
+fn is_nested_balancer_outbound<T: std::borrow::Borrow<Value>>(tag: &str, outbounds: &[T]) -> bool {
+    if tag.starts_with("bal-") {
+        return true;
+    }
+    outbounds
+        .iter()
+        .map(std::borrow::Borrow::borrow)
+        .find(|o| o.get("tag").and_then(Value::as_str) == Some(tag))
+        .and_then(|o| o.get("type").and_then(Value::as_str))
+        .is_some_and(|t| {
+            matches!(
+                t.trim().to_ascii_lowercase().as_str(),
+                "urltest"
+                    | "auto"
+                    | "selector"
+                    | "fallback"
+                    | "priority"
+                    | "loadbalance"
+                    | "load_balance"
+            )
+        })
+}
+
+fn filter_out_nested_balancer_candidates<T: std::borrow::Borrow<Value>>(
+    candidates: &[String],
+    outbounds: &[T],
+) -> Vec<String> {
+    let direct_leaves: Vec<String> = candidates
+        .iter()
+        .filter(|t| !is_nested_balancer_outbound(t, outbounds))
+        .cloned()
+        .collect();
+    if !direct_leaves.is_empty() {
+        return direct_leaves;
+    }
+    // Fallback: if all candidates were nested groups (e.g. leaf members hidden from
+    // the top-level selector), unwrap their leaf outbounds in order with cycle protection.
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    let mut visited_groups = HashSet::new();
+    let mut stack: Vec<String> = candidates.iter().rev().cloned().collect();
+    while let Some(tag) = stack.pop() {
+        if !is_nested_balancer_outbound(&tag, outbounds) {
+            if seen.insert(tag.clone()) {
+                out.push(tag);
+            }
+            continue;
+        }
+        if !visited_groups.insert(tag.clone()) {
+            continue;
+        }
+        if let Some(members) = outbounds
+            .iter()
+            .map(std::borrow::Borrow::borrow)
+            .find(|o| o.get("tag").and_then(Value::as_str) == Some(tag.as_str()))
+            .and_then(|o| o.get("outbounds").and_then(Value::as_array))
+        {
+            for m in members.iter().rev().filter_map(Value::as_str) {
+                stack.push(m.to_string());
+            }
+        }
+    }
+    out
+}
+
 fn resolve_balancer_filter_spec(
     sec: &RoutingSection,
     bal: &BalancerConfig,
@@ -14578,9 +14643,13 @@ fn resolve_section_outbound(
                         bal_candidates = pool_filtered;
                     }
                 }
+                if bal.exclude_nested_balancers {
+                    bal_candidates =
+                        filter_out_nested_balancer_candidates(&bal_candidates, outbounds);
+                }
                 let (mut final_candidates, mut priority_tiers) = if pass_priority {
                     let levels = resolve_priority_tier_levels(sec, bal);
-                    resolve_priority_balancer_outbounds(
+                    let (mut fc, mut pt) = resolve_priority_balancer_outbounds(
                         &levels,
                         &bal_candidates,
                         bal_spec.as_ref(),
@@ -14589,7 +14658,15 @@ fn resolve_section_outbound(
                         source_tag_map,
                         sources,
                         outbounds,
-                    )
+                    );
+                    if bal.exclude_nested_balancers {
+                        fc = filter_out_nested_balancer_candidates(&fc, outbounds);
+                        for tier in &mut pt {
+                            *tier = filter_out_nested_balancer_candidates(tier, outbounds);
+                        }
+                        pt.retain(|tier| !tier.is_empty());
+                    }
+                    (fc, pt)
                 } else {
                     (bal_candidates, Vec::new())
                 };
@@ -15520,6 +15597,11 @@ pub(crate) fn build_all_section_balancer_caches_with_prepared(
                     }
                 }
 
+                if bal.exclude_nested_balancers {
+                    bal_candidates =
+                        filter_out_nested_balancer_candidates(&bal_candidates, &outbounds);
+                }
+
                 let bal_display_name = if bal.name.trim().is_empty() {
                     bal.id.clone()
                 } else {
@@ -15529,7 +15611,7 @@ pub(crate) fn build_all_section_balancer_caches_with_prepared(
 
                 if pass_priority {
                     let level_keys = resolve_priority_tier_levels(sec, bal);
-                    let (mut ordered, named_tiers) = resolve_priority_balancer_named_tiers(
+                    let (mut ordered, mut named_tiers) = resolve_priority_balancer_named_tiers(
                         &level_keys,
                         &bal_candidates,
                         bal_spec.as_ref(),
@@ -15539,6 +15621,14 @@ pub(crate) fn build_all_section_balancer_caches_with_prepared(
                         &store.outbound_sources,
                         &outbounds,
                     );
+                    if bal.exclude_nested_balancers {
+                        ordered = filter_out_nested_balancer_candidates(&ordered, &outbounds);
+                        for (_, tier_tags) in &mut named_tiers {
+                            *tier_tags =
+                                filter_out_nested_balancer_candidates(tier_tags, &outbounds);
+                        }
+                        named_tiers.retain(|(_, tier_tags)| !tier_tags.is_empty());
+                    }
                     let mut levels_json: Vec<Value> = named_tiers
                         .into_iter()
                         .enumerate()

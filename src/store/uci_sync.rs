@@ -4013,6 +4013,7 @@ impl RouterStoreData {
                 pin_dashboard: b.opt("pin_dashboard").is_some_and(parse_bool),
                 include_proxy_parameters: b.opt("include_proxy_parameters").is_some_and(parse_bool),
                 exclude_proxy_parameters: b.opt("exclude_proxy_parameters").is_some_and(parse_bool),
+                exclude_nested_balancers: b.opt("exclude_nested_balancers").is_some_and(parse_bool),
                 include_prefixes: b.list("include_prefixes"),
                 include_country_flags: b.merge_lists("include_countries", "include_country_flags"),
                 include_servers: b.merge_raw_lists("include_outbounds", "include_servers"),

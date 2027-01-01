@@ -2675,6 +2675,8 @@ pub struct BalancerConfig {
     pub early_abort_quarantine: String,
     #[serde(default)]
     pub interrupt_exist_connections: bool,
+    #[serde(default, deserialize_with = "deserialize_bool_from_str_or_bool")]
+    pub exclude_nested_balancers: bool,
     #[serde(default)]
     pub health_urls: Vec<String>,
     #[serde(default)]
@@ -2782,6 +2784,7 @@ impl Default for BalancerConfig {
             early_abort_threshold: 0,
             early_abort_quarantine: String::new(),
             interrupt_exist_connections: false,
+            exclude_nested_balancers: false,
             health_urls: Vec::new(),
             active_check_interval: String::new(),
             check_timeout: String::new(),

@@ -127,6 +127,7 @@ export function BalancerModal({ initial, allSections, onClose, onSaved }: Balanc
       early_abort_threshold: asNumber(base.early_abort_threshold, 0),
       early_abort_quarantine: asString(base.early_abort_quarantine, ''),
       interrupt_exist_connections: asBool(base.interrupt_exist_connections, false),
+      exclude_nested_balancers: asBool(base.exclude_nested_balancers, false),
       pick_fastest: asBool(base.pick_fastest, false),
       switch_to_faster_same_priority: asBool(base.switch_to_faster_same_priority, false),
       outbound_group_levels: parseStringList(base.outbound_group_levels),
@@ -734,6 +735,7 @@ export function BalancerModal({ initial, allSections, onClose, onSaved }: Balanc
         </FormRow>
         {rowTxt('early_abort_quarantine', tr('Длительность карантина узла', 'Node quarantine duration'), '5m')}
         {rowSw('interrupt_exist_connections', tr('Разрывать текущие соединения при переключении', 'Interrupt existing connections on switch'))}
+        {rowSw('exclude_nested_balancers', tr('Исключить вложенные балансировщики', 'Exclude nested balancers'))}
         <FormRow label={tr('Режим фильтров', 'Filter mode')} desc={getFieldDesc('filter_mode')}>
           <Select
             value={asString(draft.filter_mode, 'disabled') || 'disabled'}

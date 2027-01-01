@@ -19560,4 +19560,130 @@ mod reserved_outbound_tag_tests {
         assert!(is_known_ip_only_community_ruleset_tag("trs-cdn77"));
         assert!(!is_known_ip_only_community_ruleset_tag("trs-cdn_all"));
     }
+
+    #[test]
+    fn test_balancer_exclude_nested_balancers_filters_groups_and_unwraps_hidden_leaves() {
+        let sub_json = json!([
+            {
+                "type": "vless",
+                "tag": "leaf_de",
+                "server": "1.2.3.4",
+                "server_port": 443,
+                "uuid": "00000000-0000-0000-0000-000000000001"
+            },
+            {
+                "type": "vless",
+                "tag": "leaf_nl",
+                "server": "5.6.7.8",
+                "server_port": 443,
+                "uuid": "00000000-0000-0000-0000-000000000002"
+            },
+            {
+                "type": "urltest",
+                "tag": "sub_auto",
+                "outbounds": ["leaf_de", "leaf_nl"]
+            }
+        ]);
+        let nodes = vec![
+            crate::store::ParsedProxyNode {
+                tag: "leaf_de".to_string(),
+                protocol: "vless".to_string(),
+                raw_uri: format!("json:{}", sub_json[0]),
+                outbound_json: sub_json[0].clone(),
+                ..Default::default()
+            },
+            crate::store::ParsedProxyNode {
+                tag: "leaf_nl".to_string(),
+                protocol: "vless".to_string(),
+                raw_uri: format!("json:{}", sub_json[1]),
+                outbound_json: sub_json[1].clone(),
+                ..Default::default()
+            },
+            crate::store::ParsedProxyNode {
+                tag: "sub_auto".to_string(),
+                protocol: "urltest".to_string(),
+                raw_uri: format!("json:{}", sub_json[2]),
+                outbound_json: sub_json[2].clone(),
+                ..Default::default()
+            },
+        ];
+
+        let build_store = |exclude_nested: bool| {
+            let mut store = RouterStoreData::default();
+            store.outbound_sources.push(crate::store::OutboundSource {
+                id: "src_sub".to_string(),
+                enabled: true,
+                source_type: "subscription".to_string(),
+                include_urltest_groups: true,
+                hide_urltest_group_outbounds: false,
+                cached_nodes: nodes.clone(),
+                ..Default::default()
+            });
+            store.balancers.push(crate::store::BalancerConfig {
+                id: "bal_main".to_string(),
+                enabled: true,
+                name: "Main".to_string(),
+                balancer_type: "urltest".to_string(),
+                mode: "stability".to_string(),
+                exclude_nested_balancers: exclude_nested,
+                ..Default::default()
+            });
+            store.sections.push(RoutingSection {
+                id: "Main".to_string(),
+                enabled: true,
+                label: "Main".to_string(),
+                action: "proxy".to_string(),
+                connection_type: "vless".to_string(),
+                outbound_source_refs: vec!["src_sub".to_string()],
+                balancer_refs: vec!["bal_main".to_string()],
+                user_domains: vec!["example.com".to_string()],
+                ..Default::default()
+            });
+            store
+        };
+
+        let cfg_with = compile_core_config(&build_store(false)).expect("compile with nested");
+        let bal_with = cfg_with["outbounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|o| o["tag"] == "bal-Main-bal_main")
+            .unwrap()["outbounds"]
+            .as_array()
+            .unwrap();
+        assert!(bal_with.iter().any(|t| t == "sub_auto"), "{bal_with:?}");
+
+        let cfg_without = compile_core_config(&build_store(true)).expect("compile without nested");
+        let bal_without = cfg_without["outbounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|o| o["tag"] == "bal-Main-bal_main")
+            .unwrap()["outbounds"]
+            .as_array()
+            .unwrap();
+        assert!(
+            !bal_without.iter().any(|t| t == "sub_auto"),
+            "{bal_without:?}"
+        );
+        assert!(
+            bal_without.iter().any(|t| t == "leaf_de"),
+            "{bal_without:?}"
+        );
+        assert!(
+            bal_without.iter().any(|t| t == "leaf_nl"),
+            "{bal_without:?}"
+        );
+
+        let synthetic = vec![
+            json!({ "tag": "grp_a", "type": "urltest", "outbounds": ["grp_b", "leaf_de"] }),
+            json!({ "tag": "grp_b", "type": "selector", "outbounds": ["grp_a", "leaf_nl"] }),
+            json!({ "tag": "leaf_de", "type": "vless" }),
+            json!({ "tag": "leaf_nl", "type": "vless" }),
+        ];
+        assert_eq!(
+            filter_out_nested_balancer_candidates(&["grp_a".to_string()], &synthetic),
+            vec!["leaf_nl".to_string(), "leaf_de".to_string()]
+        );
+    }
 }

@@ -2959,4 +2959,31 @@ describe('Task 7: Маршруты (StudioDeck, SectionModal, AmneziaPremium, Ru
     await flushPromises();
     expect(root.querySelector('[data-balancer-settings-summary="bal_prio"]')?.textContent).toMatch(/из балансировщика|inherited/i);
   });
+
+  it('BalancerModal toggles and saves exclude_nested_balancers', async () => {
+    const saveSpy = vi.spyOn(endpoints.balancers, 'save').mockResolvedValue({ ok: true });
+    const root = mount(
+      <BalancerModal
+        initial={{ id: 'bal_flat', name: 'Flat', balancer_type: 'urltest', mode: 'stability', exclude_nested_balancers: false }}
+        onClose={() => undefined}
+        onSaved={() => undefined}
+      />,
+    );
+    await flushPromises();
+    const labelEl = Array.from(root.querySelectorAll('label, .ty-form-row')).find((el) =>
+      el.textContent?.includes('Исключить вложенные балансировщики'),
+    );
+    expect(labelEl).toBeTruthy();
+    const toggle = labelEl!.querySelector('button[role="switch"], input[type="checkbox"]') as HTMLElement;
+    expect(toggle).not.toBeNull();
+    act(() => toggle.click());
+    await flushPromises();
+    const saveBtn = Array.from(root.querySelectorAll('button')).find((b) =>
+      /сохранить|save/i.test(b.textContent || ''),
+    ) as HTMLButtonElement;
+    act(() => saveBtn.click());
+    await flushPromises();
+    expect(saveSpy).toHaveBeenCalled();
+    expect((saveSpy.mock.calls[0][0] as { exclude_nested_balancers?: boolean }).exclude_nested_balancers).toBe(true);
+  });
 });
