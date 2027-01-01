@@ -1567,7 +1567,13 @@ pub(super) async fn qf_part_tuning(
                     ["-q", "set", "firewall.@defaults[0].flow_offloading_hw=0"],
                     ["-q", "commit", "firewall"],
                 ] {
-                    let st = Command::new("uci").args(args).status().await?;
+                    let st = Command::new("uci")
+                        .args(args)
+                        .stdin(std::process::Stdio::null())
+                        .stdout(std::process::Stdio::null())
+                        .stderr(std::process::Stdio::null())
+                        .status()
+                        .await?;
                     anyhow::ensure!(st.success(), "Ошибка uci {} ({st})", args.join(" "));
                 }
                 let fw_st = Command::new("/etc/init.d/firewall")
@@ -2736,7 +2742,14 @@ async fn restore_firewall_flow_offloading(sw: bool, hw: bool) -> bool {
         ["-q", "set", hw_arg],
         ["-q", "commit", "firewall"],
     ] {
-        match Command::new("uci").args(args).status().await {
+        match Command::new("uci")
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .await
+        {
             Ok(st) if st.success() => {}
             _ => return false,
         }

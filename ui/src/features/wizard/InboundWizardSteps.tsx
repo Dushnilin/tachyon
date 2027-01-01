@@ -287,8 +287,11 @@ export function InboundWizardSteps({
   const [tailscaleHostname, setTailscaleHostname] = useState('');
   const [inboundJson, setInboundJson] = useState('');
   const [routingMode, setRoutingMode] = useState<'rules' | 'direct' | 'section'>('rules');
-  const [targetSection, setTargetSection] = useState('');
-  const [country, setCountry] = useState('');
+  const [targetSection, setTargetSection] = useState(() => {
+    const first = existingSections[0];
+    return first ? asString(first.id) || asString(first['.name']) : '';
+  });
+  const [country, setCountry] = useState('RU');
   const [openFirewall, setOpenFirewall] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -583,9 +586,13 @@ export function InboundWizardSteps({
               <select
                 class="ty-select"
                 value={routingMode === 'section' && existingSections.length === 0 ? 'rules' : routingMode}
-                onChange={(e) =>
-                  setRoutingMode((e.currentTarget as HTMLSelectElement).value as 'rules' | 'direct' | 'section')
-                }
+                onChange={(e) => {
+                  const nextMode = (e.currentTarget as HTMLSelectElement).value as 'rules' | 'direct' | 'section';
+                  setRoutingMode(nextMode);
+                  if (nextMode === 'section' && !targetSection && existingSections[0]) {
+                    setTargetSection(asString(existingSections[0].id) || asString(existingSections[0]['.name']));
+                  }
+                }}
               >
                 <option value="rules">{tr('По правилам роутера (rules)', 'Router rules (rules)')}</option>
                 <option value="direct">{tr('Напрямую через WAN (direct)', 'Direct WAN (direct)')}</option>

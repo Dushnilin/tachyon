@@ -1562,6 +1562,10 @@ pub(super) async fn dispatch_api(
             };
             let _ =
                 crate::store::normalize_loaded_store_data(&mut candidate, &raw_yaml, &state.path);
+            {
+                let existing = state.data.read().await;
+                preserve_redacted_store_secrets(&mut candidate, &existing);
+            }
             let bin = core.resolve_bin_path().await;
             if std::path::Path::new(&bin).exists()
                 && let Ok(ir) = crate::config_gen::compile_core_config(&candidate)
@@ -1569,14 +1573,6 @@ pub(super) async fn dispatch_api(
                     crate::core_mgr::CoreManager::run_core_check_on_yaml_value(&bin, &ir).await
             {
                 return send_err(stream, 400, &err.to_string()).await;
-            }
-            if crate::store::is_yaml_store_path(&state.path) {
-                // Preserve comments written directly into the submitted YAML
-                let _ = crate::crypto_gen::write_bytes_with_mode_if_changed(
-                    &state.path,
-                    raw_yaml.as_bytes(),
-                    0o600,
-                );
             }
             match commit_and_sync(state, candidate).await {
                 Ok(plan) => {
@@ -1645,9 +1641,25 @@ pub(super) async fn dispatch_api(
                     if let Err(err) = validate_source_proxy_links(&src.proxy_links) {
                         return send_err(stream, 400, &err.to_string()).await;
                     }
+                    if src.source_type == "proxy_links" {
+                        let active_links: std::collections::HashSet<&str> = src
+                            .proxy_links
+                            .iter()
+                            .map(|s| s.trim())
+                            .filter(|s| !s.is_empty())
+                            .collect();
+                        src.cached_nodes.retain(|n| {
+                            let uri = n.raw_uri.trim();
+                            uri.is_empty()
+                                || uri.starts_with("json:")
+                                || active_links.contains(uri)
+                        });
+                    }
                     if src.cached_nodes.is_empty() {
                         inline_links_to_parse.push((src_idx, src.proxy_links.clone()));
                     }
+                } else if src.source_type == "proxy_links" {
+                    src.cached_nodes.clear();
                 } else if src.source_type == "subscription" {
                     let prev_opt = prev_sources.get(&src.id);
                     let fetch_changed = prev_opt.is_some_and(|prev| {
@@ -1670,7 +1682,9 @@ pub(super) async fn dispatch_api(
                     if let Ok(nodes) = core.parse_subscription_payload_via_core(link_or_b64).await {
                         let trimmed_link = link_or_b64.trim();
                         for mut node in nodes {
-                            if !trimmed_link.is_empty() && !node.raw_uri.starts_with("json:") {
+                            if !trimmed_link.is_empty()
+                                && CoreManager::should_overwrite_proxy_link_raw_uri(&node.raw_uri)
+                            {
                                 node.raw_uri = trimmed_link.to_string();
                             }
                             crate::config_gen::assign_unique_node_tag(&mut node, &mut taken_tags);
@@ -2035,6 +2049,11 @@ pub(super) async fn dispatch_api(
             let Ok(mut src) = crate::store::from_json_slice_via_value::<OutboundSource>(body) else {
                 return send_only_err(stream, 400, "invalid source").await;
             };
+            let prev_source_opt = {
+                let cur = state.data.read().await;
+                cur.outbound_sources.iter().find(|s| s.id == src.id).cloned()
+            };
+            preserve_redacted_source_secrets(&mut src, prev_source_opt.as_ref());
             #[cfg(feature = "warp-auto")]
             if src.source_type == "warp_auto" {
                 let raw_custom = src.warp_auto_check_custom_url.trim();
@@ -2047,7 +2066,7 @@ pub(super) async fn dispatch_api(
                     return send_err(stream, 400, &err.to_string()).await;
                 }
             }
-            if !src.proxy_links.is_empty() {
+            if !src.proxy_links.is_empty() && src.source_type != "fptn" {
                 if let Err(err) = validate_source_proxy_links(&src.proxy_links) {
                     return send_err(stream, 400, &err.to_string()).await;
                 }
@@ -2057,7 +2076,9 @@ pub(super) async fn dispatch_api(
                     if let Ok(nodes) = core.parse_subscription_payload_via_core(link_or_b64).await {
                         let trimmed_link = link_or_b64.trim();
                         for mut node in nodes {
-                            if !trimmed_link.is_empty() && !node.raw_uri.starts_with("json:") {
+                            if !trimmed_link.is_empty()
+                                && CoreManager::should_overwrite_proxy_link_raw_uri(&node.raw_uri)
+                            {
                                 node.raw_uri = trimmed_link.to_string();
                             }
                             crate::config_gen::assign_unique_node_tag(&mut node, &mut taken_tags);
@@ -2070,15 +2091,12 @@ pub(super) async fn dispatch_api(
                 src.source_type.as_str(),
                 "amnezia_config" | "openvpn" | "fptn" | "wdtt" | "csqtt"
             ) {
-                let prev_opt = {
-                    let cur = state.data.read().await;
-                    cur.outbound_sources.iter().find(|s| s.id == src.id).cloned()
-                };
-                let raw_changed = prev_opt.as_ref().is_some_and(|p| {
+                let raw_changed = prev_source_opt.as_ref().is_some_and(|p| {
                     p.amnezia_configs != src.amnezia_configs
                         || p.amnezia_conf_text != src.amnezia_conf_text
                         || p.openvpn_config != src.openvpn_config
                         || p.fptn_access_token != src.fptn_access_token
+                        || p.proxy_links != src.proxy_links
                         || p.csqtt_uri != src.csqtt_uri
                         || p.csqtt_server != src.csqtt_server
                         || p.server != src.server
@@ -3120,19 +3138,35 @@ pub(super) async fn dispatch_api(
                     .split('&')
                     .find_map(|p| p.strip_prefix("id="))
                     .unwrap_or("");
+                let host_param = query
+                    .split('&')
+                    .find_map(|p| p.strip_prefix("host="))
+                    .map(percent_decode_query_val)
+                    .filter(|s| !s.trim().is_empty());
+                let awg_ver_param = query
+                    .split('&')
+                    .find_map(|p| p.strip_prefix("awg_version="))
+                    .map(percent_decode_query_val)
+                    .filter(|s| !s.trim().is_empty());
                 let d = state.data.read().await;
                 let Some(srv) = d.servers.iter().find(|s| s.id == srv_id) else {
                     return send_only_err(stream, 404, "server not found").await;
                 };
+                let mut srv_eff = srv.clone();
+                if let Some(ref ver) = awg_ver_param {
+                    srv_eff.awg_version = ver.trim().to_string();
+                }
                 let eff_host = resolve_effective_sub_host(&d, host_hdr);
-                let host_for_srv = if srv.public_host.trim().is_empty() {
+                let host_for_srv = if let Some(ref h) = host_param {
+                    Some(h.as_str())
+                } else if srv_eff.public_host.trim().is_empty() {
                     eff_host.as_deref()
                 } else {
                     None
                 };
-                let uri = config_gen::build_server_share_uri(srv, host_for_srv);
-                let wg_conf = if srv.protocol == "awg" || srv.protocol == "wireguard" {
-                    config_gen::build_server_wg_conf(srv, host_for_srv)
+                let uri = config_gen::build_server_share_uri(&srv_eff, host_for_srv);
+                let wg_conf = if srv_eff.protocol == "awg" || srv_eff.protocol == "wireguard" {
+                    config_gen::build_server_wg_conf(&srv_eff, host_for_srv)
                 } else {
                     String::new()
                 };
@@ -3141,9 +3175,9 @@ pub(super) async fn dispatch_api(
                     200,
                     &json!({
                         "ok": true,
-                        "id": srv.id,
-                        "label": srv.label,
-                        "protocol": srv.protocol,
+                        "id": srv_eff.id,
+                        "label": srv_eff.label,
+                        "protocol": srv_eff.protocol,
                         "uri": uri,
                         "wg_conf": wg_conf,
                         "sub_url": format!("/sub/{}", d.settings.server_subscription_token),
@@ -4913,6 +4947,10 @@ pub(super) async fn dispatch_api(
                 if !prof.config_sections.is_empty() {
                     candidate.import_from_json_sections(&prof.config_sections);
                 }
+                {
+                    let existing = state.data.read().await;
+                    preserve_redacted_store_secrets(&mut candidate, &existing);
+                }
                 let _ = snapshots::restore_certs(state, &prof.certs);
                 return match commit_and_sync(state, candidate).await {
                     Ok(plan) => {
@@ -4930,9 +4968,13 @@ pub(super) async fn dispatch_api(
                 };
             }
 
-            let Ok(candidate) = crate::store::from_json_slice_via_value::<RouterStoreData>(body) else {
+            let Ok(mut candidate) = crate::store::from_json_slice_via_value::<RouterStoreData>(body) else {
                 return send_only_err(stream, 400, "invalid backup JSON").await;
             };
+            {
+                let existing = state.data.read().await;
+                preserve_redacted_store_secrets(&mut candidate, &existing);
+            }
             match commit_and_sync(state, candidate).await {
                 Ok(plan) => {
                     let _ = core.apply_or_reload().await;

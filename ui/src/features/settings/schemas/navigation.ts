@@ -68,7 +68,9 @@ export const NAVIGATION_SCHEMA: readonly SettingsFieldSpec[] = [
       { value: 'server', labelRu: 'Серверы', labelEn: 'Servers' },
       { value: 'profile', labelRu: 'Семейные профили', labelEn: 'Family Profiles' },
       { value: 'schedule', labelRu: 'Родительский контроль', labelEn: 'Parental Control' },
+      { value: 'guest_mode', labelRu: 'Гостевой режим', labelEn: 'Guest Mode' },
       /* @tachyon-full-only:end */
+      { value: 'local_devices', labelRu: 'Устройства LAN', labelEn: 'LAN Devices' },
       { value: 'monitoring', labelRu: 'Мониторинг', labelEn: 'Monitoring' },
       { value: 'diagnostic', labelRu: 'Диагностика', labelEn: 'Diagnostics' },
       { value: 'updates', labelRu: 'Компоненты', labelEn: 'Components' },

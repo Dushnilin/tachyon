@@ -2792,7 +2792,7 @@ pub fn resolve_tachyon_daemon_bin_path() -> PathBuf {
     {
         return exe;
     }
-    let default_bin = PathBuf::from("/usr/bin/tachyon");
+    let default_bin = crate::platform::paths().bin_dir.join("tachyon");
     if default_bin.is_file() {
         return default_bin;
     }
@@ -2885,6 +2885,27 @@ pub fn remove_binary_backup(data_dir: &Path, component: &str) -> u64 {
             if std::fs::remove_file(&p).is_ok() {
                 freed = freed.saturating_add(sz);
             }
+        }
+    }
+    if norm == "tachyon" {
+        let ui_dir = comp_dir.join("ui_assets");
+        if ui_dir.is_dir() {
+            let mut stack = vec![ui_dir.clone()];
+            while let Some(cur) = stack.pop() {
+                if let Ok(rd) = std::fs::read_dir(&cur) {
+                    for entry in rd.flatten() {
+                        let p = entry.path();
+                        if p.is_dir() {
+                            stack.push(p);
+                        } else if p.is_file() {
+                            freed = freed.saturating_add(
+                                std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0),
+                            );
+                        }
+                    }
+                }
+            }
+            let _ = std::fs::remove_dir_all(&ui_dir);
         }
     }
     freed
@@ -2990,6 +3011,7 @@ pub fn tachyon_ui_asset_roots_for_platform() -> Vec<(&'static str, PathBuf)> {
 
 fn copy_dir_recursive_if_changed(src_dir: &Path, dst_dir: &Path) -> anyhow::Result<usize> {
     let mut count = 0usize;
+    let mut copied_rels = std::collections::HashSet::new();
     std::fs::create_dir_all(dst_dir)?;
     let mut stack = vec![src_dir.to_path_buf()];
     while let Some(cur) = stack.pop() {
@@ -3017,8 +3039,35 @@ fn copy_dir_recursive_if_changed(src_dir: &Path, dst_dir: &Path) -> anyhow::Resu
             let target = dst_dir.join(rel);
             let bytes = std::fs::read(&p)?;
             crypto_gen::write_bytes_with_mode_if_changed(&target, &bytes, 0o644)?;
+            copied_rels.insert(rel.to_path_buf());
             count += 1;
         }
+    }
+    // Remove stale files only after all current files have been copied.
+    let mut prune_stack = vec![dst_dir.to_path_buf()];
+    let mut dirs_to_check = Vec::new();
+    while let Some(cur) = prune_stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&cur) else {
+            continue;
+        };
+        for entry in rd.flatten() {
+            let p = entry.path();
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if ft.is_dir() {
+                dirs_to_check.push(p.clone());
+                prune_stack.push(p);
+            } else if let Ok(rel) = p.strip_prefix(dst_dir)
+                && !copied_rels.contains(rel)
+            {
+                let _ = std::fs::remove_file(&p);
+            }
+        }
+    }
+    dirs_to_check.sort_by_key(|d| std::cmp::Reverse(d.components().count()));
+    for d in dirs_to_check {
+        let _ = std::fs::remove_dir(&d);
     }
     Ok(count)
 }
@@ -3035,9 +3084,6 @@ pub fn backup_tachyon_ui_assets(
         let slot_dir = base.join(slot);
         let existed = src_dir.is_dir();
         if existed {
-            if slot_dir.exists() {
-                let _ = std::fs::remove_dir_all(&slot_dir);
-            }
             copy_dir_recursive_if_changed(src_dir, &slot_dir)?;
             map_lines.push(format!("{slot}|{}|1", src_dir.display()));
         } else {

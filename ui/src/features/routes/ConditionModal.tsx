@@ -17,13 +17,13 @@ import {
 } from '../clients/lanDeviceChoices';
 import { getFieldDesc } from './fieldDescs';
 import {
-  BUILT_IN_LST_PRESETS,
-  BUILT_IN_TRS_PRESETS,
   DSCP_CHOICES,
   GEOIP_COUNTRY_CHOICES,
   PORT_PRESET_MAP,
   entityId,
   entityLabel,
+  getBuiltInLstPresets,
+  getBuiltInTrsPresets,
   getClashModeChoices,
   getGeoipModeOptions,
   getInboundServerChoices,
@@ -118,17 +118,39 @@ export function ConditionModal({
     const out: JsonRecord = { ...base };
     for (const k of 'expression l4_proto time_window override_address udp_timeout'.split(' ')) out[k] = asString(base[k], '');
     for (const k of 'community_lists domains user_domains exclude_domains remote_domain_lists remote_subnet_lists rule_set exclude_subnets asn_list geosite_codes client_ips exclude_client_ips source_macs source_hostnames source_inbounds ports source_ports exclude_ports dscp rule_set_with_subnets domain_ip_lists fully_routed_ips source_policies clash_modes protocol excluded_protocol'.split(' ')) out[k] = parseStringList(base[k]);
+    const uniqMerge = (...parts: unknown[]): string[] => {
+      const seen = new Set<string>();
+      const res: string[] = [];
+      for (const p of parts) {
+        for (const item of parseStringList(p)) {
+          if (!item || seen.has(item)) continue;
+          seen.add(item);
+          res.push(item);
+        }
+      }
+      return res;
+    };
+    const rawType = asString(base.condition_type, '').toLowerCase();
+    const rawOp = asString(base.operator, '').toLowerCase();
+    let conditionType = rawType || rawOp || 'atomic';
+    if (conditionType === 'composite') {
+      conditionType = rawOp === 'or' || rawOp === 'any' ? 'any' : rawOp === 'not' ? 'not' : 'all';
+    }
     return {
       ...out,
       id: entityId(base) || makeId('cond'),
       enabled: base.enabled === undefined ? true : asBool(base.enabled, true),
       name: asString(base.name || base.label, ''),
-      condition_type: asString(base.condition_type || base.operator, 'atomic'),
+      condition_type: conditionType,
       children: parseStringList(base.children ?? base.members),
       invert: asBool(base.invert, false),
       community_subnets: base.community_subnets === undefined ? true : asBool(base.community_subnets, true),
-      user_subnets: parseStringList(base.user_subnets ?? base.ip_cidr),
-      geoip_codes: parseStringList(base.geoip_codes ?? base.geoip_country),
+      domains: uniqMerge(base.domains, base.domain, base.domain_suffix, base.domain_keyword, base.domain_regex),
+      exclude_domains: uniqMerge(base.exclude_domains, base.excluded_domains),
+      client_ips: uniqMerge(base.client_ips, base.source_ip_cidr),
+      exclude_client_ips: uniqMerge(base.exclude_client_ips, base.excluded_ips),
+      user_subnets: uniqMerge(base.user_subnets, base.ip_cidr, base.ip_cidrs),
+      geoip_codes: uniqMerge(base.geoip_codes, base.geoip_country),
       use_inline_ruleset: asBool(base.use_inline_ruleset, false),
       override_port: asNumber(base.override_port, 0),
       geoip_mode: asString(base.geoip_mode, 'include'),
@@ -224,11 +246,13 @@ export function ConditionModal({
     }
   };
 
-  const tabs: Array<[CondTab, string]> = [
-    ['general', tr('Основное и логика', 'General & Logic')],
-    ['domains', tr('Домены и списки', 'Domains & Lists')],
-    ['network', tr('Устройства, IP и порты', 'Devices, IPs & Ports')],
-  ];
+  const tabs: Array<[CondTab, string]> = isComposite
+    ? [['general', tr('Основное и логика', 'General & Logic')]]
+    : [
+        ['general', tr('Основное и логика', 'General & Logic')],
+        ['domains', tr('Домены и списки', 'Domains & Lists')],
+        ['network', tr('Устройства, IP и порты', 'Devices, IPs & Ports')],
+      ];
 
   const listFields: Array<[string, string, string]> = [
     ['rule_set', tr('Наборы правил (.trs / .srs / .json / URL)', 'Rule sets (.trs / .srs / .json / URL)'), 'https://.../list.trs'],
@@ -284,7 +308,18 @@ export function ConditionModal({
 
   const rowLst = (k: string, lbl: string, ph?: string, choices?: Record<string, string>) => (
     <FormRow key={k} label={lbl} desc={getFieldDesc(k)} dataField={k}>
-      <DynamicList values={parseStringList(draft[k])} choices={choices} placeholder={ph} onChange={(next) => patch({ [k]: next })} />
+      {choices && Object.keys(choices).length > 0 ? (
+        <SearchableMultiSelect
+          values={parseStringList(draft[k])}
+          choices={Object.entries(choices).map(([value, label]) => ({ value, label: label || value }))}
+          allowCustom
+          showChips
+          placeholder={ph}
+          onChange={(next) => patch({ [k]: next })}
+        />
+      ) : (
+        <DynamicList values={parseStringList(draft[k])} placeholder={ph} onChange={(next) => patch({ [k]: next })} />
+      )}
     </FormRow>
   );
 
@@ -338,7 +373,10 @@ export function ConditionModal({
           <FormRow label={tr('Тип условия', 'Condition type')} desc={getFieldDesc('condition_type')}>
             <Select
               value={ctype === 'composite' ? 'all' : ctype}
-              onChange={(val) => patch({ condition_type: val })}
+              onChange={(val) => {
+                patch({ condition_type: val });
+                if (val !== 'atomic' && tab !== 'general') setTab('general');
+              }}
               options={[
                 { value: 'atomic', label: tr('Атомарные условия', 'Atomic conditions') },
                 { value: 'all', label: tr('Составное булево правило (И / AND)', 'Composite boolean rule (AND)') },
@@ -382,7 +420,7 @@ export function ConditionModal({
         </div>
       )}
 
-      {tab === 'domains' && (
+      {!isComposite && tab === 'domains' && (
         <div class="ty-schema-form">
           <FormRow label={tr('Списки сервисов сообщества', 'Community service lists')} desc={getFieldDesc('community_lists')}>
             <CommunityListPicker
@@ -435,9 +473,9 @@ export function ConditionModal({
               label,
               ph,
               key === 'rule_set' || key === 'rule_set_with_subnets'
-                ? BUILT_IN_TRS_PRESETS
+                ? getBuiltInTrsPresets()
                 : key === 'domain_ip_lists'
-                  ? BUILT_IN_LST_PRESETS
+                  ? getBuiltInLstPresets()
                   : undefined,
             ),
           )}
@@ -470,7 +508,7 @@ export function ConditionModal({
         </div>
       )}
 
-      {tab === 'network' && (
+      {!isComposite && tab === 'network' && (
         <div class="ty-schema-form">
           <FormRow label={tr('IP-адреса и подсети устройств-источников', 'Source device IPs and subnets')} desc={getFieldDesc('client_ips')} dataField="client_ips">
             <SearchableMultiSelect
@@ -478,7 +516,7 @@ export function ConditionModal({
               choices={lanIpChoices}
               allowCustom
               showChips
-              placeholder="192.168.1.50"
+              placeholder={tr('Выберите устройства (имя / IP)…', 'Select devices (name / IP)…')}
               onBeforeOpen={() => refreshLan(false)}
               onChange={(next) => patch({ client_ips: next })}
             />
@@ -489,7 +527,7 @@ export function ConditionModal({
               choices={lanMacChoices}
               allowCustom
               showChips
-              placeholder="AA:BB:CC:11:22:33"
+              placeholder={tr('Выберите устройства (имя / MAC)…', 'Select devices (name / MAC)…')}
               onBeforeOpen={() => refreshLan(false)}
               onChange={(next) => patch({ source_macs: next })}
             />
@@ -500,7 +538,7 @@ export function ConditionModal({
               choices={lanIpChoices}
               allowCustom
               showChips
-              placeholder="192.168.1.50"
+              placeholder={tr('Выберите устройства (имя / IP)…', 'Select devices (name / IP)…')}
               onBeforeOpen={() => refreshLan(false)}
               onChange={(next) => patch({ fully_routed_ips: next })}
             />
@@ -511,7 +549,7 @@ export function ConditionModal({
               choices={lanIpOrMacChoices}
               allowCustom
               showChips
-              placeholder="192.168.1.10"
+              placeholder={tr('Выберите устройства (имя / IP / MAC)…', 'Select devices (name / IP / MAC)…')}
               onBeforeOpen={() => refreshLan(false)}
               onChange={(next) => patch({ exclude_client_ips: next })}
             />

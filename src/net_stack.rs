@@ -10433,7 +10433,10 @@ pub(crate) async fn sync_openwrt_firewall_rules(store: &RouterStoreData) {
     }
     for args in &cmds {
         let mut cmd = Command::new("uci");
-        cmd.arg("-q");
+        cmd.arg("-q")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
         for arg in args {
             cmd.arg(arg);
         }
@@ -10442,7 +10445,12 @@ pub(crate) async fn sync_openwrt_firewall_rules(store: &RouterStoreData) {
     let committed = matches!(
         tokio::time::timeout(
             Duration::from_secs(4),
-            Command::new("uci").args(["commit", "firewall"]).status(),
+            Command::new("uci")
+                .args(["-q", "commit", "firewall"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status(),
         )
         .await,
         Ok(Ok(st)) if st.success()

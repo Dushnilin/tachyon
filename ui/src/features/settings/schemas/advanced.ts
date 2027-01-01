@@ -223,8 +223,9 @@ export const ADVANCED_SCHEMA: readonly SettingsFieldSpec[] = [
           labelEn: 'Default (Direct WAN)',
         },
       ),
+      { value: 'direct', label: tr('Напрямую (direct)', 'Direct (direct)') },
       ...ctx.interfaces.map((iface) => ({
-        value: `iface:${iface}`,
+        value: `netif:${iface}`,
         label: `Interface: ${iface}`,
       })),
     ],

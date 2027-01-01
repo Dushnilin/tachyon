@@ -697,15 +697,15 @@ const TAB_ITEMS: readonly TabOrderItemDef[] = [
   { id: 'conditions', flag: 'show_tab_conditions', group: 'routing', ru: 'Условия трафика', en: 'Traffic Conditions', descRu: 'Домены, подсети, порты и списки', descEn: 'Domains, CIDRs, ports and lists' },
   { id: 'balancers', flag: 'show_tab_balancers', group: 'routing', ru: 'Балансировщики', en: 'Balancers', descRu: 'Группы URLTest и Priority', descEn: 'URLTest and Priority groups' },
   /* @tachyon-full-only:start */
-  { id: 'server', flag: 'show_tab_server', group: 'clients', fullOnly: true, ru: 'Серверы (Inbound)', en: 'Servers', descRu: 'Входящие серверы на роутере', descEn: 'Hosted inbound servers' },
   { id: 'profile', flag: 'show_tab_profile', group: 'clients', fullOnly: true, ru: 'Семейные профили', en: 'Profiles', descRu: 'Фильтры и дневные квоты устройств', descEn: 'Filters and daily quotas' },
   { id: 'schedule', flag: 'show_tab_schedule', group: 'clients', fullOnly: true, ru: 'Родительский контроль', en: 'Schedules', descRu: 'Расписания доступа по времени', descEn: 'Time-based access schedules' },
   { id: 'guest_mode', flag: 'show_tab_guest_mode', group: 'clients', fullOnly: true, ru: 'Гостевой режим', en: 'Guest Mode', descRu: 'Ограничения для гостевых клиентов', descEn: 'Guest client policies' },
+  { id: 'server', flag: 'show_tab_server', group: 'clients', fullOnly: true, ru: 'Серверы (Inbound)', en: 'Servers', descRu: 'Входящие серверы на роутере', descEn: 'Hosted inbound servers' },
   /* @tachyon-full-only:end */
   { id: 'local_devices', flag: 'show_tab_local_devices', group: 'clients', ru: 'Устройства LAN', en: 'LAN Devices', descRu: 'Список клиентов локальной сети', descEn: 'Local network devices' },
   { id: 'diagnostic', flag: 'show_tab_diagnostic', group: 'analytics', ru: 'Диагностика', en: 'Diagnostics', descRu: 'Проверки сети, DNS, TLS и утечек', descEn: 'Network, DNS, TLS and leak checks' },
   { id: 'monitoring', flag: 'show_tab_monitoring', group: 'analytics', ru: 'Мониторинг', en: 'Monitoring', descRu: 'Соединения, журналы и метрики', descEn: 'Connections, logs and metrics' },
-  { id: 'settings:navigation', flag: 'show_tab_settings_navigation', group: 'system', fixed: true, ru: 'Дашборд и интерфейс', en: 'Dashboard & Interface', descRu: 'Тема, вход, виджеты и порядок меню', descEn: 'Theme, auth, widgets and menu' },
+  { id: 'settings:navigation', flag: '', group: 'system', fixed: true, ru: 'Дашборд и интерфейс', en: 'Dashboard & Interface', descRu: 'Тема, вход, виджеты и порядок меню', descEn: 'Theme, auth, widgets and menu' },
   { id: 'settings_dns', flag: 'show_tab_settings_dns', group: 'system', ru: 'DNS и защита', en: 'DNS & Protection', descRu: 'Резолверы, FakeIP и кэш', descEn: 'Resolvers, FakeIP and cache' },
   { id: 'settings_network', flag: 'show_tab_settings_network', group: 'system', ru: 'Сеть и TUN', en: 'Network & TUN', descRu: 'TProxy/TUN/eBPF, IPv6 и WAN', descEn: 'TProxy/TUN/eBPF, IPv6 and WAN' },
   { id: 'settings_services', flag: 'show_tab_settings_services', group: 'system', ru: 'Сервисы и порты', en: 'Services & Ports', descRu: 'YACD, QUIC, P2P и Smart Detect', descEn: 'YACD, QUIC, P2P and Smart Detect' },

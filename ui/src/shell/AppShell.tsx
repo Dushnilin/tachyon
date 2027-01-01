@@ -486,8 +486,36 @@ export function AppShell({ onOpenWizard, children }: AppShellProps) {
 
   useEffect(() => {
     const savedNav = readStorage(ACTIVE_NAV_KEY);
-    if (savedNav && savedNav !== activeNav && getNavItem(savedNav)) {
-      const allowed = visibleItems.find((i) => i.key === savedNav);
+    const defaultTabMap: Record<string, NavKey> = {
+      dashboard: 'dashboard',
+      section: 'section:sections',
+      sections: 'section:sections',
+      outbounds: 'section:outbounds',
+      conditions: 'section:conditions',
+      balancers: 'section:balancers',
+      profile: 'profile',
+      schedule: 'schedule',
+      guest_mode: 'guest_mode',
+      server: 'server',
+      local_devices: 'local_devices',
+      diagnostic: 'diagnostic',
+      monitoring: 'monitoring',
+      updates: 'updates',
+      telegram: 'telegram',
+      settings: 'settings:navigation',
+      settings_navigation: 'settings:navigation',
+      settings_dns: 'settings:dns',
+      settings_network: 'settings:network',
+      settings_services: 'settings:services',
+      settings_updates: 'settings:updates',
+      settings_ai: 'settings:ai',
+      settings_advanced: 'settings:advanced',
+    };
+    const rawDefaultTab = String(appStore.getState().store?.settings?.default_tab ?? '').trim();
+    const mappedDefault = defaultTabMap[rawDefaultTab];
+    const targetNav = savedNav && getNavItem(savedNav) ? savedNav : mappedDefault;
+    if (targetNav && targetNav !== activeNav && getNavItem(targetNav)) {
+      const allowed = visibleItems.find((i) => i.key === targetNav);
       if (allowed) {
         appStore.setState({ activeNav: allowed.key });
       }

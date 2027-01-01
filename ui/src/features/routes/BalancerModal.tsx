@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'preact/hooks';
 import { endpoints } from '../../api/endpoints';
 import type { JsonRecord } from '../../api/types';
+import { Combobox } from '../../components/Combobox';
 import { DynamicList } from '../../components/DynamicList';
 import { FormRow, SwitchRow } from '../../components/FormRow';
 import { ModalActions } from '../../components/Modal';
@@ -15,7 +16,6 @@ import { getFieldDesc } from './fieldDescs';
 import {
   COMMON_COUNTRY_CHOICES,
   HEALTH_URL_MAP,
-  HEALTH_URL_PRESETS,
   PORT_FILTER_CHOICES,
   PROTOCOL_FILTER_CHOICES,
   SECURITY_FILTER_CHOICES,
@@ -86,7 +86,6 @@ export function BalancerModal({ initial, allSections, onClose, onSaved }: Balanc
   const isNew = !initial || !entityId(initial);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
-  const [countryInputs, setCountryInputs] = useState<Record<number, string>>({});
   const [newGroupLevel, setNewGroupLevel] = useState('');
 
   const [draft, setDraft] = useState<JsonRecord>(() => {
@@ -185,6 +184,16 @@ export function BalancerModal({ initial, allSections, onClose, onSaved }: Balanc
     const src = sources
       .filter((s) => Boolean(entityId(s)) && normalizeSourceType(s.source_type) !== 'desync')
       .map((s) => ({ value: entityId(s), label: entityLabel(s), badge: asString(s.source_type) }));
+    for (const s of sources) {
+      if (normalizeSourceType(s.source_type) === 'desync') continue;
+      const nodes = Array.isArray(s.cached_nodes) ? s.cached_nodes : [];
+      for (const n of nodes) {
+        const tag = typeof n === 'string' ? n : asString((n as JsonRecord)?.tag || (n as JsonRecord)?.name, '');
+        if (tag && !src.some((x) => x.value === tag)) {
+          src.push({ value: tag, label: `${entityLabel(s)} · ${tag}`, badge: asString(s.source_type) });
+        }
+      }
+    }
     const urltestBals = balancers
       .filter((b) => Boolean(entityId(b)) && entityId(b) !== currentId && asString(b.balancer_type, 'urltest').toLowerCase() !== 'priority')
       .map((b) => ({ value: entityId(b), label: `${tr('Балансировщик', 'Balancer')}: ${entityLabel(b)}`, badge: 'urltest' }));
@@ -367,21 +376,21 @@ export function BalancerModal({ initial, allSections, onClose, onSaved }: Balanc
         {!isPriority && (
           <>
             <FormRow label={tr('URL проверки доступности', 'Availability check URL')} desc={getFieldDesc('testing_url')}>
-              <input
-                type="text"
-                class="ty-input"
-                list="ty-bal-health-urls"
-                data-field="testing_url"
+              <Combobox
+                inputDataField="testing_url"
                 value={asString(draft.testing_url)}
-                onInput={(e) => patch({ testing_url: (e.currentTarget as HTMLInputElement).value })}
+                options={HEALTH_URL_MAP}
+                placeholder="https://www.gstatic.com/generate_204"
+                onChange={(val) => patch({ testing_url: val })}
               />
-              <datalist id="ty-bal-health-urls">{HEALTH_URL_PRESETS.map((u) => <option key={u} value={u} />)}</datalist>
             </FormRow>
             <FormRow label={tr('Дополнительные URL проверки доступности (Multi-URL)', 'Additional check URLs (Multi-URL)')} desc={getFieldDesc('testing_urls')}>
               <div data-field="testing_urls">
-                <DynamicList
+                <SearchableMultiSelect
                   values={parseStringList(draft.testing_urls)}
-                  choices={HEALTH_URL_MAP}
+                  choices={Object.entries(HEALTH_URL_MAP).map(([value, label]) => ({ value, label }))}
+                  allowCustom
+                  showChips
                   placeholder="https://cp.cloudflare.com/generate_204"
                   onChange={(next) => patch({ testing_urls: next })}
                 />
@@ -413,9 +422,11 @@ export function BalancerModal({ initial, allSections, onClose, onSaved }: Balanc
         {isPriority && (
           <FormRow label={tr('Дополнительные URL проверки здоровья', 'Additional health check URLs')} desc={getFieldDesc('health_urls')}>
             <div data-field="health_urls">
-              <DynamicList
+              <SearchableMultiSelect
                 values={parseStringList(draft.health_urls)}
-                choices={HEALTH_URL_MAP}
+                choices={Object.entries(HEALTH_URL_MAP).map(([value, label]) => ({ value, label }))}
+                allowCustom
+                showChips
                 placeholder="https://www.gstatic.com/generate_204"
                 onChange={(next) => patch({ health_urls: next })}
               />
@@ -531,15 +542,15 @@ export function BalancerModal({ initial, allSections, onClose, onSaved }: Balanc
                   </div>
                 ))}
                 <div class="ty-row" style={{ gap: '6px' }}>
-                  <input
-                    type="text"
-                    class="ty-input mono"
-                    list="ty-bal-lvl-choices"
-                    value={newGroupLevel}
-                    placeholder="src_primary"
-                    onInput={(e) => setNewGroupLevel((e.currentTarget as HTMLInputElement).value)}
-                  />
-                  <datalist id="ty-bal-lvl-choices">{poolChoices.map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}</datalist>
+                  <div style={{ flex: '1 1 auto' }}>
+                    <Combobox
+                      className="mono"
+                      value={newGroupLevel}
+                      options={poolChoices.map((c) => ({ value: c.value, label: c.label }))}
+                      placeholder="src_primary"
+                      onChange={setNewGroupLevel}
+                    />
+                  </div>
                   <button
                     type="button"
                     class="btn btn-sm"
@@ -610,49 +621,46 @@ export function BalancerModal({ initial, allSections, onClose, onSaved }: Balanc
                         <option value="mixed">{tr('Смешанный', 'Mixed')}</option>
                         <option value="all_remaining">{tr('Все оставшиеся', 'All remaining')}</option>
                       </select>
-                      <input
-                        type="text"
-                        class="ty-input"
-                        style={{ flex: '1 1 110px' }}
-                        value={countryInputs[idx] ?? tier.include_countries.join(', ')}
-                        placeholder="NL, DE"
-                        onInput={(e) => {
-                          const rawVal = (e.currentTarget as HTMLInputElement).value;
-                          setCountryInputs((prev) => ({ ...prev, [idx]: rawVal }));
-                          updateTier({ include_countries: parseStringList(rawVal) });
-                        }}
-                        onBlur={() =>
-                          setCountryInputs((prev) => {
-                            const next = { ...prev };
-                            delete next[idx];
-                            return next;
-                          })
-                        }
-                      />
-                      <input
-                        type="text"
-                        class="ty-input"
-                        style={{ flex: '1 1 100px' }}
-                        value={tier.exclude_countries.join(', ')}
-                        placeholder={tr('Искл: RU', 'Excl: RU')}
-                        onInput={(e) => updateTier({ exclude_countries: parseStringList((e.currentTarget as HTMLInputElement).value) })}
-                      />
-                      <input
-                        type="text"
-                        class="ty-input mono"
-                        style={{ flex: '1 1 110px' }}
-                        value={tier.include_servers.join(', ')}
-                        placeholder={tr('Вкл серверы', 'Incl servers')}
-                        onInput={(e) => updateTier({ include_servers: parseStringList((e.currentTarget as HTMLInputElement).value) })}
-                      />
-                      <input
-                        type="text"
-                        class="ty-input mono"
-                        style={{ flex: '1 1 110px' }}
-                        value={tier.exclude_servers.join(', ')}
-                        placeholder={tr('Искл серверы', 'Excl servers')}
-                        onInput={(e) => updateTier({ exclude_servers: parseStringList((e.currentTarget as HTMLInputElement).value) })}
-                      />
+                      <div style={{ flex: '1 1 160px', minWidth: '140px' }}>
+                        <SearchableMultiSelect
+                          values={tier.include_countries}
+                          choices={COMMON_COUNTRY_CHOICES}
+                          allowCustom
+                          showChips
+                          placeholder="NL, DE"
+                          onChange={(next) => updateTier({ include_countries: next })}
+                        />
+                      </div>
+                      <div style={{ flex: '1 1 160px', minWidth: '140px' }}>
+                        <SearchableMultiSelect
+                          values={tier.exclude_countries}
+                          choices={COMMON_COUNTRY_CHOICES}
+                          allowCustom
+                          showChips
+                          placeholder={tr('Искл: RU', 'Excl: RU')}
+                          onChange={(next) => updateTier({ exclude_countries: next })}
+                        />
+                      </div>
+                      <div style={{ flex: '1 1 170px', minWidth: '140px' }}>
+                        <SearchableMultiSelect
+                          values={tier.include_servers}
+                          choices={poolChoices}
+                          allowCustom
+                          showChips
+                          placeholder={tr('Вкл серверы', 'Incl servers')}
+                          onChange={(next) => updateTier({ include_servers: next })}
+                        />
+                      </div>
+                      <div style={{ flex: '1 1 170px', minWidth: '140px' }}>
+                        <SearchableMultiSelect
+                          values={tier.exclude_servers}
+                          choices={poolChoices}
+                          allowCustom
+                          showChips
+                          placeholder={tr('Искл серверы', 'Excl servers')}
+                          onChange={(next) => updateTier({ exclude_servers: next })}
+                        />
+                      </div>
                       <input
                         type="text"
                         class="ty-input mono"
@@ -696,15 +704,6 @@ export function BalancerModal({ initial, allSections, onClose, onSaved }: Balanc
                         type="button"
                         class="btn btn-sm btn-danger"
                         onClick={() => {
-                          setCountryInputs((prev) => {
-                            const reindexed: Record<number, string> = {};
-                            for (const [rawKey, val] of Object.entries(prev)) {
-                              const k = Number(rawKey);
-                              if (k < idx) reindexed[k] = val;
-                              else if (k > idx) reindexed[k - 1] = val;
-                            }
-                            return reindexed;
-                          });
                           patch({ priority_levels: tiers.filter((_, i) => i !== idx) });
                         }}
                       >

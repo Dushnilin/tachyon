@@ -447,6 +447,8 @@ __TACHYON_CONNECT_LINE__
     recordingHotkey: null,
     routerName: '',
     coreRunning: null,
+    urlDraft: null,
+    tokenDraft: null,
   };
 
   function currentHost() {
@@ -493,6 +495,7 @@ __TACHYON_CONNECT_LINE__
   }
 
   async function refreshContext() {
+    let ok = false;
     try {
       const ctx = await gmRequest('GET', '/api/extensions/context');
       state.sections = Array.isArray(ctx.sections) ? ctx.sections : [];
@@ -508,10 +511,12 @@ __TACHYON_CONNECT_LINE__
           state.sections[0];
         if (preferred) state.selectedSection = preferred.id;
       }
+      ok = true;
     } catch (err) {
       setNotice(err.message, 'bad');
     }
     render();
+    return ok;
   }
 
   async function explainDomain(domain) {
@@ -860,17 +865,21 @@ __TACHYON_CONNECT_LINE__
 
   function renderSettingsTab() {
     const cfg = getConfig();
+    if (state.urlDraft === null) state.urlDraft = cfg.url;
+    if (state.tokenDraft === null) state.tokenDraft = cfg.token;
     const urlInput = makeEl('input', {
       type: 'text',
       class: 'ty-input ty-mono',
       placeholder: 'http://192.168.1.1:1680',
-      value: cfg.url,
+      value: state.urlDraft,
+      onInput: (ev) => { state.urlDraft = ev.currentTarget.value; },
     });
     const tokInput = makeEl('input', {
       type: 'password',
       class: 'ty-input ty-mono',
       placeholder: 'agent_api_token',
-      value: cfg.token,
+      value: state.tokenDraft,
+      onInput: (ev) => { state.tokenDraft = ev.currentTarget.value; },
     });
 
     return makeEl('div', { class: 'ty-body' }, [
@@ -899,11 +908,15 @@ __TACHYON_CONNECT_LINE__
             class: 'ty-btn ty-btn-primary',
             text: 'Сохранить и проверить',
             onClick: () => {
-              GM_setValue(KEY_URL, String(urlInput.value || '').trim().replace(/\/+$/, ''));
-              GM_setValue(KEY_TOKEN, String(tokInput.value || '').trim());
+              const nextUrl = String(urlInput.value || '').trim().replace(/\/+$/, '');
+              const nextTok = String(tokInput.value || '').trim();
+              state.urlDraft = nextUrl;
+              state.tokenDraft = nextTok;
+              GM_setValue(KEY_URL, nextUrl);
+              GM_setValue(KEY_TOKEN, nextTok);
               setNotice('Проверка подключения…', 'info');
-              refreshContext().then(() => {
-                if (state.sections.length > 0) setNotice('Подключено к роутеру', 'ok');
+              refreshContext().then((ok) => {
+                if (ok && state.sections.length > 0) setNotice('Подключено к роутеру', 'ok');
               });
             },
           }),
@@ -1005,9 +1018,22 @@ __TACHYON_CONNECT_LINE__
     hostEl = document.createElement('div');
     hostEl.id = 'tachyon-helper-host';
     shadow = hostEl.attachShadow({ mode: 'open' });
-    const style = document.createElement('style');
-    style.textContent = CSS;
-    shadow.appendChild(style);
+    let adopted = false;
+    try {
+      if (typeof CSSStyleSheet === 'function' && 'adoptedStyleSheets' in shadow) {
+        const sheet = new CSSStyleSheet();
+        sheet.replaceSync(CSS);
+        shadow.adoptedStyleSheets = [sheet];
+        adopted = true;
+      }
+    } catch {
+      adopted = false;
+    }
+    if (!adopted) {
+      const style = document.createElement('style');
+      style.textContent = CSS;
+      shadow.appendChild(style);
+    }
     const root = makeEl('div', { class: 'ty-root' });
     fabEl = makeEl('button', {
       type: 'button',
@@ -1119,8 +1145,8 @@ __TACHYON_CONNECT_LINE__
       state.open = true;
       state.tab = 'site';
       render();
-      void refreshContext().then(() => {
-        if (state.selectedSection) {
+      void refreshContext().then((ok) => {
+        if (ok && state.selectedSection) {
           void applyBatch('add', [h], state.selectedSection);
         }
       });

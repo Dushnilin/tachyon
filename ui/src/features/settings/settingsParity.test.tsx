@@ -1641,7 +1641,11 @@ describe('Settings 9 tabs (100% parity + widgets + Updates + Telegram)', () => {
     const clashInput = advRoot.querySelector('#ty-field-clash_mode') as HTMLInputElement;
     expect(clashInput).not.toBeNull();
     expect(clashInput.tagName).toBe('INPUT');
-    expect(clashInput.getAttribute('list')).toBeTruthy();
+    expect(clashInput.getAttribute('role')).toBe('combobox');
+    act(() => clashInput.focus());
+    await flushPromises();
+    const clashOpts = Array.from(advRoot.querySelectorAll('[role="option"] .ty-combobox__opt-label')).map((el) => el.textContent?.trim());
+    expect(clashOpts).toEqual(expect.arrayContaining(['rule', 'global', 'direct']));
 
     // 2. entware_dns_mode/port hidden on non-Entware OpenWrt
     appStore.setState({ meta: null, bootstrap: { ok: true, platform: { is_entware: false } } as never });

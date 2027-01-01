@@ -3823,4 +3823,58 @@ describe('v2.0.5-beta.8 parity fixes for Diagnostic & Monitoring modals', () => 
     expect(root.textContent).toContain('404');
     expect(root.textContent).toContain('Ctrl+Shift+R');
   });
+
+  it('probes direct interface outbound tag when no sel-<id> selector exists', async () => {
+    appStore.setState({
+      store: {
+        sections: [
+          {
+            id: 'Main',
+            label: 'Main',
+            enabled: true,
+            action: 'connection',
+            connection_type: 'interface',
+            outbound_source_refs: ['src_Phobos'],
+          },
+        ],
+      },
+    });
+    vi.spyOn(endpoints.diagnostics, 'dnsAvailable').mockResolvedValue({ ok: true, dns_status: true, bootstrap_dns_status: true, dns_on_router: true, dhcp_config_status: true });
+    vi.spyOn(endpoints.diagnostics, 'coreCheck').mockResolvedValue({ ok: true, tachyon_core_installed: true, tachyon_core_version_ok: true, tachyon_core_service_exist: true, tachyon_core_autostart_disabled: true, tachyon_core_process_running: true, tachyon_core_ports_listening: true });
+    vi.spyOn(endpoints.diagnostics, 'nftCheck').mockResolvedValue({ ok: true, not_applicable: 1 });
+    vi.spyOn(endpoints.diagnostics, 'inboundsCheck').mockResolvedValue({ ok: true, enabled_count: 0, items: [] });
+    vi.spyOn(endpoints.dns, 'fakeipCheck').mockResolvedValue({ ok: true, fakeip_enabled: false });
+    vi.spyOn(endpoints.runtime, 'sectionState').mockResolvedValue({
+      section_cache: {
+        Main: {
+          outboundMetadata: {
+            names: { 'iface-src_Phobos': 'phobos_wg' },
+          },
+        },
+      },
+    });
+    vi.spyOn(endpoints.core, 'telemetrySnapshot').mockResolvedValue({
+      proxies: {
+        'iface-src_Phobos': { type: 'Direct', history: [{ delay: 76 }] },
+      },
+    });
+    const delaySpy = vi.spyOn(endpoints.core, 'nodeDelay').mockResolvedValue({ ok: true, delay_ms: 76 });
+
+    const root = mount(
+      <>
+        <HealthChecksPanel />
+        <ModalHost />
+      </>,
+    );
+    await flushPromises();
+    const runBtn = Array.from(root.querySelectorAll('button')).find((b) =>
+      /запустить|провер/i.test(b.textContent || ''),
+    ) as HTMLButtonElement;
+    act(() => runBtn.click());
+    await flushPromises();
+    await flushPromises();
+    expect(delaySpy).toHaveBeenCalledWith({ tag: 'iface-src_Phobos' });
+    expect(root.textContent).toContain('76ms');
+    expect(root.textContent).not.toContain('Нет ответа');
+  });
 });

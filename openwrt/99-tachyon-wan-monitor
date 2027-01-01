@@ -223,8 +223,14 @@ fi
 if ! mkdir "$_lock" 2>/dev/null; then
     _now="$(date +%s 2>/dev/null || echo 0)"
     _ts="$(cat "$_lock/ts" 2>/dev/null || echo 0)"
+    _lpid="$(cat "$_lock/pid" 2>/dev/null || echo 0)"
     case "$_ts" in ''|*[!0-9]*) _ts=0 ;; esac
-    if [ "$_now" -gt 0 ] && [ "$_ts" -gt 0 ] && [ $((_now - _ts)) -ge 15 ]; then
+    case "$_lpid" in ''|*[!0-9]*) _lpid=0 ;; esac
+    _owner_alive=0
+    if [ "$_lpid" -gt 0 ] && kill -0 "$_lpid" 2>/dev/null; then
+        _owner_alive=1
+    fi
+    if [ "$_owner_alive" -eq 0 ] && [ "$_now" -gt 0 ] && [ "$_ts" -gt 0 ] && [ $((_now - _ts)) -ge 15 ]; then
         rm -rf "$_lock" 2>/dev/null || true
         mkdir "$_lock" 2>/dev/null || exit 0
     else
@@ -236,10 +242,12 @@ date +%s >"$_lock/ts" 2>/dev/null || true
 _reason="hotplug_${INTERFACE}_${ACTION}"
 
 (
+    printf '%s\n' "$$" >"$_lock/pid" 2>/dev/null || true
     # Settle first: a down/up pair inside this window collapses into one reload.
     sleep "$_delay_secs"
     _pass=0
     while [ "$_pass" -lt 3 ]; do
+        date +%s >"$_lock/ts" 2>/dev/null || true
         _cur="$(_uplink_fingerprint)"
         if [ -n "$_cur" ] && [ "$_cur" = "$(cat "$_state" 2>/dev/null || true)" ]; then
             break
@@ -253,8 +261,8 @@ _reason="hotplug_${INTERFACE}_${ACTION}"
             if [ -z "$_cur" ]; then
                 break
             fi
+            printf '%s\n' "$_cur" >"$_state" 2>/dev/null
             _post="$(_uplink_fingerprint)"
-            [ -n "$_post" ] && printf '%s\n' "$_post" >"$_state" 2>/dev/null
             [ "$_post" = "$_cur" ] && break
             _pass=$((_pass + 1))
             sleep 1

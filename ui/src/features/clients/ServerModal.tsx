@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { endpoints } from '../../api/endpoints';
 import type { JsonRecord } from '../../api/types';
+import { Combobox } from '../../components/Combobox';
 import { DynamicList } from '../../components/DynamicList';
 import { FormRow, SwitchRow } from '../../components/FormRow';
 import { IconEye, IconRefresh, IconZap } from '../../components/Icons';
@@ -269,7 +270,7 @@ export function ServerModal({ initial, sections, onClose, onSaved }: ServerModal
       tailscale_use_exit_node: asString(base.tailscale_use_exit_node) || legacyExitNode,
       enabled: base.enabled === undefined ? true : asBool(base.enabled, true),
       label: asString(base.label || base.name, ''),
-      country: asString(base.country, ''),
+      country: asString(base.country, isNew ? 'RU' : ''),
       protocol: initProto,
       listen: asString(base.listen, '0.0.0.0'),
       listen_port: parsedListenPort,
@@ -404,7 +405,13 @@ export function ServerModal({ initial, sections, onClose, onSaved }: ServerModal
   const sectionOptions = useMemo(
     () => [
       { value: '', label: tr('Не выбрано', 'None') },
-      ...sections.map((s) => ({ value: entityId(s), label: entityLabel(s) })),
+      ...sections
+        .filter((s) => {
+          if (s.enabled === false || s.enabled === '0') return false;
+          const act = asString(s.action).toLowerCase();
+          return act !== 'dns' && act !== 'hosts' && act !== 'block';
+        })
+        .map((s) => ({ value: entityId(s), label: entityLabel(s) })),
     ],
     [sections],
   );
@@ -439,6 +446,16 @@ export function ServerModal({ initial, sections, onClose, onSaved }: ServerModal
     );
   };
 
+  const pubHostPrefilledRef = useRef(false);
+  useEffect(() => {
+    if (isNew && !pubHostPrefilledRef.current && pubHostChoices.length > 0) {
+      pubHostPrefilledRef.current = true;
+      if (!asString(draft.public_host).trim()) {
+        patch({ public_host: pubHostChoices[0].value });
+      }
+    }
+  }, [isNew, pubHostChoices]);
+
   const sTxt = (k: string, lbl: string, opts?: { ph?: string; attr?: string; def?: string; mono?: boolean; id?: string }) => (
     <FormRow key={k} label={lbl} desc={serverFieldDesc(k)} htmlFor={opts?.id}>
       <input
@@ -472,19 +489,6 @@ export function ServerModal({ initial, sections, onClose, onSaved }: ServerModal
         value={String(asNumber(draft[k], opts?.def ?? 0))}
         {...(opts?.attr ? { [opts.attr]: 'true' } : {})}
         onInput={(ev) => patch({ [k]: Number((ev.currentTarget as HTMLInputElement).value) || 0 })}
-      />
-    </FormRow>
-  );
-
-  const sLst = (k: string, lbl: string, ph?: string, attr?: string) => (
-    <FormRow key={k} label={lbl} desc={serverFieldDesc(k)}>
-      <input
-        type="text"
-        class="ty-input mono"
-        placeholder={ph}
-        value={parseStringList(draft[k]).join(', ')}
-        {...(attr ? { [attr]: 'true' } : {})}
-        onInput={(ev) => patch({ [k]: parseStringList((ev.currentTarget as HTMLInputElement).value) })}
       />
     </FormRow>
   );
@@ -752,28 +756,26 @@ export function ServerModal({ initial, sections, onClose, onSaved }: ServerModal
         />
       </FormRow>
       <FormRow label={tr('Страна (ISO)', 'Country (ISO)')} desc={serverFieldDesc('country')} htmlFor="ty-srv-country">
-        <input id="ty-srv-country" type="text" class="ty-input mono" list="ty-srv-countries" placeholder="DE" value={asString(draft.country)} onInput={(ev) => patch({ country: (ev.currentTarget as HTMLInputElement).value })} />
-        <datalist id="ty-srv-countries">{COMMON_COUNTRY_CHOICES.map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}</datalist>
+        <Combobox
+          id="ty-srv-country"
+          className="mono"
+          value={asString(draft.country)}
+          options={COMMON_COUNTRY_CHOICES.map((c) => ({ value: c.value, label: c.label }))}
+          placeholder="RU"
+          onChange={(val) => patch({ country: val })}
+        />
       </FormRow>
       {isPortProtocol && (
         <>
           <FormRow label={tr('Адрес прослушивания', 'Listen address')} desc={serverFieldDesc('listen')} htmlFor="ty-srv-listen">
-            <input
+            <Combobox
               id="ty-srv-listen"
-              type="text"
-              class="ty-input mono"
-              list="ty-srv-listen-choices"
-              placeholder="0.0.0.0"
+              className="mono"
               value={asString(draft.listen, '0.0.0.0')}
-              onInput={(ev) => patch({ listen: (ev.currentTarget as HTMLInputElement).value })}
+              options={listenChoices}
+              placeholder="0.0.0.0"
+              onChange={(val) => patch({ listen: val })}
             />
-            <datalist id="ty-srv-listen-choices">
-              {listenChoices.map((c) => (
-                <option key={c.value} value={c.value}>
-                  {c.label}
-                </option>
-              ))}
-            </datalist>
           </FormRow>
           {proto === 'mieru' ? (
             <FormRow label={tr('Порт / диапазон портов', 'Listen port / range')} desc={serverFieldDesc('listen_port')} htmlFor="ty-srv-port">
@@ -795,22 +797,14 @@ export function ServerModal({ initial, sections, onClose, onSaved }: ServerModal
             </>
           )}
           <FormRow label={tr('Публичный хост / домен', 'Public host / domain')} desc={serverFieldDesc('public_host')} htmlFor="ty-srv-pub-host">
-            <input
+            <Combobox
               id="ty-srv-pub-host"
-              type="text"
-              class="ty-input mono"
-              list="ty-srv-pubhost-choices"
-              placeholder="vpn.example.com"
+              className="mono"
               value={asString(draft.public_host)}
-              onInput={(ev) => patch({ public_host: (ev.currentTarget as HTMLInputElement).value })}
+              options={pubHostChoices}
+              placeholder="vpn.example.com"
+              onChange={(val) => patch({ public_host: val })}
             />
-            <datalist id="ty-srv-pubhost-choices">
-              {pubHostChoices.map((c) => (
-                <option key={c.value} value={c.value}>
-                  {c.label}
-                </option>
-              ))}
-            </datalist>
           </FormRow>
           {sNum('public_port', tr('Внешний порт', 'Public port'), { max: 65535, id: 'ty-srv-pub-port' })}
         </>
@@ -887,7 +881,13 @@ export function ServerModal({ initial, sections, onClose, onSaved }: ServerModal
                 />
               </div>
             </FormRow>
-            {sLst('isolated_subnets', tr('Изолированные подсети (CIDR)', 'Isolated subnets (CIDR)'), '192.168.1.0/24')}
+            <FormRow label={tr('Изолированные подсети (CIDR)', 'Isolated subnets (CIDR)')} desc={serverFieldDesc('isolated_subnets')}>
+              <DynamicList
+                values={parseStringList(draft.isolated_subnets)}
+                placeholder="192.168.1.0/24"
+                onChange={(next) => patch({ isolated_subnets: next })}
+              />
+            </FormRow>
           </>
         )}
       </div>
@@ -907,8 +907,13 @@ export function ServerModal({ initial, sections, onClose, onSaved }: ServerModal
                 const update: JsonRecord = { security: next };
                 if (next === 'none') {
                   update.vless_flow = '';
-                } else if (next === 'reality' && !asString(draft.reality_short_id).trim()) {
-                  update.reality_short_id = randomHexBytes(4);
+                } else if (next === 'reality') {
+                  if (!asString(draft.reality_short_id).trim()) {
+                    update.reality_short_id = randomHexBytes(4);
+                  }
+                  if (proto === 'vless' && transport === 'tcp' && !asString(draft.vless_flow).trim()) {
+                    update.vless_flow = 'xtls-rprx-vision';
+                  }
                 }
                 patch(update);
               }}
@@ -1277,6 +1282,25 @@ export function ServerModal({ initial, sections, onClose, onSaved }: ServerModal
                   options={[{ value: '2.0', label: '2.0' }, { value: '3.0', label: '3.0' }, { value: '3.1', label: '3.1' }]}
                   onChange={(next) => {
                     const update: JsonRecord = { awg_version: next };
+                    if (next === '2.0') {
+                      update.awg_header_protection_key = '';
+                      update.awg_content_padding_addition = '';
+                      update.awg_random_trailers = false;
+                      update.awg_disable_cookies = false;
+                      update.awg_rekey_after_time = '';
+                      update.awg_rekey_timeout = '';
+                      update.awg_reject_after_time = '';
+                      update.awg_keepalive_timeout = '';
+                      update.awg_max_handshake_attempts = '';
+                    } else if (next === '3.0') {
+                      update.awg_random_trailers = false;
+                      update.awg_disable_cookies = false;
+                      update.awg_rekey_after_time = '';
+                      update.awg_rekey_timeout = '';
+                      update.awg_reject_after_time = '';
+                      update.awg_keepalive_timeout = '';
+                      update.awg_max_handshake_attempts = '';
+                    }
                     if (next === '3.0' || next === '3.1') {
                       for (const sk of ['awg_s1', 'awg_s2', 'awg_s3', 'awg_s4'] as const) {
                         const cur = Number(draft[sk]) || 0;

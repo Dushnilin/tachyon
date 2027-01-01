@@ -1,6 +1,7 @@
 import type { ComponentChildren } from 'preact';
 import { useState } from 'preact/hooks';
 import { tr } from '../i18n';
+import { Combobox } from './Combobox';
 import { DynamicList } from './DynamicList';
 import { IconEye } from './Icons';
 import {
@@ -237,32 +238,15 @@ export function SchemaForm({
             />
           );
         } else if (field.type === 'combobox') {
-          const listId = `${fieldId}-list`;
           control = (
-            <>
-              <input
-                id={fieldId}
-                type="text"
-                list={listId}
-                class="ty-input"
-                value={String(rawVal ?? '')}
-                placeholder={field.placeholder}
-                disabled={field.disabled}
-                onInput={(event) =>
-                  onChange(
-                    field.key,
-                    (event.currentTarget as HTMLInputElement).value,
-                  )
-                }
-              />
-              <datalist id={listId}>
-                {(field.options ?? []).map((opt) => (
-                  <option key={opt.value} value={opt.value}>
-                    {opt.label}
-                  </option>
-                ))}
-              </datalist>
-            </>
+            <Combobox
+              id={fieldId}
+              value={String(rawVal ?? '')}
+              options={field.options ?? []}
+              placeholder={field.placeholder}
+              disabled={field.disabled}
+              onChange={(val) => onChange(field.key, val)}
+            />
           );
         } else if (field.type === 'textarea') {
           control = (

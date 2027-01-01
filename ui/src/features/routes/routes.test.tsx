@@ -516,7 +516,7 @@ describe('Task 7: Маршруты (StudioDeck, SectionModal, AmneziaPremium, Ru
 
     // Preview .trs ruleset
     const previewBtn = Array.from(modal.querySelectorAll('button')).find((b) =>
-      b.textContent?.includes('.trs'),
+      b.textContent?.includes('Предпросмотр') || b.textContent?.includes('Preview'),
     );
     if (previewBtn) {
       act(() => previewBtn.click());
@@ -2641,5 +2641,32 @@ describe('Task 7: Маршруты (StudioDeck, SectionModal, AmneziaPremium, Ru
     expect(secSrcIp.querySelector('input[type="checkbox"]')).not.toBeNull();
     expect(secSrcIp.textContent).toContain('192.168.1.50');
     expect(netSpy).toHaveBeenCalled();
+  });
+
+  it('includes MantaRay/1.0.0 in OutboundModal User-Agent presets', async () => {
+    const root = mount(
+      <OutboundModal
+        initial={{ id: 'sub_ua', name: 'SubUA', source_type: 'subscription', auto_user_agent: false }}
+        allSources={[]}
+        sections={[]}
+        onClose={() => undefined}
+        onSaved={() => undefined}
+      />,
+    );
+    await flushPromises();
+    const tabs = Array.from(root.querySelectorAll('[role="tab"]')) as HTMLButtonElement[];
+    for (const tabBtn of tabs) {
+      if (root.querySelector('#ty-ua-input')) break;
+      act(() => tabBtn.click());
+      await flushPromises();
+    }
+    const uaInput = root.querySelector('#ty-ua-input') as HTMLInputElement;
+    expect(uaInput).not.toBeNull();
+    act(() => uaInput.focus());
+    await flushPromises();
+    const values = Array.from(root.querySelectorAll('[role="option"] .ty-combobox__opt-label')).map((o) =>
+      o.textContent?.trim(),
+    );
+    expect(values).toContain('MantaRay/1.0.0');
   });
 });

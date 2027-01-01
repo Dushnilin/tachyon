@@ -366,7 +366,7 @@ export const DNS_SCHEMA: readonly SettingsFieldSpec[] = [
     dynamicDesc: () => tr('Основные резолверы. Несколько серверов дают failover по таймауту.', 'Main resolvers. Multiple entries enable timeout failover.'),
     placeholder: 'https://dns.google/dns-query',
     dynamicChoices: (ctx) => {
-      const proto = (ctx.dnsType || 'doh').toLowerCase();
+      const proto = (ctx.dnsType || 'udp').toLowerCase();
       return choicesFromRecord(
         DNS_SERVER_CHOICES_BY_PROTOCOL[proto] ?? DNS_SERVER_CHOICES_BY_PROTOCOL.udp,
       );

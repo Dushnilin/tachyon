@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'preact/hooks';
 import { endpoints } from '../../api/endpoints';
 import type { JsonRecord } from '../../api/types';
+import { Combobox } from '../../components/Combobox';
 import { DynamicList } from '../../components/DynamicList';
 import { FormRow, SwitchRow } from '../../components/FormRow';
 import { IconSparkles } from '../../components/Icons';
@@ -45,13 +46,44 @@ const UA_PRESETS = [
   'Throne/1.4.6',
   'v2rayNG/2.3.15',
   'v2rayN/7.12',
+  'v2RayTun/5.18.0',
+  'Incy/1.4.0',
+  'NekoBox/1.3.9',
+  'Karing/1.2.0',
+  'Husi/1.0.0',
   'ClashMetaForAndroid/2.11.5.Meta',
   'FlClash/v0.8.72',
   'HiddifyNext/2.5.7',
   'Koala Clash/0.2.8',
+  'MantaRay/1.0.0',
   'Mihomo/1.19.16',
   'Shadowrocket/2075',
 ];
+
+const getJitterPresetOptions = () => [
+  { value: '', label: tr('Отключено', 'Disabled') },
+  { value: '15%', label: '±15%' },
+  { value: '25%', label: '±25%' },
+  { value: '40%', label: '±40%' },
+  { value: '15m', label: '15m' },
+];
+
+const getFlowPresetOptions = () => [
+  { value: '', label: tr('Не задано', 'Unset') },
+  { value: 'xtls-rprx-vision', label: 'xtls-rprx-vision' },
+  { value: 'xtls-rprx-vision-udp443', label: 'xtls-rprx-vision-udp443' },
+];
+
+const CIPHER_METHOD_OPTIONS = [
+  '2022-blake3-aes-128-gcm',
+  '2022-blake3-aes-256-gcm',
+  '2022-blake3-chacha20-poly1305',
+  'aes-128-gcm',
+  'aes-256-gcm',
+  'chacha20-ietf-poly1305',
+  'auto',
+  'none',
+].map((m) => ({ value: m, label: m }));
 
 function generateRandomHwid16(): string {
   const bytes = new Uint8Array(8);
@@ -179,7 +211,24 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
       desync_preset: asString(base.desync_preset, 'auto'),
       desync_mode: asString(base.desync_mode, 'fake_split'),
       desync_split_pos: asString(base.desync_split_pos, 'midsld'),
-      wg_mtu: asNumber(base.wg_mtu, 1280),
+      wg_mtu: asNumber(base.wg_mtu ?? base.awg_mtu, 1280),
+      wg_local_address: asString(base.wg_local_address || base.awg_local_address, ''),
+      wg_private_key: asString(base.wg_private_key || base.awg_private_key, ''),
+      wg_peer_public_key: asString(base.wg_peer_public_key || base.awg_peer_public_key, ''),
+      wg_preshared_key: asString(base.wg_preshared_key || base.awg_preshared_key, ''),
+      wg_endpoint: asString(
+        base.wg_endpoint ||
+          (base.awg_server_address
+            ? `${asString(base.awg_server_address)}${base.awg_server_port ? `:${asString(base.awg_server_port)}` : ''}`
+            : ''),
+        '',
+      ),
+      fptn_access_token: asString(base.fptn_access_token || base.access_token, ''),
+      fptn_bypass_method: asString(base.fptn_bypass_method || base.bypass_method, ''),
+      fptn_preferred_server: asString(base.fptn_preferred_server || base.preferred_server, ''),
+      csqtt_uri: asString(base.csqtt_uri || base.warp_flow_uri, ''),
+      tailscale_accept_routes: base.tailscale_accept_routes === undefined ? true : asBool(base.tailscale_accept_routes, true),
+      tailscale_accept_dns: base.tailscale_accept_dns === undefined ? true : asBool(base.tailscale_accept_dns, true),
       warp_mtu: asNumber(base.warp_mtu, 1280),
       wg_reserved: asString(base.wg_reserved ?? base.awg_reserved, ''),
       awg_keepalive: asString(base.awg_keepalive, '25'),
@@ -625,28 +674,25 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
               {rowSw('subscription_update_enabled', tr('Автообновление подписки', 'Auto-update sub'), true)}
               {asBool(draft.subscription_update_enabled, true) && (
                 <FormRow label={tr('Разброс обновления', 'Update jitter')} desc={getFieldDesc('subscription_update_jitter')}>
-                  <input
-                    type="text"
-                    class="ty-input mono"
-                    list="ty-sub-jitter-presets"
-                    placeholder={tr('Отключено (напр. 15%, 15m)', 'Disabled (e.g. 15%, 15m)')}
+                  <Combobox
+                    className="mono"
                     value={asString(draft.subscription_update_jitter)}
-                    onInput={(e) => patch({ subscription_update_jitter: (e.currentTarget as HTMLInputElement).value })}
+                    options={getJitterPresetOptions()}
+                    placeholder={tr('Отключено (напр. 15%, 15m)', 'Disabled (e.g. 15%, 15m)')}
+                    onChange={(val) => patch({ subscription_update_jitter: val })}
                   />
-                  <datalist id="ty-sub-jitter-presets">
-                    <option value="">{tr('Отключено', 'Disabled')}</option>
-                    <option value="15%">±15%</option>
-                    <option value="25%">±25%</option>
-                    <option value="40%">±40%</option>
-                    <option value="15m">15m</option>
-                  </datalist>
                 </FormRow>
               )}
               {rowSw('auto_user_agent', tr('Автоматический User-Agent', 'Auto User-Agent'), true)}
               {!asBool(draft.auto_user_agent, true) && (
-                <FormRow label="User-Agent" desc={getFieldDesc('user_agent')}>
-                  <input type="text" class="ty-input" list="ty-ua-presets" placeholder="tachyon-core" value={asString(draft.user_agent)} onInput={(e) => patch({ user_agent: (e.currentTarget as HTMLInputElement).value })} />
-                  <datalist id="ty-ua-presets">{UA_PRESETS.map((u) => <option key={u} value={u} />)}</datalist>
+                <FormRow label="User-Agent" desc={getFieldDesc('user_agent')} dataField="user_agent">
+                  <Combobox
+                    id="ty-ua-input"
+                    value={asString(draft.user_agent)}
+                    options={UA_PRESETS.map((u) => ({ value: u, label: u }))}
+                    placeholder="tachyon-core"
+                    onChange={(val) => patch({ user_agent: val })}
+                  />
                 </FormRow>
               )}
               <FormRow label={tr('Свой HWID (x-hwid)', 'Custom HWID (x-hwid)')} desc={getFieldDesc('hwid')}>
@@ -713,7 +759,18 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
               <SearchableMultiSelect values={parseStringList(draft[k])} choices={PROTOCOL_FILTER_CHOICES} allowCustom showChips onChange={(next) => patch({ [k]: next })} />
             </FormRow>
           ))}
-          {showTlsOpts && rowLst('server_interfaces', tr('Интерфейсы', 'Interfaces'), 'ServerName=eth1', netIfaces.choices)}
+          {showTlsOpts && (
+            <FormRow label={tr('Интерфейсы', 'Interfaces')} desc={getFieldDesc('server_interfaces')} dataField="server_interfaces">
+              <SearchableMultiSelect
+                values={parseStringList(draft.server_interfaces)}
+                choices={Object.entries(netIfaces.choices).map(([value, label]) => ({ value, label: label || value }))}
+                allowCustom
+                showChips
+                placeholder="ServerName=eth1"
+                onChange={(next) => patch({ server_interfaces: next })}
+              />
+            </FormRow>
+          )}
           {rowSel('bind_interface', tr('Исходящий интерфейс', 'Bind interface'), ifaceOptsFor(asString(draft.bind_interface)))}
           {isSub && rowSw('hide_detour_outbounds', tr('Скрыть каскадные узлы', 'Hide cascade nodes'))}
           {rowSw('outbound_detour_enabled', tr('Каскадное подключение', 'Cascade connection'))}
@@ -928,15 +985,40 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
             </>
           )}
 
-          {sourceType === 'subscription' && (
+          {(sourceType === 'subscription' || sourceType === 'amnezia_premium') && (
             <>
-              {rowLst('subscription_urls', tr('Ссылки подписок', 'Subscription URLs'), 'https://example.com/sub')}
-              {rowTxt('subscription_update_interval', tr('Интервал обновления', 'Update interval'))}
+              {sourceType === 'subscription' &&
+                rowLst('subscription_urls', tr('Ссылки подписок', 'Subscription URLs'), 'https://example.com/sub')}
+              {asBool(draft.subscription_update_enabled, true) &&
+                rowTxt('subscription_update_interval', tr('Интервал обновления', 'Update interval'))}
               {rowSw('subscription_insecure', tr('Пропускать проверку TLS', 'Allow insecure TLS'))}
-              {rowSw('auto_hwid', tr('Автоматический HWID', 'Auto HWID'), true)}
-              <div class="ty-muted" style={{ fontSize: '11.5px', marginTop: '-4px' }}>
-                {tr('Часть провайдеров проверяет x-hwid; отключение помогает при лимите устройств.', 'Some providers check x-hwid; turning this off can avoid device-limit errors.')}
-              </div>
+              {sourceType === 'subscription' && (
+                <>
+                  {rowSw('auto_hwid', tr('Автоматический HWID', 'Auto HWID'), true)}
+                  <div class="ty-muted" style={{ fontSize: '11.5px', marginTop: '-4px' }}>
+                    {tr('Часть провайдеров проверяет x-hwid; отключение помогает при лимите устройств.', 'Some providers check x-hwid; turning this off can avoid device-limit errors.')}
+                  </div>
+                </>
+              )}
+              {sourceType === 'amnezia_premium' && (
+                <>
+                  {rowSw('subscription_update_enabled', tr('Автообновление подписки', 'Auto-update sub'), true)}
+                  {asBool(draft.subscription_update_enabled, true) && (
+                    <FormRow label={tr('Разброс обновления', 'Update jitter')} desc={getFieldDesc('subscription_update_jitter')}>
+                      <Combobox
+                        className="mono"
+                        value={asString(draft.subscription_update_jitter)}
+                        options={getJitterPresetOptions()}
+                        placeholder={tr('Отключено (напр. 15%, 15m)', 'Disabled (e.g. 15%, 15m)')}
+                        onChange={(val) => patch({ subscription_update_jitter: val })}
+                      />
+                    </FormRow>
+                  )}
+                  {rowSw('download_via_proxy_enabled', tr('Загружать через прокси-секцию', 'Download via proxy section'))}
+                  {asBool(draft.download_via_proxy_enabled, false) &&
+                    rowSel('download_via_proxy_section', tr('Секция для загрузки', 'Download section'), detourSectionOpts)}
+                </>
+              )}
             </>
           )}
 
@@ -1130,13 +1212,13 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
               {rowNum('warp_auto_min_data_kb', tr('Мин. данные (КБ)', 'Min data (KB)'))}
               {rowTxt('warp_auto_sni', 'SNI', undefined, 'mono')}
               {([
-                ['warp_auto_include_colos', tr('Вкл. ЦОД (IATA)', 'Incl. colos')],
-                ['warp_auto_exclude_colos', tr('Искл. ЦОД (IATA)', 'Excl. colos')],
-                ['warp_auto_include_colo_countries', tr('Вкл. страны ЦОД', 'Incl. colo countries')],
-                ['warp_auto_exclude_colo_countries', tr('Искл. страны ЦОД', 'Excl. colo countries')],
-                ['warp_auto_include_exit_countries', tr('Вкл. страны выхода', 'Incl. exit countries')],
-                ['warp_auto_exclude_exit_countries', tr('Искл. страны выхода', 'Excl. exit countries')],
-              ] as const).map(([k, lbl]) => rowLst(k, lbl))}
+                ['warp_auto_include_colos', tr('Вкл. ЦОД (IATA)', 'Incl. colos'), 'FRA, AMS, WAW'],
+                ['warp_auto_exclude_colos', tr('Искл. ЦОД (IATA)', 'Excl. colos'), 'FRA, AMS, WAW'],
+                ['warp_auto_include_colo_countries', tr('Вкл. страны ЦОД', 'Incl. colo countries'), 'DE, NL, PL'],
+                ['warp_auto_exclude_colo_countries', tr('Искл. страны ЦОД', 'Excl. colo countries'), 'DE, NL, PL'],
+                ['warp_auto_include_exit_countries', tr('Вкл. страны выхода', 'Incl. exit countries'), 'DE, NL, PL'],
+                ['warp_auto_exclude_exit_countries', tr('Искл. страны выхода', 'Excl. exit countries'), 'DE, NL, PL'],
+              ] as const).map(([k, lbl, ph]) => rowLst(k, lbl, ph))}
               <div class="ty-form-row">
                 <LazyWarpAutoSlotsPanel sourceId={entityId(draft)} />
               </div>
@@ -1218,9 +1300,30 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
               </FormRow>
               {['socks', 'http', 'mixed', 'mieru', 'naive', 'trojan', 'shadowtls', 'trusttunnel', 'tewfai'].includes(sourceType) &&
                 rowTxt('username', tr('Логин', 'Username'), undefined, '', 'text', 'username')}
-              {(sourceType === 'shadowsocks' || sourceType === 'vmess') &&
-                rowTxt('method', tr('Метод шифрования', 'Cipher method'), '2022-blake3-aes-128-gcm', '', 'text', 'method')}
-              {sourceType === 'vless' && rowTxt('flow', 'Flow', 'xtls-rprx-vision', '', 'text', 'flow')}
+              {(sourceType === 'shadowsocks' || sourceType === 'vmess') && (
+                <FormRow label={tr('Метод шифрования', 'Cipher method')} desc={getFieldDesc('method')}>
+                  <Combobox
+                    inputDataField="method"
+                    className="mono"
+                    value={asString(draft.method)}
+                    options={CIPHER_METHOD_OPTIONS}
+                    placeholder="2022-blake3-aes-128-gcm"
+                    onChange={(val) => patch({ method: val })}
+                  />
+                </FormRow>
+              )}
+              {sourceType === 'vless' && (
+                <FormRow label="Flow" desc={getFieldDesc('flow')}>
+                  <Combobox
+                    inputDataField="flow"
+                    className="mono"
+                    value={asString(draft.flow)}
+                    options={getFlowPresetOptions()}
+                    placeholder="xtls-rprx-vision"
+                    onChange={(val) => patch({ flow: val })}
+                  />
+                </FormRow>
+              )}
               {['vless', 'vmess', 'trojan', 'hysteria2', 'tuic', 'anytls', 'naive', 'trusttunnel', 'tewfai', 'shadowtls', 'snell'].includes(sourceType) &&
                 rowTxt('sni', 'SNI', undefined, '', 'text', 'sni')}
               {['vless', 'vmess', 'trojan', 'shadowsocks'].includes(sourceType) && (
@@ -1464,10 +1567,11 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
                   </a>
                 </div>
               </FormRow>
+              {rowTxt('tailscale_control_url', tr('URL сервера управления', 'Control server URL'), 'https://controlplane.tailscale.com', 'mono')}
               {rowTxt('tailscale_hostname', tr('Имя узла', 'Hostname'))}
               {rowTxt('tailscale_use_exit_node', tr('Выходной узел', 'Exit node'))}
-              {rowSw('tailscale_accept_routes', tr('Принимать маршруты', 'Accept routes'))}
-              {rowSw('tailscale_accept_dns', 'MagicDNS')}
+              {rowSw('tailscale_accept_routes', tr('Принимать маршруты', 'Accept routes'), true)}
+              {rowSw('tailscale_accept_dns', 'MagicDNS', true)}
               {rowSw('tailscale_exit_node_allow_lan_access', tr('Доступ к LAN с выходным узлом', 'LAN access with exit node'))}
               {rowSw('tailscale_ephemeral', tr('Эфемерный узел', 'Ephemeral node'))}
             </>
@@ -1475,6 +1579,7 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
 
           {sourceType === 'tor' && (
             <>
+              {rowTxt('server', tr('Адрес прокси Tor', 'Tor proxy address'), '127.0.0.1', 'mono', 'text', 'server')}
               {rowNum('tor_socks_port', tr('Порт SOCKS5', 'SOCKS5 port'), 65535)}
               {rowLst('tor_bridges', tr('Мосты Tor', 'Tor bridges'), 'obfs4 ...')}
             </>
@@ -1493,11 +1598,16 @@ export function OutboundModal({ initial, onClose, onSaved }: OutboundModalProps)
             <>
               <FormRow label={tr('Имя интерфейса', 'Interface name')} desc={getFieldDesc('interface_name')}>
                 <div class="ty-stack" style={{ gap: '6px' }}>
-                  <input type="text" class="ty-input mono" list="ty-net-ifaces" placeholder="wg0 / tun0" value={asString(draft.interface_name)} onInput={(e) => patch({ interface_name: (e.currentTarget as HTMLInputElement).value })} />
-                  <datalist id="ty-net-ifaces">
-                    {netIfaces.ifaces.map((it) => <option key={it.name} value={it.name}>{it.label}</option>)}
-                    {Object.entries(READY_NETWORK_INTERFACE_PRESETS).map(([val, lbl]) => <option key={val} value={val}>{lbl}</option>)}
-                  </datalist>
+                  <Combobox
+                    className="mono"
+                    value={asString(draft.interface_name)}
+                    options={[
+                      ...netIfaces.ifaces.map((it) => ({ value: it.name, label: it.label || it.name })),
+                      ...Object.entries(READY_NETWORK_INTERFACE_PRESETS).map(([value, label]) => ({ value, label })),
+                    ]}
+                    placeholder="wg0 / tun0"
+                    onChange={(val) => patch({ interface_name: val })}
+                  />
                   <div class="ty-row" style={{ gap: '5px', flexWrap: 'wrap' }}>
                     {Object.entries(READY_NETWORK_INTERFACE_PRESETS).map(([val, lbl]) => (
                       <button

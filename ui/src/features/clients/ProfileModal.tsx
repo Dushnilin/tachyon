@@ -17,6 +17,7 @@ import { DOMAIN_PRESETS, getAvatarPresets, isValidIpOrMac, validateDomainLines }
 export interface ProfileModalProps {
   initial?: JsonRecord | null;
   deviceChoices: MultiSelectChoice[];
+  onRefreshDevices?: () => void;
   onClose: () => void;
   onSaved: () => void;
 }
@@ -24,6 +25,7 @@ export interface ProfileModalProps {
 export function ProfileModal({
   initial,
   deviceChoices,
+  onRefreshDevices,
   onClose,
   onSaved,
 }: ProfileModalProps) {
@@ -102,6 +104,11 @@ export function ProfileModal({
       setError(domainErr);
       return;
     }
+    const domainSet = new Set(domainLines.map((d) => d.toLowerCase()));
+    const syncedCategories = blockedCategories.filter((catKey) => {
+      const preset = DOMAIN_PRESETS.find((p) => p.key === catKey);
+      return !preset || preset.domains.some((d) => domainSet.has(d.toLowerCase()));
+    });
 
     const payload: JsonRecord = {
       id,
@@ -114,7 +121,7 @@ export function ProfileModal({
       daily_quota_minutes: quotaNum,
       used_minutes_today: asNumber(initial?.used_minutes_today, 0),
       paused_until_unix: asNumber(initial?.paused_until_unix, 0),
-      blocked_categories: blockedCategories,
+      blocked_categories: syncedCategories,
       blocked_domains: domainLines,
       schedule_ref: asString(initial?.schedule_ref, ''),
       notify,
@@ -187,6 +194,7 @@ export function ProfileModal({
           choices={deviceChoices}
           allowCustom
           showChips
+          onBeforeOpen={onRefreshDevices}
           placeholder={tr('192.168.1.150 или AA:BB:CC:DD:EE:FF', '192.168.1.150 or AA:BB:CC:DD:EE:FF')}
           onChange={setDeviceIps}
         />

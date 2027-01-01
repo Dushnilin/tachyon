@@ -222,6 +222,7 @@ function DnsSpeedBindings({
   ) => ComponentChildren;
   onChange: (key: string, val: unknown) => void;
 }) {
+  const lang = useLang();
   const getSelection = useCallback(() => {
     const cur = draftStore.getScopeValues('settings');
     return {
@@ -277,7 +278,7 @@ function DnsSpeedBindings({
 
   const fields = useMemo(
     () => buildSettingsFields(ALL_SETTINGS_SCHEMAS[subTab], ctx),
-    [subTab, ctx],
+    [subTab, ctx, lang],
   );
 
   return (
@@ -301,7 +302,7 @@ function DnsSpeedBindings({
 }
 
 export default function SettingsTabView({ navKey }: ScreenProps) {
-  useLang();
+  const lang = useLang();
   useDraft();
   const subTab = parseSubTab(navKey);
   const meta = SETTINGS_TAB_META[subTab];
@@ -339,7 +340,7 @@ export default function SettingsTabView({ navKey }: ScreenProps) {
   }, []);
 
   useEffect(() => {
-    if (subTab !== 'network' && subTab !== 'advanced') return;
+    if (subTab !== 'network' && subTab !== 'advanced' && subTab !== 'services') return;
     let active = true;
     endpoints.devices
       .networkInterfaces()
@@ -668,6 +669,7 @@ export default function SettingsTabView({ navKey }: ScreenProps) {
     refreshLanNet,
     capabilities,
     failClosedSections,
+    lang,
   ]);
 
   const showFailClosedBanner =

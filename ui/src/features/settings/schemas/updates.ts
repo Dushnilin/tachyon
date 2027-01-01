@@ -119,7 +119,9 @@ export const UPDATES_SCHEMA: readonly SettingsFieldSpec[] = [
       { value: 'immediate', labelRu: 'Сразу при выходе новой версии', labelEn: 'Immediately upon release' },
       { value: 'schedule', labelRu: 'По расписанию', labelEn: 'By schedule' },
     ],
-    depends: (values) => isTruthy(values.component_auto_update_enabled),
+    depends: (values) =>
+      isTruthy(values.component_update_check_enabled) &&
+      isTruthy(values.component_auto_update_enabled),
   },
   {
     uciKey: 'component_auto_update_time',
@@ -130,6 +132,7 @@ export const UPDATES_SCHEMA: readonly SettingsFieldSpec[] = [
     defaultValue: '04:00',
     placeholder: '04:00',
     depends: (values) =>
+      isTruthy(values.component_update_check_enabled) &&
       isTruthy(values.component_auto_update_enabled) &&
       asText(values.component_auto_update_mode, 'immediate') === 'schedule',
     validate: validateTimeHHMM,
@@ -142,6 +145,7 @@ export const UPDATES_SCHEMA: readonly SettingsFieldSpec[] = [
     dynamicDesc: () => tr('Начало окна ЧЧ:ММ.', 'Window start (HH:MM).'),
     placeholder: '04:00',
     depends: (values) =>
+      isTruthy(values.component_update_check_enabled) &&
       isTruthy(values.component_auto_update_enabled) &&
       asText(values.component_auto_update_mode, 'immediate') === 'schedule',
     validate: validateTimeHHMM,
@@ -154,6 +158,7 @@ export const UPDATES_SCHEMA: readonly SettingsFieldSpec[] = [
     dynamicDesc: () => tr('Конец окна ЧЧ:ММ (можно через полночь).', 'Window end (HH:MM).'),
     placeholder: '05:00',
     depends: (values) =>
+      isTruthy(values.component_update_check_enabled) &&
       isTruthy(values.component_auto_update_enabled) &&
       asText(values.component_auto_update_mode, 'immediate') === 'schedule',
     validate: validateTimeHHMM,
@@ -167,6 +172,7 @@ export const UPDATES_SCHEMA: readonly SettingsFieldSpec[] = [
     defaultValue: 0,
     min: 0,
     depends: (values) =>
+      isTruthy(values.component_update_check_enabled) &&
       isTruthy(values.component_auto_update_enabled) &&
       asText(values.component_auto_update_mode, 'immediate') === 'schedule',
     validate: validateMin(0, true),
@@ -180,6 +186,7 @@ export const UPDATES_SCHEMA: readonly SettingsFieldSpec[] = [
     defaultValue: 0,
     min: 0,
     depends: (values) =>
+      isTruthy(values.component_update_check_enabled) &&
       isTruthy(values.component_auto_update_enabled) &&
       asText(values.component_auto_update_mode, 'immediate') === 'schedule',
     validate: validateMin(0, true),
@@ -196,9 +203,10 @@ export const UPDATES_SCHEMA: readonly SettingsFieldSpec[] = [
       { value: 'all', labelRu: 'Все компоненты', labelEn: 'All components' },
       { value: 'tachyon', labelRu: 'Tachyon' },
       { value: 'tachyon-core', labelRu: 'Ядро Tachyon', labelEn: 'Tachyon Core' },
-      { value: 'luci_app_tachyon', labelRu: 'Веб-интерфейс LuCI', labelEn: 'LuCI Web UI' },
     ],
-    depends: (values) => isTruthy(values.component_auto_update_enabled),
+    depends: (values) =>
+      isTruthy(values.component_update_check_enabled) &&
+      isTruthy(values.component_auto_update_enabled),
   },
   {
     uciKey: 'component_backup_enabled',
@@ -220,6 +228,8 @@ export const UPDATES_SCHEMA: readonly SettingsFieldSpec[] = [
       { value: 'https://www.gstatic.com/generate_204', labelRu: 'Google (gstatic.com/generate_204)' },
       { value: 'https://cp.cloudflare.com/generate_204', labelRu: 'Cloudflare (cp.cloudflare.com/generate_204)' },
       { value: 'https://connectivitycheck.gstatic.com/generate_204', labelRu: 'Android (connectivitycheck.gstatic.com/generate_204)' },
+      { value: 'https://captive.apple.com', labelRu: 'Apple (captive.apple.com)' },
+      { value: 'https://connectivity-check.ubuntu.com', labelRu: 'Ubuntu (connectivity-check.ubuntu.com)' },
     ],
     validate: validateHttpUrl(true),
   },

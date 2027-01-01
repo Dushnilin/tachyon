@@ -3,6 +3,7 @@ import { useEffect, useState } from 'preact/hooks';
 import { endpoints } from '../../api/endpoints';
 /* @tachyon-full-only:end */
 import type { JsonRecord } from '../../api/types';
+import { Combobox } from '../../components/Combobox';
 import { DynamicList } from '../../components/DynamicList';
 import { FormRow, SwitchRow } from '../../components/FormRow';
 import { Select } from '../../components/Select';
@@ -27,7 +28,23 @@ const DESYNC_FOOLING_RE = /^(auto|custom|fake_split|fake_disorder|multi_disorder
 const DESYNC_TUNE_RE = /^(auto|custom|fake_split|fake_disorder|multi_disorder)$/;
 const DESYNC_SPLIT_RE = /^(auto|custom|fake_split|fake_disorder|multi_disorder|multi_split|tlsrec|disorder|split|oob)$/;
 const DESYNC_UDP_RE = /^(auto|custom|discord|gt1|gt2|gt3|gt4)$/;
-const SPLIT_POS_PRESETS = 'midsld sni sniext+1 host+1 midsld-2 midsld+2 endhost-1 extlen 1 2 1,midsld 1,sniext+1'.split(' ');
+const getSplitPosOptions = () => [
+  { value: '', label: tr('Авто (midsld)', 'Auto (midsld)') },
+  { value: 'midsld', label: tr('Середина домена (midsld)', 'Middle of SLD (midsld)') },
+  { value: 'sni', label: tr('Начало SNI (sni)', 'Start of SNI (sni)') },
+  { value: 'sniext+1', label: 'sniext+1' },
+  { value: 'host+1', label: 'host+1' },
+  { value: 'midsld-2', label: 'midsld-2' },
+  { value: 'midsld+2', label: 'midsld+2' },
+  { value: 'endhost-1', label: 'endhost-1' },
+  { value: 'extlen', label: 'extlen' },
+  { value: '1', label: '1' },
+  { value: '2', label: '2' },
+  { value: '3', label: '3' },
+  { value: '1,midsld', label: '1,midsld' },
+  { value: '1,sniext+1', label: '1,sniext+1' },
+  { value: '1,sniext+1,midsld', label: '1,sniext+1,midsld' },
+];
 
 export interface DesyncFieldsProps {
   draft: JsonRecord;
@@ -49,7 +66,6 @@ export function DesyncFields({
   const preset = asString(draft.desync_preset, 'auto') || 'auto';
   const isCustom = preset === 'custom';
   const udpFakeOn = asBool(draft[udpFakeKey], true);
-  const sniListId = `ty-fake-sni-${ttlKey}`;
   /* @tachyon-full-only:start */
   const [domOpen, setDomOpen] = useState(false);
   const [domLoading, setDomLoading] = useState(false);
@@ -116,17 +132,20 @@ export function DesyncFields({
       />
     </FormRow>
   );
-  const rowNum = (k: string, lbl: string, max: number, ph?: string, df?: string) => (
+  const rowNum = (k: string, lbl: string, max: number, ph?: string, df?: string, min = 0) => (
     <FormRow key={k} label={lbl} desc={getFieldDesc(k)}>
       <input
         type="number"
-        min={0}
+        min={min}
         max={max}
         class="ty-input ty-tabnum"
         data-field={df}
         value={asNumber(draft[k], 0) || ''}
         placeholder={ph}
-        onInput={(e) => patch({ [k]: Number((e.currentTarget as HTMLInputElement).value) || 0 })}
+        onInput={(e) => {
+          const raw = (e.currentTarget as HTMLInputElement).value.trim();
+          patch({ [k]: raw === '' ? 0 : Math.min(max, Math.max(min, Number(raw) || 0)) });
+        }}
       />
     </FormRow>
   );
@@ -134,12 +153,12 @@ export function DesyncFields({
     <SwitchRow key={k} label={lbl} desc={getFieldDesc(k)} checked={asBool(draft[k], def)} onChange={(next) => patch({ [k]: next })} />
   );
 
-  const numRows: Array<[string, string, string, number, boolean]> = [
-    [ttlKey, tr('TTL подставного пакета', 'Fake packet TTL'), '4', 64, DESYNC_FAKE_RE.test(preset)],
-    ['desync_repeats', tr('Повторы подставного пакета', 'Fake packet repeats'), '2', 20, DESYNC_FAKE_RE.test(preset)],
-    ['desync_split_delay_ms', tr('Задержка между фрагментами (мс)', 'Split delay (ms)'), '2', 500, preset === 'auto' || isCustom],
-    ['desync_seqovl', tr('Перекрытие SEQ (байт)', 'SEQ overlap (bytes)'), '0', 1400, isCustom],
-    ['desync_wsize', tr('Размер окна TCP', 'TCP window size'), '', 65535, isCustom],
+  const numRows: Array<[string, string, string, number, boolean, number]> = [
+    [ttlKey, tr('TTL подставного пакета', 'Fake packet TTL'), '4', 64, DESYNC_FAKE_RE.test(preset), 1],
+    ['desync_repeats', tr('Повторы подставного пакета', 'Fake packet repeats'), '2', 20, DESYNC_FAKE_RE.test(preset), 1],
+    ['desync_split_delay_ms', tr('Задержка между фрагментами (мс)', 'Split delay (ms)'), '2', 500, preset === 'auto' || isCustom, 0],
+    ['desync_seqovl', tr('Перекрытие SEQ (байт)', 'SEQ overlap (bytes)'), '0', 1400, isCustom, 0],
+    ['desync_wsize', tr('Размер окна TCP', 'TCP window size'), '', 65535, isCustom, 0],
   ];
 
   return (
@@ -166,16 +185,23 @@ export function DesyncFields({
       {DESYNC_TUNE_RE.test(preset) && rowSw('desync_auto_tune', tr('Адаптивное автообучение (Adaptive 3.0)', 'Adaptive 3.0 auto-learning'), true)}
       {DESYNC_SPLIT_RE.test(preset) && (
         <FormRow label={tr('Позиция разделения', 'Split position')} desc={getFieldDesc('desync_split_pos')}>
-          <input type="text" class="ty-input" list={`${sniListId}-sp`} data-field="desync_split_pos" value={asString(draft.desync_split_pos, 'midsld')} placeholder="midsld" onInput={(e) => patch({ desync_split_pos: (e.currentTarget as HTMLInputElement).value })} />
-          <datalist id={`${sniListId}-sp`}>{SPLIT_POS_PRESETS.map((p) => <option key={p} value={p} />)}</datalist>
+          <Combobox
+            inputDataField="desync_split_pos"
+            value={asString(draft.desync_split_pos, 'midsld')}
+            options={getSplitPosOptions()}
+            placeholder="midsld"
+            onChange={(val) => patch({ desync_split_pos: val })}
+          />
         </FormRow>
       )}
       {DESYNC_FAKE_RE.test(preset) && (
         <FormRow label={tr('SNI подставного пакета', 'Fake packet SNI')} desc={getFieldDesc('desync_fake_sni')}>
-          <input type="text" class="ty-input" list={sniListId} value={asString(draft.desync_fake_sni)} placeholder="ya.ru" onInput={(e) => patch({ desync_fake_sni: (e.currentTarget as HTMLInputElement).value })} />
-          <datalist id={sniListId}>
-            {FAKE_SNI_SUGGESTIONS.map((sni) => <option key={sni} value={sni} />)}
-          </datalist>
+          <Combobox
+            value={asString(draft.desync_fake_sni)}
+            options={FAKE_SNI_SUGGESTIONS.map((sni) => ({ value: sni, label: sni }))}
+            placeholder="ya.ru"
+            onChange={(val) => patch({ desync_fake_sni: val })}
+          />
         </FormRow>
       )}
       {isCustom && (
@@ -183,7 +209,7 @@ export function DesyncFields({
           <DynamicList values={parseStringList(draft.desync_sni_pool)} placeholder="ya.ru" onChange={(next) => patch({ desync_sni_pool: next })} />
         </FormRow>
       )}
-      {numRows.filter(([, , , , show]) => show).map(([k, label, ph, max]) => rowNum(k, label, max, ph, k))}
+      {numRows.filter(([, , , , show]) => show).map(([k, label, ph, max, , min]) => rowNum(k, label, max, ph, k, min))}
       {isCustom && (
         <FormRow label={tr('Масштаб окна TCP (wscale)', 'TCP window scale (wscale)')} desc={getFieldDesc('desync_wscale')}>
           <input
@@ -214,14 +240,10 @@ export function DesyncFields({
       )}
       {DESYNC_UDP_RE.test(preset) &&
         rowSw(udpFakeKey, tr('Подставные UDP-пакеты (QUIC / голос)', 'Fake UDP packets (QUIC / voice)'), true)}
-      {udpFakeOn && (
+      {udpFakeOn && DESYNC_UDP_RE.test(preset) && (
         <>
-          {DESYNC_UDP_RE.test(preset) && (
-            <>
-              {rowNum('desync_udp_repeats', tr('Повторы UDP-пакета', 'UDP packet repeats'), 20)}
-              {rowNum('desync_udp_fake_ttl', tr('TTL подставного UDP-пакета', 'Fake UDP packet TTL'), 64)}
-            </>
-          )}
+          {rowNum('desync_udp_repeats', tr('Повторы UDP-пакета', 'UDP packet repeats'), 20, undefined, undefined, 1)}
+          {rowNum('desync_udp_fake_ttl', tr('TTL подставного UDP-пакета', 'Fake UDP packet TTL'), 64, undefined, undefined, 1)}
           {isCustom && rowNum('desync_udplen', tr('Дополнение длины UDP (байт)', 'UDP length padding (bytes)'), 1472)}
           {rowTxt('desync_udp_fake_payload', tr('Полезная нагрузка UDP (HEX)', 'UDP fake payload (HEX)'), '0xc000... / file:.bin', 'mono')}
           {rowTxt('desync_udp_out_range', tr('Диапазон исходящих UDP-пакетов', 'Outbound UDP packet range'), 'a1-4', 'mono')}

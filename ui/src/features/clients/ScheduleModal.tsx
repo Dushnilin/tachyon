@@ -26,6 +26,7 @@ export interface ScheduleModalProps {
   profiles: JsonRecord[];
   sections: JsonRecord[];
   deviceChoices: MultiSelectChoice[];
+  onRefreshDevices?: () => void;
   onClose: () => void;
   onSaved: () => void;
 }
@@ -35,6 +36,7 @@ export function ScheduleModal({
   profiles,
   sections,
   deviceChoices,
+  onRefreshDevices,
   onClose,
   onSaved,
 }: ScheduleModalProps) {
@@ -88,7 +90,7 @@ export function ScheduleModal({
   }));
   const sectionChoices: MultiSelectChoice[] = sections.map((s) => ({
     value: entityId(s),
-    label: entityLabel(s),
+    label: `${entityLabel(s)} (${asString(s.action, 'proxy')})`,
   }));
   const dayOptions = getDayOptions();
 
@@ -215,6 +217,7 @@ export function ScheduleModal({
           choices={deviceChoices}
           allowCustom
           showChips
+          onBeforeOpen={onRefreshDevices}
           placeholder={tr('192.168.1.150 или AA:BB:CC:DD:EE:FF', '192.168.1.150 or AA:BB:CC:DD:EE:FF')}
           onChange={setDeviceIps}
         />

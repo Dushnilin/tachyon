@@ -15,6 +15,7 @@ import {
 function wanInterfaceSelectOptions(
   ctx: Parameters<typeof interfaceSelectOptions>[0],
   fallback: string[],
+  includeEmpty = false,
 ) {
   const filtered = ctx.interfaces.filter(
     (name) =>
@@ -25,8 +26,11 @@ function wanInterfaceSelectOptions(
       name !== 'br-lan' &&
       !name.startsWith('@'),
   );
-  const names = filtered.length > 0 ? filtered : fallback;
-  return names.map((n) => ({ value: n, label: n }));
+  const merged = Array.from(new Set([...fallback, ...filtered]));
+  const opts = merged.map((n) => ({ value: n, label: n }));
+  return includeEmpty
+    ? [{ value: '', label: tr('— Не выбрано / Авто —', '— None / Auto —') }, ...opts]
+    : opts;
 }
 
 export const NETWORK_SCHEMA: readonly SettingsFieldSpec[] = [
@@ -239,11 +243,15 @@ export const NETWORK_SCHEMA: readonly SettingsFieldSpec[] = [
   },
   {
     uciKey: 'ebpf_interfaces',
-    type: 'dynlist',
+    type: 'multiselect',
     labelRu: 'LAN-интерфейсы для eBPF TC (опционально)',
     labelEn: 'LAN interfaces for eBPF TC (optional)',
     dynamicDesc: () => tr('Интерфейсы, на TC ingress которых подключается программа eBPF (например br-lan).', 'Interfaces where the eBPF TC ingress program attaches (e.g. br-lan).'),
     placeholder: 'br-lan',
+    allowCustom: true,
+    showChips: true,
+    dynamicChoices: (ctx) =>
+      interfaceSelectOptions(ctx, ['br-lan']).map((o) => ({ value: o.value, label: o.label })),
     depends: (values) => asText(values.proxy_mode, 'tproxy') === 'ebpf',
   },
   {
@@ -488,7 +496,10 @@ export const NETWORK_SCHEMA: readonly SettingsFieldSpec[] = [
     labelRu: 'Выходной сетевой интерфейс',
     labelEn: 'Output Network Interface',
     dynamicDesc: () => tr('Интерфейс, через который направляется исходящий трафик.', 'Select the outgoing network interface.'),
-    dynamicOptions: (ctx) => interfaceSelectOptions(ctx, ['wan', 'eth0']),
+    dynamicOptions: (ctx) => [
+      { value: '', label: tr('— Автовыбор —', '— Auto —') },
+      ...interfaceSelectOptions(ctx, ['wan', 'eth0']),
+    ],
     depends: (values) => isTruthy(values.enable_output_network_interface),
   },
   {
@@ -555,7 +566,8 @@ export const NETWORK_SCHEMA: readonly SettingsFieldSpec[] = [
     labelRu: 'Основной интерфейс WAN',
     labelEn: 'Primary WAN Interface',
     dynamicDesc: () => tr('Основной интерфейс доступа в интернет (например wan).', 'Main internet interface (e.g. wan).'),
-    dynamicOptions: (ctx) => wanInterfaceSelectOptions(ctx, ['wan', 'wan2']),
+    defaultValue: 'wan',
+    dynamicOptions: (ctx) => wanInterfaceSelectOptions(ctx, ['wan', 'wan2', 'wwan']),
     depends: (values) => isTruthy(values.wan_failover_enabled),
   },
   {
@@ -564,7 +576,8 @@ export const NETWORK_SCHEMA: readonly SettingsFieldSpec[] = [
     labelRu: 'Резервный интерфейс WAN',
     labelEn: 'Backup WAN Interface',
     dynamicDesc: () => tr('Резервный интерфейс (например wan2, wwan, usb).', 'Fallback internet interface (e.g. wan2, wwan, usb).'),
-    dynamicOptions: (ctx) => wanInterfaceSelectOptions(ctx, ['wan2', 'wwan', 'usb']),
+    defaultValue: 'wan2',
+    dynamicOptions: (ctx) => wanInterfaceSelectOptions(ctx, ['wan', 'wan2', 'wwan'], true),
     depends: (values) => isTruthy(values.wan_failover_enabled),
   },
   {

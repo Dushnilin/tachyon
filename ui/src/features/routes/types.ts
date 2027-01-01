@@ -27,7 +27,7 @@ export const READY_NETWORK_INTERFACE_PRESETS: Record<string, string> = {
   'br-lan': 'br-lan (LAN Bridge)',
 };
 
-export const BUILT_IN_TRS_PRESETS: Record<string, string> = {
+export const getBuiltInTrsPresets = (): Record<string, string> => ({
   [`${TRS_BASE_URL}/ru_blocked.trs`]: tr(
     'Tachyon Lists: Сводный реестр ограничений РФ (.trs) — [В Прокси / VPN или Desync]',
     'Tachyon Lists: RU Restricted Registry (.trs) — [Proxy / VPN or Desync]',
@@ -80,9 +80,11 @@ export const BUILT_IN_TRS_PRESETS: Record<string, string> = {
     'Tachyon Lists: GeoIP России (.trs) — [Напрямую (Direct)]',
     'Tachyon Lists: Russia GeoIP (.trs) — [Direct]',
   ),
-};
+});
 
-export const BUILT_IN_LST_PRESETS: Record<string, string> = {
+export const BUILT_IN_TRS_PRESETS: Record<string, string> = getBuiltInTrsPresets();
+
+export const getBuiltInLstPresets = (): Record<string, string> => ({
   [`${LISTS_BASE_URL}/domains/ru_blocked.lst`]: tr(
     'Tachyon Lists: Реестр ограничений РФ — домены (.lst) — [В Прокси / VPN или Desync]',
     'Tachyon Lists: RU Restricted — Domains (.lst) — [Proxy / VPN or Desync]',
@@ -127,7 +129,9 @@ export const BUILT_IN_LST_PRESETS: Record<string, string> = {
     'Tachyon Lists: Рунет и РФ — подсети CIDR (.lst) — [Напрямую (Direct)]',
     'Tachyon Lists: Runet & RU — CIDR Subnets (.lst) — [Direct]',
   ),
-};
+});
+
+export const BUILT_IN_LST_PRESETS: Record<string, string> = getBuiltInLstPresets();
 
 export const MAX_AMNEZIA_COUNTRIES = 3;
 

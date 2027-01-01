@@ -297,8 +297,8 @@ export default function TelegramView(_props: ScreenProps) {
       type: 'dynlist',
       label: tr('Chat ID администраторов', 'Administrator Chat IDs'),
       description: tr(
-        'Список Telegram User ID через запятую с правами управления ботом.',
-        'Comma-separated list of Telegram User IDs allowed to control the bot.',
+        'Список Telegram User ID с правами управления ботом (по одному ID на элемент).',
+        'List of Telegram User IDs allowed to control the bot (one ID per item).',
       ),
       placeholder: '123456789',
       validate: (val, vals) => {

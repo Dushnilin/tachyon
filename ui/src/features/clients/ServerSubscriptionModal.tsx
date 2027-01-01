@@ -395,15 +395,18 @@ export function ServerSubscriptionModal({
           {availableServers.map((srv) => {
             const srvId = entityId(srv);
             const srvProto = asString(srv.protocol).toLowerCase();
-            const unsupported = UNSUPPORTED_SUB_PROTOS.has(srvProto);
+            const isMieruJson =
+              srvProto === 'json_inbound' &&
+              asString((asRecord(srv.json_inbound)).type || srv.raw_json).toLowerCase().includes('mieru');
+            const unsupported = UNSUPPORTED_SUB_PROTOS.has(srvProto) && !isMieruJson;
             const active = asBool(srv.enabled, true);
             const checked = selectedIds.includes(srvId);
             return (
-              <label key={srvId} class="ty-row" style={{ gap: '8px', cursor: 'pointer' }}>
+              <label key={srvId} class="ty-row" style={{ gap: '8px', cursor: unsupported || !active ? 'not-allowed' : 'pointer', opacity: unsupported ? 0.65 : 1 }}>
                 <input
                   type="checkbox"
                   checked={checked}
-                  disabled={!active}
+                  disabled={!active || unsupported}
                   onChange={() => toggleServerId(srvId)}
                 />
                 <span>
@@ -443,7 +446,8 @@ export function ServerSubscriptionModal({
         <button
           type="button"
           class="btn btn-sm"
-          disabled={!previewUrl}
+          disabled={!canShowQr}
+          title={!canShowQr && previewUrl ? tr('Токен скрыт; нажмите «Сменить токен», чтобы скопировать полный URL', 'Token redacted; rotate token to copy the full URL') : undefined}
           onClick={() =>
             void copyToClipboard(previewUrl).then((ok) =>
               showToast(

@@ -81,20 +81,20 @@ function formatInspectDesyncSummary(p?: Record<string, unknown> | null): string 
   return bits.join(' · ');
 }
 
-const QUIC_LABELS: Record<string, string> = {
-  block: tr('Отключить QUIC (TCP)', 'Block QUIC (TCP)'),
-  allow: tr('Разрешить QUIC/HTTP3', 'Allow QUIC'),
-  auto: tr('Авто', 'Auto'),
-  desync: tr('Desync UDP', 'UDP desync'),
-};
-const STATUS_LABELS: Record<string, string> = {
-  ok_plain: tr('Напрямую OK', 'Plain OK'),
-  solved_by_desync: tr('Решено desync', 'Solved'),
-  needs_tunnel: tr('Нужен туннель', 'Tunnel'),
-  skipped_dns: tr('Сбой DNS', 'DNS err'),
-};
-const localizeInspectQuicAction = (a: string) => QUIC_LABELS[a] || a;
-const localizeInspectStatus = (s: string) => STATUS_LABELS[s] || s;
+const localizeInspectQuicAction = (a: string) =>
+  ({
+    block: tr('Отключить QUIC (TCP)', 'Block QUIC (TCP)'),
+    allow: tr('Разрешить QUIC/HTTP3', 'Allow QUIC'),
+    auto: tr('Авто', 'Auto'),
+    desync: tr('Desync UDP', 'UDP desync'),
+  })[a] || a;
+const localizeInspectStatus = (s: string) =>
+  ({
+    ok_plain: tr('Напрямую OK', 'Plain OK'),
+    solved_by_desync: tr('Решено desync', 'Solved'),
+    needs_tunnel: tr('Нужен туннель', 'Tunnel'),
+    skipped_dns: tr('Сбой DNS', 'DNS err'),
+  })[s] || s;
 
 function parseReport(raw: unknown): InspectorReport | null {
   if (!raw || typeof raw !== 'object') return null;

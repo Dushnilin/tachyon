@@ -7569,4 +7569,48 @@ fn test_proxy_link_dedup_prevents_duplicates_and_collapses_existing() {
         "re-parsing same proxy link must not append duplicate -1 node"
     );
     assert_eq!(src.cached_nodes[0].raw_uri, uri);
+
+    // json:standalone from tachyon-core subscription parse must be replaced with the real URI
+    let mut standalone_src = crate::store::OutboundSource {
+        id: "MasterStandalone".to_string(),
+        enabled: true,
+        source_type: "proxy_links".to_string(),
+        proxy_links: vec![uri.to_string()],
+        ..Default::default()
+    };
+    let mut t2 = std::collections::HashSet::new();
+    let mut r2 = std::collections::HashSet::new();
+    let mut d2 = std::collections::HashMap::new();
+    CoreManager::merge_parsed_proxy_link_nodes(
+        &mut standalone_src,
+        uri,
+        vec![make_node("Germany-R5S", "json:standalone")],
+        &mut t2,
+        &mut r2,
+        &mut d2,
+    );
+    assert_eq!(standalone_src.cached_nodes[0].raw_uri, uri);
+
+    // Existing json:standalone node is also backfilled on dedup hit
+    standalone_src.cached_nodes[0].raw_uri = "json:standalone".to_string();
+    CoreManager::merge_parsed_proxy_link_nodes(
+        &mut standalone_src,
+        uri,
+        vec![make_node("Germany-R5S", "json:standalone")],
+        &mut t2,
+        &mut r2,
+        &mut d2,
+    );
+    assert_eq!(standalone_src.cached_nodes.len(), 1);
+    assert_eq!(standalone_src.cached_nodes[0].raw_uri, uri);
+
+    // MantaRay User-Agent normalization
+    assert_eq!(
+        CoreManager::normalize_subscription_user_agent("mantaray"),
+        "MantaRay/1.0.0"
+    );
+    assert_eq!(
+        CoreManager::normalize_subscription_user_agent("MantaRay"),
+        "MantaRay/1.0.0"
+    );
 }

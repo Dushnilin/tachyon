@@ -1219,11 +1219,13 @@ impl AppState {
         };
         let migrated = normalize_loaded_store_data(&mut parsed, &raw, &self.path) || normalized > 0;
         if is_yaml_store_path(&self.path) {
+            hydrate_sub_cache_from_tmpfs(&self.path, &mut parsed);
             for src in &mut parsed.outbound_sources {
                 if src.cached_nodes.is_empty()
                     && let Some(prev_src) = current.outbound_sources.iter().find(|prev| {
                         prev.id == src.id
                             && prev.subscription_urls == src.subscription_urls
+                            && prev.proxy_links == src.proxy_links
                             && !prev.cached_nodes.is_empty()
                     })
                 {

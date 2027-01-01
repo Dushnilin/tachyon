@@ -17,6 +17,7 @@ export function ActiveClientsDrawer({
   clients,
   topDomains,
   viewMode = 'collapsible',
+  onOpenClients,
 }: ActiveClientsDrawerProps) {
   const [collapsed, setCollapsed] = useState(true);
   const effectiveCollapsed =
@@ -193,6 +194,16 @@ export function ActiveClientsDrawer({
               {renderDomains(tr('Популярные домены:', 'Popular domains:'))}
             </>
           )}
+          <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: '6px' }}>
+            <button
+              type="button"
+              class="btn btn-sm"
+              data-open-clients-btn
+              onClick={() => onOpenClients()}
+            >
+              {tr('Все устройства', 'All devices')}
+            </button>
+          </div>
         </div>
       )}
     </div>

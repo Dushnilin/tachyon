@@ -988,7 +988,7 @@ describe('ConnectionWizard (native 4-step)', () => {
     // Desync 20 SNI + Fuzzer onApplyStrategy unlocks custom desync_opts
     const fuzzerSpy = vi.spyOn(await import('../analytics/diagnostic/StrategyFuzzerModal'), 'openStrategyFuzzerModal').mockImplementation(() => {});
     act(() => (root.querySelector('[data-wizard-method="desync"]') as HTMLButtonElement).click());
-    expect((root.querySelector('[data-wizard-fake-sni-select]') as HTMLSelectElement).options.length).toBe(20);
+    expect((root.querySelector('[data-wizard-fake-sni-select]') as HTMLSelectElement).options.length).toBe(21);
     expect(root.querySelector('[data-wizard-desync-opts]')).toBeNull();
     act(() => (root.querySelector('[data-wizard-open-fuzzer]') as HTMLButtonElement).click());
     await flushPromises();

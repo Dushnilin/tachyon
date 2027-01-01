@@ -1,7 +1,7 @@
 import { useMemo } from 'preact/hooks';
 import type { JsonRecord } from '../../api/types';
 import { SchemaForm, type SchemaField } from '../../components/SchemaForm';
-import { tr } from '../../i18n';
+import { tr, useLang } from '../../i18n';
 import type { ScreenProps } from '../../shell/screenRegistry';
 import { useAppSelector } from '../../store/appStore';
 import { draftStore, useDraft } from '../../store/draftStore';
@@ -12,6 +12,7 @@ import {
   buildLanDeviceMultiSelectChoices,
   useLanDevices,
 } from './lanDeviceChoices';
+import { PORT_PRESET_MAP } from '../routes/types';
 import {
   getDayOptions,
   isValidIpOrMac,
@@ -92,9 +93,10 @@ export default function GuestModeView(_props: ScreenProps) {
       : [],
   };
 
+  const lang = useLang();
   const dayChoices = useMemo(
     () => getDayOptions().map((d) => ({ value: d.value, label: d.label })),
-    [],
+    [lang],
   );
 
   const fields: SchemaField[] = useMemo(
@@ -178,7 +180,8 @@ export default function GuestModeView(_props: ScreenProps) {
         key: 'allowed_ports',
         label: tr('Разрешённые порты', 'Allowed Ports'),
         type: 'dynlist',
-        placeholder: '80, 443',
+        dynlistChoices: PORT_PRESET_MAP,
+        placeholder: '443',
         validate: (val) => {
           const checkOne = (raw: unknown): true | string => {
             const s = String(raw ?? '').trim();
@@ -218,7 +221,7 @@ export default function GuestModeView(_props: ScreenProps) {
       { key: 'days', label: tr('Дни недели', 'Allowed Days of Week'), type: 'multiselect', choices: dayChoices, showChips: true },
       { key: 'notify', label: tr('Уведомления в Telegram', 'Telegram Alerts'), type: 'switch' },
     ],
-    [guestDevChoices, trustedDevChoices, refreshLanDevices, dayChoices],
+    [guestDevChoices, trustedDevChoices, refreshLanDevices, dayChoices, lang],
   );
 
   const handleFieldChange = (key: string, val: unknown) => {

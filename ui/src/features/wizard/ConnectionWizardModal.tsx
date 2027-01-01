@@ -1085,11 +1085,40 @@ export function ConnectionWizardContent({
                     <Select value={draft.desyncMode} options={getDesyncModes()} onChange={(val) => patchDraft({ desyncMode: val })} />
                   </Field>
                   <Field label={tr('Fake SNI домен', 'Fake SNI Domain')}>
-                    <select class="ty-select" data-wizard-fake-sni-select value={draft.desyncFakeSni} onChange={(e) => patchDraft({ desyncFakeSni: (e.currentTarget as HTMLSelectElement).value })}>
-                      {DESYNC_FAKE_SNI_PRESETS.map(([v, lbl]) => <option key={v} value={v}>{lbl}</option>)}
-                    </select>
-                    <input type="text" class="ty-input" data-wizard-fake-sni-input value={draft.desyncFakeSni} placeholder="ya.ru, max.ru, padencap, rndsni..." onInput={(e) => patchDraft({ desyncFakeSni: (e.currentTarget as HTMLInputElement).value })} />
+                    {(() => {
+                      const isCuratedSni = DESYNC_FAKE_SNI_PRESETS.some(([v]) => v === draft.desyncFakeSni);
+                      const sniSelVal = !isCuratedSni ? '__custom__' : draft.desyncFakeSni;
+                      return (
+                        <div class="ty-stack" style={{ gap: '6px' }}>
+                          <select
+                            class="ty-select"
+                            data-wizard-fake-sni-select
+                            value={sniSelVal}
+                            onChange={(e) => {
+                              const val = (e.currentTarget as HTMLSelectElement).value;
+                              if (val !== '__custom__') patchDraft({ desyncFakeSni: val });
+                            }}
+                          >
+                            {DESYNC_FAKE_SNI_PRESETS.map(([v, lbl]) => <option key={v} value={v}>{lbl}</option>)}
+                            <option value="__custom__">{tr('Другое значение (вручную)', 'Custom value')}</option>
+                          </select>
+                          <input
+                            type="text"
+                            class="ty-input"
+                            data-wizard-fake-sni-input
+                            value={draft.desyncFakeSni}
+                            placeholder="ya.ru, max.ru, padencap, rndsni..."
+                            onInput={(e) => patchDraft({ desyncFakeSni: (e.currentTarget as HTMLInputElement).value })}
+                          />
+                        </div>
+                      );
+                    })()}
                   </Field>
+                  {draft.desyncPreset === 'auto' && (
+                    <Field label="TTL">
+                      <input type="number" class="ty-input tabnum" value={String(draft.desyncTtl ?? '')} placeholder="auto" onInput={(e) => patchDraft({ desyncTtl: Number((e.currentTarget as HTMLInputElement).value) || undefined })} />
+                    </Field>
+                  )}
                   {draft.desyncPreset === 'custom' && (
                     <>
                       <Field label={tr('Метод заголовков', 'Header method')}>

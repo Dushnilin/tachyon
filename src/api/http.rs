@@ -270,7 +270,7 @@ tokio::task_local! {
     pub(super) static RESPONSE_CORS_ORIGIN: Option<String>;
 }
 
-fn current_response_cors_headers() -> String {
+pub(super) fn current_response_cors_headers() -> String {
     let origin = RESPONSE_CORS_ORIGIN
         .try_with(|opt| opt.clone())
         .ok()
@@ -303,10 +303,12 @@ pub(super) async fn send_empty_cors(
     let cors_hdr = if safe_origin.is_empty() {
         String::new()
     } else {
-        format!("Access-Control-Allow-Origin: {safe_origin}\r\nVary: Origin\r\n")
+        format!(
+            "Access-Control-Allow-Origin: {safe_origin}\r\nAccess-Control-Allow-Private-Network: true\r\nVary: Origin\r\n"
+        )
     };
     let head = format!(
-        "HTTP/1.1 204 No Content\r\n{cors_hdr}Access-Control-Allow-Private-Network: true\r\nAccess-Control-Allow-Methods: GET, POST, PUT, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, Authorization\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        "HTTP/1.1 204 No Content\r\n{cors_hdr}Access-Control-Allow-Methods: GET, POST, PUT, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, Authorization\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
     );
     stream.write_all(head.as_bytes()).await?;
     Ok(())

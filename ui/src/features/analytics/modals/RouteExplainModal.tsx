@@ -232,6 +232,7 @@ function RouteExplainModalContent({ modalId, options }: { modalId: string; optio
   const [qosSaving, setQosSaving] = useState(false);
   const [boostRemaining, setBoostRemaining] = useState(0);
   const boostTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const runTraceRef = useRef<(opts?: { tab?: 'route' | 'device'; clientIp?: string }) => Promise<void>>(async () => {});
 
   useEffect(() => {
     let active = true;
@@ -269,7 +270,6 @@ function RouteExplainModalContent({ modalId, options }: { modalId: string; optio
   }, []);
 
   useEffect(() => {
-    if (mode !== 'device') return;
     let active = true;
     void endpoints.devices
       .networkInterfaces()
@@ -305,7 +305,7 @@ function RouteExplainModalContent({ modalId, options }: { modalId: string; optio
     return () => {
       active = false;
     };
-  }, [mode]);
+  }, []);
 
   const knownDeviceOptions = useMemo(() => {
     const byIp = new Map<string, string>();
@@ -399,6 +399,7 @@ function RouteExplainModalContent({ modalId, options }: { modalId: string; optio
       setLoading(false);
     }
   }, [mode, clientIp, target, port, protocol]);
+  runTraceRef.current = runTrace;
 
   useEffect(() => {
     if (boostTimerRef.current !== null) {
@@ -419,7 +420,7 @@ function RouteExplainModalContent({ modalId, options }: { modalId: string; optio
             clearInterval(boostTimerRef.current);
             boostTimerRef.current = null;
           }
-          if (targetIp) void runTrace({ tab: 'device', clientIp: targetIp });
+          if (targetIp) void runTraceRef.current({ tab: 'device', clientIp: targetIp });
           return 0;
         }
         return prev - 1;
@@ -431,7 +432,7 @@ function RouteExplainModalContent({ modalId, options }: { modalId: string; optio
         boostTimerRef.current = null;
       }
     };
-  }, [deviceResult, mode, clientIp, runTrace]);
+  }, [deviceResult, mode]);
 
   const applyQos = async (ip: string, profile: string, durationMinutes = 0) => {
     if (!ip) return;
@@ -495,7 +496,7 @@ function RouteExplainModalContent({ modalId, options }: { modalId: string; optio
               />
             </label>
           )}
-          {mode === 'device' && (
+          {(mode === 'device' || mode === 'route') && (
             <label class="ty-fuzzer-field" style={{ flex: '1 1 190px' }}>
               <span class="ty-fuzzer-label">{tr('Устройство', 'Known device')}</span>
               <Select
@@ -507,7 +508,7 @@ function RouteExplainModalContent({ modalId, options }: { modalId: string; optio
                 onChange={(val) => {
                   if (!val) return;
                   setClientIp(val);
-                  void runTrace({ tab: 'device', clientIp: val });
+                  if (mode === 'device') void runTrace({ tab: 'device', clientIp: val });
                 }}
               />
             </label>

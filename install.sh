@@ -2677,7 +2677,18 @@ main() {
     mkdir -p /etc/tachyon /etc/tachyon-core /tmp/dnsmasq.d
     ensure_tcp_bbr_best_effort
     /etc/init.d/tachyon enable >/dev/null 2>&1 || true
-    /etc/init.d/tachyon restart || { err "Failed to start /etc/init.d/tachyon"; exit 1; }
+    _tachyon_up=0
+    for _p in /proc/[0-9]*; do
+        [ -r "$_p/comm" ] || continue
+        [ "$(cat "$_p/comm" 2>/dev/null)" = "tachyon" ] || continue
+        _cmd=" $(head -c 512 "$_p/cmdline" 2>/dev/null | tr '\0' ' ') "
+        case "$_cmd" in
+            *" daemon "*|*" serve "*|*" --daemon "*) _tachyon_up=1; break ;;
+        esac
+    done
+    if [ "$_tachyon_up" -eq 0 ]; then
+        /etc/init.d/tachyon start || { err "Failed to start /etc/init.d/tachyon"; exit 1; }
+    fi
 
     sleep 1
     ok "Installed $(/usr/bin/tachyon --version 2>/dev/null || echo "tachyon $VER")"

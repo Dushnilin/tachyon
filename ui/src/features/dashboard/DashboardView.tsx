@@ -115,7 +115,20 @@ export default function DashboardView(_props: ScreenProps) {
   const [latencyOverrides, setLatencyOverrides] = useState<Map<string, number>>(() => new Map());
   const [selectedOverrides, setSelectedOverrides] = useState<Map<string, string>>(() => new Map());
 
-  const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
+  const [expandedIds, setExpandedIds] = useState<Set<string>>(() => {
+    try {
+      if (typeof localStorage !== 'undefined') {
+        const raw = localStorage.getItem('tachyon_dashboard_expanded_sections');
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed)) return new Set(parsed.map(String));
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return new Set();
+  });
   const [selectorSwitchingTag, setSelectorSwitchingTag] = useState<string | null>(null);
   const [latencyFetchingId, setLatencyFetchingId] = useState<string | null>(null);
   const [subRefreshingId, setSubRefreshingId] = useState<string | null>(null);
@@ -1087,6 +1100,13 @@ export default function DashboardView(_props: ScreenProps) {
       const next = new Set(prev);
       if (next.has(sectionId)) next.delete(sectionId);
       else next.add(sectionId);
+      try {
+        if (typeof localStorage !== 'undefined') {
+          localStorage.setItem('tachyon_dashboard_expanded_sections', JSON.stringify(Array.from(next)));
+        }
+      } catch {
+        // ignore storage errors
+      }
       return next;
     });
   }, []);

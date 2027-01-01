@@ -3175,4 +3175,45 @@ describe('DashboardView (1-to-1 with v2.0.5-beta.8)', () => {
       'ru_node03-R5S',
     ]);
   });
+
+  it('shows count of sections hidden by default section type filter on Section Types button', async () => {
+    const { RoutingSectionsCard } = await import('./RoutingSectionsCard');
+    const emptyParsed = parseConnectionsSnapshot(null, null, null);
+    const secs = buildDashboardSections(
+      {
+        sections: [
+          { id: 'main', label: 'Main', enabled: true, action: 'connection', connection_type: 'proxy' },
+          { id: 'bypass', label: 'Bypass', enabled: true, action: 'bypass', connection_type: 'direct' },
+        ],
+      },
+      null,
+      emptyParsed,
+      new Map(),
+      new Map(),
+    );
+    const root = mount(
+      <RoutingSectionsCard
+        sections={secs}
+        typeFilter={DEFAULT_SECTION_TYPE_FILTER}
+        showHidden={false}
+        testingAll={false}
+        latencyFetchingId={null}
+        onOpenSectionTypes={() => {}}
+        onToggleShowHidden={() => {}}
+        onTestAll={() => {}}
+        onOpenStrategyModal={() => {}}
+        onTestSectionLatency={() => {}}
+        onTestNodeLatency={() => {}}
+        onSelectNode={() => {}}
+        onRefreshSubs={() => {}}
+        onCopyNodeLink={() => {}}
+        onPinSites={() => {}}
+        onProbeExitCountry={() => {}}
+        onOpenRoutes={() => {}}
+      />,
+    );
+    const btn = root.querySelector('#dashboard-section-types-filter-button') as HTMLButtonElement;
+    expect(btn).not.toBeNull();
+    expect(btn.textContent).toContain('(1)');
+  });
 });

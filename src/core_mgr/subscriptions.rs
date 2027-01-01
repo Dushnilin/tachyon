@@ -159,6 +159,7 @@ impl CoreManager {
             "flclash" => "FlClash/v0.8.72".to_string(),
             "hiddify" | "hiddifynext" => "HiddifyNext/2.5.7".to_string(),
             "throne" => "Throne/1.4.6".to_string(),
+            "mantaray" => "MantaRay/1.0.0".to_string(),
             _ => trimmed.to_string(),
         }
     }
@@ -2827,6 +2828,11 @@ impl CoreManager {
         before.saturating_sub(src.cached_nodes.len())
     }
 
+    pub(crate) fn should_overwrite_proxy_link_raw_uri(raw_uri: &str) -> bool {
+        let trimmed = raw_uri.trim();
+        trimmed.is_empty() || trimmed == "json:standalone" || !trimmed.starts_with("json:")
+    }
+
     pub(crate) fn merge_parsed_proxy_link_nodes(
         src: &mut crate::store::OutboundSource,
         trimmed_link: &str,
@@ -2836,7 +2842,7 @@ impl CoreManager {
         seen_dedup_keys: &mut std::collections::HashMap<String, usize>,
     ) {
         for mut node in nodes {
-            if !node.raw_uri.starts_with("json:") {
+            if Self::should_overwrite_proxy_link_raw_uri(&node.raw_uri) {
                 node.raw_uri = trimmed_link.to_string();
             }
             let dedup_key = config_gen::outbound_dedup_key_pub(&node);
@@ -2844,7 +2850,7 @@ impl CoreManager {
                 && let Some(&existing_idx) = seen_dedup_keys.get(&dedup_key)
             {
                 if let Some(existing) = src.cached_nodes.get_mut(existing_idx)
-                    && existing.raw_uri.trim().is_empty()
+                    && Self::should_overwrite_proxy_link_raw_uri(&existing.raw_uri)
                 {
                     existing.raw_uri = trimmed_link.to_string();
                 }
@@ -2861,6 +2867,18 @@ impl CoreManager {
     }
 
     pub(crate) async fn resolve_source_via_core(&self, src: &mut crate::store::OutboundSource) {
+        if src.source_type == "proxy_links" {
+            let active_links: HashSet<&str> = src
+                .proxy_links
+                .iter()
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .collect();
+            src.cached_nodes.retain(|n| {
+                let uri = n.raw_uri.trim();
+                uri.is_empty() || uri.starts_with("json:") || active_links.contains(uri)
+            });
+        }
         Self::dedup_proxy_link_nodes_in_place(src);
         let mut taken_tags: HashSet<String> =
             src.cached_nodes.iter().map(|n| n.tag.clone()).collect();
@@ -2880,7 +2898,7 @@ impl CoreManager {
             })
             .collect();
 
-        if !src.proxy_links.is_empty() {
+        if !src.proxy_links.is_empty() && src.source_type != "fptn" {
             let links = src.proxy_links.clone();
             for link in &links {
                 let trimmed = link.trim();

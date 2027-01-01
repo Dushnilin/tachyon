@@ -316,8 +316,12 @@ export function LocalDevicesView(_props: Partial<ScreenProps>) {
 
   const renderQosControls = (dev: MergedLanDevice) => {
     const boostDur = boostDurations[dev.ip] ?? String(dev.qosBoostDurationMins || 30);
+    const nowSec = Math.floor(Date.now() / 1000);
+    const remainingSecs = dev.qosBoostUntil > nowSec ? dev.qosBoostUntil - nowSec : 0;
+    const remMins = Math.floor(remainingSecs / 60);
+    const remSecs = remainingSecs % 60;
     return (
-      <div class="ty-row" style={{ gap: '4px', flexWrap: 'nowrap' }}>
+      <div class="ty-row" style={{ gap: '4px', flexWrap: 'wrap', alignItems: 'center' }}>
         <select
           class="ty-select ty-device-table-select"
           data-device-qos-select={dev.ip}
@@ -327,22 +331,39 @@ export function LocalDevicesView(_props: Partial<ScreenProps>) {
           {qosOptions.map((opt) => <option key={opt.value} value={opt.value}>{opt.label}</option>)}
         </select>
         {dev.qosProfile === 'boost' && (
-          <select
-            class="ty-select ty-device-table-select"
-            style={{ maxWidth: '88px', minWidth: '68px' }}
-            value={boostDur}
-            onChange={(ev) => {
-              const nextDur = (ev.currentTarget as HTMLSelectElement).value;
-              setBoostDurations((prev) => ({ ...prev, [dev.ip]: nextDur }));
-              void handleQosChange(dev, 'boost', Number(nextDur) || 0);
-            }}
-          >
-            {boostOptions.map((opt) => <option key={opt.value} value={opt.value}>{opt.label}</option>)}
-          </select>
+          <>
+            <select
+              class="ty-select ty-device-table-select"
+              style={{ maxWidth: '88px', minWidth: '68px' }}
+              value={boostDur}
+              onChange={(ev) => {
+                const nextDur = (ev.currentTarget as HTMLSelectElement).value;
+                setBoostDurations((prev) => ({ ...prev, [dev.ip]: nextDur }));
+                void handleQosChange(dev, 'boost', Number(nextDur) || 0);
+              }}
+            >
+              {boostOptions.map((opt) => <option key={opt.value} value={opt.value}>{opt.label}</option>)}
+            </select>
+            {remainingSecs > 0 && (
+              <span
+                class="tachyon-studio-badge ty-tabnum"
+                data-device-qos-boost-timer={dev.ip}
+                title={tr('Оставшееся время Boost и профиль возврата', 'Boost remaining time and revert profile')}
+              >
+                {`${remMins}:${String(remSecs).padStart(2, '0')} → ${dev.qosBaseProfile || 'normal'}`}
+              </span>
+            )}
+          </>
         )}
       </div>
     );
   };
+
+  const qosRuntime = asRecord(qosPayload?.runtime);
+  const qosRuntimeLabel = asString(
+    qosRuntime.mode || qosRuntime.engine || qosRuntime.backend || (qosRuntime.sqm ? 'SQM' : ''),
+    '',
+  ).trim();
 
   return (
     <section class="tachyon-studio-deck" data-screen="local-devices" data-view-mode={viewMode}>
@@ -374,6 +395,15 @@ export function LocalDevicesView(_props: Partial<ScreenProps>) {
               <span class="tachyon-studio-toolbar__counter">
                 {onlineCount} / {devices.length} {tr('в сети', 'online')}
               </span>
+              {qosRuntimeLabel && (
+                <span
+                  class="tachyon-studio-badge"
+                  data-qos-runtime-badge
+                  title={tr('Активный механизм QoS', 'Active QoS runtime')}
+                >
+                  {`QoS: ${qosRuntimeLabel}`}
+                </span>
+              )}
             </div>
             <div class="tachyon-studio-panel__header-controls">
               <input

@@ -1,7 +1,6 @@
 import { useState } from 'preact/hooks';
 import { endpoints } from '../../api/endpoints';
 import type { JsonRecord } from '../../api/types';
-import { DynamicList } from '../../components/DynamicList';
 import { FormRow, SwitchRow } from '../../components/FormRow';
 import { IconPlus } from '../../components/Icons';
 import { ModalActions } from '../../components/Modal';
@@ -70,6 +69,12 @@ function GroupEditorModal({
     for (const k of 'source_refs primary_refs backup_refs include_servers exclude_servers include_country_flags exclude_country_flags include_protocols exclude_protocols include_transports exclude_transports include_security_types exclude_security_types include_ports exclude_ports include_prefixes exclude_prefixes'.split(' ')) {
       out[k] = parseStringList(initial?.[k]);
     }
+    const incFlags = parseStringList(initial?.include_country_flags);
+    const incLegacy = parseStringList(initial?.include_countries);
+    out.include_country_flags = incFlags.length > 0 ? incFlags : incLegacy;
+    const excFlags = parseStringList(initial?.exclude_country_flags);
+    const excLegacy = parseStringList(initial?.exclude_countries);
+    out.exclude_country_flags = excFlags.length > 0 ? excFlags : excLegacy;
     return {
       ...out,
       name: asString(initial?.name),
@@ -174,11 +179,17 @@ function GroupEditorModal({
         for (const sec of validSections) {
           const sid = entityId(sec);
           const curRefs = parseStringList(sec.outbound_group_refs);
+          const curSrcRefs = parseStringList(sec.outbound_source_refs);
           const has = curRefs.includes(savedGid);
+          const hasSrc = curSrcRefs.includes(savedGid);
           const want = wantSet.has(sid);
-          if (want !== has) {
+          if (want !== has || (!want && hasSrc)) {
             const nextRefs = want ? [...curRefs, savedGid] : curRefs.filter((x) => x !== savedGid);
-            await endpoints.sections.save({ ...sec, outbound_group_refs: nextRefs });
+            const payloadSec: JsonRecord = { ...sec, outbound_group_refs: nextRefs };
+            if (!want && hasSrc) {
+              payloadSec.outbound_source_refs = curSrcRefs.filter((x) => x !== savedGid);
+            }
+            await endpoints.sections.save(payloadSec);
           }
         }
       }
@@ -282,7 +293,18 @@ function GroupEditorModal({
         {showInc && (
           <>
             <FormRow label={tr('Включить префиксы подписок', 'Include subscription prefixes')} desc={getFieldDesc('include_prefixes')} dataField="include_prefixes">
-              <DynamicList values={parseStringList(draft.include_prefixes)} placeholder="VIP" onChange={(next) => patch({ include_prefixes: next })} />
+              <SearchableMultiSelect
+                values={parseStringList(draft.include_prefixes)}
+                choices={sources
+                  .map((s) => asString(s.node_prefix).trim())
+                  .filter(Boolean)
+                  .filter((v, i, a) => a.indexOf(v) === i)
+                  .map((v) => ({ value: v, label: v }))}
+                allowCustom
+                showChips
+                placeholder="VIP"
+                onChange={(next) => patch({ include_prefixes: next })}
+              />
             </FormRow>
             <FormRow label={tr('Включить по регулярному выражению (Regex)', 'Include by regular expression (Regex)')} desc={getFieldDesc('include_name_regex')}>
               <input type="text" class="ty-input mono" placeholder="(DE|NL).*10G" value={asString(draft.include_name_regex)} onInput={(e) => patch({ include_name_regex: (e.currentTarget as HTMLInputElement).value })} />
@@ -292,7 +314,18 @@ function GroupEditorModal({
         {showExc && (
           <>
             <FormRow label={tr('Исключить префиксы подписок', 'Exclude subscription prefixes')} desc={getFieldDesc('exclude_prefixes')} dataField="exclude_prefixes">
-              <DynamicList values={parseStringList(draft.exclude_prefixes)} placeholder="TEST" onChange={(next) => patch({ exclude_prefixes: next })} />
+              <SearchableMultiSelect
+                values={parseStringList(draft.exclude_prefixes)}
+                choices={sources
+                  .map((s) => asString(s.node_prefix).trim())
+                  .filter(Boolean)
+                  .filter((v, i, a) => a.indexOf(v) === i)
+                  .map((v) => ({ value: v, label: v }))}
+                allowCustom
+                showChips
+                placeholder="TEST"
+                onChange={(next) => patch({ exclude_prefixes: next })}
+              />
             </FormRow>
             <FormRow label={tr('Исключить по регулярному выражению (Regex)', 'Exclude by regular expression (Regex)')} desc={getFieldDesc('exclude_name_regex')}>
               <input type="text" class="ty-input mono" placeholder="(slow|test)" value={asString(draft.exclude_name_regex)} onInput={(e) => patch({ exclude_name_regex: (e.currentTarget as HTMLInputElement).value })} />

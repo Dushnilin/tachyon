@@ -815,137 +815,150 @@ pub(super) async fn handle_conn(
         }
     }
 
-    // Public discovery, auth status, login, and logout endpoints
-    if method == "GET" && path == "/api/discovery" {
-        let (router_name, fakeip_enabled, fakeip_inet4_range, fakeip_inet6_range, listen_port) = {
-            let d = state.data.read().await;
-            (
-                discovery_router_name(&d),
-                d.settings.fakeip_enabled,
-                d.settings.fakeip_inet4_range.clone(),
-                d.settings.fakeip_inet6_range.clone(),
-                d.settings.listen_port,
-            )
-        };
-        let (lan_ip, _) = crate::sys_info::detect_router_ips();
-        let router_name = router_name.unwrap_or_else(crate::sys_info::read_router_model);
-        return send_json(
-            &mut stream,
-            200,
-            &json!({
-                "service": "tachyon-router",
-                "version": crate::store::TACHYON_VERSION,
-                "edition": crate::store::TACHYON_EDITION,
-                "router_name": router_name,
-                "fakeip_enabled": fakeip_enabled,
-                "fakeip_inet4_range": fakeip_inet4_range,
-                "fakeip_inet6_range": fakeip_inet6_range,
-                "lan_ip": lan_ip,
-                "listen_port": listen_port,
-                "ticket_endpoint": "/api/ticket/export",
-            }),
-        )
-        .await;
-    }
-    if method == "GET" && path == "/api/panel/meta" {
-        let (lang, router_name, auth_enabled, auth_mode_raw, platform_json) = {
-            let d = state.data.read().await;
-            (
-                d.settings.lang.clone(),
-                discovery_router_name(&d),
-                d.settings.panel_auth_enabled,
-                d.settings.panel_auth_mode.clone(),
-                ubus_bridge::build_platform_info_json(&d),
-            )
-        };
-        let router_name = router_name.unwrap_or_else(crate::sys_info::read_router_model);
-        let auth_mode = crate::store::effective_panel_auth_mode(&auth_mode_raw);
-        return send_json(
-            &mut stream,
-            200,
-            &json!({
-                "ok": true,
-                "version": crate::store::TACHYON_VERSION,
-                "commit": crate::store::TACHYON_COMMIT_SHA,
-                "edition": crate::store::TACHYON_EDITION,
-                "edition_capabilities": crate::store::edition_capabilities_json(),
-                "platform": platform_json,
-                "lang": lang,
-                "router_name": router_name,
-                "auth_enabled": auth_enabled,
-                "auth_mode": auth_mode,
-            }),
-        )
-        .await;
-    }
-    if method == "GET" && path == "/api/auth/status" {
-        return handle_auth_status(&mut stream, state, token, local_ipc_hdr, peer_ip, local_ip)
-            .await;
-    }
-    if method == "POST" && (path == "/api/login" || path == "/login") {
-        return handle_login(&mut stream, state, body, peer_ip).await;
-    }
-    if method == "POST" && (path == "/api/logout" || path == "/logout") {
-        return handle_logout(&mut stream, state, token).await;
-    }
-
-    // Authenticate session token, local IPC token, Agent API Bearer token, or trusted LAN/Tailscale peer (when auth is disabled)
-    if !is_authenticated(state, token, local_ipc_hdr, peer_ip, local_ip).await {
-        return send_json(&mut stream, 401, &json!({"error": "unauthorized"})).await;
-    }
-
-    if method == "POST" && path == "/api/auth/credentials" {
-        return handle_update_credentials(&mut stream, state, token, body).await;
-    }
-
-    // Model Context Protocol endpoint
-    if method == "POST" && (path == "/mcp" || path == "/api/agent/v1/mcp") {
-        #[cfg(not(feature = "mcp"))]
-        {
-            let _ = (body, core);
-            return send_requires_full(&mut stream).await;
-        }
-        #[cfg(feature = "mcp")]
-        {
-            let Ok(req_val) = serde_json::from_slice::<Value>(body) else {
-                return send_json(&mut stream, 400, &json!({"error": "invalid json"})).await;
-            };
-            let is_notification = req_val.get("id").is_none_or(Value::is_null)
-                && req_val
-                    .get("method")
-                    .and_then(Value::as_str)
-                    .is_some_and(|m| m.starts_with("notifications/"));
-            let resp = mcp::handle_mcp_rpc(state, core, &req_val).await;
-            if is_notification {
-                return send_json(&mut stream, 202, &json!({})).await;
-            }
-            return send_json(&mut stream, 200, &resp).await;
-        }
-    }
-
-    // WebSocket reverse-proxy to local `tachyon-core` Clash API (`/traffic`, `/connections`, `/logs`)
-    if is_ws_upgrade
-        && let Some(upstream_ws_path) = match path {
-            "/api/core/ws/traffic" => Some("/traffic"),
-            "/api/core/ws/connections" => Some("/connections"),
-            "/api/core/ws/logs" => Some("/logs"),
-            _ => None,
-        }
-    {
-        return proxy_clash_websocket(
-            stream,
-            core,
-            &head_str,
-            upstream_ws_path,
-            query,
-            &buf[header_end..total],
-        )
-        .await;
-    }
-
     RESPONSE_CORS_ORIGIN
-        .scope(
-            resp_cors_origin,
+        .scope(resp_cors_origin, async {
+            // Public discovery, auth status, login, and logout endpoints
+            if method == "GET" && path == "/api/discovery" {
+                let (
+                    router_name,
+                    fakeip_enabled,
+                    fakeip_inet4_range,
+                    fakeip_inet6_range,
+                    listen_port,
+                ) = {
+                    let d = state.data.read().await;
+                    (
+                        discovery_router_name(&d),
+                        d.settings.fakeip_enabled,
+                        d.settings.fakeip_inet4_range.clone(),
+                        d.settings.fakeip_inet6_range.clone(),
+                        d.settings.listen_port,
+                    )
+                };
+                let (lan_ip, _) = crate::sys_info::detect_router_ips();
+                let router_name = router_name.unwrap_or_else(crate::sys_info::read_router_model);
+                return send_json(
+                    &mut stream,
+                    200,
+                    &json!({
+                        "service": "tachyon-router",
+                        "version": crate::store::TACHYON_VERSION,
+                        "edition": crate::store::TACHYON_EDITION,
+                        "router_name": router_name,
+                        "fakeip_enabled": fakeip_enabled,
+                        "fakeip_inet4_range": fakeip_inet4_range,
+                        "fakeip_inet6_range": fakeip_inet6_range,
+                        "lan_ip": lan_ip,
+                        "listen_port": listen_port,
+                        "ticket_endpoint": "/api/ticket/export",
+                    }),
+                )
+                .await;
+            }
+            if method == "GET" && path == "/api/panel/meta" {
+                let (lang, router_name, auth_enabled, auth_mode_raw, platform_json) = {
+                    let d = state.data.read().await;
+                    (
+                        d.settings.lang.clone(),
+                        discovery_router_name(&d),
+                        d.settings.panel_auth_enabled,
+                        d.settings.panel_auth_mode.clone(),
+                        ubus_bridge::build_platform_info_json(&d),
+                    )
+                };
+                let router_name = router_name.unwrap_or_else(crate::sys_info::read_router_model);
+                let auth_mode = crate::store::effective_panel_auth_mode(&auth_mode_raw);
+                return send_json(
+                    &mut stream,
+                    200,
+                    &json!({
+                        "ok": true,
+                        "version": crate::store::TACHYON_VERSION,
+                        "commit": crate::store::TACHYON_COMMIT_SHA,
+                        "edition": crate::store::TACHYON_EDITION,
+                        "edition_capabilities": crate::store::edition_capabilities_json(),
+                        "platform": platform_json,
+                        "lang": lang,
+                        "router_name": router_name,
+                        "auth_enabled": auth_enabled,
+                        "auth_mode": auth_mode,
+                    }),
+                )
+                .await;
+            }
+            if method == "GET" && path == "/api/auth/status" {
+                return handle_auth_status(
+                    &mut stream,
+                    state,
+                    token,
+                    local_ipc_hdr,
+                    peer_ip,
+                    local_ip,
+                )
+                .await;
+            }
+            if method == "POST" && (path == "/api/login" || path == "/login") {
+                return handle_login(&mut stream, state, body, peer_ip).await;
+            }
+            if method == "POST" && (path == "/api/logout" || path == "/logout") {
+                return handle_logout(&mut stream, state, token).await;
+            }
+
+            // Authenticate session token, local IPC token, Agent API Bearer token, or trusted LAN/Tailscale peer (when auth is disabled)
+            if !is_authenticated(state, token, local_ipc_hdr, peer_ip, local_ip).await {
+                return send_json(&mut stream, 401, &json!({"error": "unauthorized"})).await;
+            }
+
+            if method == "POST" && path == "/api/auth/credentials" {
+                return handle_update_credentials(&mut stream, state, token, body).await;
+            }
+
+            // Model Context Protocol endpoint
+            if method == "POST" && (path == "/mcp" || path == "/api/agent/v1/mcp") {
+                #[cfg(not(feature = "mcp"))]
+                {
+                    let _ = (body, core);
+                    return send_requires_full(&mut stream).await;
+                }
+                #[cfg(feature = "mcp")]
+                {
+                    let Ok(req_val) = serde_json::from_slice::<Value>(body) else {
+                        return send_json(&mut stream, 400, &json!({"error": "invalid json"}))
+                            .await;
+                    };
+                    let is_notification = req_val.get("id").is_none_or(Value::is_null)
+                        && req_val
+                            .get("method")
+                            .and_then(Value::as_str)
+                            .is_some_and(|m| m.starts_with("notifications/"));
+                    let resp = mcp::handle_mcp_rpc(state, core, &req_val).await;
+                    if is_notification {
+                        return send_json(&mut stream, 202, &json!({})).await;
+                    }
+                    return send_json(&mut stream, 200, &resp).await;
+                }
+            }
+
+            // WebSocket reverse-proxy to local `tachyon-core` Clash API (`/traffic`, `/connections`, `/logs`)
+            if is_ws_upgrade
+                && let Some(upstream_ws_path) = match path {
+                    "/api/core/ws/traffic" => Some("/traffic"),
+                    "/api/core/ws/connections" => Some("/connections"),
+                    "/api/core/ws/logs" => Some("/logs"),
+                    _ => None,
+                }
+            {
+                return proxy_clash_websocket(
+                    stream,
+                    core,
+                    &head_str,
+                    upstream_ws_path,
+                    query,
+                    &buf[header_end..total],
+                )
+                .await;
+            }
+
             Box::pin(dispatch_api(
                 &mut stream,
                 state,
@@ -955,8 +968,9 @@ pub(super) async fn handle_conn(
                 query,
                 body,
                 host_hdr,
-            )),
-        )
+            ))
+            .await
+        })
         .await
 }
 

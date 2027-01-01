@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'preact/hooks';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { endpoints } from '../../api/endpoints';
 import type { JsonRecord } from '../../api/types';
 import { IconCopy, IconDownload } from '../../components/Icons';
@@ -252,6 +252,7 @@ export function ServerShareModal({
   const [netEnv, setNetEnv] = useState<JsonRecord | null>(null);
   const [selectedHost, setSelectedHost] = useState('');
   const [awgVersion, setAwgVersion] = useState(() => asString(srvObj?.awg_version) || '2.0');
+  const awgVerUserSetRef = useRef(false);
   const [zoomOpen, setZoomOpen] = useState(false);
   const [qrMode, setQrMode] = useState<'uri' | 'conf' | 'vpn' | 'token'>(
     isWg ? 'conf' : 'uri',
@@ -259,10 +260,13 @@ export function ServerShareModal({
 
   useEffect(() => {
     let active = true;
+    const params: Record<string, string> = { id: serverId };
+    if (selectedHost.trim()) params.host = selectedHost.trim();
+    if (isAwg && awgVersion.trim()) params.awg_version = awgVersion.trim();
     setLoading(true);
     setError('');
     Promise.all([
-      endpoints.servers.share({ id: serverId }),
+      endpoints.servers.share(params),
       endpoints.diagnostics.inboundsCheck?.().catch(() => null) ?? Promise.resolve(null),
       endpoints.devices.networkInterfaces?.().catch(() => null) ?? Promise.resolve(null),
     ])
@@ -272,7 +276,7 @@ export function ServerShareModal({
         setInboundsEnv(inbRes);
         setNetEnv(netRes);
         const ver = asString(res.awg_version) || asString(srvObj?.awg_version);
-        if (ver) {
+        if (ver && !awgVerUserSetRef.current) {
           setAwgVersion(ver);
         }
         const hasConf = Boolean(asString(res.wg_conf).trim());
@@ -297,7 +301,7 @@ export function ServerShareModal({
     return () => {
       active = false;
     };
-  }, [serverId, isFptn]);
+  }, [serverId, isFptn, isAwg, selectedHost, awgVersion]);
 
   useEffect(() => {
     if (!zoomOpen) return;
@@ -364,8 +368,14 @@ export function ServerShareModal({
     return out;
   }, [data, srvObj, inboundsEnv, netEnv, sysInfo]);
 
+  const lanIpNorm = (asString(inboundsEnv?.lan_ip) || asString(sysInfo.lan_ip)).trim().replace(/^\[|\]$/g, '');
   const effectiveHost = selectedHost || hostChoices[0]?.value || '';
-  const showCgnatWarn = Boolean(effectiveHost && isPrivateOrCgnatIp(effectiveHost));
+  const effectiveHostNorm = effectiveHost.trim().replace(/^\[|\]$/g, '');
+  const showCgnatWarn = Boolean(
+    effectiveHostNorm &&
+      effectiveHostNorm !== lanIpNorm &&
+      isPrivateOrCgnatIp(effectiveHostNorm),
+  );
   const uri = selectedHost ? replaceUriHost(rawUri, selectedHost) : rawUri;
   const hostAdjustedWgConf = selectedHost ? replaceWgEndpointHost(rawWgConf, selectedHost) : rawWgConf;
   const wgConf = isAwg
@@ -422,7 +432,8 @@ export function ServerShareModal({
     (normProto === 'hysteria2' &&
       Boolean(uri) &&
       !uri.includes('pinSHA256=') &&
-      !asString(data?.tls_certificate_sha256)) ||
+      !asString(data?.tls_certificate_sha256) &&
+      data?.certificate_pin_expected !== false) ||
     (normProto === 'fptn' &&
       !asString(data?.tls_certificate_md5) &&
       ((Boolean(uri) && !uri.includes('md5=')) || asBool(data?.certificate_pin_expected, false)));
@@ -617,7 +628,10 @@ export function ServerShareModal({
                         { value: '3.1', label: 'AmneziaWG 3.1' },
                         { value: 'wg', label: 'WireGuard' },
                       ]}
-                      onChange={setAwgVersion}
+                      onChange={(next) => {
+                        awgVerUserSetRef.current = true;
+                        setAwgVersion(next);
+                      }}
                     />
                   </div>
                   {awgVersionWarn && (

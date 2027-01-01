@@ -4364,6 +4364,7 @@ async fn install_core_binary_release(
     }
     let ram_rollback = stage_dir.join("rollback-tachyon-core");
     let mut ram_backup_ready = false;
+    let mut core_flash_backup_written = false;
     if staged.backup_enabled && core_bin_path.is_file() {
         let new_size = std::fs::metadata(&extracted_bin)
             .map(|m| m.len())
@@ -4409,11 +4410,18 @@ async fn install_core_binary_release(
                 );
                 true
             } else {
+                core_flash_backup_written = true;
                 false
             }
         } else {
             true
         };
+        if use_ram && core.state.data.read().await.settings.safe_update_enabled {
+            let _ = std::fs::remove_dir_all(&stage_dir);
+            let msg = "Безопасное обновление требует свежей резервной копии ядра во флеш-памяти (недостаточно места или ошибка записи)";
+            append_job_log(job_id, Some("backup"), &format!("[ERR] {msg}"));
+            return component_error_payload(canon, action, job_id, &current, msg.to_string());
+        }
         if use_ram {
             if let Err(e) = std::fs::copy(&core_bin_path, &ram_rollback) {
                 let msg = core_install_error(
@@ -4715,6 +4723,7 @@ async fn install_core_binary_release(
         &display_ver,
         &current,
         &core_bin_path,
+        core_flash_backup_written,
     )
     .await
     {
@@ -5063,6 +5072,7 @@ async fn install_tachyon_release(
             ),
         );
     }
+    let mut backup_written = false;
     if staged.backup_enabled && self_bin_path.is_file() {
         let new_size = std::fs::metadata(&extracted_bin)
             .map(|m| m.len())
@@ -5097,11 +5107,14 @@ async fn install_tachyon_release(
                     })
                     .await
                     {
-                        Ok(Ok(_)) => append_job_log(
-                            job_id,
-                            Some("backup"),
-                            "[INFO] Резервная копия файлов веб-интерфейса сохранена",
-                        ),
+                        Ok(Ok(_)) => {
+                            backup_written = true;
+                            append_job_log(
+                                job_id,
+                                Some("backup"),
+                                "[INFO] Резервная копия файлов веб-интерфейса сохранена",
+                            );
+                        }
                         Ok(Err(e)) => append_job_log(
                             job_id,
                             Some("backup"),
@@ -5131,6 +5144,12 @@ async fn install_tachyon_release(
                 Some("backup"),
                 "[INFO] Во флеш-памяти ограничен запас места — постоянный бэкап на диске пропущен для успешного обновления",
             );
+        }
+        if !backup_written && core.state.data.read().await.settings.safe_update_enabled {
+            let _ = std::fs::remove_dir_all(&stage_dir);
+            let msg = "Безопасное обновление требует свежей резервной копии бинарника и веб-интерфейса во флеш-памяти (недостаточно места или ошибка записи)";
+            append_job_log(job_id, Some("backup"), &format!("[ERR] {msg}"));
+            return component_error_payload(canon, action, job_id, &current, msg.to_string());
         }
     }
 
@@ -5262,6 +5281,7 @@ async fn install_tachyon_release(
         &target_ver,
         &current,
         &self_bin_path,
+        backup_written,
     )
     .await
     {
@@ -8283,7 +8303,16 @@ async fn maybe_arm_safe_update_after_install(
     target_ver: &str,
     previous_ver: &str,
     target_bin_path: &Path,
+    backup_written: bool,
 ) -> Option<SafeUpdatePendingState> {
+    if !backup_written {
+        append_job_log(
+            job_id,
+            Some("safe_update"),
+            "[WARN] Окно безопасного обновления не активировано: отсутствует свежая резервная копия",
+        );
+        return None;
+    }
     let (safe_enabled, raw_confirm_mins) = {
         let d = core.state.data.read().await;
         (

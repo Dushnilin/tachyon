@@ -333,12 +333,7 @@ pub(super) fn apply_settings_save_payload(
         ];
         for (k, v) in src {
             if k == "new_password" {
-                if let Some(pw) = v.as_str().filter(|s| !s.trim().is_empty()) {
-                    let salt = crypto_gen::generate_hex(8);
-                    let hash = crypto_gen::hash_password(pw.trim(), &salt);
-                    dst.set_val("admin_pass_salt", json!(salt));
-                    dst.set_val("admin_pass_hash", json!(hash));
-                }
+                continue;
             } else if k == "luci_launcher_url" {
                 if let Some(url) = &validated_launcher_url {
                     dst.set_val("luci_launcher_url", json!(url));
@@ -355,7 +350,7 @@ pub(super) fn apply_settings_save_payload(
                 // Normalized after the merge: the explicit enum wins over a stale mode.
                 continue;
             } else if BLOCKED_SETTINGS_KEYS.contains(&k.as_str())
-                || (k == "ai_doctor_api_key"
+                || (matches!(k.as_str(), "ai_doctor_api_key" | "github_token")
                     && v.as_str().is_some_and(|s| s.trim() == "[REDACTED]"))
             {
                 continue;
@@ -782,6 +777,10 @@ pub(super) fn preserve_redacted_store_secrets(
         &existing.settings.ai_doctor_api_key,
     );
     restore_if_redacted_or_empty(
+        &mut candidate.settings.github_token,
+        &existing.settings.github_token,
+    );
+    restore_if_redacted_or_empty(
         &mut candidate.settings.server_subscription_token,
         &existing.settings.server_subscription_token,
     );
@@ -877,16 +876,38 @@ pub(super) fn preserve_redacted_store_secrets(
 
     for src in &mut candidate.outbound_sources {
         let prev_opt = existing.outbound_sources.iter().find(|s| s.id == src.id);
-        preserve_redacted_amnezia_fields(src, prev_opt);
-        if let Some(old) = prev_opt {
-            restore_if_redacted(&mut src.wg_private_key, &old.wg_private_key);
-            restore_if_redacted(&mut src.wg_preshared_key, &old.wg_preshared_key);
-            restore_if_redacted(&mut src.warp_private_key, &old.warp_private_key);
-            restore_if_redacted(&mut src.warp_access_token, &old.warp_access_token);
-            restore_if_redacted(&mut src.fptn_access_token, &old.fptn_access_token);
-            restore_if_redacted(&mut src.password, &old.password);
-            restore_if_redacted(&mut src.psk, &old.psk);
-        }
+        preserve_redacted_source_secrets(src, prev_opt);
+    }
+}
+
+pub(super) fn preserve_redacted_source_secrets(
+    src: &mut OutboundSource,
+    prev_opt: Option<&OutboundSource>,
+) {
+    preserve_redacted_amnezia_fields(src, prev_opt);
+    if let Some(old) = prev_opt {
+        restore_if_redacted(&mut src.wg_private_key, &old.wg_private_key);
+        restore_if_redacted(&mut src.wg_preshared_key, &old.wg_preshared_key);
+        restore_if_redacted(&mut src.warp_private_key, &old.warp_private_key);
+        restore_if_redacted(&mut src.warp_access_token, &old.warp_access_token);
+        restore_if_redacted(&mut src.fptn_access_token, &old.fptn_access_token);
+        restore_if_redacted(&mut src.password, &old.password);
+        restore_if_redacted(&mut src.psk, &old.psk);
+        restore_if_redacted(&mut src.uuid, &old.uuid);
+        restore_if_redacted(&mut src.openvpn_key, &old.openvpn_key);
+        restore_if_redacted(&mut src.openvpn_tls_auth, &old.openvpn_tls_auth);
+        restore_if_redacted(&mut src.openvpn_tls_crypt, &old.openvpn_tls_crypt);
+        restore_if_redacted(
+            &mut src.awg_header_protection_key,
+            &old.awg_header_protection_key,
+        );
+        restore_if_redacted(&mut src.masque_private_key, &old.masque_private_key);
+        restore_if_redacted(&mut src.tailscale_auth_key, &old.tailscale_auth_key);
+        restore_if_redacted(&mut src.csqtt_password, &old.csqtt_password);
+        restore_if_redacted(&mut src.csqtt_turn_password, &old.csqtt_turn_password);
+        restore_if_redacted(&mut src.csqtt_vk_cookie, &old.csqtt_vk_cookie);
+        restore_if_redacted(&mut src.csqtt_wg_private_key, &old.csqtt_wg_private_key);
+        restore_if_redacted(&mut src.csqtt_uri, &old.csqtt_uri);
     }
 }
 

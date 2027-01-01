@@ -6366,7 +6366,9 @@ fn build_check_inbounds_result(d: &crate::store::RouterStoreData) -> Value {
                     uci_fw_cache
                         .get_or_insert_with(|| {
                             std::process::Command::new("uci")
-                                .args(["show", "firewall"])
+                                .args(["-q", "show", "firewall"])
+                                .stdin(std::process::Stdio::null())
+                                .stderr(std::process::Stdio::null())
                                 .output()
                                 .ok()
                                 .filter(|o| o.status.success())
@@ -8432,12 +8434,22 @@ async fn execute_cli_part_components(
                     let arg_set = format!("luci.main.lang={lang}");
                     let _ = tokio::time::timeout(
                         Duration::from_secs(3),
-                        Command::new("uci").args(["-q", "set", &arg_set]).status(),
+                        Command::new("uci")
+                            .args(["-q", "set", &arg_set])
+                            .stdin(std::process::Stdio::null())
+                            .stdout(std::process::Stdio::null())
+                            .stderr(std::process::Stdio::null())
+                            .status(),
                     )
                     .await;
                     let _ = tokio::time::timeout(
                         Duration::from_secs(3),
-                        Command::new("uci").args(["-q", "commit", "luci"]).status(),
+                        Command::new("uci")
+                            .args(["-q", "commit", "luci"])
+                            .stdin(std::process::Stdio::null())
+                            .stdout(std::process::Stdio::null())
+                            .stderr(std::process::Stdio::null())
+                            .status(),
                     )
                     .await;
                 }

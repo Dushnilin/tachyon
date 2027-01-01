@@ -319,7 +319,20 @@ if [ -x /etc/init.d/tachyon ]; then
         _wait_i=$((_wait_i + 1))
         sleep 1
     done
-    killall -9 tachyon >/dev/null 2>&1 || true
+    _ppid="$(awk '/^PPid:/ {print $2; exit}' /proc/$$/status 2>/dev/null || echo 0)"
+    for _p in /proc/[0-9]*; do
+        [ -r "$_p/comm" ] || continue
+        [ "$(cat "$_p/comm" 2>/dev/null)" = "tachyon" ] || continue
+        _pid="${_p##*/}"
+        [ "$_pid" = "$$" ] && continue
+        [ "$_pid" = "$_ppid" ] && continue
+        _cmd=" $(head -c 512 "$_p/cmdline" 2>/dev/null | tr '\\0' ' ') "
+        case "$_cmd" in
+            *" daemon "*|*" serve "*|*" --daemon "*)
+                kill -9 "$_pid" 2>/dev/null || true
+                ;;
+        esac
+    done
     /etc/init.d/tachyon start >/dev/null 2>&1 || true
 fi
 exit 0
@@ -327,7 +340,13 @@ exit 0
 
 CGI_SUB_SCRIPT = """#!/bin/sh
 _port="1680"
-if [ -s /etc/tachyon/tachyon.json ]; then
+if [ -s /etc/tachyon/tachyon.yaml ]; then
+    _yport="$(sed -n 's/^[[:space:]]*listen_port:[[:space:]]*["'\'']*\\([0-9][0-9]*\\).*/\\1/p' /etc/tachyon/tachyon.yaml | head -n 1)"
+    [ -z "$_yport" ] && _yport="$(sed -n 's/^[[:space:]]*web_port:[[:space:]]*["'\'']*\\([0-9][0-9]*\\).*/\\1/p' /etc/tachyon/tachyon.yaml | head -n 1)"
+    if [ -n "$_yport" ] && [ "$_yport" -ge 1 ] 2>/dev/null && [ "$_yport" -le 65535 ] 2>/dev/null; then
+        _port="$_yport"
+    fi
+elif [ -s /etc/tachyon/tachyon.json ]; then
     _jport="$(sed -n 's/.*"listen_port"[[:space:]]*:[[:space:]]*\\([0-9][0-9]*\\).*/\\1/p' /etc/tachyon/tachyon.json | head -n 1)"
     [ -z "$_jport" ] && _jport="$(sed -n 's/.*"web_port"[[:space:]]*:[[:space:]]*\\([0-9][0-9]*\\).*/\\1/p' /etc/tachyon/tachyon.json | head -n 1)"
     if [ -n "$_jport" ] && [ "$_jport" -ge 1 ] 2>/dev/null && [ "$_jport" -le 65535 ] 2>/dev/null; then

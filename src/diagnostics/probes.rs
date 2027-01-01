@@ -594,6 +594,14 @@ pub async fn run_network_tool(tool: &str, target: &str) -> Value {
         .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':'))
         .take(64)
         .collect();
+    if clean_target.starts_with('-') {
+        return json!({
+            "ok": false,
+            "tool": tool,
+            "target": clean_target,
+            "error": "Target must not start with '-'",
+        });
+    }
     let host = if clean_target.is_empty() {
         "1.1.1.1".to_string()
     } else {

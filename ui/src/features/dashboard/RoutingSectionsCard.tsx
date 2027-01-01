@@ -212,6 +212,9 @@ export function RoutingSectionsCard({
   onEditSectionIcon,
 }: RoutingSectionsCardProps) {
   const hiddenCount = sections.filter((s) => s.hidden).length;
+  const typeFilteredCount = sections.filter(
+    (s) => !typeFilter[s.category] && (showHidden || !s.hidden),
+  ).length;
   const visibleSections = sections.filter(
     (s) => Boolean(typeFilter[s.category]) && (showHidden || !s.hidden),
   );
@@ -454,11 +457,22 @@ export function RoutingSectionsCard({
             type="button"
             id="dashboard-section-types-filter-button"
             class="btn btn-sm"
-            title={tr('Типы секций', 'Section Types')}
+            title={
+              typeFilteredCount > 0
+                ? tr(
+                    `Скрыто фильтром типов: ${typeFilteredCount} (Bypass/DNS/Block). Нажмите, чтобы включить отображение.`,
+                    `Hidden by type filter: ${typeFilteredCount} (Bypass/DNS/Block). Click to toggle visibility.`,
+                  )
+                : tr('Типы секций', 'Section Types')
+            }
             onClick={onOpenSectionTypes}
           >
             <IconSliders size={13} />
-            <span>{tr('Типы секций', 'Section Types')}</span>
+            <span>
+              {typeFilteredCount > 0
+                ? `${tr('Типы секций', 'Section Types')} (${typeFilteredCount})`
+                : tr('Типы секций', 'Section Types')}
+            </span>
           </button>
 
           {(hiddenCount > 0 || showHidden) && (

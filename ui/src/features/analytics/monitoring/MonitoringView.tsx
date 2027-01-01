@@ -87,7 +87,12 @@ function MultiSelectDropdown({
     return () => document.removeEventListener('mousedown', onDocClick);
   }, [open]);
 
-  const text = selected.length === 0 ? label : `${label} (${selected.length})`;
+  const text =
+    selected.length === 0
+      ? label
+      : selected.length === 1
+        ? (options.find((o) => o.value === selected[0])?.text ?? selected[0])
+        : `${label} (${selected.length})`;
   const active = selected.length > 0;
 
   return (
@@ -145,6 +150,19 @@ function MultiSelectDropdown({
 
 export default function MonitoringView(_props: ScreenProps) {
   const storeDevices = useAppSelector((s) => s.store?.devices);
+  const storeSections = useAppSelector((s) => s.store?.sections);
+  const storeSettings = useAppSelector((s) => s.store?.settings);
+  const showRouterConns = asBool(storeSettings?.monitoring_show_router_connections, true);
+  const sectionLabelMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const s of asArray(storeSections)) {
+      const rec = asRecord(s);
+      const id = asString(rec.id || rec['.name']);
+      const lbl = asString(rec.label || rec.name);
+      if (id && lbl) map.set(id, lbl);
+    }
+    return map;
+  }, [storeSections]);
   const status = useAppSelector((s) => s.status);
   const coreRunning = asBool(status?.running ?? status?.core_running, false);
   const edition = useAppSelector((s) => s.edition);
@@ -273,7 +291,17 @@ export default function MonitoringView(_props: ScreenProps) {
     return () => stream.stop();
   }, []);
 
-  const baseConnections = connections;
+  const baseConnections = useMemo(() => {
+    return connections.filter((c) => {
+      if (!showRouterConns) {
+        const ip = (c.srcIp || '').trim().toLowerCase();
+        if (!ip || ip === '127.0.0.1' || ip === '::1' || ip === 'localhost' || ip === '0.0.0.0') {
+          return false;
+        }
+      }
+      return true;
+    });
+  }, [connections, showRouterConns]);
 
   const sourceCounts = useMemo(() => {
     let core = 0;
@@ -299,14 +327,24 @@ export default function MonitoringView(_props: ScreenProps) {
     for (const c of baseConnections) {
       if (c.outbound) counts.set(c.outbound, (counts.get(c.outbound) ?? 0) + 1);
     }
+    for (const c of closedConnections) {
+      if (c.outbound) counts.set(c.outbound, (counts.get(c.outbound) ?? 0) + 1);
+    }
     return Array.from(counts.entries())
       .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-      .map(([value, count]) => ({ value, text: humanizeRouteTag(value), count }));
-  }, [baseConnections]);
+      .map(([value, count]) => ({
+        value,
+        text: sectionLabelMap.get(value) || humanizeRouteTag(value),
+        count,
+      }));
+  }, [baseConnections, closedConnections, sectionLabelMap]);
 
   const deviceOptions = useMemo(() => {
     const counts = new Map<string, number>();
     for (const c of baseConnections) {
+      if (c.srcIp) counts.set(c.srcIp, (counts.get(c.srcIp) ?? 0) + 1);
+    }
+    for (const c of closedConnections) {
       if (c.srcIp) counts.set(c.srcIp, (counts.get(c.srcIp) ?? 0) + 1);
     }
     return Array.from(counts.entries())
@@ -316,7 +354,7 @@ export default function MonitoringView(_props: ScreenProps) {
         text: deviceNames[value] ? `${deviceNames[value]} (${value})` : value,
         count,
       }));
-  }, [baseConnections, deviceNames]);
+  }, [baseConnections, closedConnections, deviceNames]);
 
   const matchesFilters = (conn: NormalizedConnection) => {
     if (sourceFilter !== 'all' && conn.source !== sourceFilter) return false;
@@ -324,21 +362,31 @@ export default function MonitoringView(_props: ScreenProps) {
     if (routeFilters.length > 0 && !routeFilters.includes(conn.outbound)) return false;
     if (deviceFilters.length > 0 && !deviceFilters.includes(conn.srcIp)) return false;
     const srcQ = srcIpFilter.trim().toLowerCase();
-    if (srcQ && !conn.srcIp.toLowerCase().includes(srcQ)) return false;
+    const devName = (deviceNames[conn.srcIp] || '').toLowerCase();
+    if (srcQ && !conn.srcIp.toLowerCase().includes(srcQ) && !devName.includes(srcQ)) return false;
     const dstQ = dstFilter.trim().toLowerCase();
     if (dstQ) {
       const dstCombo = `${conn.dstIp}:${conn.dstPort}`.toLowerCase();
-      if (!conn.dstIp.toLowerCase().includes(dstQ) && !dstCombo.includes(dstQ) && String(conn.dstPort) !== dstQ) {
+      if (
+        !conn.dstIp.toLowerCase().includes(dstQ) &&
+        !dstCombo.includes(dstQ) &&
+        !conn.host.toLowerCase().includes(dstQ) &&
+        String(conn.dstPort) !== dstQ
+      ) {
         return false;
       }
     }
     const q = search.trim().toLowerCase();
     if (!q) return true;
+    const routeText = (sectionLabelMap.get(conn.outbound) || humanizeRouteTag(conn.outbound)).toLowerCase();
     return (
       conn.host.toLowerCase().includes(q) ||
       conn.dstIp.toLowerCase().includes(q) ||
       conn.srcIp.toLowerCase().includes(q) ||
+      devName.includes(q) ||
+      conn.network.toLowerCase().includes(q) ||
       conn.outbound.toLowerCase().includes(q) ||
+      routeText.includes(q) ||
       conn.rule.toLowerCase().includes(q)
     );
   };
@@ -352,6 +400,8 @@ export default function MonitoringView(_props: ScreenProps) {
     srcIpFilter,
     dstFilter,
     search,
+    deviceNames,
+    sectionLabelMap,
   ]);
 
   const filteredClosed = useMemo(() => closedConnections.filter(matchesFilters), [
@@ -363,6 +413,8 @@ export default function MonitoringView(_props: ScreenProps) {
     srcIpFilter,
     dstFilter,
     search,
+    deviceNames,
+    sectionLabelMap,
   ]);
 
   const toggleValue = (arr: string[], val: string, setter: (next: string[]) => void) => {

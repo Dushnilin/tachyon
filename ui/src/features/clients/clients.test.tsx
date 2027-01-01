@@ -1247,8 +1247,19 @@ describe('GuestModeView allowed_ports validation', () => {
     );
     await flushPromises();
 
-    expect(vlessRoot.querySelector('#ty-srv-listen-choices')?.textContent).toContain('192.168.50.1');
-    expect(vlessRoot.querySelector('#ty-srv-pubhost-choices')?.textContent).toContain('home.example.org');
+    const listenInput = vlessRoot.querySelector('#ty-srv-listen') as HTMLInputElement;
+    expect(listenInput).not.toBeNull();
+    act(() => listenInput.focus());
+    await flushPromises();
+    const listenOptsText = Array.from(vlessRoot.querySelectorAll('[role="option"]')).map((o) => o.textContent ?? '').join(' ');
+    expect(listenOptsText).toContain('192.168.50.1');
+
+    const pubHostInput = vlessRoot.querySelector('#ty-srv-pub-host') as HTMLInputElement;
+    expect(pubHostInput).not.toBeNull();
+    act(() => pubHostInput.focus());
+    await flushPromises();
+    const pubHostOptsText = Array.from(vlessRoot.querySelectorAll('[role="option"]')).map((o) => o.textContent ?? '').join(' ');
+    expect(pubHostOptsText).toContain('home.example.org');
 
     const shortIdInput = Array.from(vlessRoot.querySelectorAll('.ty-form-row')).find((r) =>
       r.textContent?.includes('Короткий ID Reality'),
@@ -1808,5 +1819,43 @@ describe('GuestModeView allowed_ports validation', () => {
     act(() => trigger.click());
     await flushPromises();
     expect(guestDevicesRow.querySelector('input[type="checkbox"]')).not.toBeNull();
+  });
+
+  it('extractLanDevices sorts named reachable devices first, skips kernel netdevs, and supports MAC registry keys + vendor fallback', async () => {
+    const { extractLanDevices, buildLanDeviceMultiSelectChoices } = await import('./lanDeviceChoices');
+    const devices = extractLanDevices(
+      {
+        device_registry: {
+          'AA:BB:CC:DD:EE:01': { custom_name: 'TV-LivingRoom' },
+        },
+      } as never,
+      [
+        { ip: '192.168.1.103', mac: '00:A6:2B:DD:79:B4', hostname: '', vendor: 'LAN Client', reachable: true },
+        { ip: '192.168.1.143', mac: 'D8:5E:D3:AF:D9:6A', hostname: 'Dushnilin-PC', vendor: 'LAN Client', reachable: true },
+        { ip: '192.168.1.155', mac: '11:22:33:44:55:66', hostname: '', vendor: 'Private MAC', reachable: false },
+        { ip: '192.168.1.160', mac: '22:33:44:55:66:77', hostname: '', vendor: 'Sony Corp.', reachable: true },
+      ],
+      {
+        interfaces: [],
+        devices: {
+          'br-lan': { name: 'br-lan', up: true, mac: 'DE:AD:BE:EF:00:01', ipaddrs: ['192.168.1.1/24'] },
+          eth0: { name: 'eth0', up: true, mac: 'DE:AD:BE:EF:00:02', ipaddrs: [] },
+        },
+      },
+    );
+    expect(devices.some((d) => d.mac === 'DE:AD:BE:EF:00:01')).toBe(false);
+    expect(devices.some((d) => d.mac === 'DE:AD:BE:EF:00:02')).toBe(false);
+    expect(devices.map((d) => d.ip || d.mac)).toEqual([
+      '192.168.1.143',
+      '192.168.1.160',
+      '192.168.1.103',
+      'AA:BB:CC:DD:EE:01',
+      '192.168.1.155',
+    ]);
+    const choices = buildLanDeviceMultiSelectChoices(devices, 'ip_or_mac', ['aa:bb:cc:dd:ee:01']);
+    expect(choices[0].label).toBe('Dushnilin-PC (192.168.1.143)');
+    expect(choices[1].label).toBe('Sony Corp. (192.168.1.160)');
+    expect(choices.some((c) => c.label.includes('TV-LivingRoom (MAC: AA:BB:CC:DD:EE:01)'))).toBe(true);
+    expect(choices.some((c) => c.label.includes('aa:bb:cc:dd:ee:01'))).toBe(false);
   });
 });

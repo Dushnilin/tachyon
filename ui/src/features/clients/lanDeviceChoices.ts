@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'preact/hooks';
 import { endpoints } from '../../api/endpoints';
 import type { JsonRecord, StoreSnapshot } from '../../api/types';
 import type { MultiSelectChoice } from '../../components/SearchableMultiSelect';
-import { tr } from '../../i18n';
+import { tr, useLang } from '../../i18n';
 import { useAppSelector } from '../../store/appStore';
 
 export type LanDeviceChoiceMode = 'ip' | 'mac' | 'ip_or_mac';
@@ -11,7 +11,27 @@ export interface LanDeviceEntry {
   ip: string;
   mac: string;
   name: string;
+  vendor?: string;
   online: boolean;
+}
+
+const GENERIC_VENDORS = new Set(['lan client', 'private mac', 'unknown', 'generic', '']);
+
+function cleanVendor(raw: string): string {
+  const s = raw.trim();
+  return GENERIC_VENDORS.has(s.toLowerCase()) ? '' : s;
+}
+
+function compareIpNatural(a: string, b: string): number {
+  const pa = a.split('.').map(Number);
+  const pb = b.split('.').map(Number);
+  if (pa.length === 4 && pb.length === 4 && pa.every(Number.isFinite) && pb.every(Number.isFinite)) {
+    for (let i = 0; i < 4; i++) {
+      if (pa[i] !== pb[i]) return pa[i] - pb[i];
+    }
+    return 0;
+  }
+  return a.localeCompare(b);
 }
 
 const NET_CACHE_TTL_MS = 15_000;
@@ -36,6 +56,7 @@ function asStr(val: unknown): string {
 function isIpv4OrIpv6(raw: string): boolean {
   const s = raw.trim();
   if (!s) return false;
+  if (isMacAddr(s)) return false;
   if (/^\d{1,3}(\.\d{1,3}){3}$/.test(s)) return true;
   return s.includes(':') && /^[0-9a-fA-F:]+$/.test(s);
 }
@@ -72,12 +93,37 @@ export function extractLanDevices(
   liveLanDevices?: unknown,
   netPayload?: JsonRecord | null,
 ): LanDeviceEntry[] {
+  const selfIps = new Set<string>();
+  const addSelfIp = (raw: unknown) => {
+    const s = asStr(raw).split('/')[0]?.trim();
+    if (s && isIpv4OrIpv6(s)) selfIps.add(s);
+  };
+  if (netPayload && Array.isArray(netPayload.interfaces)) {
+    for (const rawIf of netPayload.interfaces) {
+      const ifObj = asObj(rawIf);
+      addSelfIp(ifObj.ip);
+      addSelfIp(ifObj.ipaddr);
+      addSelfIp(ifObj.ipv4);
+      addSelfIp(ifObj.ipv6);
+      for (const arrKey of ['addrs', 'addresses', 'ipv4-address', 'ipv6-address'] as const) {
+        const arr = ifObj[arrKey];
+        if (!Array.isArray(arr)) continue;
+        for (const entry of arr) {
+          if (typeof entry === 'string') addSelfIp(entry);
+          else addSelfIp(asObj(entry).address);
+        }
+      }
+    }
+  }
+
   const byKey = new Map<string, LanDeviceEntry>();
 
-  const upsert = (ipRaw: string, macRaw: string, nameRaw: string, online?: boolean) => {
-    const ip = ipRaw.trim();
+  const upsert = (ipRaw: string, macRaw: string, nameRaw: string, online?: boolean, vendorRaw = '') => {
+    const rawIp = ipRaw.trim();
+    const ip = rawIp && !selfIps.has(rawIp) ? rawIp : '';
     const mac = macRaw.trim().toUpperCase();
     const cleanName = nameRaw.trim();
+    const vendor = cleanVendor(vendorRaw);
     if (!ip && !mac) return;
 
     let key = ip || mac;
@@ -112,6 +158,7 @@ export function extractLanDevices(
       ip: mergedIp,
       mac: mergedMac,
       name,
+      vendor: vendor || prev?.vendor || '',
       online: online ?? prev?.online ?? false,
     });
   };
@@ -121,9 +168,9 @@ export function extractLanDevices(
   for (const [ipKey, rawMeta] of Object.entries(registry)) {
     const m = asObj(rawMeta);
     const ip = isIpv4OrIpv6(ipKey) ? ipKey : asStr(m.ip || m.ip_address);
-    const mac = asStr(m.mac || m.macaddr);
+    const mac = isMacAddr(ipKey) ? ipKey : asStr(m.mac || m.macaddr);
     const name = asStr(m.custom_name || m.name || m.hostname);
-    upsert(ip, mac, name, false);
+    upsert(ip, mac, name, false, asStr(m.vendor));
   }
 
   // 2. store.devices
@@ -135,6 +182,7 @@ export function extractLanDevices(
       asStr(r.mac || r.macaddr),
       asStr(r.custom_name || r.name || r.hostname),
       r.online === undefined ? undefined : Boolean(r.online),
+      asStr(r.vendor),
     );
   }
 
@@ -142,11 +190,18 @@ export function extractLanDevices(
   if (Array.isArray(liveLanDevices)) {
     for (const item of liveLanDevices) {
       const r = asObj(item);
+      const liveOnline =
+        r.reachable !== undefined
+          ? Boolean(r.reachable)
+          : r.online === undefined
+            ? true
+            : Boolean(r.online);
       upsert(
         asStr(r.ip || r.ipaddr),
         asStr(r.mac || r.macaddr),
         asStr(r.custom_name || r.hostname || r.name),
-        r.online === undefined ? true : Boolean(r.online),
+        liveOnline,
+        asStr(r.vendor),
       );
     }
   }
@@ -159,7 +214,7 @@ export function extractLanDevices(
       const ipaddrs = Array.isArray(h.ipaddrs) ? h.ipaddrs : [];
       const ip = asStr(ipaddrs[0]) || (isIpv4OrIpv6(macOrIp) ? macOrIp : '');
       const mac = isMacAddr(macOrIp) ? macOrIp : asStr(h.mac || h.macaddr);
-      upsert(ip, mac, asStr(h.name || h.hostname), !h.offline);
+      upsert(ip, mac, asStr(h.name || h.hostname), !h.offline, asStr(h.vendor));
     }
 
     const dhcpWrap = asObj(netPayload.dhcp_leases);
@@ -170,7 +225,8 @@ export function extractLanDevices(
         asStr(l.ipaddr || l.ip),
         asStr(l.macaddr || l.mac),
         asStr(l.hostname || l.name),
-        true,
+        undefined,
+        asStr(l.vendor),
       );
     }
 
@@ -180,7 +236,7 @@ export function extractLanDevices(
       const ip = asStr(l.ipaddr || l.ip);
       const mac = asStr(l.macaddr || l.mac);
       const hint = asObj(hints[mac.toUpperCase()] ?? hints[ip]);
-      upsert(ip, mac, asStr(hint.name || l.hostname || l.name), true);
+      upsert(ip, mac, asStr(hint.name || l.hostname || l.name), undefined, asStr(l.vendor || hint.vendor));
     }
 
     const clients = Array.isArray(netPayload.clients) ? netPayload.clients : [];
@@ -191,24 +247,37 @@ export function extractLanDevices(
         asStr(c.mac || c.macaddr),
         asStr(c.hostname || c.name),
         true,
+        asStr(c.vendor),
       );
     }
 
     const devicesObj = asObj(netPayload.devices);
     for (const [ipKey, rawDev] of Object.entries(devicesObj)) {
       const d = asObj(rawDev);
+      if (typeof d.up === 'boolean' || Array.isArray(d.ipaddrs)) continue;
       const ip = isIpv4OrIpv6(ipKey) ? ipKey : asStr(d.ip || d.ipaddr);
       const mac = isMacAddr(ipKey) ? ipKey : asStr(d.mac || d.macaddr);
       if (!ip && !mac) continue;
-      upsert(ip, mac, asStr(d.custom_name || d.hostname || d.name), d.online === undefined ? undefined : Boolean(d.online));
+      upsert(
+        ip,
+        mac,
+        asStr(d.custom_name || d.hostname || d.name),
+        d.online === undefined ? undefined : Boolean(d.online),
+        asStr(d.vendor),
+      );
     }
   }
 
   return Array.from(byKey.values()).sort((a, b) => {
     if (a.online !== b.online) return a.online ? -1 : 1;
-    const la = a.name || a.ip || a.mac;
-    const lb = b.name || b.ip || b.mac;
-    return la.localeCompare(lb) || a.ip.localeCompare(b.ip) || a.mac.localeCompare(b.mac);
+    const aNamed = Boolean(a.name || a.vendor);
+    const bNamed = Boolean(b.name || b.vendor);
+    if (aNamed !== bNamed) return aNamed ? -1 : 1;
+    if (aNamed && bNamed) {
+      const cmp = (a.name || a.vendor || '').localeCompare(b.name || b.vendor || '');
+      if (cmp !== 0) return cmp;
+    }
+    return compareIpNatural(a.ip, b.ip) || a.mac.localeCompare(b.mac);
   });
 }
 
@@ -226,9 +295,10 @@ export function buildLanDeviceMultiSelectChoices(
     for (const dev of devices) {
       if (!dev.ip || seen.has(dev.ip)) continue;
       seen.add(dev.ip);
+      const displayName = dev.name || dev.vendor || '';
       out.push({
         value: dev.ip,
-        label: dev.name ? `${dev.name} (${dev.ip})` : dev.ip,
+        label: displayName ? `${displayName} (${dev.ip})` : dev.ip,
         badge: dev.mac || undefined,
         group: ipGroup,
       });
@@ -237,17 +307,18 @@ export function buildLanDeviceMultiSelectChoices(
 
   if (mode === 'mac' || mode === 'ip_or_mac') {
     for (const dev of devices) {
-      if (!dev.mac || seen.has(dev.mac)) continue;
-      seen.add(dev.mac);
+      if (!dev.mac || seen.has(dev.mac.toUpperCase())) continue;
+      seen.add(dev.mac.toUpperCase());
+      const displayName = dev.name || dev.vendor || '';
       out.push({
         value: dev.mac,
         label:
           mode === 'ip_or_mac'
-            ? dev.name
-              ? `${dev.name} (MAC: ${dev.mac})`
+            ? displayName
+              ? `${displayName} (MAC: ${dev.mac})`
               : dev.mac
-            : dev.name
-              ? `${dev.name} (${dev.mac})`
+            : displayName
+              ? `${displayName} (${dev.mac})`
               : dev.mac,
         badge: dev.ip || undefined,
         group: macGroup,
@@ -259,7 +330,7 @@ export function buildLanDeviceMultiSelectChoices(
     const offlineSuffix = tr(' (оффлайн / вручную)', ' (offline / manual)');
     for (const raw of savedValues) {
       const val = String(raw ?? '').trim();
-      if (!val || seen.has(val)) continue;
+      if (!val || seen.has(val) || seen.has(val.toUpperCase())) continue;
       seen.add(val);
       out.push({
         value: val,
@@ -337,11 +408,12 @@ export function useLanDeviceChoices(
   devices: LanDeviceEntry[];
   refresh: () => void;
 } {
+  const lang = useLang();
   const { devices, refresh } = useLanDevices();
   const savedKey = savedValues ? savedValues.join('\u0000') : '';
   const choices = useMemo(
     () => buildLanDeviceMultiSelectChoices(devices, mode, savedValues),
-    [devices, mode, savedKey],
+    [devices, mode, savedKey, lang],
   );
   return { choices, devices, refresh: () => refresh(false) };
 }

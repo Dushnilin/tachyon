@@ -583,6 +583,9 @@ export function ServerClientsModal({
                           min={0}
                           class="ty-input ty-tabnum"
                           style={{ width: '86px' }}
+                          aria-label={tr('Лимит трафика (МБ)', 'Traffic limit (MB)')}
+                          title={tr('Лимит трафика (МБ, 0 = без лимита)', 'Traffic limit (MB, 0 = unlimited)')}
+                          placeholder={tr('МБ', 'MB')}
                           value={editDraft.limitMb}
                           onInput={(ev) => setEditDraft((prev) => ({ ...prev, limitMb: (ev.currentTarget as HTMLInputElement).value }))}
                         />
@@ -591,6 +594,9 @@ export function ServerClientsModal({
                           min={0}
                           class="ty-input ty-tabnum"
                           style={{ width: '70px' }}
+                          aria-label={tr('Лимит IP-адресов', 'IP limit')}
+                          title={tr('Макс. одновременных IP (0 = без лимита)', 'Max concurrent IPs (0 = unlimited)')}
+                          placeholder="IP"
                           value={editDraft.ipLimit}
                           onInput={(ev) => setEditDraft((prev) => ({ ...prev, ipLimit: (ev.currentTarget as HTMLInputElement).value }))}
                         />

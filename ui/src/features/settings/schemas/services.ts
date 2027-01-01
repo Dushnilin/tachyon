@@ -434,12 +434,19 @@ export const SERVICES_SCHEMA: readonly SettingsFieldSpec[] = [
   },
   {
     uciKey: 'smart_detect_exclude_clients',
-    type: 'dynlist',
+    type: 'multiselect',
     fullOnly: true,
     labelRu: 'Исключённые клиенты (IP / MAC)',
     labelEn: 'Excluded clients (IP / MAC)',
     dynamicDesc: () => tr('IP/CIDR/MAC клиентов вне захвата Smart Detect Plus.', 'Client IPs/CIDRs/MACs skipped from Smart Detect Plus.'),
     placeholder: '192.168.1.50',
+    allowCustom: true,
+    showChips: true,
+    dynamicChoices: (ctx) =>
+      ctx.lanDeviceChoicesIpOrMac ??
+      Object.entries(ctx.lanClients ?? {}).map(([value, label]) => ({ value, label })),
+    dynamicDynlistChoices: (ctx) => ctx.lanClients ?? {},
+    dynamicOnBeforeOpen: (ctx) => ctx.onRefreshLanDevices,
     depends: (values) =>
       isTruthy(values.smart_detect) &&
       asText(values.smart_detect_mode, 'default') === 'plus',

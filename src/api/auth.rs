@@ -137,6 +137,7 @@ pub(super) fn redact_store_for_bootstrap(store: &RouterStoreData) -> Value {
             "yacd_secret_key",
             "agent_api_token",
             "ai_doctor_api_key",
+            "github_token",
             "server_subscription_token",
         ] {
             mask_if_non_empty(settings, secret_key);
@@ -346,8 +347,9 @@ pub(super) async fn handle_logout(
         state.persist_sessions().await;
     }
     let body_bytes = serde_json::to_vec(&json!({"ok": true}))?;
+    let cors_hdr = current_response_cors_headers();
     let head = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nSet-Cookie: tachyon_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 200 OK\r\n{cors_hdr}Content-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nSet-Cookie: tachyon_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
         body_bytes.len()
     );
     stream.write_all(head.as_bytes()).await?;
@@ -590,8 +592,9 @@ pub(super) async fn handle_login(
     state.persist_sessions().await;
 
     let body_bytes = serde_json::to_vec(&json!({"ok": true, "token": token}))?;
+    let cors_hdr = current_response_cors_headers();
     let head = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nSet-Cookie: tachyon_session={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={session_ttl}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 200 OK\r\n{cors_hdr}Content-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nSet-Cookie: tachyon_session={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={session_ttl}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
         body_bytes.len()
     );
     stream.write_all(head.as_bytes()).await?;

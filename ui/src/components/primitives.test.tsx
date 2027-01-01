@@ -20,6 +20,7 @@ import { Select } from './Select';
 import { Switch } from './Switch';
 import { ThemeModalContent } from './ThemeModal';
 import { ConfigHistoryModalContent, isSensitiveFieldName } from './ConfigHistoryModal';
+import { Combobox } from './Combobox';
 import { CommandPalette } from './CommandPalette';
 
 const FROZEN_DOMAIN_LIST_KEYS = [
@@ -376,6 +377,38 @@ describe('native UI primitives', () => {
         eyeBtn.click();
       });
       expect(input.type).toBe('text');
+    });
+  });
+
+  describe('Combobox', () => {
+    it('shows all options even when value is prefilled and supports custom input', () => {
+      const onChange = vi.fn();
+      const root = mount(
+        <Combobox
+          id="test-cb"
+          value="rule"
+          options={[
+            { value: 'rule', label: 'Rule mode' },
+            { value: 'global', label: 'Global mode' },
+            { value: 'direct', label: 'Direct mode' },
+          ]}
+          onChange={onChange}
+        />,
+      );
+      const input = root.querySelector('#test-cb') as HTMLInputElement;
+      expect(input.getAttribute('role')).toBe('combobox');
+      act(() => input.focus());
+      const opts = Array.from(root.querySelectorAll('[role="option"]'));
+      expect(opts).toHaveLength(3);
+      act(() => {
+        opts[1].dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+      });
+      expect(onChange).toHaveBeenCalledWith('global');
+      act(() => {
+        input.value = 'custom-val';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      expect(onChange).toHaveBeenCalledWith('custom-val');
     });
   });
 

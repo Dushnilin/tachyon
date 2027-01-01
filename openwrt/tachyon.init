@@ -61,7 +61,7 @@ service_stopped() {
     local _p _pid _cmd
     local _waited_any=0
 
-    while [ "$_wait" -lt 8 ]; do
+    while [ "$_wait" -lt 30 ]; do
         _alive=0
         for _p in /proc/[0-9]*; do
             [ -r "$_p/comm" ] || continue

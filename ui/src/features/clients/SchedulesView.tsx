@@ -16,8 +16,8 @@ import { StudioDeckHeader } from '../routes/StudioDeckHeader';
 import { StudioDisabledTray, StudioOrderControls, useSavedOrder } from '../routes/studioHelpers';
 import { entityId, entityLabel, parseStringList, refreshStoreSnapshot, type StudioViewMode } from '../routes/types';
 import { ScheduleModal } from './ScheduleModal';
+import { buildLanDeviceMultiSelectChoices, useLanDevices } from './lanDeviceChoices';
 import {
-  buildDeviceChoices,
   buildDeviceNameMap,
   formatDaysDisplay,
   isScheduleCurrentlyActive,
@@ -54,9 +54,10 @@ export default function SchedulesView(_props: ScreenProps) {
     () => mergeLanDevices(netPayload, null, store, liveLanDevices),
     [netPayload, store, liveLanDevices],
   );
+  const { devices: lanDevices, refresh: refreshLan } = useLanDevices();
   const deviceChoices = useMemo(
-    () => buildDeviceChoices(netPayload, store, liveLanDevices),
-    [netPayload, store, liveLanDevices],
+    () => buildLanDeviceMultiSelectChoices(lanDevices, 'ip_or_mac'),
+    [lanDevices],
   );
   const deviceNameMap = useMemo(() => buildDeviceNameMap(mergedDevices), [mergedDevices]);
 
@@ -104,6 +105,7 @@ export default function SchedulesView(_props: ScreenProps) {
           profiles={entities.profiles}
           sections={entities.sections}
           deviceChoices={deviceChoices}
+          onRefreshDevices={() => void refreshLan(false)}
           onClose={() => closeModal(id)}
           onSaved={() => void refreshStoreSnapshot().catch(() => null)}
         />

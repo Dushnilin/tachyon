@@ -143,13 +143,21 @@ uninstall_entware() {
     PATH="${ENTWARE_ROOT}/sbin:${ENTWARE_ROOT}/bin:/opt/sbin:/opt/bin:${PATH:-/usr/sbin:/usr/bin:/sbin:/bin}"
     export PATH
 
-    # Step 1: Backup tachyon.json unless --purge
-    if [ "$OPT_PURGE" -eq 0 ] && [ -f "${ENTWARE_ROOT}/etc/tachyon/tachyon.json" ]; then
+    # Step 1: Backup tachyon.yaml / tachyon.json unless --purge
+    if [ "$OPT_PURGE" -eq 0 ]; then
         _ts="$(date +%Y%m%d_%H%M%S 2>/dev/null || date +%s)"
-        _bak="${ENTWARE_ROOT}/etc/tachyon/tachyon.json.backup-${_ts}"
-        cp -af "${ENTWARE_ROOT}/etc/tachyon/tachyon.json" "$_bak" 2>/dev/null || true
-        chmod 600 "$_bak" 2>/dev/null || true
-        printf '[OK] Backup saved to %s\n' "$_bak"
+        if [ -f "${ENTWARE_ROOT}/etc/tachyon/tachyon.yaml" ]; then
+            _bak="${ENTWARE_ROOT}/etc/tachyon/tachyon.yaml.backup-${_ts}"
+            cp -af "${ENTWARE_ROOT}/etc/tachyon/tachyon.yaml" "$_bak" 2>/dev/null || true
+            chmod 600 "$_bak" 2>/dev/null || true
+            printf '[OK] Backup saved to %s\n' "$_bak"
+        fi
+        if [ -f "${ENTWARE_ROOT}/etc/tachyon/tachyon.json" ]; then
+            _bak="${ENTWARE_ROOT}/etc/tachyon/tachyon.json.backup-${_ts}"
+            cp -af "${ENTWARE_ROOT}/etc/tachyon/tachyon.json" "$_bak" 2>/dev/null || true
+            chmod 600 "$_bak" 2>/dev/null || true
+            printf '[OK] Backup saved to %s\n' "$_bak"
+        fi
     fi
 
     # Step 2: Stop Entware service and daemon processes
@@ -269,9 +277,14 @@ if [ "$OPT_PURGE" -eq 0 ]; then
     _ts="$(date +%Y%m%d_%H%M%S 2>/dev/null || date +%s)"
     _backup_dir="/etc/tachyon-backup-${_ts}"
     _backed=0
-    if [ -f /etc/tachyon/tachyon.json ] || [ -f /etc/tachyon/data.json ] || [ -f /etc/config/tachyon ]; then
+    if [ -f /etc/tachyon/tachyon.yaml ] || [ -f /etc/tachyon/tachyon.json ] || [ -f /etc/tachyon/data.json ] || [ -f /etc/config/tachyon ]; then
         mkdir -p "$_backup_dir"
         chmod 700 "$_backup_dir" 2>/dev/null || true
+    fi
+    if [ -f /etc/tachyon/tachyon.yaml ]; then
+        cp -af /etc/tachyon/tachyon.yaml "$_backup_dir/tachyon.yaml" 2>/dev/null || true
+        chmod 600 "$_backup_dir/tachyon.yaml" 2>/dev/null || true
+        _backed=1
     fi
     if [ -f /etc/tachyon/tachyon.json ]; then
         cp -af /etc/tachyon/tachyon.json "$_backup_dir/tachyon.json" 2>/dev/null || true

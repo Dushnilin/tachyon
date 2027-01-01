@@ -401,13 +401,24 @@ pub(crate) async fn sync_openwrt_sub_wan_uhttpd(store: &RouterStoreData) -> Resu
     for args in &cmds {
         let _ = tokio::time::timeout(
             Duration::from_secs(3),
-            Command::new("uci").args(args).status(),
+            Command::new("uci")
+                .arg("-q")
+                .args(args)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status(),
         )
         .await;
     }
     let _ = tokio::time::timeout(
         Duration::from_secs(3),
-        Command::new("uci").args(["commit", "uhttpd"]).status(),
+        Command::new("uci")
+            .args(["-q", "commit", "uhttpd"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status(),
     )
     .await;
     if Path::new("/etc/init.d/uhttpd").is_file() {

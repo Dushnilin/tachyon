@@ -18,6 +18,7 @@ import {
   IconZap,
 } from '../../components/Icons';
 import { tr } from '../../i18n';
+import { appStore } from '../../store/appStore';
 import {
   countryCodeToFlag,
   countryDisplayName,
@@ -175,8 +176,22 @@ export function SectionAccordion({
   );
   const [nodesView, setNodesView] = useState<NodesViewMode>(readNodesViewMode);
   const [autoGroupsCollapsed, setAutoGroupsCollapsed] = useState(false);
-  const [chipsExpanded, setChipsExpanded] = useState(false);
-  const [chipsMode, setChipsMode] = useState<'regions' | 'smart_top'>('regions');
+  const uiPrefsSnap = appStore.getState().uiPrefs ?? {};
+  const settingsSnap = appStore.getState().store?.settings ?? {};
+  const countryGrouping = String(
+    uiPrefsSnap.dashboard_country_grouping ?? settingsSnap.dashboard_country_grouping ?? 'chips',
+  ).toLowerCase();
+  const initialChipsGrouping = String(
+    uiPrefsSnap.dashboard_chips_grouping ?? settingsSnap.dashboard_chips_grouping ?? 'regions',
+  ).toLowerCase();
+  const [chipsExpanded, setChipsExpanded] = useState(countryGrouping === 'accordion');
+  const [chipsMode, setChipsMode] = useState<'regions' | 'smart_top' | 'latency' | 'alphabetical'>(() =>
+    initialChipsGrouping === 'smart_top' ||
+    initialChipsGrouping === 'latency' ||
+    initialChipsGrouping === 'alphabetical'
+      ? initialChipsGrouping
+      : 'regions',
+  );
   const [activeRegion, setActiveRegion] = useState('ALL');
   const [activeCountry, setActiveCountry] = useState('ALL');
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(() => new Set());
@@ -219,10 +234,13 @@ export function SectionAccordion({
       map.set(code, prev);
     }
     const groups = Array.from(map.values()).sort((a, b) => {
-      if (chipsMode === 'smart_top') {
+      if (chipsMode === 'smart_top' || chipsMode === 'latency') {
         if (a.bestLatency > 0 && b.bestLatency > 0) return a.bestLatency - b.bestLatency;
         if (a.bestLatency > 0) return -1;
         if (b.bestLatency > 0) return 1;
+      }
+      if (chipsMode === 'alphabetical') {
+        return a.code.localeCompare(b.code);
       }
       return b.count - a.count || a.code.localeCompare(b.code);
     });
@@ -1064,7 +1082,7 @@ export function SectionAccordion({
           </div>
         )}
 
-        {countryStats.groups.length > 1 && (
+        {countryGrouping !== 'none' && countryStats.groups.length > 1 && (
           <div
             class={`tachyon_dashboard-page__country-chips-container${
               !chipsExpanded ? ' tachyon_dashboard-page__country-chips-container--collapsed' : ''

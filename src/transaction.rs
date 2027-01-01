@@ -1684,7 +1684,7 @@ pub fn commit_transaction_boxed_checked_in_history_dir<'a>(
                 &core_cfg,
                 source,
                 hist_dir.as_deref(),
-                false,
+                true,
             )?
         };
 
@@ -3268,5 +3268,51 @@ mod tests {
             compute_restart_impact(&prev, &changed_dns_label),
             "hot_reload"
         );
+    }
+
+    #[test]
+    fn test_commit_yaml_store_never_writes_config_json() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let dir = std::env::temp_dir().join(format!(
+                "tachyon_zero_cfg_json_{}_{}",
+                std::process::id(),
+                crate::crypto_gen::generate_hex(4)
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let yaml_path = dir.join("tachyon.yaml");
+            let fallback_json = dir.join("tachyon-core-config.json");
+            let hist_dir = dir.join("history");
+
+            let state = AppState::load_or_create(yaml_path.clone()).unwrap();
+            let mut candidate = state.data.read().await.clone();
+            candidate.settings.core_config_path = "/etc/tachyon-core/config.json".to_string();
+            candidate.settings.router_name = "UnifiedYamlTest".to_string();
+
+            let res = commit_transaction_boxed_checked_in_history_dir(
+                &state,
+                Box::new(candidate),
+                "test",
+                Some(hist_dir),
+                None,
+            )
+            .await;
+            assert!(res.is_ok(), "commit failed: {res:?}");
+            assert!(yaml_path.is_file(), "tachyon.yaml must exist");
+            let saved_yaml = std::fs::read_to_string(&yaml_path).unwrap();
+            assert!(
+                saved_yaml.contains("UnifiedYamlTest"),
+                "tachyon.yaml must contain committed router_name"
+            );
+            assert!(
+                !fallback_json.exists(),
+                "tachyon-core-config.json fallback must not be written when using tachyon.yaml"
+            );
+            let _ = std::fs::remove_dir_all(&dir);
+        });
     }
 }

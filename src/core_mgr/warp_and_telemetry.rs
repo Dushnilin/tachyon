@@ -1544,8 +1544,14 @@ impl CoreManager {
                 };
                 let dd = data_dir.clone();
                 let comp_str = comp.to_string();
+                let is_tachyon = comp == "tachyon";
                 match tokio::task::spawn_blocking(move || {
-                    crate::snapshots::backup_binary(&dd, &comp_str, &src_bin, &ver)
+                    let meta = crate::snapshots::backup_binary(&dd, &comp_str, &src_bin, &ver)?;
+                    if is_tachyon {
+                        let roots = crate::snapshots::tachyon_ui_asset_roots_for_platform();
+                        crate::snapshots::backup_tachyon_ui_assets(&dd, &roots)?;
+                    }
+                    Ok::<_, anyhow::Error>(meta)
                 })
                 .await
                 {
@@ -1583,8 +1589,14 @@ impl CoreManager {
                         };
                         let dd = data_dir.clone();
                         let norm_str = norm.to_string();
+                        let is_tachyon = norm == "tachyon";
                         match tokio::task::spawn_blocking(move || {
-                            crate::snapshots::rollback_binary(&dd, &norm_str, &target_bin)
+                            let meta =
+                                crate::snapshots::rollback_binary(&dd, &norm_str, &target_bin)?;
+                            if is_tachyon {
+                                crate::snapshots::restore_tachyon_ui_assets(&dd)?;
+                            }
+                            Ok::<_, anyhow::Error>(meta)
                         })
                         .await
                         {
@@ -1593,6 +1605,8 @@ impl CoreManager {
                                     let _ = self.stop().await;
                                     let _ = self.start().await;
                                     self.refresh_core_version().await;
+                                } else if norm == "tachyon" {
+                                    let _ = crate::updater::schedule_tachyon_service_restart();
                                 }
                                 json!({
                                     "ok": true,

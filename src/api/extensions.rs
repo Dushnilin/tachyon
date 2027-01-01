@@ -9,7 +9,7 @@ use crate::crypto_gen;
 use crate::store::{RouterStoreData, unix_now_secs};
 
 const USERSCRIPT_TEMPLATE: &str = include_str!("../../assets/tachyon-helper.user.js");
-const USERSCRIPT_REV: &str = "4";
+const USERSCRIPT_REV: &str = "5";
 pub(super) const USERSCRIPT_TICKET_TTL_SECS: i64 = 300;
 const MAX_ACTIVE_TICKETS: usize = 16;
 const MAX_BATCH_DOMAINS: usize = 64;

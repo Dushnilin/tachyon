@@ -4633,7 +4633,7 @@ fn test_extensions_userscript_ticket_and_bearer_cors() {
                 assert!(resp_pub.contains("fullscreenchange"), "{resp_pub}");
                 assert!(!resp_pub.contains("secret-ext-token-xyz"));
 
-                // 1b. OPTIONS preflight returns PNA header.
+                // 1b. OPTIONS preflight returns PNA header (including PNA-only preflight without Authorization).
                 let (st_opt, resp_opt) = raw_req(
                     addr,
                     &format!(
@@ -4649,6 +4649,23 @@ fn test_extensions_userscript_ticket_and_bearer_cors() {
                 assert!(
                     resp_opt.contains("Access-Control-Allow-Origin: https://any-site.example"),
                     "{resp_opt}"
+                );
+
+                let (st_pna, resp_pna) = raw_req(
+                    addr,
+                    &format!(
+                        "OPTIONS /api/core/route-domains-batch HTTP/1.1\r\nHost: {addr}\r\nOrigin: https://pna-only.example\r\nAccess-Control-Request-Method: GET\r\nAccess-Control-Request-Private-Network: true\r\nConnection: close\r\n\r\n"
+                    ),
+                )
+                .await;
+                assert_eq!(st_pna, 204, "{resp_pna}");
+                assert!(
+                    !resp_pna.contains("Access-Control-Allow-Private-Network: true"),
+                    "{resp_pna}"
+                );
+                assert!(
+                    !resp_pna.contains("Access-Control-Allow-Origin: https://pna-only.example"),
+                    "{resp_pna}"
                 );
 
                 // 2. Ticketed install URL embeds token; invalid ticket returns 403.

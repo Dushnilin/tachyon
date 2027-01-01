@@ -68,7 +68,7 @@ export const endpoints = {
     switchHistory: (params?: { limit?: number; group?: string; reason?: string }) =>
       apiClient.get<JsonRecord>(`/api/core/switch-history${qs(params)}`),
     // @tachyon-full-only:end
-    metrics: () => apiClient.get<JsonRecord>('/api/core/metrics'),
+    metrics: () => apiClient.getText('/api/core/metrics'),
     memory: () => apiClient.get<JsonRecord>('/api/core/memory'),
     memoryTrim: () => apiClient.post<ApiOkResponse>('/api/core/memory-trim'),
     stats: () => apiClient.get<JsonRecord>('/api/core/stats'),
@@ -108,8 +108,8 @@ export const endpoints = {
     tempOverrides: () => apiClient.get<JsonRecord>('/api/routing/temp-overrides'),
     setTempOverride: (payload: JsonRecord) =>
       apiClient.post<ApiOkResponse>('/api/routing/temp-overrides', payload),
-    clearTempOverrides: (payload?: JsonRecord) =>
-      apiClient.post<ApiOkResponse>('/api/routing/temp-overrides/clear', payload ?? {}),
+    clearTempOverrides: (payload: { section_id: string }) =>
+      apiClient.post<ApiOkResponse>('/api/routing/temp-overrides/clear', payload),
   },
 
   sources: {
@@ -351,7 +351,7 @@ export const endpoints = {
     previewSectionReorder: (moves: Array<{ from: string; to: string }>) =>
       apiClient.post<JsonRecord>('/api/diagnostics/preview-section-reorder', { moves }),
     supportBundle: () => apiClient.get<JsonRecord>('/api/diagnostics/support-bundle'),
-    bugreport: () => apiClient.get<JsonRecord>('/api/diagnostics/bugreport'),
+    bugreport: () => apiClient.getText('/api/diagnostics/bugreport'),
     knownGood: () => apiClient.get<JsonRecord>('/api/diagnostics/known-good'),
     promoteKnownGood: () => apiClient.post<ApiOkResponse>('/api/diagnostics/known-good/promote'),
     rollbackKnownGood: () => apiClient.post<ApiOkResponse>('/api/diagnostics/known-good/rollback'),
@@ -613,7 +613,8 @@ export const endpoints = {
       apiClient.post<ApplyBatchResponse>('/api/config/apply-batch', payload),
     saveSettings: (payload: JsonRecord) =>
       apiClient.post<ApiOkResponse>('/api/settings/save', payload),
-    getYaml: () => apiClient.getText('/api/config/yaml'),
+    getYaml: () =>
+      apiClient.get<{ ok?: boolean; path?: string; yaml?: string }>('/api/config/yaml'),
     validateYaml: (yaml: string) =>
       apiClient.post<JsonRecord>('/api/config/yaml/validate', { yaml }),
     putYaml: (yaml: string) => apiClient.put<ApiOkResponse>('/api/config/yaml', { yaml }),

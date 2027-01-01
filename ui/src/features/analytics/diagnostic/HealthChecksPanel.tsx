@@ -499,17 +499,44 @@ export function HealthChecksPanel({
           const cacheRec = asRecord(secCache[id]);
           const prioRec = asRecord(prioMap[id]);
           const namesMap = asRecord(asRecord(cacheRec.outboundMetadata).names);
-          const selTag = liveProxies[`sel-${id}`] ? `sel-${id}` : liveProxies[id] ? id : `sel-${id}`;
-          const chain = resolveChain(selTag);
-          const explicit = asString(prioRec.active_node || prioRec.selected || cacheRec.active_node || cacheRec.selected || sec.selected_node || sec.outbound).trim();
-          const primary = chain.leaf && chain.leaf !== selTag ? chain.leaf : explicit || selTag;
-          const dispTag = chain.selected && chain.selected !== selTag ? chain.selected : explicit || id;
+          const liveSelKey = liveProxies[`sel-${id}`]
+            ? `sel-${id}`
+            : liveProxies[id]
+              ? id
+              : '';
+          const chain = liveSelKey
+            ? resolveChain(liveSelKey)
+            : { selected: '', leaf: '', cachedDelay: 0 };
+          const explicit = asString(
+            prioRec.selected_tag ||
+              prioRec.active_tag ||
+              prioRec.active_node ||
+              prioRec.selected ||
+              cacheRec.active_tag ||
+              cacheRec.active_node ||
+              cacheRec.selected ||
+              sec.active_selected_tag ||
+              sec.selected_node ||
+              sec.outbound ||
+              Object.keys(namesMap)[0] ||
+              '',
+          ).trim();
+          const primary =
+            chain.leaf && chain.leaf !== liveSelKey
+              ? chain.leaf
+              : explicit || liveSelKey || `sel-${id}`;
+          const fallback = liveSelKey || undefined;
+          const cachedDelay = liveSelKey ? chain.cachedDelay : histDelay(primary);
+          const dispTag =
+            chain.selected && chain.selected !== liveSelKey
+              ? chain.selected
+              : explicit || id;
           const pfx = `[${s(namesMap, dispTag, dispTag)}] `;
           const secErr = asString(errMap[id] ?? cacheRec.error).trim();
           if (secErr) return row(label, `${pfx}${tr('Ошибка', 'Error')}: ${secErr}`, 'error');
-          const probed = await probeTag(primary, selTag);
+          const probed = await probeTag(primary, fallback);
           if (probed.ms > 0) return row(label, `${pfx}${probed.ms}ms`);
-          if (chain.cachedDelay > 0) return row(label, `${pfx}${chain.cachedDelay}ms`);
+          if (cachedDelay > 0) return row(label, `${pfx}${cachedDelay}ms`);
           return row(label, `${pfx}${tr('Нет ответа', 'Not responding')}${probed.reason ? `: ${probed.reason}` : ''}`, action === 'vpn' ? 'warn' : 'error');
         }),
       );
