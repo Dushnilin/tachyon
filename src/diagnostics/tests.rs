@@ -5955,3 +5955,67 @@ fn doctor_ignores_low_utilization_fakeip_evictions_and_unselected_wg_stale() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_doctor_core_process_ok_when_health_present_and_err_without_health() {
+    let dir = std::env::temp_dir().join(format!(
+        "tachyon_doctor_core_proc_{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let _ = std::fs::create_dir_all(&dir);
+    let state = AppState::load_or_create(dir.join("store.json")).unwrap();
+    let store = state.data.blocking_read().clone();
+    let live = crate::store::LiveTelemetry {
+        core_running: true,
+        core_pid: Some(6911),
+        core_binary_ok: true,
+        ..Default::default()
+    };
+
+    let rep_ok = assemble_doctor_report(
+        &state,
+        &store,
+        &live,
+        None,
+        Some(json!({ "ok": true })),
+        None,
+        None,
+        None,
+        true,
+        "",
+        true,
+    );
+    let ok_node = rep_ok
+        .pipeline_nodes
+        .iter()
+        .find(|n| n.get("id").and_then(Value::as_str) == Some("core_process"))
+        .expect("core_process node must exist");
+    assert_eq!(ok_node.get("status").and_then(Value::as_str), Some("ok"));
+    assert!(
+        !rep_ok
+            .findings
+            .iter()
+            .any(|f| f.id == "core_unresponsive" || f.id == "core_stopped")
+    );
+
+    let rep_no_health = assemble_doctor_report(
+        &state, &store, &live, None, None, None, None, None, true, "", true,
+    );
+    assert!(
+        rep_no_health
+            .findings
+            .iter()
+            .any(|f| f.id == "core_unresponsive")
+    );
+    let err_node = rep_no_health
+        .pipeline_nodes
+        .iter()
+        .find(|n| n.get("id").and_then(Value::as_str) == Some("core_process"))
+        .expect("core_process node must exist");
+    assert_eq!(err_node.get("status").and_then(Value::as_str), Some("err"));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

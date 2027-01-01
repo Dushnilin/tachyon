@@ -2009,15 +2009,11 @@ export function buildDashboardSections(
         if (metaNamesKeys.length === 0) return false;
         const suffixRe = /^(?:-\d+)+$/;
         return metaNamesKeys.some((mk) => {
-          if (mk === baseTag) return true;
+          if (mk === baseTag || asString(metaNames[mk]).trim() === baseTag) return true;
           if (mk.startsWith(`${baseTag}-`) && suffixRe.test(mk.slice(baseTag.length))) return true;
           if (mk.endsWith(` ${baseTag}`)) return true;
-          const spaceIdx = mk.lastIndexOf(' ');
-          if (spaceIdx > 0) {
-            const tail = mk.slice(spaceIdx + 1);
-            if (tail.startsWith(`${baseTag}-`) && suffixRe.test(tail.slice(baseTag.length))) return true;
-          }
-          return false;
+          const spIdx = mk.indexOf(` ${baseTag}-`);
+          return spIdx >= 0 && suffixRe.test(mk.slice(spIdx + 1 + baseTag.length));
         });
       };
 

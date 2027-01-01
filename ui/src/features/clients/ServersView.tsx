@@ -33,7 +33,14 @@ import {
 import { InboundServersStrip } from '../dashboard/InboundServersStrip';
 import { StudioDeckHeader } from '../routes/StudioDeckHeader';
 import { StudioDisabledTray, StudioOrderControls, openSetupWizard, pluralRu, useSavedOrder } from '../routes/studioHelpers';
-import { entityId, entityLabel, refreshStoreSnapshot } from '../routes/types';
+import {
+  entityId,
+  entityLabel,
+  persistStudioViewMode,
+  readStudioViewMode,
+  refreshStoreSnapshot,
+  type StudioViewMode,
+} from '../routes/types';
 import { ServerClientsModal } from './ServerClientsModal';
 import { ServerModal } from './ServerModal';
 import { ServerShareModal } from './ServerShareModal';
@@ -110,9 +117,12 @@ const PROTO_GROUPS = {
 export default function ServersView(_props: ScreenProps) {
   const store = useAppSelector((s) => s.store);
   const status = useAppSelector((s) => s.status);
+  const uiPrefs = useAppSelector((s) => s.uiPrefs);
   const [search, setSearch] = useState('');
   const [selectedFilters, setSelectedFilters] = useState<string[]>([]);
-  const [viewMode, setViewMode] = useState<'cards' | 'pipeline'>('cards');
+  const [viewMode, setViewMode] = useState<StudioViewMode>(() =>
+    readStudioViewMode(uiPrefs, 'servers'),
+  );
   const [dragId, setDragId] = useState<string | null>(null);
   const [dragOverId, setDragOverId] = useState<string | null>(null);
 
@@ -477,7 +487,10 @@ export default function ServersView(_props: ScreenProps) {
         activeCount={enabledCount}
         totalCount={entities.servers.length}
         viewMode={viewMode}
-        onViewModeChange={setViewMode}
+        onViewModeChange={(mode) => {
+          setViewMode(mode);
+          persistStudioViewMode('servers', mode);
+        }}
         search={search}
         onSearchChange={setSearch}
         searchPlaceholder={tr('Поиск сервера…', 'Search server…')}

@@ -1858,4 +1858,39 @@ describe('GuestModeView allowed_ports validation', () => {
     expect(choices.some((c) => c.label.includes('TV-LivingRoom (MAC: AA:BB:CC:DD:EE:01)'))).toBe(true);
     expect(choices.some((c) => c.label.includes('aa:bb:cc:dd:ee:01'))).toBe(false);
   });
+
+  it('persists ServersView viewMode in uiPrefs.studio_views.servers', async () => {
+    window.localStorage.removeItem('tachyon_studio_view_servers');
+    const savePrefsSpy = vi.spyOn(endpoints.prefs, 'save').mockResolvedValue({ ok: true });
+    vi.spyOn(endpoints.core, 'connections').mockResolvedValue({ connections: [] });
+    vi.spyOn(endpoints.runtime, 'sectionState').mockResolvedValue({ ok: true, errors: {} });
+    appStore.setState({
+      store: { sections: [], servers: [] },
+      status: { running: true },
+      uiPrefs: { studio_views: { servers: 'pipeline' } },
+    });
+
+    const root = mount(<ServersView navKey="server" />);
+    await flushPromises();
+
+    expect(root.querySelector('[data-screen="servers"]')?.getAttribute('data-view-mode')).toBe(
+      'pipeline',
+    );
+
+    const cardsBtn = Array.from(root.querySelectorAll('button')).find((b) =>
+      /карточк|cards/i.test(b.textContent || ''),
+    ) as HTMLButtonElement;
+    expect(cardsBtn).toBeDefined();
+    act(() => cardsBtn.click());
+    await flushPromises();
+
+    expect(root.querySelector('[data-screen="servers"]')?.getAttribute('data-view-mode')).toBe(
+      'cards',
+    );
+    expect(savePrefsSpy).toHaveBeenCalledWith({
+      studio_views: expect.objectContaining({ servers: 'cards' }),
+    });
+    expect(window.localStorage.getItem('tachyon_studio_view_servers')).toBe('cards');
+    window.localStorage.removeItem('tachyon_studio_view_servers');
+  });
 });

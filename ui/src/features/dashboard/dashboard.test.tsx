@@ -3215,6 +3215,56 @@ describe('DashboardView (1-to-1 with v2.0.5-beta.8)', () => {
     ]);
   });
 
+  it('does not duplicate multi-word prefixed or renamed nodes when matching metaNames', () => {
+    const emptyParsed = parseConnectionsSnapshot(null, null, null);
+    const store = {
+      sections: [
+        {
+          id: 'YT',
+          label: 'YouTube',
+          enabled: true,
+          action: 'connection',
+          connection_type: 'proxy',
+          outbound_source_refs: ['src_eu'],
+        },
+      ],
+      outbound_sources: [
+        {
+          id: 'src_eu',
+          name: 'EU',
+          enabled: true,
+          source_type: 'proxy_links',
+          cached_nodes: [
+            { tag: '🇩🇪 Germany', protocol: 'vless' },
+            { tag: 'Netherlands Fast', protocol: 'vless' },
+          ],
+        },
+      ],
+    };
+    const runtimeState = {
+      section_cache: {
+        YT: {
+          outboundMetadata: {
+            names: {
+              '[YT] 🇩🇪 Germany-2': '[YT] 🇩🇪 Germany-2',
+              'nl-renamed': 'Netherlands Fast',
+            },
+            protocols: {
+              '[YT] 🇩🇪 Germany-2': 'vless',
+              'nl-renamed': 'vless',
+            },
+          },
+        },
+      },
+    };
+    const secs = buildDashboardSections(store, runtimeState, emptyParsed, new Map(), new Map());
+    expect(secs).toHaveLength(1);
+    expect(secs[0].members.map((m) => m.tag).sort()).toEqual([
+      '[YT] 🇩🇪 Germany-2',
+      'nl-renamed',
+    ]);
+  });
+
   it('shows count of sections hidden by default section type filter on Section Types button', async () => {
     const { RoutingSectionsCard } = await import('./RoutingSectionsCard');
     const emptyParsed = parseConnectionsSnapshot(null, null, null);

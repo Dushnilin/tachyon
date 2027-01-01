@@ -1458,7 +1458,7 @@ fn main() -> anyhow::Result<()> {
             }
             "status" => {
                 core.poll_telemetry_and_reconcile(0).await;
-                let doc = diagnostics::run_local_doctor(&state).await;
+                let doc = diagnostics::run_local_doctor_with_core(&state, &core).await;
                 println!("{}", crate::store::to_json_string_pretty_via_compact(&doc)?);
                 Ok(())
             }

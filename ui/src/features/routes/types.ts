@@ -6,7 +6,7 @@ import { tr } from '../../i18n';
 import { COUNTRY_NAME_BY_CODE, asBool, asNumber, asRecord, asString } from '../dashboard/helpers';
 
 export type StudioViewMode = 'cards' | 'pipeline';
-export type StudioScopeKey = 'sections' | 'outbounds' | 'conditions' | 'balancers';
+export type StudioScopeKey = 'sections' | 'outbounds' | 'conditions' | 'balancers' | 'servers';
 
 export const TRS_BASE_URL =
   'https://raw.githubusercontent.com/Dushnilin/tachyon-lists/main/release/tachyon';

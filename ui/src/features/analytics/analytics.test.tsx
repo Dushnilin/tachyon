@@ -3932,4 +3932,68 @@ describe('v2.0.5-beta.8 parity fixes for Diagnostic & Monitoring modals', () => 
     expect(root.textContent).toContain('54ms');
     expect(root.textContent).not.toContain('Нет ответа');
   });
+
+  it('resolves amnezia_config cached_nodes tags when explicit name is absent from liveProxies', async () => {
+    appStore.setState({
+      store: {
+        sections: [
+          {
+            id: 'AWG',
+            label: 'AWG',
+            enabled: true,
+            action: 'connection',
+            connection_type: 'proxy',
+            outbound_source_refs: ['src_awg'],
+          },
+        ],
+        outbound_sources: [
+          {
+            id: 'src_awg',
+            name: 'Amnezia',
+            enabled: true,
+            source_type: 'amnezia_config',
+            cached_nodes: [{ tag: 'WARPv3_41', protocol: 'wireguard' }],
+          },
+        ],
+      },
+      bootstrap: { system: { firewall_backend: 'nftables' } },
+    });
+    vi.spyOn(endpoints.diagnostics, 'dnsAvailable').mockResolvedValue({ ok: true, dns_status: true, bootstrap_dns_status: true, dns_on_router: true, dhcp_config_status: true });
+    vi.spyOn(endpoints.diagnostics, 'coreCheck').mockResolvedValue({ ok: true, tachyon_core_installed: true, tachyon_core_version_ok: true, tachyon_core_service_exist: true, tachyon_core_autostart_disabled: true, tachyon_core_process_running: true, tachyon_core_ports_listening: true });
+    vi.spyOn(endpoints.diagnostics, 'nftCheck').mockResolvedValue({ ok: true, not_applicable: 1 });
+    vi.spyOn(endpoints.diagnostics, 'inboundsCheck').mockResolvedValue({ ok: true, enabled_count: 0, items: [] });
+    vi.spyOn(endpoints.dns, 'fakeipCheck').mockResolvedValue({ ok: true, fakeip_enabled: false });
+    vi.spyOn(endpoints.runtime, 'sectionState').mockResolvedValue({
+      section_cache: {
+        AWG: {
+          outboundMetadata: {
+            names: { stale_old_tag: 'Old AWG' },
+          },
+        },
+      },
+    });
+    vi.spyOn(endpoints.core, 'telemetrySnapshot').mockResolvedValue({
+      proxies: {
+        WARPv3_41: { type: 'WireGuard', history: [{ delay: 42 }] },
+      },
+    });
+    const delaySpy = vi.spyOn(endpoints.core, 'nodeDelay').mockResolvedValue({ ok: true, delay_ms: 42 });
+
+    const root = mount(
+      <>
+        <HealthChecksPanel />
+        <ModalHost />
+      </>,
+    );
+    await flushPromises();
+    const runBtn = Array.from(root.querySelectorAll('button')).find((b) =>
+      /запустить|провер/i.test(b.textContent || ''),
+    ) as HTMLButtonElement;
+    act(() => runBtn.click());
+    await flushPromises();
+    await flushPromises();
+    expect(delaySpy).toHaveBeenCalledWith({ tag: 'WARPv3_41' });
+    expect(root.textContent).toContain('42ms');
+    expect(root.textContent).not.toContain('Нет ответа');
+  });
 });
