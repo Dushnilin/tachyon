@@ -679,6 +679,27 @@ export default function SettingsTabView({ navKey }: ScreenProps) {
       subTab === 'services' ||
       subTab === 'advanced' ||
       subTab === 'ai');
+  const showSimpleModeBanner =
+    uiMode === 'simple' &&
+    (subTab === 'dns' ||
+      subTab === 'network' ||
+      subTab === 'services' ||
+      subTab === 'advanced' ||
+      subTab === 'ai');
+  const dontTouchDhcp =
+    values.dont_touch_dhcp === true ||
+    values.dont_touch_dhcp === 1 ||
+    values.dont_touch_dhcp === '1' ||
+    values.dont_touch_dhcp === 'true';
+  const switchToAdvancedMode = () => {
+    appStore.setState({ uiMode: 'advanced' });
+    try {
+      localStorage.setItem('tachyon_ui_mode_v1', 'advanced');
+    } catch {
+      /* ignore */
+    }
+    void endpoints.prefs.save({ ui_mode: 'advanced' }).catch(() => {});
+  };
 
   return (
     <section class="card ty-stack" data-settings-tab={subTab}>
@@ -700,6 +721,46 @@ export default function SettingsTabView({ navKey }: ScreenProps) {
             'Fail-Closed is active on sections: {sections}. Disabling leak protection requires confirmation.',
           ).replace('{sections}', failClosedSections.join(', '))}
         </div>
+      )}
+
+      {showSimpleModeBanner && (
+        <div
+          class="ty-row ty-g8 ty-fw"
+          role="status"
+          data-simple-mode-banner
+          style={{
+            justifyContent: 'space-between',
+            padding: '8px 10px',
+            border: '1px solid var(--border)',
+            borderRadius: '8px',
+            background: 'var(--bg-soft, var(--surface-2, transparent))',
+            fontSize: '12.5px',
+          }}
+        >
+          <span class="ty-muted">
+            {tr(
+              'Включён обычный режим: часть параметров скрыта.',
+              'Simple mode is active: some settings are hidden.',
+            )}
+          </span>
+          <button
+            type="button"
+            class="btn btn-sm"
+            data-switch-advanced-btn
+            onClick={switchToAdvancedMode}
+          >
+            {tr('Расширенный режим', 'Advanced mode')}
+          </button>
+        </div>
+      )}
+
+      {subTab === 'dns' && !isEntware && !dontTouchDhcp && (
+        <p class="ty-muted" data-dns-dnsmasq-note style={{ fontSize: '12px', margin: 0 }}>
+          {tr(
+            'Tachyon управляет dnsmasq (127.0.0.42) автоматически. Не редактируйте переадресацию DNS в OpenWrt вручную, иначе маршрутизация доменов нарушится.',
+            'Tachyon manages dnsmasq (127.0.0.42) automatically. Do not edit OpenWrt DNS forwarding manually.',
+          )}
+        </p>
       )}
 
       {subTab === 'dns' && values.dns_strategy === 'ipv6_only' && (

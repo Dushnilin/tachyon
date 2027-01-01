@@ -1933,6 +1933,10 @@ impl CoreManager {
                     let upd_mgr = Arc::clone(&mgr);
                     tokio::spawn(async move {
                         Box::pin(crate::updater::maybe_run_auto_update_tick(&upd_mgr)).await;
+                        Box::pin(crate::updater::maybe_run_scheduled_core_restart_tick(
+                            &upd_mgr,
+                        ))
+                        .await;
                     });
                 }
                 #[cfg(feature = "warp-auto")]

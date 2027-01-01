@@ -598,7 +598,7 @@ export default function SectionsView(_props: ScreenProps) {
         kicker={tr('МАРШРУТИЗАЦИЯ', 'ROUTING')}
         title={tr('Настройки секций маршрутизации', 'Routing Sections')}
         panelTitle={tr('Секции маршрутизации', 'Routing Sections')}
-        subtitle={tr('Порядок, условия, узлы и Desync.', 'Manage section priority, conditions, outbounds, and Desync profiles.')}
+        subtitle={tr('Приоритет сверху вниз: сначала Block и Direct, затем Desync, ниже Прокси/VPN.', 'Top-to-bottom priority: Block & Direct first, then Desync, then Proxy/VPN.')}
         activeCount={activeCount}
         totalCount={entities.sections.length}
         viewMode={viewMode}

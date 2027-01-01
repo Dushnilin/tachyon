@@ -390,6 +390,10 @@ pub struct GlobalSettings {
     #[serde(default = "default_auto_upd_time")]
     pub component_auto_update_time: String,
     #[serde(default)]
+    pub scheduled_core_restart_enabled: bool,
+    #[serde(default = "default_scheduled_restart_time")]
+    pub scheduled_core_restart_time: String,
+    #[serde(default)]
     pub component_auto_update_window_start: String,
     #[serde(default)]
     pub component_auto_update_window_end: String,
@@ -837,6 +841,8 @@ impl Default for GlobalSettings {
             component_auto_update_enabled: false,
             component_auto_update_mode: "immediate".to_string(),
             component_auto_update_time: "04:00".to_string(),
+            scheduled_core_restart_enabled: false,
+            scheduled_core_restart_time: "04:30".to_string(),
             component_auto_update_window_start: String::new(),
             component_auto_update_window_end: String::new(),
             component_auto_update_max_connections: 0,

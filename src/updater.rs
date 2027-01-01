@@ -42,6 +42,8 @@ const RELEASES_CACHE_TTL_SECS: i64 = 60;
 const STALE_JOB_SECS: i64 = 300;
 
 static AUTO_UPDATE_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+static SCHEDULED_CORE_RESTART_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+static LAST_SCHEDULED_CORE_RESTART_AT: store::PortableAtomicU64 = store::PortableAtomicU64::new(0);
 static LIST_UPDATE_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 static LAST_CORE_CHECK_FAIL_AT: store::PortableAtomicU64 = store::PortableAtomicU64::new(0);
 static LAST_TACHYON_CHECK_FAIL_AT: store::PortableAtomicU64 = store::PortableAtomicU64::new(0);
@@ -7866,6 +7868,65 @@ pub async fn maybe_run_auto_update_tick(core: &Arc<CoreManager>) {
     }
 }
 
+pub fn should_run_scheduled_core_restart(
+    enabled: bool,
+    now_unix: i64,
+    last_run_unix: i64,
+    hhmm_now: &str,
+    target_hhmm: &str,
+) -> bool {
+    if !enabled {
+        return false;
+    }
+    let target = target_hhmm.trim();
+    if target.is_empty() {
+        return false;
+    }
+    if last_run_unix > 0 && now_unix.saturating_sub(last_run_unix) < 20 * 3600 {
+        return false;
+    }
+    is_auto_update_schedule_due(hhmm_now, target, "", "")
+}
+
+pub async fn maybe_run_scheduled_core_restart_tick(core: &Arc<CoreManager>) {
+    if SCHEDULED_CORE_RESTART_IN_FLIGHT.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let _guard = ResetBoolOnDrop(&SCHEDULED_CORE_RESTART_IN_FLIGHT);
+
+    let (enabled, target_time) = {
+        let d = core.state.data.read().await;
+        (
+            d.settings.scheduled_core_restart_enabled,
+            d.settings.scheduled_core_restart_time.clone(),
+        )
+    };
+    if !enabled || core.is_shutting_down() || core.is_manually_stopped() {
+        return;
+    }
+
+    let now = store::unix_now_secs();
+    let last_run = LAST_SCHEDULED_CORE_RESTART_AT.load(Ordering::Relaxed) as i64;
+    if !should_run_scheduled_core_restart(enabled, now, last_run, &local_hhmm_now(), &target_time) {
+        return;
+    }
+
+    LAST_SCHEDULED_CORE_RESTART_AT.store(u64::try_from(now).unwrap_or(0), Ordering::Relaxed);
+    core.state.live.write().await.push_event(
+        "info",
+        "scheduler",
+        &format!("Плановый перезапуск tachyon-core ({target_time})"),
+    );
+    if let Err(err) = core.restart().await {
+        eprintln!("[tachyon] scheduled core restart failed: {err}");
+        core.state.live.write().await.push_event(
+            "warn",
+            "scheduler",
+            &format!("Ошибка планового перезапуска tachyon-core: {err}"),
+        );
+    }
+}
+
 struct ResetBoolOnDrop<'a>(&'a AtomicBool);
 impl Drop for ResetBoolOnDrop<'_> {
     fn drop(&mut self) {
@@ -8922,6 +8983,40 @@ CPU implementer\t: 0x41
         assert!(!is_auto_update_schedule_due("06:01", "04:00", "", "06:00"));
         assert!(is_auto_update_schedule_due("22:30", "04:00", "22:00", ""));
         assert!(!is_auto_update_schedule_due("23:01", "04:00", "22:00", ""));
+    }
+
+    #[test]
+    fn test_should_run_scheduled_core_restart() {
+        let base = 1_800_000_000i64;
+        assert!(!should_run_scheduled_core_restart(
+            false, base, 0, "04:30", "04:30"
+        ));
+        assert!(!should_run_scheduled_core_restart(
+            true, base, 0, "04:30", "   "
+        ));
+        assert!(!should_run_scheduled_core_restart(
+            true, base, 0, "04:29", "04:30"
+        ));
+        assert!(should_run_scheduled_core_restart(
+            true, base, 0, "04:30", "04:30"
+        ));
+        assert!(should_run_scheduled_core_restart(
+            true, base, 0, "05:00", "04:30"
+        ));
+        assert!(!should_run_scheduled_core_restart(
+            true,
+            base + 19 * 3600,
+            base,
+            "04:30",
+            "04:30"
+        ));
+        assert!(should_run_scheduled_core_restart(
+            true,
+            base + 20 * 3600,
+            base,
+            "04:30",
+            "04:30"
+        ));
     }
 
     #[test]

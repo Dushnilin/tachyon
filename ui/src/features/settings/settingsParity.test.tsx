@@ -3004,4 +3004,25 @@ describe('Settings 9 tabs (100% parity + widgets + Updates + Telegram)', () => {
       expect(spec.depends?.({ enable_ai_doctor: true, ai_doctor_provider: 'lmstudio' })).toBe(true);
     }
   });
+
+  it('Stage 3 UX: simple-mode switch banner, dnsmasq note, and scheduled core restart schema', async () => {
+    appStore.setState({ uiMode: 'simple' });
+    draftStore.setField('settings', 'dont_touch_dhcp', false);
+    const dnsRoot = mount(<SettingsTabView navKey="settings:dns" />);
+    await flushPromises();
+    expect(dnsRoot.querySelector('[data-dns-dnsmasq-note]')).not.toBeNull();
+    const banner = dnsRoot.querySelector('[data-simple-mode-banner]');
+    expect(banner).not.toBeNull();
+    const switchBtn = dnsRoot.querySelector('[data-switch-advanced-btn]') as HTMLButtonElement;
+    expect(switchBtn).not.toBeNull();
+    act(() => switchBtn.click());
+    await flushPromises();
+    expect(appStore.getState().uiMode).toBe('advanced');
+
+    expect(ALL_SETTINGS_SCHEMAS.updates.find((f) => f.uciKey === 'scheduled_core_restart_enabled')).toBeDefined();
+    const timeSpec = ALL_SETTINGS_SCHEMAS.updates.find((f) => f.uciKey === 'scheduled_core_restart_time');
+    expect(timeSpec?.defaultValue).toBe('04:30');
+    expect(timeSpec?.depends?.({ scheduled_core_restart_enabled: false })).toBe(false);
+    expect(timeSpec?.depends?.({ scheduled_core_restart_enabled: true })).toBe(true);
+  });
 });

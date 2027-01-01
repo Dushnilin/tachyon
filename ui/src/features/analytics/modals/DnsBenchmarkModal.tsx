@@ -529,7 +529,7 @@ export function DnsBenchmarkModalContent({
       <ModalActions>
         <button
           type="button"
-          class="btn btn-primary"
+          class={recommendation && !running ? 'btn' : 'btn btn-primary'}
           disabled={running || applying}
           onClick={() => void startBenchmark()}
         >
@@ -537,11 +537,7 @@ export function DnsBenchmarkModalContent({
         </button>
         <button
           type="button"
-          class="btn"
-          style={{
-            borderColor: recommendation && !running ? 'var(--success-border)' : undefined,
-            color: recommendation && !running ? 'var(--ok)' : undefined,
-          }}
+          class={recommendation && !running ? 'btn btn-primary' : 'btn'}
           disabled={!recommendation || running || applying}
           onClick={() => void handleApply()}
         >

@@ -1165,12 +1165,12 @@ export default function UpdatesView(_props: ScreenProps) {
             <span class="tachyon-edition-bar__desc">
               {edition === 'light'
                 ? tr(
-                    'Клиентская: маршруты, подписки, балансировщики и диагностика без серверов',
-                    'Client-only: routing, subscriptions, balancers and diagnostics without servers',
+                    'Light (меньше RAM/Flash): маршруты, подписки, балансировщики, Desync. Без серверов, профилей и Telegram-бота (настройки сохраняются).',
+                    'Light (lower RAM/Flash): routing, subscriptions, balancers, Desync. No servers, profiles, or Telegram bot (settings preserved).',
                   )
                 : tr(
-                    'Полная: маршрутизация, входящие серверы, профили, Telegram-бот и диагностика',
-                    'Full: routing, inbound servers, profiles, Telegram bot and diagnostics',
+                    'Full (от 10 МБ Flash): все функции Light, входящие серверы, профили, расписания, Telegram-бот и расширенная диагностика.',
+                    'Full (10+ MB Flash): everything in Light plus inbound servers, profiles, schedules, Telegram bot, and full diagnostics.',
                   )}
             </span>
           </div>

@@ -1417,6 +1417,10 @@ pub(super) fn default_auto_upd_time() -> String {
     "04:00".to_string()
 }
 
+pub(super) fn default_scheduled_restart_time() -> String {
+    "04:30".to_string()
+}
+
 pub(super) fn default_latency_mode() -> String {
     "standard".to_string()
 }

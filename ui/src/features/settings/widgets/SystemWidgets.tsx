@@ -991,12 +991,8 @@ export function RecoveryBundleWidget() {
     try {
       const resp = await endpoints.diagnostics.recoveryBundle(includeSecrets, exportCats);
       const bundle = (resp.bundle ?? resp) as Record<string, unknown>;
-      const yaml = typeof resp.yaml === 'string' && resp.yaml.trim() ? resp.yaml : '';
-      downloadBlobFile(
-        yaml || JSON.stringify(bundle, null, 2),
-        `tachyon-recovery-${Date.now()}.${yaml ? 'yaml' : 'json'}`,
-        yaml ? 'application/x-yaml' : 'application/json',
-      );
+      const yaml = typeof resp.yaml === 'string' && resp.yaml.trim() ? resp.yaml : toYaml(bundle);
+      downloadBlobFile(yaml, `tachyon-recovery-${Date.now()}.yaml`, 'application/x-yaml');
       const filesCount = Array.isArray(bundle.files) ? bundle.files.length : 0;
       const sha = String(bundle.manifest_sha256 ?? '').slice(0, 12);
       setVerifyOk(true);
@@ -1118,6 +1114,13 @@ export function RecoveryBundleWidget() {
           </button>
         </div>
       </div>
+
+      <p class="ty-muted" data-recovery-yaml-hint style={{ fontSize: '12px', margin: 0 }}>
+        {tr(
+          'Сохраняет выбранные разделы в YAML. Для восстановления загрузите .yaml и выберите нужные блоки.',
+          'Exports selected sections to YAML. Upload the .yaml file and pick sections to restore.',
+        )}
+      </p>
 
       <CatChecks ids={ALL_RECOVERY_IDS} selected={exportCats} onToggle={(id) => setExportCats((p) => toggleCat(p, id))} attr="export" />
 
@@ -1644,10 +1647,18 @@ export function ResetSettingsWidget() {
   };
 
   return (
-    <div>
-      <button type="button" class="btn btn-danger btn-sm" disabled={busy} onClick={() => void handleReset()}>
-        {tr('Сбросить настройки', 'Reset Settings')}
-      </button>
+    <div class="ty-stack" style={{ gap: '6px' }}>
+      <div>
+        <button type="button" class="btn btn-danger btn-sm" disabled={busy} onClick={() => void handleReset()}>
+          {tr('Сбросить настройки', 'Reset Settings')}
+        </button>
+      </div>
+      <p class="ty-muted" data-uninstall-purge-hint style={{ fontSize: '12px', margin: 0 }}>
+        {tr(
+          'Для полного удаления с очисткой данных выполните в SSH: uninstall.sh -p',
+          'For full uninstall with data purge via SSH, run: uninstall.sh -p',
+        )}
+      </p>
     </div>
   );
 }

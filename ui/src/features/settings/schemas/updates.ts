@@ -291,4 +291,23 @@ export const UPDATES_SCHEMA: readonly SettingsFieldSpec[] = [
       return true;
     },
   },
+  {
+    uciKey: 'scheduled_core_restart_enabled',
+    type: 'switch',
+    labelRu: 'Перезапуск ядра по расписанию',
+    labelEn: 'Scheduled core restart',
+    dynamicDesc: () => tr('Ежедневный плановый перезапуск tachyon-core.', 'Daily scheduled tachyon-core restart.'),
+    defaultValue: false,
+  },
+  {
+    uciKey: 'scheduled_core_restart_time',
+    type: 'text',
+    labelRu: 'Время планового перезапуска',
+    labelEn: 'Scheduled restart time',
+    dynamicDesc: () => tr('Время ЧЧ:ММ (24ч), напр. 04:30.', 'HH:MM (24h), e.g. 04:30.'),
+    defaultValue: '04:30',
+    placeholder: '04:30',
+    depends: (values) => isTruthy(values.scheduled_core_restart_enabled),
+    validate: validateTimeHHMM,
+  },
 ];
