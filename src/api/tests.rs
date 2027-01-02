@@ -5008,3 +5008,88 @@ fn test_apply_settings_save_payload_validates_scheduled_core_restart() {
     .expect_err("invalid HH:MM must be rejected");
     assert!(err.contains("scheduled_core_restart_time"), "{err}");
 }
+
+#[tokio::test]
+async fn test_internal_cli_exec_forwards_engine_status_and_blocks_without_ipc_token() {
+    let dir = std::env::temp_dir().join(format!(
+        "tachyon_internal_cli_exec_test_{}_{:08x}",
+        std::process::id(),
+        rand::random::<u32>()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let store_path = dir.join("tachyon.yaml");
+    let state = Arc::new(AppState::load_or_create(&store_path).unwrap());
+    let ipc_tok = state.local_ipc_token.clone();
+    assert!(!ipc_tok.is_empty());
+    {
+        let mut d = state.data.write().await;
+        d.settings.panel_auth_enabled = false;
+    }
+    {
+        let mut live = state.live.write().await;
+        live.core_running = true;
+        live.core_pid = Some(4242);
+        live.core_uptime_secs = 170;
+        live.core_version = "0.7.8".to_string();
+    }
+    let core = Arc::new(CoreManager::new(Arc::clone(&state)));
+    core.set_manual_stop(true);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let srv = tokio::spawn(run_server_on_listener(
+        listener,
+        addr.to_string(),
+        String::new(),
+        Arc::clone(&state),
+        Arc::clone(&core),
+    ));
+
+    let body = r#"{"args":["engine_status"]}"#;
+    let send_req = |ipc_header: String| async move {
+        let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let req = format!(
+            "POST /api/internal/cli-exec HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nContent-Type: application/json\r\n{ipc_header}Connection: close\r\nContent-Length: {}\r\n\r\n{body}",
+            addr.port(),
+            body.len()
+        );
+        s.write_all(req.as_bytes()).await.unwrap();
+        let mut resp = Vec::new();
+        s.read_to_end(&mut resp).await.unwrap();
+        let text = String::from_utf8_lossy(&resp).to_string();
+        let (head, json_body) = text.split_once("\r\n\r\n").unwrap();
+        let status: u16 = head
+            .lines()
+            .next()
+            .unwrap()
+            .split_whitespace()
+            .nth(1)
+            .unwrap()
+            .parse()
+            .unwrap();
+        let val: Value = serde_json::from_str(json_body).unwrap();
+        (status, val)
+    };
+
+    // Without IPC token, must be rejected with 403 even when panel_auth_enabled = false.
+    let (st_no_tok, _) = send_req(String::new()).await;
+    assert_eq!(st_no_tok, 403);
+
+    // With valid loopback IPC token, returns live daemon engine_status.
+    let hdr = format!("X-Tachyon-Local-Token: {ipc_tok}\r\n");
+    let (st_ok, ok_val) = send_req(hdr).await;
+    assert_eq!(st_ok, 200, "{ok_val}");
+    assert_eq!(ok_val["code"], 0);
+    let inner: Value = serde_json::from_str(ok_val["stdout"].as_str().unwrap()).unwrap();
+    assert_eq!(inner["running"], true);
+    assert_eq!(inner["pid"], 4242);
+    assert_eq!(inner["uptime_seconds"], 170);
+    assert_eq!(inner["version"], "0.7.8");
+
+    // With panel_auth_enabled = true and no IPC token, rejected with 401.
+    state.data.write().await.settings.panel_auth_enabled = true;
+    let (st_auth_on, _) = send_req(String::new()).await;
+    assert_eq!(st_auth_on, 401);
+
+    srv.abort();
+    let _ = std::fs::remove_dir_all(&dir);
+}

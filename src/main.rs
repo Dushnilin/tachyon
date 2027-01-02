@@ -351,7 +351,7 @@ fn should_print_help_for_args(args: &[String]) -> bool {
     )
 }
 
-fn daemon_pid_looks_alive() -> bool {
+pub(crate) fn daemon_pid_looks_alive() -> bool {
     let Ok(raw) = std::fs::read_to_string(runtime_daemon_pid_path()) else {
         return false;
     };
@@ -485,20 +485,6 @@ struct IpcExecRpcPayload {
     stderr: String,
 }
 
-#[derive(serde::Deserialize)]
-#[serde(untagged)]
-enum IpcExecRpcItem {
-    #[allow(dead_code)]
-    Status(i64),
-    Payload(IpcExecRpcPayload),
-}
-
-#[derive(serde::Deserialize)]
-struct IpcExecRpcEnvelope {
-    #[serde(default)]
-    result: Vec<IpcExecRpcItem>,
-}
-
 static IS_DAEMON_PROCESS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static DAEMON_SHUTTING_DOWN: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
@@ -519,9 +505,11 @@ pub(crate) fn cli_forward_read_timeout_secs(subcommand: Option<&str>) -> u64 {
     }
 }
 
-fn try_forward_cli_to_daemon(args: &[String]) -> Option<(i32, String, String)> {
-    let port = resolve_cli_forward_port();
-    let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port);
+fn try_forward_cli_to_addr(
+    args: &[String],
+    addr: SocketAddr,
+    tok_path: &std::path::Path,
+) -> Option<(i32, String, String)> {
     let is_reload = matches!(args.first().map(String::as_str), Some("reload"));
     let max_attempts: u8 = if is_reload { 20 } else { 4 };
     let mut stream = None;
@@ -543,7 +531,6 @@ fn try_forward_cli_to_daemon(args: &[String]) -> Option<(i32, String, String)> {
         }
     }
     let mut stream = stream?;
-    let tok_path = runtime_ipc_token_path();
     if !tok_path.exists() {
         for _ in 0..5u8 {
             std::thread::sleep(Duration::from_millis(10));
@@ -556,34 +543,16 @@ fn try_forward_cli_to_daemon(args: &[String]) -> Option<(i32, String, String)> {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(read_timeout_secs)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
 
-    let tachyon_bin = platform::paths()
-        .bin_dir
-        .join("tachyon")
-        .to_string_lossy()
-        .replace('\\', "/");
-    let rpc_body = serde_json::json!({
-        "jsonrpc": "2.0",
-        "id": 1,
-        "method": "call",
-        "params": [
-            "00000000000000000000000000000000",
-            "file",
-            "exec",
-            {
-                "command": tachyon_bin,
-                "params": args
-            }
-        ]
-    });
-    let body_bytes = serde_json::to_vec(&rpc_body).ok()?;
-    let ipc_hdr = std::fs::read_to_string(runtime_ipc_token_path())
+    let body_bytes = serde_json::to_vec(&serde_json::json!({ "args": args })).ok()?;
+    let ipc_hdr = std::fs::read_to_string(tok_path)
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .map(|tok| format!("X-Tachyon-Local-Token: {tok}\r\n"))
         .unwrap_or_default();
     let req = format!(
-        "POST /ubus HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\n{ipc_hdr}Connection: close\r\nContent-Length: {}\r\n\r\n",
+        "POST /api/internal/cli-exec HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nContent-Type: application/json\r\n{ipc_hdr}Connection: close\r\nContent-Length: {}\r\n\r\n",
+        addr.port(),
         body_bytes.len()
     );
     stream.write_all(req.as_bytes()).ok()?;
@@ -594,13 +563,21 @@ fn try_forward_cli_to_daemon(args: &[String]) -> Option<(i32, String, String)> {
     let mut raw = Vec::new();
     stream.take(MAX_IPC_RESP_BYTES).read_to_end(&mut raw).ok()?;
     let sep = raw.windows(4).position(|w| w == b"\r\n\r\n")?;
+    let head = std::str::from_utf8(&raw[..sep]).ok()?;
+    let status_line = head.lines().next()?;
+    if !status_line.starts_with("HTTP/1.1 200") && !status_line.starts_with("HTTP/1.0 200") {
+        return None;
+    }
     let resp_body = &raw[sep + 4..];
-    let env: IpcExecRpcEnvelope = serde_json::from_slice(resp_body).ok()?;
-    let payload = match env.result.into_iter().nth(1)? {
-        IpcExecRpcItem::Payload(p) => p,
-        IpcExecRpcItem::Status(_) => return None,
-    };
+    let payload: IpcExecRpcPayload = serde_json::from_slice(resp_body).ok()?;
     Some((payload.code, payload.stdout, payload.stderr))
+}
+
+fn try_forward_cli_to_daemon(args: &[String]) -> Option<(i32, String, String)> {
+    let port = resolve_cli_forward_port();
+    let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port);
+    let tok_path = runtime_ipc_token_path();
+    try_forward_cli_to_addr(args, addr, &tok_path)
 }
 
 const DAEMON_SHUTDOWN_BUDGET: Duration = Duration::from_millis(2200);
@@ -2712,6 +2689,90 @@ mod tests {
         let cached = find_cached_warp_account_in_data_dir(&dir).unwrap();
         assert_eq!(cached.wg_private_key, "PRIV_STATE=");
         assert_eq!(cached.wg_reserved, vec![7, 8, 9]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_try_forward_cli_to_addr_posts_internal_cli_exec() {
+        let dir = std::env::temp_dir().join(format!(
+            "tachyon_cli_ipc_test_{}_{:08x}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let tok_path = dir.join("ipc.token");
+        std::fs::write(&tok_path, "secret-ipc-tok").unwrap();
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut req_bytes = Vec::new();
+            let mut chunk = [0u8; 4096];
+            loop {
+                let n = s.read(&mut chunk).unwrap();
+                if n == 0 {
+                    break;
+                }
+                req_bytes.extend_from_slice(&chunk[..n]);
+                if let Some(pos) = req_bytes.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let head = String::from_utf8_lossy(&req_bytes[..pos]);
+                    let cl: usize = head
+                        .lines()
+                        .find_map(|l| {
+                            let (k, v) = l.split_once(':')?;
+                            k.eq_ignore_ascii_case("content-length")
+                                .then(|| v.trim().parse().ok())?
+                        })
+                        .unwrap_or(0);
+                    if req_bytes.len() >= pos + 4 + cl {
+                        break;
+                    }
+                }
+            }
+            let req = String::from_utf8_lossy(&req_bytes).to_string();
+            assert!(
+                req.starts_with("POST /api/internal/cli-exec HTTP/1.1\r\n"),
+                "{req}"
+            );
+            assert!(
+                req.contains("X-Tachyon-Local-Token: secret-ipc-tok\r\n"),
+                "{req}"
+            );
+            assert!(req.contains(r#"{"args":["engine_status"]}"#), "{req}");
+            let body = r#"{"code":0,"stdout":"{\"running\":true,\"pid\":4242}\n","stderr":""}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            s.write_all(resp.as_bytes()).unwrap();
+            s.flush().unwrap();
+            drop(s);
+
+            // Second request returns 404 -> helper must return None.
+            let (mut s2, _) = listener.accept().unwrap();
+            let mut buf2 = [0u8; 1024];
+            let _ = s2.read(&mut buf2);
+            let body2 = r#"{"error":"not found"}"#;
+            let resp2 = format!(
+                "HTTP/1.1 404 Not Found\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body2}",
+                body2.len()
+            );
+            s2.write_all(resp2.as_bytes()).unwrap();
+            s2.flush().unwrap();
+            drop(s2);
+        });
+
+        let args = vec!["engine_status".to_string()];
+        let ok = try_forward_cli_to_addr(&args, addr, &tok_path).expect("200 IPC response");
+        assert_eq!(ok.0, 0);
+        assert!(ok.1.contains("\"pid\":4242"), "{}", ok.1);
+        assert!(ok.2.is_empty());
+
+        let missing = try_forward_cli_to_addr(&args, addr, &tok_path);
+        assert!(missing.is_none(), "404 must return None");
+
+        server.join().unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

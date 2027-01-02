@@ -985,6 +985,16 @@ pub(super) fn is_tailscale_peer_trusted(
     }
 }
 
+pub(super) fn is_valid_local_ipc(state: &AppState, local_ipc_hdr: &str, peer_ip: &str) -> bool {
+    let is_loopback = peer_ip
+        .parse::<std::net::IpAddr>()
+        .is_ok_and(|ip| ip.is_loopback());
+    is_loopback
+        && !local_ipc_hdr.is_empty()
+        && !state.local_ipc_token.is_empty()
+        && crypto_gen::constant_time_eq(local_ipc_hdr, &state.local_ipc_token)
+}
+
 pub(super) async fn is_authenticated(
     state: &Arc<AppState>,
     token: &str,

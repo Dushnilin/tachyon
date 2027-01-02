@@ -909,6 +909,39 @@ pub(super) async fn handle_conn(
                 return send_json(&mut stream, 401, &json!({"error": "unauthorized"})).await;
             }
 
+            if method == "POST" && path == "/api/internal/cli-exec" {
+                if !auth::is_valid_local_ipc(state, local_ipc_hdr, peer_ip) {
+                    return send_json(
+                        &mut stream,
+                        403,
+                        &json!({"error": "forbidden: local IPC token required"}),
+                    )
+                    .await;
+                }
+                #[derive(serde::Deserialize)]
+                struct CliExecReq {
+                    args: Vec<String>,
+                }
+                let Ok(req) = serde_json::from_slice::<CliExecReq>(body) else {
+                    return send_json(&mut stream, 400, &json!({"error": "invalid json"})).await;
+                };
+                if req.args.is_empty() {
+                    return send_json(&mut stream, 400, &json!({"error": "empty args"})).await;
+                }
+                let (code, stdout, stderr) =
+                    Box::pin(ubus_bridge::execute_tachyon_cli(&req.args, state, core)).await;
+                return send_json(
+                    &mut stream,
+                    200,
+                    &json!({
+                        "code": code,
+                        "stdout": stdout,
+                        "stderr": stderr,
+                    }),
+                )
+                .await;
+            }
+
             if method == "POST" && path == "/api/auth/credentials" {
                 return handle_update_credentials(&mut stream, state, token, body).await;
             }

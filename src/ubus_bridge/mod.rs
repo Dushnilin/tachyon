@@ -8513,8 +8513,8 @@ async fn handle_config_validate(state: &Arc<AppState>, core: &Arc<CoreManager>) 
 
 async fn handle_engine_status(state: &Arc<AppState>) -> Value {
     let (
-        running,
-        pid,
+        mut running,
+        mut pid,
         version,
         uptime_seconds,
         config_drift,
@@ -8534,6 +8534,29 @@ async fn handle_engine_status(state: &Arc<AppState>) -> Value {
             live.safe_minimal_active,
         )
     };
+    let mut ipc_fallback = false;
+    let mut ipc_error: Option<&'static str> = None;
+    if !running && !crate::is_daemon_process() {
+        let ext_pid = crate::sys_info::find_all_running_processes_by_name("tachyon-core")
+            .into_iter()
+            .find(|&p| {
+                #[cfg(target_os = "linux")]
+                {
+                    crate::core_mgr::CoreManager::is_pid_running_non_zombie(p)
+                }
+                #[cfg(not(target_os = "linux"))]
+                {
+                    p != 0
+                }
+            });
+        if let Some(p) = ext_pid {
+            running = true;
+            pid = Some(p);
+            ipc_fallback = true;
+        } else if crate::daemon_pid_looks_alive() {
+            ipc_error = Some("daemon_ipc_unavailable");
+        }
+    }
     let (sections, outbounds, conditions, balancers) = {
         let d = state.data.read().await;
         (
@@ -8543,7 +8566,7 @@ async fn handle_engine_status(state: &Arc<AppState>) -> Value {
             d.balancers.len(),
         )
     };
-    json!({
+    let mut out = json!({
         "success": true,
         "engine": "tachyon-core",
         "running": running,
@@ -8558,7 +8581,16 @@ async fn handle_engine_status(state: &Arc<AppState>) -> Value {
         "outbounds": outbounds,
         "conditions": conditions,
         "balancers": balancers,
-    })
+    });
+    if ipc_fallback && let Some(obj) = out.as_object_mut() {
+        obj.insert("ipc_fallback".to_string(), json!(true));
+    }
+    if let Some(err) = ipc_error
+        && let Some(obj) = out.as_object_mut()
+    {
+        obj.insert("ipc_error".to_string(), json!(err));
+    }
+    out
 }
 
 #[inline(never)]
