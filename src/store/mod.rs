@@ -1288,20 +1288,22 @@ pub(crate) fn compute_wan6_runtime_state_from_proc(
 }
 
 pub fn probe_wan6_runtime_state() -> RuntimeIpv6Cache {
-    #[cfg_attr(not(all(target_os = "linux", not(test))), allow(unused_mut))]
-    let mut cache = RuntimeIpv6Cache {
-        updated_at: unix_now_secs(),
-        ..Default::default()
-    };
     #[cfg(all(target_os = "linux", not(test)))]
     {
         let raw_if6 = std::fs::read_to_string("/proc/net/if_inet6").unwrap_or_default();
         let raw_rt6 = std::fs::read_to_string("/proc/net/ipv6_route").unwrap_or_default();
-        cache = compute_wan6_runtime_state_from_proc(&raw_if6, &raw_rt6);
+        let mut cache = compute_wan6_runtime_state_from_proc(&raw_if6, &raw_rt6);
         cache.updated_at = unix_now_secs();
         persist_wan6_runtime_cache(&runtime_state_dir().join("ipv6-state.json"), &mut cache);
+        cache
     }
-    cache
+    #[cfg(not(all(target_os = "linux", not(test))))]
+    {
+        RuntimeIpv6Cache {
+            updated_at: unix_now_secs(),
+            ..Default::default()
+        }
+    }
 }
 
 /// Write the IPv6 probe result only when the observed addresses changed. The
