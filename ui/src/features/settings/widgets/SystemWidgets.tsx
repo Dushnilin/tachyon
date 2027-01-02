@@ -39,7 +39,7 @@ export function WatchdogWidget() {
     full_auto: { ru: 'Полное автовосстановление', en: 'Full auto-recovery' },
     off: { ru: 'Выключен', en: 'Off' },
   };
-  const running = Boolean(status?.running);
+  const running = Boolean(status?.running ?? status?.enable_watchdog);
   const backoffs = Number(
     status?.backoff_count ??
       status?.backoffs ??

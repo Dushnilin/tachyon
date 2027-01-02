@@ -560,7 +560,10 @@ export function computeTypographyCssVars(
   const sans = rawSans.includes('Twemoji Country Flags')
     ? rawSans
     : `"Twemoji Country Flags", ${rawSans}`;
-  const mono = findPresetValue(FONT_MONO_PRESETS, cfg.mono);
+  const rawMono = findPresetValue(FONT_MONO_PRESETS, cfg.mono);
+  const mono = rawMono.includes('Twemoji Country Flags')
+    ? rawMono
+    : `"Twemoji Country Flags", ${rawMono}`;
   const size = findPresetValue(FONT_SIZE_PRESETS, cfg.size);
   return {
     '--sans': sans,

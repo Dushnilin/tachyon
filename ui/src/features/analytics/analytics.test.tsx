@@ -4356,4 +4356,55 @@ describe('v2.0.5-beta.8 parity fixes for Diagnostic & Monitoring modals', () => 
     expect(host.textContent).not.toContain('(100%)');
     expect(host.textContent).not.toContain('0 B (0%)');
   });
+
+  it('MonitoringView resolves device hostnames from lan_devices and device_registry MAC', async () => {
+    FakeWebSocket.instances = [];
+    FakeWebSocket.shouldFail = true;
+    vi.stubGlobal('WebSocket', FakeWebSocket as unknown as typeof WebSocket);
+    appStore.setState({
+      bootstrap: {
+        live: {
+          lan_devices: [
+            { ip: '192.168.1.40', mac: 'AA:BB:CC:DD:EE:40', hostname: 'nas-box' },
+            { ip: '192.168.1.41', mac: 'AA:BB:CC:DD:EE:41', hostname: 'unknown-host' },
+          ],
+        },
+      } as unknown as Record<string, unknown>,
+      store: {
+        sections: [],
+        settings: {},
+        devices: [],
+        device_registry: {
+          'aa:bb:cc:dd:ee:41': { custom_name: 'Work Laptop' },
+        },
+      } as unknown as Record<string, unknown>,
+      status: { running: true, core_running: true },
+    });
+    vi.spyOn(endpoints.core, 'connections').mockResolvedValue({
+      connections: [
+        {
+          id: 'c1',
+          source: 'core',
+          network: 'tcp',
+          src_ip: '192.168.1.40',
+          dst_ip: '1.1.1.1',
+          dst_port: 443,
+          outbound: 'direct',
+        },
+        {
+          id: 'c2',
+          source: 'core',
+          network: 'tcp',
+          src_ip: '192.168.1.41',
+          dst_ip: '8.8.8.8',
+          dst_port: 443,
+          outbound: 'direct',
+        },
+      ],
+    });
+    const host = mount(<MonitoringView navKey="monitoring" />);
+    await flushPromises(8);
+    expect(host.textContent).toContain('nas-box');
+    expect(host.textContent).toContain('Work Laptop');
+  });
 });

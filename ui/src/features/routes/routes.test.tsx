@@ -3241,4 +3241,22 @@ describe('Task 7: Маршруты (StudioDeck, SectionModal, AmneziaPremium, Ru
       strip_broken_refs: true,
     });
   });
+
+  it('prepends Twemoji Country Flags to --mono and renders flags in country choices (#927)', async () => {
+    const { computeTypographyCssVars } = await import('../../theme/catalog');
+    const { COMMON_COUNTRY_CHOICES, GEOIP_COUNTRY_CHOICES } = await import('./types');
+    const vars = computeTypographyCssVars({ sans: 'system', mono: 'system', size: 'md' });
+    expect(vars['--mono']).toContain('Twemoji Country Flags');
+    expect(vars['--tachyon-font-mono']).toContain('Twemoji Country Flags');
+    expect(vars['--font-mono']).toContain('Twemoji Country Flags');
+
+    const nlCommon = COMMON_COUNTRY_CHOICES.find((c) => c.value === 'NL');
+    expect(nlCommon?.label).toContain('🇳🇱');
+    expect(nlCommon?.label).toContain('NL');
+    expect(nlCommon?.label).toContain('Netherlands');
+
+    const nlGeo = GEOIP_COUNTRY_CHOICES.find((c) => c.value === 'nl');
+    expect(nlGeo?.label).toContain('🇳🇱');
+    expect(nlGeo?.label).toContain('Netherlands (nl)');
+  });
 });

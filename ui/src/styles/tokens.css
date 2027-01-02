@@ -47,7 +47,7 @@
   --shadow-card: inset 0 1px 0 rgba(255, 255, 255, 0.04);
   --shadow-popover: 0 18px 44px rgba(0, 0, 0, 0.62);
   --shadow-modal: 0 24px 48px rgba(0, 0, 0, 0.58);
-  --mono: 'SF Mono', ui-monospace, 'Cascadia Code', 'JetBrains Mono', 'Fira Code', Consolas, monospace;
+  --mono: 'Twemoji Country Flags', 'SF Mono', ui-monospace, 'Cascadia Code', 'JetBrains Mono', 'Fira Code', Consolas, monospace;
   --sans: 'Twemoji Country Flags', -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', 'Inter', system-ui, sans-serif;
   --tachyon-font-size: 14px;
   --tachyon-accent: var(--accent);

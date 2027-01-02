@@ -3326,4 +3326,16 @@ describe('Settings 9 tabs (100% parity + widgets + Updates + Telegram)', () => {
       'https://dns.google/dns-query',
     ]);
   });
+
+  it('WatchdogWidget falls back to enable_watchdog when running field is absent', async () => {
+    const { WatchdogWidget } = await import('./widgets/SystemWidgets');
+    vi.spyOn(endpoints.diagnostics, 'selfHealStatus').mockResolvedValue({
+      ok: true,
+      enable_watchdog: true,
+      mode: 'safe_auto',
+    });
+    const root = mount(<WatchdogWidget />);
+    await flushPromises();
+    expect(root.textContent).toContain('Watchdog активен');
+  });
 });

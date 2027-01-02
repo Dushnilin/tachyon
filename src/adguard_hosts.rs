@@ -3534,6 +3534,32 @@ fn read_last_update_timestamp_in(rt_dir: &Path) -> i64 {
         .unwrap_or(0)
 }
 
+fn read_hosts_list_has_failures_in(rt_dir: &Path) -> bool {
+    let status_path = rt_dir.join(HOSTS_LIST_STATUS_FILE);
+    let Ok(raw) = std::fs::read_to_string(&status_path) else {
+        return false;
+    };
+    let Ok(val) = serde_json::from_str::<Value>(&raw) else {
+        return false;
+    };
+    if val.get("ok").and_then(Value::as_bool) == Some(false) {
+        return true;
+    }
+    if matches!(
+        val.get("status").and_then(Value::as_str),
+        Some("partial" | "error")
+    ) {
+        return true;
+    }
+    val.get("sources")
+        .and_then(Value::as_array)
+        .is_some_and(|sources| {
+            sources
+                .iter()
+                .any(|s| s.get("ok").and_then(Value::as_bool) == Some(false))
+        })
+}
+
 fn should_trigger_hosts_update(
     has_urls: bool,
     schedule_secs: Option<u64>,
@@ -3541,8 +3567,11 @@ fn should_trigger_hosts_update(
     now_ts: i64,
     next_retry_at: i64,
 ) -> bool {
-    if !has_urls || now_ts < next_retry_at {
+    if !has_urls {
         return false;
+    }
+    if next_retry_at > 0 {
+        return now_ts >= next_retry_at;
     }
     if last_ts <= 0 {
         return true;
@@ -3642,17 +3671,34 @@ pub fn spawn_adguard_hosts_loop(state: Arc<AppState>, core: Arc<CoreManager>) {
             }
             let last_ts = read_last_update_timestamp_in(&rt_dir);
             let now = unix_now_secs();
+            if consecutive_failures == 0
+                && next_retry_at == 0
+                && !urls.is_empty()
+                && read_hosts_list_has_failures_in(&rt_dir)
+            {
+                consecutive_failures = 1;
+                let retry_delay = adguard_hosts_retry_delay_secs(1);
+                next_retry_at = if now.saturating_sub(last_ts) >= retry_delay {
+                    now
+                } else {
+                    now.saturating_add(retry_delay)
+                };
+            }
 
             if should_trigger_hosts_update(!urls.is_empty(), schedule, last_ts, now, next_retry_at)
             {
                 match Box::pin(update_hosts_lists_in(&rt_dir, &state, &core, true)).await {
-                    Ok(_) => {
+                    Ok(val)
+                        if val.get("ok").and_then(Value::as_bool) == Some(true)
+                            && val.get("status").and_then(Value::as_str) != Some("partial") =>
+                    {
                         consecutive_failures = 0;
                         next_retry_at = 0;
                     }
-                    Err(_) => {
+                    Ok(_) | Err(_) => {
                         consecutive_failures = consecutive_failures.saturating_add(1);
-                        next_retry_at = now
+                        let done_at = unix_now_secs();
+                        next_retry_at = done_at
                             .saturating_add(adguard_hosts_retry_delay_secs(consecutive_failures));
                     }
                 }
@@ -5027,5 +5073,64 @@ example.com#%#//scriptlet('noop')
         assert_eq!(adguard_hosts_retry_delay_secs(4), 1800);
         assert_eq!(adguard_hosts_retry_delay_secs(5), 3600);
         assert_eq!(adguard_hosts_retry_delay_secs(100), 3600);
+    }
+
+    #[test]
+    fn test_should_trigger_hosts_update_honors_retry_deadline_before_schedule() {
+        let now = 10_000;
+        let last_ts = now - 60;
+        let daily = Some(86_400);
+        assert!(!should_trigger_hosts_update(true, daily, last_ts, now, 0));
+        assert!(!should_trigger_hosts_update(
+            true,
+            daily,
+            last_ts,
+            now,
+            now + 10
+        ));
+        assert!(should_trigger_hosts_update(
+            true,
+            daily,
+            last_ts,
+            now,
+            now - 1
+        ));
+        assert!(should_trigger_hosts_update(true, daily, last_ts, now, now));
+        assert!(!should_trigger_hosts_update(
+            false,
+            daily,
+            last_ts,
+            now,
+            now - 1
+        ));
+    }
+
+    #[test]
+    fn test_read_hosts_list_has_failures_in_detects_partial_and_error() {
+        let rt_dir = temp_rt_dir("partial-status");
+        assert!(!read_hosts_list_has_failures_in(&rt_dir));
+
+        std::fs::write(
+            rt_dir.join(HOSTS_LIST_STATUS_FILE),
+            r#"{"ok":true,"status":"completed","sources":[{"ok":true}]}"#,
+        )
+        .unwrap();
+        assert!(!read_hosts_list_has_failures_in(&rt_dir));
+
+        std::fs::write(
+            rt_dir.join(HOSTS_LIST_STATUS_FILE),
+            r#"{"ok":false,"status":"partial","sources":[{"ok":true},{"ok":false}]}"#,
+        )
+        .unwrap();
+        assert!(read_hosts_list_has_failures_in(&rt_dir));
+
+        std::fs::write(
+            rt_dir.join(HOSTS_LIST_STATUS_FILE),
+            r#"{"ok":true,"status":"completed","sources":[{"ok":false}]}"#,
+        )
+        .unwrap();
+        assert!(read_hosts_list_has_failures_in(&rt_dir));
+
+        let _ = std::fs::remove_dir_all(&rt_dir);
     }
 }

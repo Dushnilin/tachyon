@@ -3763,4 +3763,92 @@ describe('DashboardView (1-to-1 with v2.0.5-beta.8)', () => {
     expect(getImg()).toBeNull();
     expect(root.querySelector('[data-section-id="sec_media"] [data-section-icon-domain="www.debian.org"] svg')).not.toBeNull();
   });
+
+  it('keeps manual selector strategy when no balancer is assigned and multiple servers exist (#926)', () => {
+    const store = {
+      settings: {},
+      sections: [
+        {
+          id: 'sec_manual',
+          label: 'Manual Multi',
+          enabled: true,
+          action: 'proxy',
+          selection_mode: 'default',
+          balancer_refs: [],
+          outbound_source_refs: ['src_multi'],
+        },
+      ],
+      outbound_sources: [
+        {
+          id: 'src_multi',
+          name: 'Multi Source',
+          enabled: true,
+          source_type: 'proxy_links',
+          cached_nodes: [
+            { tag: 'node-1', name: 'Node 1', protocol: 'vless', server: '1.1.1.1', server_port: 443 },
+            { tag: 'node-2', name: 'Node 2', protocol: 'vless', server: '2.2.2.2', server_port: 443 },
+          ],
+        },
+      ],
+      balancers: [],
+    } as Record<string, unknown>;
+    const items = buildDashboardSections(
+      store,
+      {},
+      parseConnectionsSnapshot({}),
+      new Map(),
+      new Map(),
+    );
+    const item = items.find((s) => s.id === 'sec_manual');
+    expect(item).toBeDefined();
+    expect(item?.strategyType).toBe('selector');
+    expect(item?.strategyLabel).toBe('Ручной выбор');
+  });
+
+  it('collapses and persists AdguardCard state on dashboard (#35726)', () => {
+    const stats = normalizeAdblockStats(
+      { total_blocked: 42, unique_domains: 5, unique_clients: 2, top_domains: [{ domain: 'ads.example', count: 10 }] },
+      '24h',
+    );
+    const root = mount(
+      <AdguardCard
+        stats={stats}
+        period="24h"
+        loading={false}
+        viewMode="compact_bar"
+        onSelectPeriod={() => {}}
+        onRefresh={() => {}}
+        onOpenJournal={() => {}}
+      />,
+    );
+    expect(root.querySelector('.tachyon-adblock-metrics')).not.toBeNull();
+    const header = root.querySelector('.tachyon-adblock-header') as HTMLElement;
+    expect(header.getAttribute('aria-expanded')).toBe('true');
+
+    // Period button click must not toggle collapse
+    const periodBtn = root.querySelector('.tachyon-adblock-period-btn') as HTMLButtonElement;
+    act(() => periodBtn.click());
+    expect(root.querySelector('.tachyon-adblock-metrics')).not.toBeNull();
+
+    // Header click collapses and persists
+    act(() => header.click());
+    expect(root.querySelector('.tachyon-adblock-metrics')).toBeNull();
+    expect(header.getAttribute('aria-expanded')).toBe('false');
+    expect(localStorage.getItem('tachyon_adblock_collapsed_dashboard')).toBe('1');
+    expect(root.textContent).toContain('42');
+
+    // Remount honors persisted collapsed state
+    const root2 = mount(
+      <AdguardCard
+        stats={stats}
+        period="24h"
+        loading={false}
+        viewMode="compact_bar"
+        onSelectPeriod={() => {}}
+        onRefresh={() => {}}
+        onOpenJournal={() => {}}
+      />,
+    );
+    expect(root2.querySelector('.tachyon-adblock-metrics')).toBeNull();
+  });
 });

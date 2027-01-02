@@ -3,7 +3,7 @@ import type { JsonRecord, StoreSnapshot, UiPrefs } from '../../api/types';
 import { endpoints } from '../../api/endpoints';
 import { appStore } from '../../store/appStore';
 import { tr } from '../../i18n';
-import { COUNTRY_NAME_BY_CODE, asBool, asNumber, asRecord, asString } from '../dashboard/helpers';
+import { COUNTRY_NAME_BY_CODE, asBool, asNumber, asRecord, asString, countryCodeToFlag } from '../dashboard/helpers';
 
 export type StudioViewMode = 'cards' | 'pipeline';
 export type StudioScopeKey = 'sections' | 'outbounds' | 'conditions' | 'balancers' | 'servers';
@@ -457,12 +457,14 @@ export function getBalancerModes() {
 
 export const COMMON_COUNTRY_CHOICES = Object.entries(COUNTRY_NAME_BY_CODE)
   .filter(([c]) => c !== 'UK')
-  .map(([value, [, en]]) => ({ value, label: `${value} — ${en}` }));
+  .map(([value, [, en]]) => ({ value, label: `${countryCodeToFlag(value)} ${value} - ${en}` }));
 
-export const GEOIP_COUNTRY_CHOICES = COMMON_COUNTRY_CHOICES.map(({ value, label }) => ({
-  value: value.toLowerCase(),
-  label: `${label.slice(5)} (${value.toLowerCase()})`,
-}));
+export const GEOIP_COUNTRY_CHOICES = Object.entries(COUNTRY_NAME_BY_CODE)
+  .filter(([c]) => c !== 'UK')
+  .map(([value, [, en]]) => ({
+    value: value.toLowerCase(),
+    label: `${countryCodeToFlag(value)} ${en} (${value.toLowerCase()})`,
+  }));
 
 export function getTrafficProtocolChoices() {
   return mapPairs('bittorrent:BitTorrent / P2P;quic:QUIC (HTTP/3);stun:STUN;dns:DNS;http:HTTP;tls:TLS / HTTPS;ssh:SSH;rdp:RDP;tcp:TCP;udp:UDP;icmp:ICMP');

@@ -4446,11 +4446,17 @@ pub(super) async fn dispatch_api(
                     d.settings.enable_watchdog,
                 )
             };
+            let running = enable_watchdog && !core.is_manually_stopped();
             let live = state.live.read().await.clone();
             let now = crate::store::unix_now_secs();
-            let active_backoffs: Vec<Value> = {
+            let (restarts_10m, active_backoffs): (usize, Vec<Value>) = {
                 let wd = core.watchdog.lock().await;
-                wd.self_heal.active_backoffs_json(now)
+                let r10 = wd
+                    .restart_timestamps
+                    .iter()
+                    .filter(|&&t| now.saturating_sub(t) <= 600)
+                    .count();
+                (r10, wd.self_heal.active_backoffs_json(now))
             };
             let mut incidents = diagnostics::load_incidents();
             if incidents.len() > 20 {
@@ -4461,6 +4467,7 @@ pub(super) async fn dispatch_api(
                 200,
                 &json!({
                     "ok": true,
+                    "running": running,
                     "enable_watchdog": enable_watchdog,
                     "mode": mode,
                     "watchdog_state": live.watchdog_state,
@@ -4471,6 +4478,7 @@ pub(super) async fn dispatch_api(
                     "emergency_bypass_reason": live.emergency_bypass_reason,
                     "flash_writes_1h": live.self_heal_flash_writes_1h,
                     "actions_10m": live.self_heal_actions_10m,
+                    "restarts_10m": restarts_10m,
                     "active_backoffs": active_backoffs,
                     "incidents": incidents,
                 }),

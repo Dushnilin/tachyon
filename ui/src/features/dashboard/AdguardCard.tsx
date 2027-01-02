@@ -1,5 +1,6 @@
 /* @tachyon-full-only:start */
-import { IconRefresh } from '../../components/Icons';
+import { useState } from 'preact/hooks';
+import { IconChevronDown, IconRefresh } from '../../components/Icons';
 import { tr } from '../../i18n';
 import {
   formatCompactCount,
@@ -7,6 +8,16 @@ import {
   type AdblockPeriod,
   type AdblockStats,
 } from './helpers';
+
+const ADBLOCK_COLLAPSE_KEY = 'tachyon_adblock_collapsed_dashboard';
+
+function readAdblockCollapsed(): boolean {
+  try {
+    return typeof localStorage !== 'undefined' && localStorage.getItem(ADBLOCK_COLLAPSE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
 
 export interface AdguardCardProps {
   stats: AdblockStats;
@@ -33,6 +44,18 @@ export function AdguardCard({
   onRefresh,
   onOpenJournal,
 }: AdguardCardProps) {
+  const [collapsed, setCollapsed] = useState<boolean>(readAdblockCollapsed);
+  const canCollapse = viewMode !== 'minimal_pill';
+  const isCollapsed = canCollapse && collapsed;
+  const toggleCollapsed = () => {
+    const next = !collapsed;
+    setCollapsed(next);
+    try {
+      if (typeof localStorage !== 'undefined') localStorage.setItem(ADBLOCK_COLLAPSE_KEY, next ? '1' : '0');
+    } catch {
+      // ignore storage errors
+    }
+  };
   const hasBlocks = stats.total_blocked > 0;
   const topDomain = stats.top_domains[0];
 
@@ -52,7 +75,24 @@ export function AdguardCard({
         : tr('Нет событий', 'Idle');
 
   const renderHeader = () => (
-    <div class="tachyon-adblock-header">
+    <div
+      class="tachyon-adblock-header"
+      role={canCollapse ? 'button' : undefined}
+      tabIndex={canCollapse ? 0 : undefined}
+      aria-expanded={canCollapse ? !isCollapsed : undefined}
+      style={canCollapse ? { cursor: 'pointer' } : undefined}
+      onClick={canCollapse ? toggleCollapsed : undefined}
+      onKeyDown={
+        canCollapse
+          ? (ev) => {
+              if (ev.key === 'Enter' || ev.key === ' ') {
+                ev.preventDefault();
+                toggleCollapsed();
+              }
+            }
+          : undefined
+      }
+    >
       <div class="tachyon-adblock-title-wrap">
         <span class={`tachyon-adblock-icon${hasBlocks ? ' is-active' : ''}`}>
           <svg
@@ -73,7 +113,7 @@ export function AdguardCard({
         <span class="tachyon-dual-card__title-text">
           {tr('Блокировка рекламы', 'Adblock')}
         </span>
-        {viewMode === 'minimal_pill' ? (
+        {viewMode === 'minimal_pill' || isCollapsed ? (
           <strong class="tachyon-adblock-pill-total tabnum">
             {formatCompactCount(stats.total_blocked)}
           </strong>
@@ -82,7 +122,7 @@ export function AdguardCard({
         )}
       </div>
 
-      <div class="tachyon-adblock-actions">
+      <div class="tachyon-adblock-actions" onClick={(ev) => ev.stopPropagation()}>
         <div class="tachyon-adblock-periods" role="group">
           {PERIODS.map((p) => (
             <button
@@ -115,6 +155,16 @@ export function AdguardCard({
         >
           {tr('Журнал →', 'Logs →')}
         </button>
+
+        {canCollapse && (
+          <span
+            class={`tachyon-inbounds-chevron${isCollapsed ? '' : ' is-open'}`}
+            aria-hidden="true"
+            onClick={toggleCollapsed}
+          >
+            <IconChevronDown size={13} />
+          </span>
+        )}
       </div>
     </div>
   );
@@ -147,9 +197,14 @@ export function AdguardCard({
   const maxClientCount = Math.max(1, stats.clients[0]?.blocked_count ?? 1);
 
   return (
-    <div class="tachyon-adblock-card" data-adblock-period={period} data-adblock-view={viewMode}>
+    <div
+      class={`tachyon-adblock-card${isCollapsed ? ' is-collapsed' : ''}`}
+      data-adblock-period={period}
+      data-adblock-view={viewMode}
+    >
       {renderHeader()}
-
+      {!isCollapsed && (
+      <>
       <div class="tachyon-adblock-metrics">
         <div class="tachyon-adblock-metric">
           <span class="tachyon-adblock-metric__val is-accent tabnum">
@@ -270,6 +325,8 @@ export function AdguardCard({
                 'Clean — no blocked requests in this period',
               )}
         </div>
+      )}
+      </>
       )}
     </div>
   );

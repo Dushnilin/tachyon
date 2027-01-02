@@ -4184,6 +4184,13 @@ fn test_dns_speed_test_and_runtime_section_state_routes() {
                 assert_eq!(wd_resp["ok"], true);
                 assert!(wd_resp.get("running").is_some());
 
+                let (sh_st, sh_resp) =
+                    send_http_request(addr, "GET", "/api/diagnostics/self-heal/status", None).await;
+                assert_eq!(sh_st, 200, "{sh_resp}");
+                assert_eq!(sh_resp["ok"], true);
+                assert!(sh_resp.get("running").is_some());
+                assert!(sh_resp.get("restarts_10m").is_some());
+
                 let (tg_st, tg_resp) = send_http_request(
                     addr,
                     "POST",

@@ -2562,8 +2562,7 @@ export function buildDashboardSections(
                     : hasUrltestCache ||
                         selMode === 'urltest' ||
                         balancerType === 'urltest' ||
-                        groupKey.includes('urltest') ||
-                        members.length > 1
+                        groupKey.includes('urltest')
                       ? 'urltest'
                       : 'selector';
 

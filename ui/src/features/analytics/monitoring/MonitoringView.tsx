@@ -150,6 +150,8 @@ function MultiSelectDropdown({
 
 export default function MonitoringView(_props: ScreenProps) {
   const storeDevices = useAppSelector((s) => s.store?.devices);
+  const storeDeviceRegistry = useAppSelector((s) => s.store?.device_registry);
+  const liveLanDevices = useAppSelector((s) => asRecord(s.bootstrap?.live).lan_devices);
   const storeSections = useAppSelector((s) => s.store?.sections);
   const storeSettings = useAppSelector((s) => s.store?.settings);
   const showRouterConns = asBool(storeSettings?.show_router_connections, false);
@@ -189,6 +191,7 @@ export default function MonitoringView(_props: ScreenProps) {
   const [closingAll, setClosingAll] = useState(false);
   const [blockedCount, setBlockedCount] = useState(0);
   const [desyncDomains, setDesyncDomains] = useState<Set<string>>(new Set());
+  const [fetchedLanDevices, setFetchedLanDevices] = useState<unknown[]>([]);
 
   const tableHostRef = useRef<HTMLDivElement | null>(null);
   const pausedRef = useRef(paused);
@@ -199,14 +202,51 @@ export default function MonitoringView(_props: ScreenProps) {
 
   const deviceNames = useMemo<Record<string, string>>(() => {
     const map: Record<string, string> = {};
-    for (const raw of asArray(storeDevices)) {
+    const macToIp: Record<string, string> = {};
+    const addEntry = (raw: unknown) => {
       const rec = asRecord(raw);
       const ip = asString(rec.ip).trim();
+      const mac = asString(rec.mac).trim().toLowerCase();
+      if (ip && mac) macToIp[mac] = ip;
       const name = asString(rec.custom_name || rec.name || rec.hostname).trim();
       if (ip && name) map[ip] = name;
+    };
+    for (const raw of asArray(fetchedLanDevices)) addEntry(raw);
+    for (const raw of asArray(liveLanDevices)) addEntry(raw);
+    for (const raw of asArray(storeDevices)) addEntry(raw);
+    const registry = asRecord(storeDeviceRegistry);
+    for (const [key, raw] of Object.entries(registry)) {
+      const rec = asRecord(raw);
+      const name = asString(rec.custom_name || rec.name || rec.hostname).trim();
+      if (!name) continue;
+      const keyNorm = key.trim().toLowerCase();
+      const ip =
+        asString(rec.ip).trim() ||
+        macToIp[asString(rec.mac).trim().toLowerCase()] ||
+        macToIp[keyNorm] ||
+        (key.includes('.') || key.includes(':') && !key.match(/^([0-9a-f]{2}:){5}[0-9a-f]{2}$/i) ? key.trim() : '');
+      if (ip) map[ip] = name;
     }
     return map;
-  }, [storeDevices]);
+  }, [fetchedLanDevices, liveLanDevices, storeDevices, storeDeviceRegistry]);
+
+  useEffect(() => {
+    if (asArray(liveLanDevices).length > 0) return;
+    let active = true;
+    void endpoints.monitoring
+      .telemetry()
+      .then((res) => {
+        if (!active) return;
+        const lan = asArray(asRecord(asRecord(res).live).lan_devices);
+        if (lan.length > 0) setFetchedLanDevices(lan);
+      })
+      .catch(() => {
+        // Optional hostname enrichment.
+      });
+    return () => {
+      active = false;
+    };
+  }, [liveLanDevices]);
 
   useEffect(() => {
     let active = true;
