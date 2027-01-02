@@ -1126,7 +1126,7 @@ select::-ms-expand {
   max-height: calc(100dvh - 32px);
   min-width: 0;
   margin: auto;
-  padding: 16px 18px;
+  padding: 0;
   border-radius: 6px;
   border: 1px solid var(--border-strong);
   background: var(--surface);
@@ -1163,8 +1163,8 @@ select::-ms-expand {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  margin: 0 0 14px;
-  padding: 0 0 12px;
+  margin: 0;
+  padding: 16px 18px 12px;
   border-bottom: 1px solid var(--border);
 }
 
@@ -1202,6 +1202,7 @@ select::-ms-expand {
   flex: 1 1 auto;
   min-height: 0;
   min-width: 0;
+  padding: 14px 18px 16px;
   overflow-y: auto;
   overflow-x: hidden;
   overscroll-behavior: contain;
@@ -1391,7 +1392,12 @@ select::-ms-expand {
     width: calc(100vw - 16px);
     max-width: calc(100vw - 16px);
     max-height: calc(100dvh - 16px);
-    padding: 14px;
+  }
+  .ty-modal__header {
+    padding: 12px 14px 10px;
+  }
+  .ty-modal__body {
+    padding: 12px 14px 14px;
   }
   .ty-modal__actions {
     flex-direction: column-reverse;

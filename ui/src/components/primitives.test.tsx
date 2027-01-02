@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { render } from 'preact';
 import { act } from 'preact/test-utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -998,6 +1000,20 @@ describe('native UI primitives', () => {
       overlay.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     });
     expect(root.querySelector('[data-modal-id="backdrop-guard-test"]')).toBeNull();
+  });
+
+  it('keeps modal padding inside header/body so scrollbar aligns with dialog edge', () => {
+    const css = readFileSync(resolve(process.cwd(), 'src/styles/components.css'), 'utf8');
+    const modalBlock = css.match(/\.ty-modal\s*\{([^}]*)\}/)?.[1] ?? '';
+    const headerBlock = css.match(/\.ty-modal__header\s*\{([^}]*)\}/)?.[1] ?? '';
+    const bodyBlock = css.match(/\.ty-modal__body\s*\{([^}]*)\}/)?.[1] ?? '';
+    expect(modalBlock).toMatch(/padding:\s*0\s*;/);
+    expect(headerBlock).toMatch(/padding:\s*16px\s+18px\s+12px\s*;/);
+    expect(bodyBlock).toMatch(/padding:\s*14px\s+18px\s+16px\s*;/);
+    const mobileBlock = css.match(/@media\s*\(max-width:\s*640px\)\s*\{([\s\S]*?)\n\}/)?.[1] ?? '';
+    expect(mobileBlock).not.toMatch(/padding:\s*14px\s*;/);
+    expect(mobileBlock).toMatch(/\.ty-modal__header\s*\{[^}]*padding:\s*12px\s+14px\s+10px\s*;/);
+    expect(mobileBlock).toMatch(/\.ty-modal__body\s*\{[^}]*padding:\s*12px\s+14px\s+14px\s*;/);
   });
 
   it('SchemaForm renderSafeDescription strips script/style tags (incl. malformed closing tags) and blocks javascript: links', () => {
