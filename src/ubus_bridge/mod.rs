@@ -6007,22 +6007,33 @@ fn check_fw4_port_open_with_redirects(
 
 #[cfg(feature = "server-inbounds")]
 fn inbound_expected_type(protocol: &str) -> &str {
-    match protocol {
+    match protocol.trim().to_ascii_lowercase().as_str() {
         "awg" | "wireguard" => "wireguard",
         "tailscale" => "tailscale",
         "mtproto" => "mtproto",
         "json_inbound" => "json",
-        other => other,
+        "wdtt" | "csqtt" | "qwdtt" => "wdtt",
+        _ => protocol.trim(),
+    }
+}
+
+#[cfg(feature = "server-inbounds")]
+fn inbound_proto_is_udp(raw_proto: &str, trusttunnel_quic: bool) -> bool {
+    match raw_proto.trim().to_ascii_lowercase().as_str() {
+        "awg" | "wireguard" | "hysteria2" | "tuic" | "masque" | "wdtt" | "csqtt" | "qwdtt" => true,
+        "trusttunnel" => trusttunnel_quic,
+        _ => false,
     }
 }
 
 #[cfg(feature = "server-inbounds")]
 fn inbound_required_proto(srv: &crate::store::InboundServer) -> &'static str {
-    match srv.protocol.as_str() {
-        "tailscale" => "",
-        "awg" | "wireguard" | "hysteria2" | "tuic" | "masque" => "udp",
-        "trusttunnel" if srv.trusttunnel_quic => "udp",
-        _ => "tcp",
+    if srv.protocol.trim().eq_ignore_ascii_case("tailscale") {
+        ""
+    } else if inbound_proto_is_udp(&srv.protocol, srv.trusttunnel_quic) {
+        "udp"
+    } else {
+        "tcp"
     }
 }
 
@@ -6375,6 +6386,62 @@ fn parse_nft_table_summary(text: &str) -> NftTableSummary {
     summary
 }
 
+type ServerProbeTarget = (String, String, String);
+
+fn select_server_probe_targets(
+    d: &crate::store::RouterStoreData,
+    active_proxies: Option<&std::collections::HashSet<String>>,
+) -> (Vec<ServerProbeTarget>, Vec<ServerProbeTarget>) {
+    let mut targets: Vec<ServerProbeTarget> = Vec::new();
+    let mut skipped: Vec<ServerProbeTarget> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let sec_by_id: std::collections::HashMap<&str, &crate::store::RoutingSection> =
+        d.sections.iter().map(|s| (s.id.as_str(), s)).collect();
+    let all_built = crate::config_gen::build_all_source_outbounds(d);
+    for (owner_sec, src, _) in collect_section_sources_with_owner(d, "all") {
+        if let Some(sec) = sec_by_id.get(owner_sec.as_str()) {
+            if !sec.enabled {
+                continue;
+            }
+            let act = sec.action.trim().to_ascii_lowercase();
+            let ct = sec.connection_type.trim().to_ascii_lowercase();
+            if matches!(
+                act.as_str(),
+                "desync" | "direct" | "bypass" | "block" | "dns" | "hosts"
+            ) || matches!(
+                ct.as_str(),
+                "desync" | "direct" | "bypass" | "block" | "dns" | "hosts"
+            ) {
+                continue;
+            }
+        }
+        if src.source_type.trim().eq_ignore_ascii_case("desync") {
+            continue;
+        }
+        for (tag, out_val, _) in all_built.get(&src.id).map(Vec::as_slice).unwrap_or(&[]) {
+            let p = out_val
+                .get("type")
+                .and_then(Value::as_str)
+                .unwrap_or("vless")
+                .to_string();
+            if p.trim().eq_ignore_ascii_case("desync") {
+                continue;
+            }
+            if !seen.insert(tag.clone()) {
+                continue;
+            }
+            if let Some(active) = active_proxies
+                && !active.contains(tag.as_str())
+            {
+                skipped.push((tag.clone(), owner_sec.clone(), p));
+                continue;
+            }
+            targets.push((tag.clone(), owner_sec.clone(), p));
+        }
+    }
+    (targets, skipped)
+}
+
 #[cfg(feature = "server-inbounds")]
 fn build_check_inbounds_result(d: &crate::store::RouterStoreData) -> Value {
     let candidates = crate::core_mgr::CoreManager::candidate_runtime_core_config_paths(
@@ -6470,7 +6537,7 @@ fn build_check_inbounds_result(d: &crate::store::RouterStoreData) -> Value {
         };
         let listen_port = if is_ts { 0 } else { srv.listen_port };
         let expected_type = inbound_expected_type(&srv.protocol).to_string();
-        let required_proto = inbound_required_proto(srv).to_string();
+        let mut required_proto = inbound_required_proto(srv).to_string();
         let routing_mode = if is_native_ts {
             "native".to_string()
         } else if srv.routing_mode.trim().is_empty() {
@@ -6523,6 +6590,12 @@ fn build_check_inbounds_result(d: &crate::store::RouterStoreData) -> Value {
                 runtime_port =
                     u64::from(crate::yaml_codec::extract_inbound_port(entry).unwrap_or(0));
             }
+        }
+        if !is_ts
+            && !runtime_type.is_empty()
+            && inbound_proto_is_udp(&runtime_type, srv.trusttunnel_quic)
+        {
+            required_proto = "udp".to_string();
         }
 
         let runtime_ok = if runtime_exists == 1 {
@@ -7936,9 +8009,9 @@ async fn execute_cli_part_early(
             } else {
                 let mut summary = NftTableSummary::default();
                 if let Ok(Ok(out)) = tokio::time::timeout(
-                    Duration::from_secs(3),
+                    Duration::from_secs(5),
                     Command::new("nft")
-                        .args(["list", "table", "inet", "TachyonTable"])
+                        .args(["-t", "list", "table", "inet", "TachyonTable"])
                         .output(),
                 )
                 .await
@@ -7946,7 +8019,28 @@ async fn execute_cli_part_early(
                 {
                     let text = String::from_utf8_lossy(&out.stdout);
                     summary = parse_nft_table_summary(&text);
+                } else {
+                    let mut combined = String::new();
+                    for chain in ["prerouting", "mangle_output"] {
+                        if let Ok(Ok(out)) = tokio::time::timeout(
+                            Duration::from_secs(3),
+                            Command::new("nft")
+                                .args(["list", "chain", "inet", "TachyonTable", chain])
+                                .output(),
+                        )
+                        .await
+                            && out.status.success()
+                        {
+                            combined.push_str(&String::from_utf8_lossy(&out.stdout));
+                            combined.push('\n');
+                        }
+                    }
+                    if !combined.is_empty() {
+                        summary = parse_nft_table_summary(&combined);
+                    }
                 }
+                let table_active =
+                    table_active || (summary.has_mangle && summary.mangle_rules_count > 0);
                 let rules_mangle_exist =
                     table_active && summary.has_mangle && summary.mangle_rules_count > 0;
                 let rules_mangle_counters = rules_mangle_exist
@@ -11409,24 +11503,24 @@ async fn execute_cli_part_routes_state(
         }
         "server_probe_all" => {
             let test_url = url_encode_component(&d.settings.latency_test_url);
-            let mut targets: Vec<(String, String, String)> = Vec::new();
-            let mut seen = std::collections::HashSet::new();
-            let all_built = crate::config_gen::build_all_source_outbounds(d);
-            for (owner_sec, src, _) in collect_section_sources_with_owner(d, "all") {
-                for (tag, out_val, _) in all_built.get(&src.id).map(Vec::as_slice).unwrap_or(&[]) {
-                    if seen.insert(tag.clone()) {
-                        let p = out_val
-                            .get("type")
-                            .and_then(Value::as_str)
-                            .unwrap_or("vless")
-                            .to_string();
-                        targets.push((tag.clone(), owner_sec.clone(), p));
-                    }
-                }
-            }
+            let active_proxies = core
+                .clash_request("GET", "/proxies", None)
+                .await
+                .ok()
+                .and_then(|v| {
+                    v.get("proxies").and_then(Value::as_object).map(|m| {
+                        m.keys()
+                            .cloned()
+                            .collect::<std::collections::HashSet<String>>()
+                    })
+                });
+            let (targets, skipped_targets) =
+                select_server_probe_targets(d, active_proxies.as_ref());
             let mut results = Vec::new();
             let mut ok_count = 0usize;
+            let mut probed_count = 0usize;
             for (tag, owner_sec, proto) in targets {
+                probed_count += 1;
                 let encoded_tag = url_encode_component(&tag);
                 let path = format!("/proxies/{encoded_tag}/delay?url={test_url}&timeout=2500");
                 let (ok, ms, err_msg) = match core.clash_request("GET", &path, None).await {
@@ -11450,15 +11544,28 @@ async fn execute_cli_part_routes_state(
                     "section": owner_sec,
                     "type": proto,
                     "ok": ok,
+                    "skipped": false,
                     "latency_ms": ms,
                     "error": err_msg
                 }));
             }
-            let count = results.len();
+            let skipped_count = skipped_targets.len();
+            for (tag, owner_sec, proto) in skipped_targets {
+                results.push(json!({
+                    "tag": tag,
+                    "section": owner_sec,
+                    "type": proto,
+                    "ok": false,
+                    "skipped": true,
+                    "latency_ms": 0,
+                    "error": "not_materialized_in_core"
+                }));
+            }
             json!({
-                "total_probed": count,
+                "total_probed": probed_count,
                 "successful": ok_count,
-                "failed": count.saturating_sub(ok_count),
+                "failed": probed_count.saturating_sub(ok_count),
+                "skipped": skipped_count,
                 "results": results
             })
         }

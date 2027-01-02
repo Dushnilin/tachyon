@@ -880,6 +880,18 @@ describe('native UI primitives', () => {
       expect.arrayContaining(['youtube', 'discord', 'telegram', 'meta', 'twitter', 'spotify']),
     );
 
+    // Selected rule-set chips stay visible on default tab + category counter badge + remove button
+    const onSingleChange = vi.fn();
+    const singleRoot = mount(<CommunityListPicker values={['google_ai']} onChange={onSingleChange} />);
+    const selectedBar = singleRoot.querySelector('[data-selected-rulesets]');
+    expect(selectedBar?.textContent).toContain('Google AI (Gemini / NotebookLM)');
+    const aiCatBtn = singleRoot.querySelector('[data-ruleset-cat="ai"]');
+    expect(aiCatBtn?.textContent).toContain('(1)');
+    act(() => {
+      (singleRoot.querySelector('[data-remove-ruleset="google_ai"]') as HTMLButtonElement).click();
+    });
+    expect(onSingleChange).toHaveBeenCalledWith([]);
+
     // 3. ConfigHistoryModal: LKG guard, undo latest, checking/unverified badges, non-working rollback=before, diff empty labels, retry button
     const histListSpy = vi
       .spyOn(endpoints.history, 'list')

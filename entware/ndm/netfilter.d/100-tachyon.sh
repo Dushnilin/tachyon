@@ -60,6 +60,23 @@ _daemon_running() {
 # return empty string (never md5sum of empty input) so reconcile always runs.
 _filter_tproxy_ip_rules() {
     awk '
+        BEGIN {
+            split("/etc/iproute2/rt_tables /opt/etc/iproute2/rt_tables /usr/share/iproute2/rt_tables", rt_files, " ")
+            for (fi in rt_files) {
+                fp_rt = rt_files[fi]
+                while ((getline rline < fp_rt) > 0) {
+                    sub(/#.*$/, "", rline)
+                    sub(/^[ \t]+/, "", rline)
+                    sub(/[ \t]+$/, "", rline)
+                    if (rline == "") continue
+                    rn = split(rline, rf, /[ \t]+/)
+                    if (rn >= 2 && rf[1] == "100" && rf[2] != "") {
+                        tbl100[tolower(rf[2])] = 1
+                    }
+                }
+                close(fp_rt)
+            }
+        }
         {
             low = tolower($0)
             sub(/^[ \t]+/, "", low)
@@ -69,7 +86,7 @@ _filter_tproxy_ip_rules() {
             mark_ok = 0
             for (i = 1; i <= n; i++) {
                 if ((tok[i] == "lookup" || tok[i] == "table") && i < n) {
-                    if (tok[i+1] == "100" || tok[i+1] == "tachyon" || tok[i+1] == "main") {
+                    if (tok[i+1] == "100" || tok[i+1] == "tachyon" || (tok[i+1] in tbl100) || tok[i+1] == "main") {
                         tbl_ok = 1
                     }
                 }
@@ -99,21 +116,39 @@ _filter_tproxy_ip_rules() {
 }
 
 _ip4_tproxy_rpdb_healthy() {
-    ip -4 rule show 2>/dev/null | awk '
-        BEGIN { lo_ok = 0; lan_ok = 0; router_ok = 0; legacy = 0; min_main = 32766 }
+    _hp_ip_bin="$(_resolve_ip_bin 2>/dev/null || true)"
+    "${_hp_ip_bin:-ip}" -4 rule show 2>/dev/null | awk '
+        BEGIN {
+            lo_ok = 0; lan_ok = 0; router_ok = 0; legacy = 0; min_main = 32766
+            split("/etc/iproute2/rt_tables /opt/etc/iproute2/rt_tables /usr/share/iproute2/rt_tables", rt_files, " ")
+            for (fi in rt_files) {
+                fp_rt = rt_files[fi]
+                while ((getline rline < fp_rt) > 0) {
+                    sub(/#.*$/, "", rline)
+                    sub(/^[ \t]+/, "", rline)
+                    sub(/[ \t]+$/, "", rline)
+                    if (rline == "") continue
+                    rn = split(rline, rf, /[ \t]+/)
+                    if (rn >= 2 && rf[1] == "100" && rf[2] != "") {
+                        tbl100[tolower(rf[2])] = 1
+                    }
+                }
+                close(fp_rt)
+            }
+        }
         {
             low = tolower($0)
             sub(/^[ \t]+/, "", low)
             sub(/[ \t]+$/, "", low)
             n = split(low, tok, /[ \t]+/)
-            # 1) Detect any leftover legacy 0x04000000 rule (either table 100/tachyon or iif lo -> main)
+            # 1) Detect any leftover legacy 0x04000000 rule (either table 100/tachyon/rt_tables alias or iif lo -> main)
             leg_tbl = 0
             leg_main = 0
             leg_iif_lo = 0
             leg_mark = 0
             for (j = 1; j <= n; j++) {
                 if ((tok[j] == "lookup" || tok[j] == "table") && j < n) {
-                    if (tok[j+1] == "100" || tok[j+1] == "tachyon") leg_tbl = 1
+                    if (tok[j+1] == "100" || tok[j+1] == "tachyon" || (tok[j+1] in tbl100)) leg_tbl = 1
                     if (tok[j+1] == "main") leg_main = 1
                 }
                 if (tok[j] == "iif" && j < n && tok[j+1] == "lo") {
@@ -202,7 +237,7 @@ _ip4_tproxy_rpdb_healthy() {
             }
 
             # 4) Strict allowlist for global unscoped bit-masked LAN (pref 98, 20000000) and router (pref 99, 10000000) rules:
-            #    <pref>: from all fwmark <val>/<mask> (lookup|table) (100|tachyon) [proto <p>]
+            #    <pref>: from all fwmark <val>/<mask> (lookup|table) (100|tachyon|<rt_tables alias>) [proto <p>]
             i = 2
             strict_ok = 1
             saw_from = 0
@@ -230,7 +265,7 @@ _ip4_tproxy_rpdb_healthy() {
                     saw_mark = 1
                     i += 2
                 } else if (tok[i] == "lookup" || tok[i] == "table") {
-                    if (saw_tbl || i >= n || (tok[i+1] != "100" && tok[i+1] != "tachyon")) { strict_ok = 0; break }
+                    if (saw_tbl || i >= n || (tok[i+1] != "100" && tok[i+1] != "tachyon" && !(tok[i+1] in tbl100))) { strict_ok = 0; break }
                     saw_tbl = 1
                     i += 2
                 } else if (tok[i] == "proto") {

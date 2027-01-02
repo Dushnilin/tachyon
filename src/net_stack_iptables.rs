@@ -3050,6 +3050,7 @@ const EMBEDDED_NDM_NETFILTER_HOOK: &str = include_str!("../entware/ndm/netfilter
 const KNOWN_SHIPPED_NDM_NETFILTER_HOOK_SHA256S: &[&str] = &[
     "3f75451018a2fbd6612243980415aa6b812f971a3f512ca6ee8bda09eaffecb4",
     "32fa17e3773f6732b814a4754d763df8bd7d099c7f98bd76893539f8496ffdea",
+    "3648d6eb0770083978bdcc42f46d266b19247cf72b4dbc9d983ce9097e50217f",
 ];
 const KNOWN_SHIPPED_NDM_IFSTATE_HOOK_SHA256S: &[&str] =
     &["92fb40f0110bf7caee99f8d84de3c8f47dab00ad2804ca3b06218feaccbf4629"];
@@ -6035,6 +6036,11 @@ Chain TACHYON_OUTPUT (1 references)
         //     must be rejected even when `prev_share_template` is absent (bijection round-trip check).
         let embedded_hash = sha256_hex(EMBEDDED_NDM_NETFILTER_HOOK.as_bytes());
         let embedded_rendered = render_ndm_hook_for_root(EMBEDDED_NDM_NETFILTER_HOOK, &custom_root);
+        assert!(
+            EMBEDDED_NDM_NETFILTER_HOOK.contains("rt_tables")
+                && EMBEDDED_NDM_NETFILTER_HOOK.contains("tbl100"),
+            "embedded NDM netfilter hook must resolve rt_tables aliases for table 100"
+        );
         assert!(is_unmodified_shipped_ndm_hook_with_hashes(
             &embedded_rendered,
             &custom_root,

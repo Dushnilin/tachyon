@@ -4738,6 +4738,59 @@ fn test_remediation_helpers_and_routing_rules() {
     assert!(check_routing_table_rules_output(ok_rules, ok_route, "tproxy").is_ok());
     assert!(check_routing_table_rules_output("0: from all lookup local\n", "", "tproxy").is_err());
 
+    // Merlin rt_tables alias support (100 wan0)
+    let merlin_rules =
+        "0:\tfrom all lookup local\n98:\tfrom all fwmark 0x20000000/0x20000000 lookup wan0\n";
+    let aliases = vec!["wan0".to_string()];
+    assert!(
+        check_routing_table_rules_output_with_aliases(merlin_rules, ok_route, "tproxy", &aliases)
+            .is_ok()
+    );
+    assert!(
+        check_routing_table_rules_output_with_aliases(merlin_rules, ok_route, "tproxy", &[])
+            .is_err()
+    );
+    let wrong_table_rules =
+        "0:\tfrom all lookup local\n98:\tfrom all fwmark 0x20000000/0x20000000 lookup 1000\n";
+    assert!(
+        check_routing_table_rules_output_with_aliases(
+            wrong_table_rules,
+            ok_route,
+            "tproxy",
+            &aliases
+        )
+        .is_err()
+    );
+
+    // Backup section with ignore_order_conflicts must not be hoisted above match_all
+    let mut order_store = RouterStoreData::empty_base();
+    order_store.sections.push(crate::store::RoutingSection {
+        id: "ca_main".into(),
+        enabled: true,
+        action: "connection".into(),
+        connection_type: "proxy".into(),
+        match_all: true,
+        ..Default::default()
+    });
+    order_store.sections.push(crate::store::RoutingSection {
+        id: "backup_parked".into(),
+        enabled: true,
+        action: "connection".into(),
+        connection_type: "proxy".into(),
+        ignore_order_conflicts: true,
+        ..Default::default()
+    });
+    order_store.sections.push(crate::store::RoutingSection {
+        id: "specific_move".into(),
+        enabled: true,
+        action: "bypass".into(),
+        connection_type: "direct".into(),
+        ..Default::default()
+    });
+    assert_eq!(reorder_shadowed_sections_in_store(&mut order_store), 1);
+    let ids: Vec<&str> = order_store.sections.iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(ids, vec!["specific_move", "ca_main", "backup_parked"]);
+
     // Non-colliding FakeIP CIDR selection
     let chosen = select_non_colliding_fakeip_cidr_with("198.18.0.0/15", |c| c == "198.18.0.0/15");
     assert!(chosen.is_some());

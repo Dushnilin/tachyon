@@ -188,16 +188,29 @@ pub async fn apply_quick_fix(
 }
 
 #[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
-pub(crate) fn check_routing_table_rules_output(
+pub(crate) fn check_routing_table_rules_output_with_aliases(
     ip_rule_out: &str,
     ip_route_out: &str,
     proxy_mode: &str,
+    table_aliases: &[String],
 ) -> Result<(), String> {
     let mode = proxy_mode.trim().to_ascii_lowercase();
     if mode == "tproxy" || mode == "ebpf" {
         let has_rule = ip_rule_out.lines().any(|l| {
             let low = l.to_ascii_lowercase();
-            (low.contains("fwmark") || low.contains("mark")) && low.contains("lookup 100")
+            let has_mark = low.contains("fwmark") || low.contains("mark");
+            if !has_mark {
+                return false;
+            }
+            let tokens: Vec<&str> = low.split_whitespace().collect();
+            tokens.windows(2).any(|pair| {
+                (pair[0] == "lookup" || pair[0] == "table")
+                    && (pair[1] == "100"
+                        || pair[1] == "tachyon"
+                        || table_aliases
+                            .iter()
+                            .any(|a| a.eq_ignore_ascii_case(pair[1])))
+            })
         });
         let has_local_route = ip_route_out
             .lines()
@@ -210,6 +223,16 @@ pub(crate) fn check_routing_table_rules_output(
         }
     }
     Ok(())
+}
+
+#[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
+pub(crate) fn check_routing_table_rules_output(
+    ip_rule_out: &str,
+    ip_route_out: &str,
+    proxy_mode: &str,
+) -> Result<(), String> {
+    let aliases = crate::net_stack::tproxy_route_table_aliases();
+    check_routing_table_rules_output_with_aliases(ip_rule_out, ip_route_out, proxy_mode, aliases)
 }
 
 pub(crate) fn parse_http_date_rfc2822(raw: &str) -> Option<i64> {
@@ -521,6 +544,7 @@ pub(crate) fn reorder_shadowed_sections_in_store(store: &mut RouterStoreData) ->
     for (idx, sec) in store.sections.iter().enumerate().skip(ca_idx + 1) {
         if sec.enabled
             && !sec.match_all
+            && !sec.ignore_order_conflicts
             && !matches!(
                 sec.action.trim().to_ascii_lowercase().as_str(),
                 "dns" | "hosts"

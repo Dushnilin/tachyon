@@ -11348,7 +11348,7 @@ fn push_rt_tables_aliases_from_str(names: &mut Vec<String>, content: &str) {
 
 /// Firmware `rt_tables` aliases (e.g. `wan0`) that resolve to the numeric TPROXY
 /// route table (`100`). Read once per process from standard iproute2 locations.
-fn tproxy_route_table_aliases() -> &'static [String] {
+pub(crate) fn tproxy_route_table_aliases() -> &'static [String] {
     static ALIASES: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
     ALIASES.get_or_init(|| {
         let mut names = Vec::new();
@@ -12381,6 +12381,42 @@ pub(crate) fn nft_table_output_has_tproxy_chain(text: &str) -> bool {
 
 pub(crate) fn nft_tables_list_has_tachyon_table(text: &str) -> bool {
     text.lines().any(|l| l.trim() == "table inet TachyonTable")
+}
+
+pub(crate) async fn diagnose_nft_tproxy_inactive_reason(proxy_mode: &str) -> &'static str {
+    if cfg!(not(target_os = "linux")) {
+        return "not_linux";
+    }
+    let mode_lc = proxy_mode.trim().to_ascii_lowercase();
+    let require_tproxy_chain =
+        mode_lc == "tproxy" || (mode_lc == "ebpf" && ebpf_runtime_fallback_active());
+    let mut cmd = Command::new("nft");
+    cmd.args(["-t", "list", "table", "inet", "TachyonTable"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let table_ok = match tokio::time::timeout(std::time::Duration::from_secs(5), cmd.output()).await
+    {
+        Ok(Ok(o)) if o.status.success() => {
+            if require_tproxy_chain {
+                let text = String::from_utf8_lossy(&o.stdout);
+                if !nft_table_output_has_tproxy_chain(&text) {
+                    return "missing_tproxy_chain";
+                }
+            }
+            true
+        }
+        _ => false,
+    };
+    if !table_ok {
+        return "missing_table_or_nft_timeout";
+    }
+    if mode_lc == "tproxy" || mode_lc == "ebpf" {
+        let ipv6_active = LAST_TPROXY_IPV6_APPLIED.load(std::sync::atomic::Ordering::Relaxed);
+        if !inspect_tproxy_policy_routing_active(ipv6_active).await {
+            return "missing_ip_rule_or_route_100";
+        }
+    }
+    "unknown"
 }
 
 pub async fn check_nft_table_active_for_mode(proxy_mode: &str) -> bool {

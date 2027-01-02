@@ -1041,6 +1041,8 @@ pub struct RoutingSection {
     #[serde(default)]
     pub selector_auto_failover: bool,
     #[serde(default)]
+    pub ignore_order_conflicts: bool,
+    #[serde(default)]
     pub section_health_url: String,
     #[serde(default)]
     pub interfaces: Vec<String>,

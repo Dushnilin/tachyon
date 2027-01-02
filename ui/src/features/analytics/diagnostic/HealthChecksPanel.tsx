@@ -362,7 +362,13 @@ export function HealthChecksPanel({
           const proto = s(it, 'protocol');
           const listen = s(it, 'listen', '0.0.0.0');
           const port = n(it, 'listen_port');
-          const reqProto = s(it, 'required_proto', proto === 'awg' || proto === 'wireguard' ? 'udp' : 'tcp');
+          const reqProto = s(
+            it,
+            'required_proto',
+            ['awg', 'wireguard', 'hysteria2', 'tuic', 'masque', 'wdtt', 'csqtt', 'qwdtt'].includes(proto.toLowerCase())
+              ? 'udp'
+              : 'tcp',
+          );
           const routesOk = b(it, 'routes_configured', true);
           items.push(row(`${pfx} ${tr('Созданный inbound', 'Generated inbound')}`, `${s(it, 'tag')} [${proto}]`, b(it, 'runtime_ok', true) ? 'ok' : 'error'));
           if (proto === 'tailscale' || proto === 'json_inbound') {

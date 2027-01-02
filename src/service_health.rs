@@ -304,7 +304,6 @@ pub struct ServiceHealthEvaluation {
 
 #[derive(Debug, Clone, Default)]
 struct RawOutboundStats {
-    kind: String,
     dial_ok: u64,
     dial_fail: u64,
     ewma_ms: u64,
@@ -1057,12 +1056,6 @@ fn parse_raw_outbounds(health_val: Option<&Value>) -> HashMap<String, RawOutboun
         map.insert(
             tag,
             RawOutboundStats {
-                kind: o
-                    .get("type")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .trim()
-                    .to_string(),
                 dial_ok: o.get("dial_ok").and_then(Value::as_u64).unwrap_or(0),
                 dial_fail: o.get("dial_fail").and_then(Value::as_u64).unwrap_or(0),
                 ewma_ms: o
@@ -1264,38 +1257,31 @@ fn is_section_manual_pinned(
     selected_map: &HashMap<String, String>,
     raw_outbounds: &HashMap<String, RawOutboundStats>,
 ) -> bool {
+    if !settings.selector_auto_failover || !sec.selector_auto_failover {
+        return true;
+    }
     let sel_mode = sec.section_selection_mode.trim().to_ascii_lowercase();
-    if matches!(sel_mode.as_str(), "manual" | "default")
-        || !settings.selector_auto_failover
-        || !sec.selector_auto_failover
-    {
-        return true;
-    }
     let active = sec.active_selected_tag.trim();
-    if !active.is_empty() && !is_group_tag(active) {
-        return true;
-    }
-    // Also detect runtime Clash API / Temp Override manual pins on `sel-*` when a balancer group exists.
-    if let Some(live_sel) = selected_map.get(selector_tag)
-        && !live_sel.trim().is_empty()
-        && !is_group_tag(live_sel.trim())
-    {
-        let auto_bal = format!("bal-{}-auto-failover", sec.id);
-        if raw_outbounds.contains_key(&auto_bal)
-            || raw_outbounds
-                .get(selector_tag)
-                .is_some_and(|st| st.kind.eq_ignore_ascii_case("Selector"))
-                && sec.has_backup_candidates
-        {
-            // If selector has a balancer member configured, a direct leaf selection means runtime pin.
-            let has_balancer_member = raw_outbounds
-                .keys()
-                .any(|k| k == &auto_bal || k.starts_with(&format!("bal-{}-", sec.id)));
-            if has_balancer_member {
-                return true;
-            }
+    let auto_bal = format!("bal-{}-auto-failover", sec.id);
+    let has_balancer_member = raw_outbounds
+        .keys()
+        .any(|k| k == &auto_bal || k.starts_with(&format!("bal-{}-", sec.id)));
+    if has_balancer_member || sel_mode == "priority_failover" {
+        if !active.is_empty() && !is_group_tag(active) {
+            return true;
         }
+        // Detect runtime Clash API / Temp Override manual pins on `sel-*` when a balancer group exists.
+        if has_balancer_member
+            && let Some(live_sel) = selected_map.get(selector_tag)
+            && !live_sel.trim().is_empty()
+            && !is_group_tag(live_sel.trim())
+        {
+            return true;
+        }
+        return false;
     }
+    // Without balancers, `selector_auto_failover` on both global settings and section
+    // allows Assist mode to recover a manual selector from a failed leaf.
     false
 }
 
@@ -1647,14 +1633,13 @@ mod tests {
         single_sec.fallback_single_outbound = "only-node".to_string();
         single_sec.has_backup_candidates = false;
 
+        let mut pinned_sec = sample_section("pinned", "manual", "node-pin");
+        pinned_sec.selector_auto_failover = false;
+
         let mut all_bad_sec = sample_section("multi", "priority_failover", "");
         all_bad_sec.id = "multi".to_string();
 
-        let secs = vec![
-            sample_section("pinned", "manual", "node-pin"),
-            single_sec,
-            all_bad_sec,
-        ];
+        let secs = vec![pinned_sec, single_sec, all_bad_sec];
 
         let health1 = json!({
             "outbounds": [
@@ -1714,6 +1699,76 @@ mod tests {
                 "manual-pinned, single-node (no backup), and all-down groups must emit zero switch recommendations"
             );
         }
+    }
+
+    #[test]
+    fn test_manual_selector_auto_failover_without_balancer_recovers_on_outage() {
+        let mut engine = ServiceHealthEngine::new();
+        let settings = default_settings();
+        let mut sec = sample_section("manual_fo", "manual", "node-fi");
+        sec.selector_auto_failover = true;
+        sec.has_backup_candidates = true;
+        let secs = vec![sec];
+
+        let health1 = json!({
+            "outbounds": [
+                {"tag": "sel-manual_fo", "type": "Selector", "selected": "node-fi"},
+                {"tag": "node-fi", "dial_ok": 0, "dial_fail": 3},
+                {"tag": "node-de", "dial_ok": 5, "dial_fail": 0}
+            ]
+        });
+        let health2 = json!({
+            "outbounds": [
+                {"tag": "sel-manual_fo", "type": "Selector", "selected": "node-fi"},
+                {"tag": "node-fi", "dial_ok": 0, "dial_fail": 6},
+                {"tag": "node-de", "dial_ok": 8, "dial_fail": 0}
+            ]
+        });
+
+        let ev1 = engine.evaluate(ServiceHealthInput {
+            now: 4000,
+            mode: ServiceHealthMode::Assist,
+            settings: &settings,
+            sections: &secs,
+            core_running: true,
+            core_pid: Some(99),
+            core_uptime_secs: 4000,
+            wan_healthy: true,
+            dns_healthy: true,
+            firewall_ok: true,
+            health_val: Some(&health1),
+            anomalies_val: None,
+            flight_val: None,
+            failover_val: None,
+        });
+        assert!(!ev1.summary.sections[0].manual_pinned);
+
+        let ev2 = engine.evaluate(ServiceHealthInput {
+            now: 4015,
+            mode: ServiceHealthMode::Assist,
+            settings: &settings,
+            sections: &secs,
+            core_running: true,
+            core_pid: Some(99),
+            core_uptime_secs: 4015,
+            wan_healthy: true,
+            dns_healthy: true,
+            firewall_ok: true,
+            health_val: Some(&health2),
+            anomalies_val: None,
+            flight_val: None,
+            failover_val: None,
+        });
+        assert!(!ev2.summary.sections[0].manual_pinned);
+        assert!(ev2.recommendations.iter().any(|r| matches!(
+            r,
+            AssistRecommendation::RecoverSectionSelector {
+                section_id,
+                selector_tag,
+                failed_leaf,
+                ..
+            } if section_id == "manual_fo" && selector_tag == "sel-manual_fo" && failed_leaf == "node-fi"
+        )));
     }
 
     #[test]

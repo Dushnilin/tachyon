@@ -306,6 +306,15 @@ function compileOptRegex(raw: string): RegExp | null {
   }
 }
 
+function compileOptRegexList(values: string[]): RegExp[] {
+  const out: RegExp[] = [];
+  for (const raw of values) {
+    const rx = compileOptRegex(raw);
+    if (rx) out.push(rx);
+  }
+  return out;
+}
+
 export function matchGroupNodes(grp: JsonRecord, sources: JsonRecord[]): ParsedSourceNode[] {
   const refs = new Set([
     ...parseStringList(grp.source_refs),
@@ -313,12 +322,22 @@ export function matchGroupNodes(grp: JsonRecord, sources: JsonRecord[]): ParsedS
     ...parseStringList(grp.backup_refs),
   ]);
   const pool = refs.size > 0 ? sources.filter((s) => refs.has(entityId(s))) : sources;
-  const fm = asString(grp.filter_mode, 'include').toLowerCase();
+  const fm = asString(grp.filter_mode, 'mixed').trim().toLowerCase() || 'mixed';
   const applyInc = fm === 'include' || fm === 'mixed';
   const applyExc = fm === 'exclude' || fm === 'mixed';
 
-  const incCountries = parseStringList(grp.include_country_flags).map((x) => x.toUpperCase());
-  const excCountries = parseStringList(grp.exclude_country_flags).map((x) => x.toUpperCase());
+  const incCountries = Array.from(
+    new Set([
+      ...parseStringList(grp.include_country_flags),
+      ...parseStringList(grp.include_countries),
+    ]),
+  ).map((x) => x.toUpperCase());
+  const excCountries = Array.from(
+    new Set([
+      ...parseStringList(grp.exclude_country_flags),
+      ...parseStringList(grp.exclude_countries),
+    ]),
+  ).map((x) => x.toUpperCase());
   const incSrv = new Set(parseStringList(grp.include_servers).map((x) => x.toLowerCase()));
   const excSrv = new Set(parseStringList(grp.exclude_servers).map((x) => x.toLowerCase()));
   const incProto = parseStringList(grp.include_protocols).map((x) => x.toUpperCase());
@@ -331,8 +350,14 @@ export function matchGroupNodes(grp: JsonRecord, sources: JsonRecord[]): ParsedS
   const excPorts = parseStringList(grp.exclude_ports);
   const incPrefs = parseStringList(grp.include_prefixes).map((x) => x.toLowerCase());
   const excPrefs = parseStringList(grp.exclude_prefixes).map((x) => x.toLowerCase());
-  const incRx = compileOptRegex(asString(grp.include_name_regex));
-  const excRx = compileOptRegex(asString(grp.exclude_name_regex));
+  const incRxList = compileOptRegexList([
+    ...parseStringList(grp.include_regex),
+    asString(grp.include_name_regex),
+  ]);
+  const excRxList = compileOptRegexList([
+    ...parseStringList(grp.exclude_regex),
+    asString(grp.exclude_name_regex),
+  ]);
 
   const out: ParsedSourceNode[] = [];
   for (const s of pool) {
@@ -349,7 +374,7 @@ export function matchGroupNodes(grp: JsonRecord, sources: JsonRecord[]): ParsedS
           if (incSec.length && (!n.security || !incSec.includes(n.security))) continue;
           if (incPorts.length && !portMatchesGroupSpec(n.port, incPorts)) continue;
           if (incPrefs.length && !incPrefs.some((p) => tagLow.includes(p) || (srcPfx && srcPfx === p))) continue;
-          if (incRx && !incRx.test(n.tag)) continue;
+          if (incRxList.length > 0 && !incRxList.some((rx) => rx.test(n.tag))) continue;
         }
         if (applyExc) {
           if (excSrv.size && excSrv.has(tagLow)) continue;
@@ -359,7 +384,7 @@ export function matchGroupNodes(grp: JsonRecord, sources: JsonRecord[]): ParsedS
           if (excSec.length && n.security && excSec.includes(n.security)) continue;
           if (excPorts.length && portMatchesGroupSpec(n.port, excPorts)) continue;
           if (excPrefs.length && excPrefs.some((p) => tagLow.includes(p) || (srcPfx && srcPfx === p))) continue;
-          if (excRx && excRx.test(n.tag)) continue;
+          if (excRxList.length > 0 && excRxList.some((rx) => rx.test(n.tag))) continue;
         }
       }
       out.push(n);
@@ -375,9 +400,33 @@ export function summarizeOutboundGroup(grp: JsonRecord, sources: JsonRecord[]): 
     const names = srcIds.map((id) => entityLabel(sources.find((s) => entityId(s) === id) ?? { id }));
     parts.push(`${tr('Источники', 'Sources')}: ${names.slice(0, 2).join(', ')}${names.length > 2 ? ` +${names.length - 2}` : ''}`);
   }
+  const incCountries = Array.from(
+    new Set([
+      ...parseStringList(grp.include_country_flags),
+      ...parseStringList(grp.include_countries),
+    ]),
+  );
+  const excCountries = Array.from(
+    new Set([
+      ...parseStringList(grp.exclude_country_flags),
+      ...parseStringList(grp.exclude_countries),
+    ]),
+  );
+  const incRegex = Array.from(
+    new Set([
+      ...parseStringList(grp.include_regex),
+      ...(asString(grp.include_name_regex).trim() ? [asString(grp.include_name_regex).trim()] : []),
+    ]),
+  );
+  const excRegex = Array.from(
+    new Set([
+      ...parseStringList(grp.exclude_regex),
+      ...(asString(grp.exclude_name_regex).trim() ? [asString(grp.exclude_name_regex).trim()] : []),
+    ]),
+  );
   const pairs: Array<[string, string]> = [
-    [tr('Страны', 'Countries'), parseStringList(grp.include_country_flags).join(',')],
-    [tr('Искл. страны', 'Excl. countries'), parseStringList(grp.exclude_country_flags).join(',')],
+    [tr('Страны', 'Countries'), incCountries.join(',')],
+    [tr('Искл. страны', 'Excl. countries'), excCountries.join(',')],
     [tr('Протоколы', 'Protocols'), parseStringList(grp.include_protocols).join(',')],
     [tr('Искл. протоколы', 'Excl. protocols'), parseStringList(grp.exclude_protocols).join(',')],
     [tr('Транспорты', 'Transports'), parseStringList(grp.include_transports).join(',')],
@@ -390,8 +439,8 @@ export function summarizeOutboundGroup(grp: JsonRecord, sources: JsonRecord[]): 
     [tr('Искл. серверы', 'Excl. servers'), parseStringList(grp.exclude_servers).join(',')],
     [tr('Префиксы', 'Prefixes'), parseStringList(grp.include_prefixes).join(',')],
     [tr('Искл. префиксы', 'Excl. prefixes'), parseStringList(grp.exclude_prefixes).join(',')],
-    ['Regex +', asString(grp.include_name_regex).trim()],
-    ['Regex -', asString(grp.exclude_name_regex).trim()],
+    ['Regex +', incRegex.join(' | ')],
+    ['Regex -', excRegex.join(' | ')],
   ];
   for (const [k, v] of pairs) if (v) parts.push(`${k}: ${v}`);
   return parts;

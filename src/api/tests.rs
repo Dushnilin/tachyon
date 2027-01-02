@@ -5108,3 +5108,107 @@ fn test_internal_cli_exec_forwards_engine_status_and_blocks_without_ipc_token() 
         .join()
         .unwrap();
 }
+
+#[test]
+fn test_agent_section_toggle_supports_section_id_and_rejects_missing() {
+    std::thread::Builder::new()
+        .stack_size(8 * 1024 * 1024)
+        .spawn(|| {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            rt.block_on(async {
+                let dir =
+                    std::env::temp_dir().join(format!("tachyon-toggle-api-{}", std::process::id()));
+                let _ = std::fs::remove_dir_all(&dir);
+                std::fs::create_dir_all(&dir).unwrap();
+                let state = AppState::load_or_create(dir.join("tachyon.json")).unwrap();
+                {
+                    let mut d = state.data.write().await;
+                    d.settings.panel_auth_enabled = false;
+                    d.sections.push(crate::store::RoutingSection {
+                        id: "sec_toggle_test".to_string(),
+                        enabled: true,
+                        action: "connection".to_string(),
+                        connection_type: "proxy".to_string(),
+                        ..Default::default()
+                    });
+                }
+                let core = Arc::new(CoreManager::new(Arc::clone(&state)));
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let addr = listener.local_addr().unwrap();
+                let srv = tokio::spawn(run_server_on_listener(
+                    listener,
+                    addr.to_string(),
+                    String::new(),
+                    Arc::clone(&state),
+                    Arc::clone(&core),
+                ));
+
+                let (st_missing, _) = send_http_request(
+                    addr,
+                    "POST",
+                    "/api/agent/v1/section/toggle",
+                    Some(&json!({})),
+                )
+                .await;
+                assert_eq!(st_missing, 400);
+
+                let (st_404, _) = send_http_request(
+                    addr,
+                    "POST",
+                    "/api/agent/v1/section/toggle",
+                    Some(&json!({"section_id": "nonexistent", "enabled": false})),
+                )
+                .await;
+                assert_eq!(st_404, 404);
+
+                let (st_off, val_off) = send_http_request(
+                    addr,
+                    "POST",
+                    "/api/agent/v1/section/toggle",
+                    Some(&json!({"section_id": "sec_toggle_test", "enabled": false})),
+                )
+                .await;
+                assert_eq!(st_off, 200, "{val_off}");
+                assert!(
+                    !state
+                        .data
+                        .read()
+                        .await
+                        .sections
+                        .iter()
+                        .find(|s| s.id == "sec_toggle_test")
+                        .unwrap()
+                        .enabled
+                );
+
+                let (st_on, val_on) = send_http_request(
+                    addr,
+                    "POST",
+                    "/api/agent/v1/section/toggle",
+                    Some(&json!({"id": "sec_toggle_test", "enabled": true})),
+                )
+                .await;
+                assert_eq!(st_on, 200, "{val_on}");
+                assert!(
+                    state
+                        .data
+                        .read()
+                        .await
+                        .sections
+                        .iter()
+                        .find(|s| s.id == "sec_toggle_test")
+                        .unwrap()
+                        .enabled
+                );
+
+                srv.abort();
+                let _ = std::fs::remove_dir_all(&dir);
+            });
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}

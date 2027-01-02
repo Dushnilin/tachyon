@@ -131,11 +131,17 @@ function StabilityModalContent({ modalId }: { modalId: string }) {
     setProbingAll(true);
     try {
       const res = asRecord(await endpoints.diagnostics.serverProbeAll());
+      const skipped = asNumber(res.skipped, 0);
       showToast(
-        tr(
-          `Проверено ${asNumber(res.total_probed, 0)}: онлайн ${asNumber(res.successful, 0)}, сбои ${asNumber(res.failed, 0)}`,
-          `Probed ${asNumber(res.total_probed, 0)}: ${asNumber(res.successful, 0)} online, ${asNumber(res.failed, 0)} failed`,
-        ),
+        skipped > 0
+          ? tr(
+              `Проверено ${asNumber(res.total_probed, 0)}: онлайн ${asNumber(res.successful, 0)}, сбои ${asNumber(res.failed, 0)}, пропущено ${skipped}`,
+              `Probed ${asNumber(res.total_probed, 0)}: ${asNumber(res.successful, 0)} online, ${asNumber(res.failed, 0)} failed, ${skipped} skipped`,
+            )
+          : tr(
+              `Проверено ${asNumber(res.total_probed, 0)}: онлайн ${asNumber(res.successful, 0)}, сбои ${asNumber(res.failed, 0)}`,
+              `Probed ${asNumber(res.total_probed, 0)}: ${asNumber(res.successful, 0)} online, ${asNumber(res.failed, 0)} failed`,
+            ),
         'success',
       );
       await loadAll();

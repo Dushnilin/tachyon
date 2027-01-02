@@ -9,7 +9,7 @@ import type { Lang } from './api/types';
 import { LoginScreen } from './components/LoginScreen';
 import { ModalHost } from './components/Modal';
 import { ToastHost } from './components/ToastHost';
-import { initI18n } from './i18n';
+import { initI18n, useLang } from './i18n';
 import { AppShell } from './shell/AppShell';
 import { appStore, useAppSelector } from './store/appStore';
 import { draftStore } from './store/draftStore';
@@ -17,6 +17,7 @@ import { closeAllModals } from './store/modalStore';
 import { applyThemeConfig, loadThemeConfig } from './theme/engine';
 
 function App() {
+  useLang();
   const authRequired = useAppSelector((s) => s.authRequired);
 
   return (

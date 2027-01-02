@@ -2650,6 +2650,9 @@ impl RouterStoreData {
                         selector_auto_failover: b
                             .opt("selector_auto_failover")
                             .is_some_and(parse_bool),
+                        ignore_order_conflicts: b
+                            .opt("ignore_order_conflicts")
+                            .is_some_and(parse_bool),
                         section_health_url: b.opt("section_health_url").unwrap_or("").to_string(),
                         interfaces: b.list("interfaces"),
                         output_interface: b.opt("output_interface").unwrap_or("").to_string(),

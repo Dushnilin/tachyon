@@ -4116,13 +4116,14 @@ pub async fn check_and_repair_nft_drift(
             (Ok(()), false) => {
                 let msg = match fw_kind {
                     crate::platform::FirewallKind::Iptables => {
-                        "iptables firewall chains still inactive after reconcile"
+                        "iptables firewall chains still inactive after reconcile".to_string()
                     }
                     crate::platform::FirewallKind::Nftables => {
-                        "inet TachyonTable still inactive after reconcile"
+                        let diag = net_stack::diagnose_nft_tproxy_inactive_reason(proxy_mode).await;
+                        format!("inet TachyonTable still inactive after reconcile ({diag})")
                     }
                 };
-                live.push_event("error", "reconciler", msg);
+                live.push_event("error", "reconciler", &msg);
             }
         }
     }

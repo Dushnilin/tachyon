@@ -1999,6 +1999,34 @@ describe('Task 7: Маршруты (StudioDeck, SectionModal, AmneziaPremium, Ru
     expect(
       helpers.matchGroupNodes({ filter_mode: 'disabled', exclude_protocols: ['shadowsocks'] }, sampleSrcs).map((n) => n.tag),
     ).toEqual(['nl-vless', 'de-ss']);
+    expect(
+      helpers
+        .matchGroupNodes(
+          {
+            filter_mode: '',
+            include_regex: ['^de'],
+          },
+          sampleSrcs,
+        )
+        .map((n) => n.tag),
+    ).toEqual(['de-ss']);
+    expect(
+      helpers
+        .matchGroupNodes(
+          {
+            exclude_regex: ['nl'],
+            include_countries: ['DE'],
+          },
+          sampleSrcs,
+        )
+        .map((n) => n.tag),
+    ).toEqual(['de-ss']);
+    expect(
+      helpers.summarizeOutboundGroup(
+        { include_regex: ['^de'], exclude_regex: ['slow'], include_countries: ['DE'] },
+        sampleSrcs,
+      ),
+    ).toEqual(expect.arrayContaining([expect.stringContaining('^de'), expect.stringContaining('slow'), expect.stringContaining('DE')]));
   });
 
   it('SectionModal parity: removes awg_manual, gates tabs/fields per action, supports live Desync profile selection and clean action switching', async () => {

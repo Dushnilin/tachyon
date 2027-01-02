@@ -75,17 +75,21 @@ function GroupEditorModal({
     const excFlags = parseStringList(initial?.exclude_country_flags);
     const excLegacy = parseStringList(initial?.exclude_countries);
     out.exclude_country_flags = excFlags.length > 0 ? excFlags : excLegacy;
+    const incRxArr = parseStringList(initial?.include_regex);
+    const excRxArr = parseStringList(initial?.exclude_regex);
+    const incRxRaw = asString(initial?.include_name_regex).trim();
+    const excRxRaw = asString(initial?.exclude_name_regex).trim();
     return {
       ...out,
       name: asString(initial?.name),
       enabled: initial ? isEnabled(initial) : true,
       fail_policy: asString(initial?.fail_policy, 'last_alive'),
-      filter_mode: asString(initial?.filter_mode, 'include'),
+      filter_mode: asString(initial?.filter_mode, 'mixed'),
       detect_country: asString(
         initial?.detect_server_country_mode || (initial?.detect_server_country === false ? 'disabled' : 'auto'),
       ),
-      include_name_regex: asString(initial?.include_name_regex),
-      exclude_name_regex: asString(initial?.exclude_name_regex),
+      include_name_regex: incRxRaw || (incRxArr.length === 1 ? incRxArr[0] : incRxArr.join('|')),
+      exclude_name_regex: excRxRaw || (excRxArr.length === 1 ? excRxArr[0] : excRxArr.join('|')),
     };
   });
   const patch = (delta: JsonRecord) => setDraft((prev) => ({ ...prev, ...delta }));
@@ -155,14 +159,18 @@ function GroupEditorModal({
     setError('');
     try {
       const dc = asString(draft.detect_country, 'auto');
+      const cleanIncRegex = asString(draft.include_name_regex).trim();
+      const cleanExcRegex = asString(draft.exclude_name_regex).trim();
       const payload: JsonRecord = {
         ...draft,
         id: isNew ? makeId('grp') : entityId(initial),
         name: cleanName,
         detect_server_country: dc !== 'disabled',
         detect_server_country_mode: dc === 'disabled' ? '' : dc,
-        include_name_regex: asString(draft.include_name_regex).trim(),
-        exclude_name_regex: asString(draft.exclude_name_regex).trim(),
+        include_name_regex: cleanIncRegex,
+        exclude_name_regex: cleanExcRegex,
+        include_regex: cleanIncRegex ? [cleanIncRegex] : [],
+        exclude_regex: cleanExcRegex ? [cleanExcRegex] : [],
       };
       delete payload.detect_country;
       const resp = await endpoints.groups.save(payload);

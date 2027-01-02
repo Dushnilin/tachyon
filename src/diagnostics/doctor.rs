@@ -4450,29 +4450,30 @@ pub(super) fn doctor_check_runtime_and_rulesets(
 
     #[cfg(target_os = "linux")]
     if !cfg!(test) && live.core_running && matches!(proxy_mode, "tproxy" | "tun" | "ebpf") {
-        let ip_bin = if Path::new("/usr/sbin/ip").is_file() {
-            "/usr/sbin/ip"
-        } else {
-            "ip"
-        };
-        let rule_out = std::process::Command::new(ip_bin)
+        let rule_out = crate::net_stack::std_ip_command()
             .args(["rule", "show"])
             .output()
             .ok()
             .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
             .unwrap_or_default();
-        let route_out = std::process::Command::new(ip_bin)
+        let route_out = crate::net_stack::std_ip_command()
             .args(["route", "show", "table", "100"])
             .output()
             .ok()
             .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
             .unwrap_or_default();
         if let Err(err_msg) = check_routing_table_rules_output(&rule_out, &route_out, proxy_mode) {
+            let fw_subsystem =
+                if crate::platform::firewall_kind() == crate::platform::FirewallKind::Iptables {
+                    "iptables"
+                } else {
+                    "nftables"
+                };
             push_finding(
                 findings,
                 "routing_table_drift",
                 "critical",
-                "nftables",
+                fw_subsystem,
                 if en {
                     "Policy routing rules (ip rule / table 100) are missing"
                 } else {

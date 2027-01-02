@@ -528,7 +528,9 @@ pub fn analyze_route_guard(
         let cur_class = target_classes[sec_idx].as_str();
         let cur_scoped = section_has_client_or_port_scope(sec, &cond_by_id);
 
-        if let Some((prev_id, prev_class)) = first_unconditional_match_all {
+        if let Some((prev_id, prev_class)) = first_unconditional_match_all
+            && !sec.ignore_order_conflicts
+        {
             let msg = format!(
                 "Section '{}' is placed after unconditional match_all section '{}' and is unreachable",
                 sec.id, prev_id
@@ -567,20 +569,22 @@ pub fn analyze_route_guard(
         collect_explicit_section_rules(sec, &cond_by_id, &mut sec_domains, &mut sec_cidrs);
 
         for (dom, is_full) in &sec_domains {
-            if let Some(prev) = indexed_domains.iter().find(|prev| {
-                prev.target_class != cur_class
-                    && earlier_domain_shadows_later(&prev.domain, prev.is_full, dom)
-                    && !section_excludes_domain(
-                        ordered_sections[prev.sec_idx],
-                        &cond_by_id,
-                        dom,
-                        *is_full,
-                    )
-                    && !section_has_client_or_port_scope(
-                        ordered_sections[prev.sec_idx],
-                        &cond_by_id,
-                    )
-            }) && seen_pair_warnings.insert((prev.sec_id, sec.id.as_str(), "domain"))
+            if !sec.ignore_order_conflicts
+                && let Some(prev) = indexed_domains.iter().find(|prev| {
+                    prev.target_class != cur_class
+                        && earlier_domain_shadows_later(&prev.domain, prev.is_full, dom)
+                        && !section_excludes_domain(
+                            ordered_sections[prev.sec_idx],
+                            &cond_by_id,
+                            dom,
+                            *is_full,
+                        )
+                        && !section_has_client_or_port_scope(
+                            ordered_sections[prev.sec_idx],
+                            &cond_by_id,
+                        )
+                })
+                && seen_pair_warnings.insert((prev.sec_id, sec.id.as_str(), "domain"))
             {
                 push_finding(
                     &mut findings,
@@ -609,15 +613,17 @@ pub fn analyze_route_guard(
         }
 
         for cidr in &sec_cidrs {
-            if let Some(prev) = indexed_cidrs.iter().find(|prev| {
-                prev.target_class != cur_class
-                    && earlier_cidr_shadows_later(&prev.cidr, cidr)
-                    && !section_excludes_cidr(ordered_sections[prev.sec_idx], &cond_by_id, cidr)
-                    && !section_has_client_or_port_scope(
-                        ordered_sections[prev.sec_idx],
-                        &cond_by_id,
-                    )
-            }) && seen_pair_warnings.insert((prev.sec_id, sec.id.as_str(), "cidr"))
+            if !sec.ignore_order_conflicts
+                && let Some(prev) = indexed_cidrs.iter().find(|prev| {
+                    prev.target_class != cur_class
+                        && earlier_cidr_shadows_later(&prev.cidr, cidr)
+                        && !section_excludes_cidr(ordered_sections[prev.sec_idx], &cond_by_id, cidr)
+                        && !section_has_client_or_port_scope(
+                            ordered_sections[prev.sec_idx],
+                            &cond_by_id,
+                        )
+                })
+                && seen_pair_warnings.insert((prev.sec_id, sec.id.as_str(), "cidr"))
             {
                 push_finding(
                     &mut findings,
@@ -1421,6 +1427,99 @@ mod tests {
         assert!(
             section_has_client_or_port_scope(&sec, &cond_by_id),
             "source_policies alone must mark a section as client/port-scoped"
+        );
+    }
+
+    #[test]
+    fn backup_section_with_ignore_order_conflicts_suppresses_shadow_warnings() {
+        let make_domain_store = |ignore_backup: bool| {
+            let mut store = RouterStoreData::empty_base();
+            store.sections.push(RoutingSection {
+                id: "sec_primary".into(),
+                enabled: true,
+                action: "bypass".into(),
+                connection_type: "direct".into(),
+                domains: vec!["example.com".into()],
+                ..Default::default()
+            });
+            store.sections.push(RoutingSection {
+                id: "sec_backup".into(),
+                enabled: true,
+                action: "connection".into(),
+                connection_type: "proxy".into(),
+                domains: vec!["example.com".into()],
+                ignore_order_conflicts: ignore_backup,
+                ..Default::default()
+            });
+            store
+        };
+
+        let store_domain_warn = make_domain_store(false);
+        let findings_warn = analyze_route_guard(
+            &store_domain_warn,
+            &PreparedSources::build(&store_domain_warn),
+        );
+        assert!(
+            findings_warn
+                .iter()
+                .any(|f| f.section_id == "sec_backup" && f.code == "domain_conflict"),
+            "expected domain_conflict without ignore_order_conflicts: {findings_warn:?}"
+        );
+
+        let store_domain_ok = make_domain_store(true);
+        let findings_ok =
+            analyze_route_guard(&store_domain_ok, &PreparedSources::build(&store_domain_ok));
+        assert!(
+            findings_ok.iter().all(|f| f.section_id != "sec_backup"
+                || !matches!(
+                    f.code.as_str(),
+                    "domain_conflict"
+                        | "cidr_conflict"
+                        | "match_all_shadow"
+                        | "unreachable_section"
+                )),
+            "backup section with ignore_order_conflicts must suppress domain_conflict: {findings_ok:?}"
+        );
+
+        let make_catchall_store = |ignore_backup: bool| {
+            let mut store = RouterStoreData::empty_base();
+            store.sections.push(RoutingSection {
+                id: "sec_catchall".into(),
+                enabled: true,
+                action: "connection".into(),
+                connection_type: "proxy".into(),
+                match_all: true,
+                ..Default::default()
+            });
+            store.sections.push(RoutingSection {
+                id: "sec_backup_catchall".into(),
+                enabled: true,
+                action: "connection".into(),
+                connection_type: "proxy".into(),
+                match_all: true,
+                ignore_order_conflicts: ignore_backup,
+                ..Default::default()
+            });
+            store
+        };
+
+        let store_ca_warn = make_catchall_store(false);
+        let catchall_warn =
+            analyze_route_guard(&store_ca_warn, &PreparedSources::build(&store_ca_warn));
+        assert!(
+            catchall_warn
+                .iter()
+                .any(|f| f.section_id == "sec_backup_catchall" && f.code == "match_all_shadow"),
+            "expected match_all_shadow without ignore_order_conflicts: {catchall_warn:?}"
+        );
+
+        let store_ca_ok = make_catchall_store(true);
+        let catchall_ok = analyze_route_guard(&store_ca_ok, &PreparedSources::build(&store_ca_ok));
+        assert!(
+            catchall_ok
+                .iter()
+                .all(|f| f.section_id != "sec_backup_catchall" || f.code != "match_all_shadow"),
+            "backup catch-all with ignore_order_conflicts must suppress match_all_shadow: {catchall_ok:?}"
         );
     }
 }

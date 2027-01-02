@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createI18nExtractState, extractTrCallsInSource } from '../../scripts/i18nExtractPlugin';
-import { initI18n, resetI18nForTests, setLang, tr } from './index';
+import { initI18n, resetI18nForTests, setLang, tr, useLang } from './index';
+import { h, render } from 'preact';
 
 function mockJsonResponse(body: unknown): Response {
   return new Response(JSON.stringify(body), {
@@ -51,6 +52,42 @@ describe('i18n compact array runtime', () => {
     await initI18n('ru');
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(tr(0, 'Done')).toBe('Готово');
+  });
+
+  it('schedules background retry after initial failures and re-renders useLang subscribers', async () => {
+    vi.useFakeTimers();
+    try {
+      const fetchMock = vi
+        .fn<typeof fetch>()
+        .mockRejectedValueOnce(new Error('e1'))
+        .mockRejectedValueOnce(new Error('e2'))
+        .mockResolvedValueOnce(mockJsonResponse(['Система работает']));
+      globalThis.fetch = fetchMock;
+
+      function Probe() {
+        useLang();
+        return h('span', null, tr(0, 'System running'));
+      }
+      const host = document.createElement('div');
+      render(h(Probe, null), host);
+      expect(host.textContent).toBe('System running');
+
+      const initPromise = initI18n('ru');
+      await vi.advanceTimersByTimeAsync(300);
+      await initPromise;
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(host.textContent).toBe('System running');
+
+      // Background retry fires at 500ms, succeeds, and re-renders subscriber
+      await vi.advanceTimersByTimeAsync(600);
+      await Promise.resolve();
+
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+      expect(host.textContent).toBe('Система работает');
+      render(null, host);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

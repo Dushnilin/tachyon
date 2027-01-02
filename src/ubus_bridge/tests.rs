@@ -5412,3 +5412,144 @@ fn test_selective_tproxy_direct_accounting_conntrack_and_bypass_flag() {
         (0, 0, true)
     );
 }
+
+#[cfg(feature = "server-inbounds")]
+#[test]
+fn test_inbound_required_proto_wdtt_is_udp() {
+    for proto in ["wdtt", "csqtt", "qwdtt", "WDTT", "CSQTT"] {
+        let srv = crate::store::InboundServer {
+            protocol: proto.to_string(),
+            ..Default::default()
+        };
+        assert_eq!(
+            inbound_required_proto(&srv),
+            "udp",
+            "expected udp for {proto}"
+        );
+    }
+    let srv_csqtt = crate::store::InboundServer {
+        id: "domashniy".to_string(),
+        enabled: true,
+        protocol: "csqtt".to_string(),
+        listen: "::".to_string(),
+        listen_port: 51000,
+        ..Default::default()
+    };
+    assert_eq!(inbound_expected_type("csqtt"), "wdtt");
+    let mut store = crate::store::RouterStoreData::default();
+    store.servers.push(srv_csqtt);
+    let res = build_check_inbounds_result(&store);
+    let items = res["items"].as_array().expect("items array");
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["required_proto"], "udp");
+}
+
+#[test]
+fn test_parse_nft_table_summary_terse_output_without_set_elements() {
+    let terse = "\
+table inet TachyonTable {
+\tset selective_dst_v4 {
+\t\ttype ipv4_addr
+\t\tflags interval
+\t}
+\tchain prerouting {
+\t\ttype filter hook prerouting priority mangle; policy accept;
+\t\tip daddr @selective_dst_v4 meta l4proto { tcp, udp } tproxy ip to 127.0.0.1:1602 meta mark set 0x20000000 counter packets 120 bytes 9800 accept
+\t}
+\tchain mangle_output {
+\t\ttype route hook output priority mangle; policy accept;
+\t\tip daddr 198.18.0.0/15 meta l4proto { tcp, udp } meta mark set 0x10000000 counter packets 15 bytes 1200 accept
+\t}
+}
+";
+    let sum = parse_nft_table_summary(terse);
+    assert!(sum.has_mangle);
+    assert!(sum.has_output);
+    assert!(sum.has_proxy);
+    assert_eq!(sum.mangle_rules_count, 1);
+    assert_eq!(sum.mangle_packets, 120);
+    assert_eq!(sum.mangle_output_rules_count, 1);
+    assert_eq!(sum.mangle_output_packets, 15);
+    assert_eq!(sum.proxy_rules_count, 1);
+    assert_eq!(sum.proxy_packets, 120);
+}
+
+#[test]
+fn test_select_server_probe_targets_skips_disabled_desync_and_unmaterialized() {
+    let mut store = crate::store::RouterStoreData::default();
+    let vless_ok = serde_json::json!({
+        "type": "vless",
+        "tag": "node_ok",
+        "server": "1.2.3.4",
+        "server_port": 443,
+        "uuid": "00000000-0000-0000-0000-000000000001"
+    })
+    .to_string();
+    let vless_unmat = serde_json::json!({
+        "type": "vless",
+        "tag": "node_unmat",
+        "server": "1.2.3.5",
+        "server_port": 443,
+        "uuid": "00000000-0000-0000-0000-000000000002"
+    })
+    .to_string();
+    let vless_off = serde_json::json!({
+        "type": "vless",
+        "tag": "node_off",
+        "server": "1.2.3.6",
+        "server_port": 443,
+        "uuid": "00000000-0000-0000-0000-000000000003"
+    })
+    .to_string();
+    store.outbound_sources.push(crate::store::OutboundSource {
+        id: "src_ok".to_string(),
+        enabled: true,
+        source_type: "custom_json".to_string(),
+        outbound_jsons: vec![vless_ok, vless_unmat],
+        ..Default::default()
+    });
+    store.outbound_sources.push(crate::store::OutboundSource {
+        id: "src_off".to_string(),
+        enabled: true,
+        source_type: "custom_json".to_string(),
+        outbound_jsons: vec![vless_off],
+        ..Default::default()
+    });
+    store.outbound_sources.push(crate::store::OutboundSource {
+        id: "src_desync".to_string(),
+        enabled: true,
+        source_type: "desync".to_string(),
+        ..Default::default()
+    });
+    store.sections.push(crate::store::RoutingSection {
+        id: "sec_ok".to_string(),
+        enabled: true,
+        action: "connection".to_string(),
+        connection_type: "proxy".to_string(),
+        outbound_source_refs: vec!["src_ok".to_string()],
+        ..Default::default()
+    });
+    store.sections.push(crate::store::RoutingSection {
+        id: "sec_off".to_string(),
+        enabled: false,
+        action: "connection".to_string(),
+        connection_type: "proxy".to_string(),
+        outbound_source_refs: vec!["src_off".to_string()],
+        ..Default::default()
+    });
+    store.sections.push(crate::store::RoutingSection {
+        id: "sec_desync".to_string(),
+        enabled: true,
+        action: "desync".to_string(),
+        connection_type: "desync".to_string(),
+        outbound_source_refs: vec!["src_desync".to_string()],
+        ..Default::default()
+    });
+
+    let active: std::collections::HashSet<String> = ["node_ok".to_string()].into_iter().collect();
+    let (targets, skipped) = select_server_probe_targets(&store, Some(&active));
+    let target_tags: Vec<&str> = targets.iter().map(|(t, _, _)| t.as_str()).collect();
+    let skipped_tags: Vec<&str> = skipped.iter().map(|(t, _, _)| t.as_str()).collect();
+    assert_eq!(target_tags, vec!["node_ok"]);
+    assert_eq!(skipped_tags, vec!["node_unmat"]);
+}

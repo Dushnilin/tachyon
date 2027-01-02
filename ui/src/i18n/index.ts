@@ -8,6 +8,11 @@ let dictionary: Record<string, string> = {};
 let ruList: string[] = [];
 let ruLoaded = false;
 let loadPromise: Promise<void> | null = null;
+let i18nRevision = 0;
+let retryTimer: ReturnType<typeof setTimeout> | null = null;
+let retryListenersBound = false;
+let ruRetryStep = 0;
+const RU_BG_RETRY_DELAYS_MS = [500, 1000, 2000, 3000, 5000];
 const listeners = new Set<() => void>();
 
 function normalizeLang(raw?: string | null): Lang {
@@ -26,9 +31,61 @@ function syncDocumentLang(lang: Lang): void {
 }
 
 function notify(): void {
+  i18nRevision += 1;
   for (const listener of listeners) {
     listener();
   }
+}
+
+function clearRuRetryTimer(): void {
+  if (retryTimer !== null) {
+    clearTimeout(retryTimer);
+    retryTimer = null;
+  }
+}
+
+function handleRecoveryTrigger(): void {
+  if (activeLang === 'ru' && !ruLoaded) {
+    void ensureRuDictionary();
+  }
+}
+
+function bindRecoveryListeners(): void {
+  if (retryListenersBound || typeof window === 'undefined') return;
+  retryListenersBound = true;
+  window.addEventListener('online', handleRecoveryTrigger);
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', handleRecoveryTrigger);
+  }
+}
+
+function unbindRecoveryListeners(): void {
+  if (!retryListenersBound || typeof window === 'undefined') return;
+  retryListenersBound = false;
+  window.removeEventListener('online', handleRecoveryTrigger);
+  if (typeof document !== 'undefined') {
+    document.removeEventListener('visibilitychange', handleRecoveryTrigger);
+  }
+}
+
+function scheduleRuRetry(): void {
+  if (
+    ruLoaded ||
+    activeLang !== 'ru' ||
+    retryTimer !== null ||
+    ruRetryStep >= RU_BG_RETRY_DELAYS_MS.length
+  ) {
+    return;
+  }
+  bindRecoveryListeners();
+  const delay = RU_BG_RETRY_DELAYS_MS[ruRetryStep];
+  ruRetryStep += 1;
+  retryTimer = setTimeout(() => {
+    retryTimer = null;
+    if (activeLang === 'ru' && !ruLoaded) {
+      void ensureRuDictionary();
+    }
+  }, delay);
 }
 
 function formatPrintf(template: string, args: unknown[]): string {
@@ -85,6 +142,12 @@ async function ensureRuDictionary(): Promise<void> {
             dictionary = parsed as Record<string, string>;
             ruLoaded = true;
           }
+          if (ruLoaded) {
+            ruRetryStep = 0;
+            clearRuRetryTimer();
+            unbindRecoveryListeners();
+            notify();
+          }
           break;
         }
       } catch {
@@ -93,6 +156,9 @@ async function ensureRuDictionary(): Promise<void> {
       if (i === 0) await new Promise((r) => setTimeout(r, 250));
     }
     loadPromise = null;
+    if (!ruLoaded) {
+      scheduleRuRetry();
+    }
   })();
 
   return loadPromise;
@@ -145,16 +211,19 @@ export function getLang(): Lang {
 }
 
 export function useLang(): Lang {
-  const [lang, setStateLang] = useState<Lang>(activeLang);
+  const [state, setState] = useState<{ lang: Lang; rev: number }>(() => ({
+    lang: activeLang,
+    rev: i18nRevision,
+  }));
   useEffect(() => {
-    const onChange = () => setStateLang(activeLang);
+    const onChange = () => setState({ lang: activeLang, rev: i18nRevision });
     onChange();
     listeners.add(onChange);
     return () => {
       listeners.delete(onChange);
     };
   }, []);
-  return lang;
+  return state.lang;
 }
 
 export function t(key: string, ...args: unknown[]): string {
@@ -175,9 +244,13 @@ export function tr(ru: string | number, en: string): string {
 }
 
 export function resetI18nForTests(): void {
+  clearRuRetryTimer();
+  unbindRecoveryListeners();
   activeLang = 'ru';
   dictionary = {};
   ruList = [];
   ruLoaded = false;
   loadPromise = null;
+  i18nRevision = 0;
+  ruRetryStep = 0;
 }

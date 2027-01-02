@@ -2039,14 +2039,23 @@ pub(super) async fn dispatch_api(
             let Ok(val) = serde_json::from_slice::<Value>(body) else {
                 return send_only_err(stream, 400, "invalid json").await;
             };
-            let id = val.get("id").and_then(Value::as_str).unwrap_or("");
-            let mut candidate = state.data.read().await.clone();
-            if let Some(sec) = candidate.sections.iter_mut().find(|s| s.id == id) {
-                sec.enabled = val
-                    .get("enabled")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(!sec.enabled);
+            let id = val
+                .get("id")
+                .or_else(|| val.get("section_id"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            if id.is_empty() {
+                return send_only_err(stream, 400, "missing id or section_id").await;
             }
+            let mut candidate = state.data.read().await.clone();
+            let Some(sec) = candidate.sections.iter_mut().find(|s| s.id == id) else {
+                return send_only_err(stream, 404, &format!("section not found: {id}")).await;
+            };
+            sec.enabled = val
+                .get("enabled")
+                .and_then(Value::as_bool)
+                .unwrap_or(!sec.enabled);
             match commit_and_sync(state, candidate).await {
                 Ok(plan) => {
                     #[cfg(feature = "monitoring-full")]

@@ -833,23 +833,75 @@ export function CommunityListPicker({
         </div>
       </div>
 
+      {values.length > 0 && (
+        <div
+          class="ty-row"
+          data-selected-rulesets
+          style={{ gap: '6px', flexWrap: 'wrap' }}
+        >
+          {values.map((key) => {
+            const label = META_MAP.get(key)?.label ?? key;
+            return (
+              <span
+                key={key}
+                class="tachyon-ruleset-picker__chip is-selected"
+                style={{ width: 'auto', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+              >
+                <span class="tachyon-ruleset-picker__chip-label">{label}</span>
+                <button
+                  type="button"
+                  disabled={disabled}
+                  aria-label={tr(`Убрать ${label}`, `Remove ${label}`)}
+                  data-remove-ruleset={key}
+                  style={{
+                    border: 'none',
+                    background: 'transparent',
+                    color: 'inherit',
+                    cursor: disabled ? 'default' : 'pointer',
+                    padding: '0 2px',
+                    lineHeight: 1,
+                    fontSize: '14px',
+                  }}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    if (!disabled) {
+                      onChange(values.filter((v) => v !== key));
+                    }
+                  }}
+                >
+                  ×
+                </button>
+              </span>
+            );
+          })}
+        </div>
+      )}
+
       <div class="tachyon-ruleset-picker__cats-block">
         <div class="tachyon-ruleset-picker__presets-bar">
           <div class="tachyon-ruleset-picker__cats">
-            {CATEGORIES.map((cat) => (
-              <button
-                key={cat.id}
-                type="button"
-                class={`tachyon-ruleset-picker__cat-btn${category === cat.id && !search ? ' is-active' : ''}`}
-                disabled={disabled}
-                onClick={() => {
-                  setCategory(cat.id);
-                  setSearch('');
-                }}
-              >
-                {tr(cat.titleRu, cat.titleEn)}
-              </button>
-            ))}
+            {CATEGORIES.map((cat) => {
+              const catCount =
+                cat.id === 'all'
+                  ? 0
+                  : cat.keys.filter((k) => selectedSet.has(k)).length;
+              return (
+                <button
+                  key={cat.id}
+                  type="button"
+                  data-ruleset-cat={cat.id}
+                  class={`tachyon-ruleset-picker__cat-btn${category === cat.id && !search ? ' is-active' : ''}`}
+                  disabled={disabled}
+                  onClick={() => {
+                    setCategory(cat.id);
+                    setSearch('');
+                  }}
+                >
+                  {tr(cat.titleRu, cat.titleEn)}
+                  {catCount > 0 ? ` (${catCount})` : ''}
+                </button>
+              );
+            })}
           </div>
           <div class="ty-row" style={{ gap: '6px', flexWrap: 'wrap' }}>
             <button
