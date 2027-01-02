@@ -82,7 +82,7 @@ Each card shows installed version, edition badge (`Full`/`Light`), and status (`
 
 - **`agent_api_token`**: bearer token for HTTP REST Agent API (`/api/agent/v1/*`) and MCP server.
 - **`enable_ai_doctor`** (`'0'`): enables LLM-assisted diagnostics.
-- **`ai_doctor_provider`**: `openai`, `anthropic`, `deepseek`, `openrouter`, `gemini`, `ollama`, `lmstudio`, `custom`.
+- **`ai_doctor_provider`**: `openai`, `anthropic`, `deepseek`, `openrouter`, `aiapi-network`, `gemini`, `ollama`, `lmstudio`, `custom`.
 - **`ai_doctor_model`**, **`ai_doctor_lang`** (`ru` / `en`), **`ai_doctor_timeout`** (`30` s, `10..300`), **`ai_doctor_api_key`**, **`ai_doctor_custom_url`**.
 - **`enable_rag`** (`'0'`): enables local knowledge base retrieval for diagnostics and fuzzer synthesis.
 

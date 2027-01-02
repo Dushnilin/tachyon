@@ -82,7 +82,7 @@
 
 - **`agent_api_token`**: токен доступа для HTTP REST Agent API (`/api/agent/v1/*`) и MCP-сервера.
 - **`enable_ai_doctor`** (`'0'`): включает анализ отчётов с помощью LLM.
-- **`ai_doctor_provider`**: выбор провайдера (`openai`, `anthropic`, `deepseek`, `openrouter`, `gemini`, `ollama`, `lmstudio`, `custom`).
+- **`ai_doctor_provider`**: выбор провайдера (`openai`, `anthropic`, `deepseek`, `openrouter`, `aiapi-network`, `gemini`, `ollama`, `lmstudio`, `custom`).
 - **`ai_doctor_model`**, **`ai_doctor_lang`** (`ru` / `en`), **`ai_doctor_timeout`** (`30` с, диапазон `10..300`), **`ai_doctor_api_key`**, **`ai_doctor_custom_url`**.
 - **`enable_rag`** (`'0'`): подключение локальной базы знаний для диагностики и синтеза стратегий фаззера.
 

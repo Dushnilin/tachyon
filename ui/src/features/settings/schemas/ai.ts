@@ -59,6 +59,7 @@ export const AI_SCHEMA: readonly SettingsFieldSpec[] = [
       { value: 'anthropic', labelRu: 'Anthropic (Claude API)' },
       { value: 'deepseek', labelRu: 'DeepSeek API' },
       { value: 'openrouter', labelRu: 'OpenRouter (openrouter.ai)' },
+      { value: 'aiapi-network', labelRu: 'AI API (aiapi.network)' },
       { value: 'gemini', labelRu: 'Google Gemini API (gemini-2.5-flash / pro)' },
       { value: 'ollama', labelRu: 'Ollama (локальный ПК / сервер)', labelEn: 'Ollama (Local PC / Server)' },
       { value: 'lmstudio', labelRu: 'LM Studio (локальный ПК / сервер)', labelEn: 'LM Studio (Local PC / Server)' },

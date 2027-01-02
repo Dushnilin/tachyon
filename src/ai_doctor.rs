@@ -161,6 +161,7 @@ fn default_model_for_provider(provider: &str) -> &'static str {
         "anthropic" => "claude-3-5-sonnet-latest",
         "gemini" => "gemini-2.0-flash",
         "openrouter" => "deepseek/deepseek-chat-v3-0324",
+        "aiapi-network" => "gpt-6.1-terra",
         "ollama" => "qwen2.5:7b",
         "lmstudio" => "local-model",
         _ => "deepseek-chat",
@@ -271,6 +272,7 @@ fn resolve_provider_target(d: &RouterStoreData, endpoint_override: Option<&str>)
         match provider.as_str() {
             "openai" => "https://api.openai.com/v1/chat/completions".to_string(),
             "openrouter" => "https://openrouter.ai/api/v1/chat/completions".to_string(),
+            "aiapi-network" => "https://api.aiapi.network/v1/chat/completions".to_string(),
             "ollama" => "http://127.0.0.1:11434/v1/chat/completions".to_string(),
             "lmstudio" => "http://127.0.0.1:1234/v1/chat/completions".to_string(),
             "anthropic" => "https://api.anthropic.com/v1/messages".to_string(),
@@ -3632,6 +3634,21 @@ mod tests {
         let ds_custom = resolve_provider_target(&store, None);
         assert_eq!(ds_custom.model, "gemma-4-e4b-it-obliterated");
         assert!(ds_custom.model_adjusted.is_none());
+    }
+
+    #[test]
+    fn resolve_provider_target_uses_aiapi_network_endpoint_and_default_model() {
+        let mut store = RouterStoreData::default();
+        store.settings.ai_doctor_provider = "aiapi-network".to_string();
+        let target = resolve_provider_target(&store, None);
+        assert!(target.kind == ProviderKind::OpenAiCompat);
+        assert_eq!(target.url, "https://api.aiapi.network/v1/chat/completions");
+        assert_eq!(target.model, "gpt-6.1-terra");
+        assert!(target.model_adjusted.is_none());
+        assert!(target.key_required);
+
+        store.settings.ai_doctor_model = "glm-5.3-flash".to_string();
+        assert_eq!(resolve_provider_target(&store, None).model, "glm-5.3-flash");
     }
 
     #[test]
