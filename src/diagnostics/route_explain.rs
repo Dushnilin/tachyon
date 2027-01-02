@@ -2076,7 +2076,7 @@ pub fn build_route_trace_json(
     nft_active: bool,
 ) -> Value {
     let mac_table = load_system_mac_ip_table();
-    let (_lan_v6, wan_v6, _) = crate::sys_info::detect_router_ipv6_ips();
+    let wan6_cache = crate::store::probe_wan6_runtime_state();
     build_route_trace_json_with_mac_table(&RouteTraceInput {
         d,
         client_ip,
@@ -2085,7 +2085,7 @@ pub fn build_route_trace_json(
         port,
         protocol,
         nft_active,
-        wan6_available: !wan_v6.is_empty(),
+        wan6_available: wan6_cache.wan6_available,
         mac_table: &mac_table,
     })
 }
@@ -2102,9 +2102,9 @@ pub async fn build_route_trace_json_async(
 ) -> Value {
     let (mac_table, v6_res) = tokio::join!(
         load_system_mac_ip_table_async(),
-        tokio::task::spawn_blocking(crate::sys_info::detect_router_ipv6_ips),
+        tokio::task::spawn_blocking(crate::store::probe_wan6_runtime_state),
     );
-    let (_lan_v6, wan_v6, _) = v6_res.unwrap_or_default();
+    let wan6_available = v6_res.map(|c| c.wan6_available).unwrap_or(false);
     build_route_trace_json_with_mac_table(&RouteTraceInput {
         d,
         client_ip,
@@ -2113,7 +2113,7 @@ pub async fn build_route_trace_json_async(
         port,
         protocol,
         nft_active,
-        wan6_available: !wan_v6.is_empty(),
+        wan6_available,
         mac_table: &mac_table,
     })
 }

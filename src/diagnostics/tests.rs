@@ -1319,6 +1319,50 @@ fn test_ipv6_leak_summary_and_fakeip_probe_fields() {
 }
 
 #[test]
+fn test_route_explain_ipv6_auto_matches_core_wan6_available() {
+    let mut store = RouterStoreData::default();
+    store.settings.ipv6_mode = "auto".to_string();
+    store.settings.enable_ipv6 = false;
+    store.settings.ipv6_leak_guard = true;
+    store.settings.dns_strategy = "prefer_ipv4".to_string();
+    let table = route_explain::MacIpTable::default();
+
+    let with_v6 = route_explain::build_route_trace_json_with_mac_table(&RouteTraceInput {
+        d: &store,
+        client_ip: "192.0.2.10",
+        domain: "example.com",
+        target_or_ip: "",
+        port: 443,
+        protocol: "tcp",
+        nft_active: true,
+        wan6_available: true,
+        mac_table: &table,
+    });
+    assert_eq!(with_v6["ipv6_effective_state"], "full");
+    assert_eq!(
+        with_v6["stages"]["4_dns_decision"]["runtime_dns_strategy"],
+        "prefer_ipv4"
+    );
+
+    let without_v6 = route_explain::build_route_trace_json_with_mac_table(&RouteTraceInput {
+        d: &store,
+        client_ip: "192.0.2.10",
+        domain: "example.com",
+        target_or_ip: "",
+        port: 443,
+        protocol: "tcp",
+        nft_active: true,
+        wan6_available: false,
+        mac_table: &table,
+    });
+    assert_eq!(without_v6["ipv6_effective_state"], "leak_guard");
+    assert_eq!(
+        without_v6["stages"]["4_dns_decision"]["runtime_dns_strategy"],
+        "ipv4_only"
+    );
+}
+
+#[test]
 fn test_effective_rulesets_dir_and_tls13_and_cidr_explain() {
     let mut settings = crate::store::GlobalSettings {
         lite_mode: false,

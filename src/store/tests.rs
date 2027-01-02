@@ -671,6 +671,52 @@ fn test_wan6_cache_file_skips_identical_probe_results() {
 }
 
 #[test]
+fn test_compute_wan6_runtime_state_br_wan_vs_br_lan_and_empty() {
+    let if_inet6 = "\
+20014860000000000000000000000010 02 80 00 80 br-wan\n\
+2a001450000000010000000000000001 03 40 00 80 br-lan\n\
+fe800000000000000000000000000001 03 40 20 80 br-lan\n\
+00000000000000000000000000000001 01 80 10 80 lo\n";
+    let ipv6_route = "\
+00000000000000000000000000000000 00 00000000000000000000000000000000 00 fe800000000000000000000000000001 00000400 00000001 00000000 00000003 br-wan\n";
+
+    let st = compute_wan6_runtime_state_from_proc(if_inet6, ipv6_route);
+    assert!(st.wan6_available);
+    assert_eq!(st.wan_ipv6, vec!["2001:4860::10"]);
+    assert_eq!(st.lan_ipv6, vec!["2a00:1450:0:1::1"]);
+    assert_eq!(st.wan6_prefixes, vec!["2a00:1450:0:1::/64"]);
+
+    // Non-standard bridge name carrying the IPv6 default route must still be classified as WAN.
+    let if_isp = "20014860000000000000000000000020 05 80 00 80 br-isp0\n";
+    let rt_isp = "\
+00000000000000000000000000000000 00 00000000000000000000000000000000 00 fe800000000000000000000000000001 00000400 00000001 00000000 00000003 br-isp0\n";
+    let st_isp = compute_wan6_runtime_state_from_proc(if_isp, rt_isp);
+    assert!(st_isp.wan6_available);
+    assert_eq!(st_isp.wan_ipv6, vec!["2001:4860::20"]);
+    assert!(st_isp.lan_ipv6.is_empty());
+
+    // Link-local / loopback only with no default route -> IPv6 unavailable -> leak_guard + ipv4_only.
+    let if_none = "\
+fe800000000000000000000000000001 03 40 20 80 br-lan\n\
+00000000000000000000000000000001 01 80 10 80 lo\n";
+    let st_none = compute_wan6_runtime_state_from_proc(if_none, "");
+    assert!(!st_none.wan6_available);
+    assert!(st_none.wan_ipv6.is_empty());
+    assert!(st_none.lan_ipv6.is_empty());
+
+    let settings = GlobalSettings {
+        ipv6_mode: "auto".to_string(),
+        enable_ipv6: false,
+        ipv6_leak_guard: true,
+        dns_strategy: "prefer_ipv4".to_string(),
+        ..Default::default()
+    };
+    let eff = resolve_effective_ipv6_state(&settings, st_none.wan6_available);
+    assert_eq!(eff, EffectiveIpv6State::LeakGuard);
+    assert_eq!(effective_dns_strategy(&settings, eff), "ipv4_only");
+}
+
+#[test]
 fn test_guest_mode_defaults_and_uci_import() {
     #[cfg(feature = "parental")]
     {

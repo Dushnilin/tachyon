@@ -789,11 +789,12 @@ pub async fn run_leak_check(state: &Arc<AppState>, core: Option<&Arc<CoreManager
         core_running,
         nft_table_active,
     } = build_leak_check_snapshot(state).await;
-    let (_lan_v6, wan_v6, _prefixes_v6) =
-        tokio::task::spawn_blocking(crate::sys_info::detect_router_ipv6_ips)
-            .await
-            .unwrap_or_default();
-    let ipv6_state = crate::store::resolve_effective_ipv6_state(&d.settings, !wan_v6.is_empty());
+    let wan6_cache = tokio::task::spawn_blocking(crate::store::probe_wan6_runtime_state)
+        .await
+        .unwrap_or_default();
+    let wan_v6 = wan6_cache.wan_ipv6.first().cloned().unwrap_or_default();
+    let ipv6_state =
+        crate::store::resolve_effective_ipv6_state(&d.settings, wan6_cache.wan6_available);
     let eff_dns = crate::store::effective_dns_strategy(&d.settings, ipv6_state);
     let fakeip_v4 = if d.settings.fakeip_inet4_range.trim().is_empty() {
         "198.18.0.0/15".to_string()

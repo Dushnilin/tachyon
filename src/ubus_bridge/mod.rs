@@ -7858,12 +7858,11 @@ async fn execute_cli_part_early(
         "check_fakeip" => {
             let f4 = d.settings.fakeip_inet4_range.clone();
             let f6 = d.settings.fakeip_inet6_range.clone();
-            let (_lan_v6, wan_v6, _) =
-                tokio::task::spawn_blocking(sys_info::detect_router_ipv6_ips)
-                    .await
-                    .unwrap_or_default();
+            let wan6_cache = tokio::task::spawn_blocking(crate::store::probe_wan6_runtime_state)
+                .await
+                .unwrap_or_default();
             let ipv6_state =
-                crate::store::resolve_effective_ipv6_state(&d.settings, !wan_v6.is_empty());
+                crate::store::resolve_effective_ipv6_state(&d.settings, wan6_cache.wan6_available);
             let dns_addr = diagnostics::local_dns_probe_addr(&d.settings);
             let (v4_ok, v4_ip, v6_ok, v6_ip, aaaa_suppressed) =
                 diagnostics::probe_local_fakeip_dns_at(dns_addr, &f4, &f6, ipv6_state.is_active())

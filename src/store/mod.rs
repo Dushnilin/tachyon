@@ -1175,7 +1175,7 @@ pub struct RuntimeIpv6Cache {
     pub updated_at: i64,
 }
 
-#[cfg(all(target_os = "linux", not(test)))]
+#[cfg(any(test, target_os = "linux"))]
 pub(super) fn is_non_tunnel_ifname(ifname: &str) -> bool {
     let lower = ifname.to_ascii_lowercase();
     lower != "lo"
@@ -1188,7 +1188,7 @@ pub(super) fn is_non_tunnel_ifname(ifname: &str) -> bool {
         && !lower.starts_with("utun")
 }
 
-#[cfg(all(target_os = "linux", not(test)))]
+#[cfg(any(test, target_os = "linux"))]
 pub(super) fn parse_proc_if_inet6_line(line: &str) -> Option<(std::net::Ipv6Addr, u8, u8, String)> {
     let parts: Vec<&str> = line.split_whitespace().collect();
     if parts.len() < 6 || parts[0].len() != 32 {
@@ -1201,7 +1201,7 @@ pub(super) fn parse_proc_if_inet6_line(line: &str) -> Option<(std::net::Ipv6Addr
     Some((std::net::Ipv6Addr::from(raw), plen.min(128), scope, ifname))
 }
 
-#[cfg(all(target_os = "linux", not(test)))]
+#[cfg(any(test, target_os = "linux"))]
 pub(super) fn is_global_routable_v6(ip: &std::net::Ipv6Addr) -> bool {
     let segs = ip.segments();
     // 2000::/3 global unicast, excluding 2001:db8::/32 docs and 2001:20::/28 ORCHIDv2
@@ -1209,6 +1209,82 @@ pub(super) fn is_global_routable_v6(ip: &std::net::Ipv6Addr) -> bool {
     let is_doc = segs[0] == 0x2001 && segs[1] == 0x0db8;
     let is_orchid = segs[0] == 0x2001 && (segs[1] & 0xfff0) == 0x0020;
     is_global_unicast && !is_doc && !is_orchid
+}
+
+#[cfg(any(test, target_os = "linux"))]
+pub(crate) fn compute_wan6_runtime_state_from_proc(
+    if_inet6: &str,
+    ipv6_route: &str,
+) -> RuntimeIpv6Cache {
+    let mut default_v6_ifaces = std::collections::HashSet::new();
+    for line in ipv6_route.lines() {
+        let cols: Vec<&str> = line.split_whitespace().collect();
+        if cols.len() >= 10
+            && cols[0] == "00000000000000000000000000000000"
+            && cols[1] == "00"
+            && is_non_tunnel_ifname(cols[9])
+        {
+            default_v6_ifaces.insert(cols[9].to_string());
+        }
+    }
+    let has_default_v6_route = !default_v6_ifaces.is_empty();
+
+    let mut wan_addrs = Vec::new();
+    let mut lan_addrs = Vec::new();
+    let mut prefixes = Vec::new();
+    for line in if_inet6.lines() {
+        let Some((ip, plen, scope, ifname)) = parse_proc_if_inet6_line(line) else {
+            continue;
+        };
+        if scope != 0 || !is_non_tunnel_ifname(&ifname) || !is_global_routable_v6(&ip) {
+            continue;
+        }
+        let lower_if = ifname.to_ascii_lowercase();
+        let is_wan_iface = default_v6_ifaces.contains(&ifname)
+            || lower_if == "wan"
+            || lower_if == "wan6"
+            || lower_if.starts_with("wan")
+            || lower_if.starts_with("br-wan")
+            || lower_if.contains("-wan")
+            || lower_if.contains("_wan")
+            || lower_if.starts_with("pppoe-")
+            || lower_if.starts_with("wwan");
+        let is_lan = !is_wan_iface
+            && (lower_if == "br-lan"
+                || lower_if == "br0"
+                || lower_if.starts_with("br-")
+                || lower_if.starts_with("lan"));
+        if is_lan {
+            let s = ip.to_string();
+            if !lan_addrs.contains(&s) {
+                lan_addrs.push(s);
+            }
+            if plen <= 64 {
+                let mask = if plen == 0 {
+                    0u128
+                } else {
+                    !0u128 << (128 - plen as u32)
+                };
+                let net = std::net::Ipv6Addr::from(u128::from(ip) & mask);
+                let pfx = format!("{net}/{plen}");
+                if !prefixes.contains(&pfx) {
+                    prefixes.push(pfx);
+                }
+            }
+        } else {
+            let s = ip.to_string();
+            if !wan_addrs.contains(&s) {
+                wan_addrs.push(s);
+            }
+        }
+    }
+    RuntimeIpv6Cache {
+        wan6_available: !wan_addrs.is_empty() || !lan_addrs.is_empty() || has_default_v6_route,
+        wan_ipv6: wan_addrs,
+        lan_ipv6: lan_addrs,
+        wan6_prefixes: prefixes,
+        updated_at: 0,
+    }
 }
 
 pub fn probe_wan6_runtime_state() -> RuntimeIpv6Cache {
@@ -1219,65 +1295,10 @@ pub fn probe_wan6_runtime_state() -> RuntimeIpv6Cache {
     };
     #[cfg(all(target_os = "linux", not(test)))]
     {
-        let mut wan_addrs = Vec::new();
-        let mut lan_addrs = Vec::new();
-        let mut prefixes = Vec::new();
-        if let Ok(raw_if6) = std::fs::read_to_string("/proc/net/if_inet6") {
-            for line in raw_if6.lines() {
-                let Some((ip, plen, scope, ifname)) = parse_proc_if_inet6_line(line) else {
-                    continue;
-                };
-                if scope != 0 || !is_non_tunnel_ifname(&ifname) || !is_global_routable_v6(&ip) {
-                    continue;
-                }
-                let lower_if = ifname.to_ascii_lowercase();
-                let is_lan = lower_if == "br-lan"
-                    || lower_if == "br0"
-                    || lower_if.starts_with("br-")
-                    || lower_if.starts_with("lan");
-                if is_lan {
-                    if !lan_addrs.contains(&ip.to_string()) {
-                        lan_addrs.push(ip.to_string());
-                    }
-                    if plen <= 64 {
-                        let mask = if plen == 0 {
-                            0u128
-                        } else {
-                            !0u128 << (128 - plen as u32)
-                        };
-                        let net = std::net::Ipv6Addr::from(u128::from(ip) & mask);
-                        let pfx = format!("{net}/{plen}");
-                        if !prefixes.contains(&pfx) {
-                            prefixes.push(pfx);
-                        }
-                    }
-                } else {
-                    let s = ip.to_string();
-                    if !wan_addrs.contains(&s) {
-                        wan_addrs.push(s);
-                    }
-                }
-            }
-        }
-        let mut has_default_v6_route = false;
-        if let Ok(raw_rt6) = std::fs::read_to_string("/proc/net/ipv6_route") {
-            for line in raw_rt6.lines() {
-                let cols: Vec<&str> = line.split_whitespace().collect();
-                if cols.len() >= 10
-                    && cols[0] == "00000000000000000000000000000000"
-                    && cols[1] == "00"
-                    && is_non_tunnel_ifname(cols[9])
-                {
-                    has_default_v6_route = true;
-                    break;
-                }
-            }
-        }
-        cache.wan6_available =
-            !wan_addrs.is_empty() || !lan_addrs.is_empty() || has_default_v6_route;
-        cache.wan_ipv6 = wan_addrs;
-        cache.lan_ipv6 = lan_addrs;
-        cache.wan6_prefixes = prefixes;
+        let raw_if6 = std::fs::read_to_string("/proc/net/if_inet6").unwrap_or_default();
+        let raw_rt6 = std::fs::read_to_string("/proc/net/ipv6_route").unwrap_or_default();
+        cache = compute_wan6_runtime_state_from_proc(&raw_if6, &raw_rt6);
+        cache.updated_at = unix_now_secs();
         persist_wan6_runtime_cache(&runtime_state_dir().join("ipv6-state.json"), &mut cache);
     }
     cache

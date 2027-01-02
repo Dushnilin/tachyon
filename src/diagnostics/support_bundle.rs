@@ -1594,10 +1594,12 @@ pub async fn run_fakeip_probe(state: &Arc<AppState>, via_proxy: bool) -> Value {
         let store = state.data.read().await;
         build_fakeip_probe_store_snapshot(&store)
     };
-    let (_lan_v6, wan_v6, _) = tokio::task::spawn_blocking(crate::sys_info::detect_router_ipv6_ips)
+    let wan6_cache = tokio::task::spawn_blocking(crate::store::probe_wan6_runtime_state)
         .await
         .unwrap_or_default();
-    let ipv6_state = crate::store::resolve_effective_ipv6_state(&d.settings, !wan_v6.is_empty());
+    let wan_v6 = wan6_cache.wan_ipv6.first().cloned().unwrap_or_default();
+    let ipv6_state =
+        crate::store::resolve_effective_ipv6_state(&d.settings, wan6_cache.wan6_available);
     if via_proxy {
         let (v4_ok, _dns_ip, v6_ok, v6_ip, aaaa_suppressed) = probe_local_fakeip_dns_at(
             local_dns_probe_addr(&d.settings),
